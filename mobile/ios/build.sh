@@ -1,0 +1,71 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  echo 'Usage: bash mobile/ios/build.sh simulator HTTPS_ORIGIN' >&2
+  echo '       bash mobile/ios/build.sh archive HTTPS_ORIGIN TEAM_ID VERSION BUILD_NUMBER' >&2
+  exit 2
+}
+
+mode=${1:-}
+origin=${2:-}
+case "$mode" in
+  simulator) [[ $# == 2 ]] || usage ;;
+  archive)
+    [[ $# == 5 && $3 =~ ^[A-Z0-9]{10}$ && $4 =~ ^[0-9]+(\.[0-9]+){0,2}$ && $5 =~ ^[1-9][0-9]*$ ]] || usage
+    case "$origin" in *.invalid|*.invalid/) echo 'Archive requires a deployed service origin.' >&2; exit 2 ;; esac
+    ;;
+  *) usage ;;
+esac
+
+ios_dir=$(cd "$(dirname "$0")" && pwd)
+project="$ios_dir/App/App.xcodeproj"
+command -v xcodebuild >/dev/null || { echo 'Select Xcode on a Mac to build the iOS app.' >&2; exit 1; }
+lock="$ios_dir/App/.prepare-lock"
+mkdir "$lock" || { echo 'Another iOS resource preparation or build holds the project lock.' >&2; exit 1; }
+trap 'rmdir "$lock"' EXIT
+XIJIE_IOS_BUILD_PID=$$ node "$ios_dir/prepare.mjs" "$origin"
+args=(-project "$project" -scheme App -derivedDataPath "$ios_dir/DerivedData")
+if [[ $mode == simulator ]]; then
+  xcodebuild "${args[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  app="$ios_dir/DerivedData/Build/Products/Debug-iphonesimulator/App.app"
+else
+  archive="$ios_dir/App-$4-$5.xcarchive"
+  [[ ! -e "$archive" ]] || { echo "Archive already exists: $archive" >&2; exit 1; }
+  mkdir -p "$ios_dir/DerivedData"
+  stage=$(mktemp -d "$ios_dir/DerivedData/archive.XXXXXXXX")
+  xcodebuild "${args[@]}" -configuration Release -destination 'generic/platform=iOS' \
+    -archivePath "$stage/App.xcarchive" "DEVELOPMENT_TEAM=$3" "MARKETING_VERSION=$4" "CURRENT_PROJECT_VERSION=$5" archive
+  app="$stage/App.xcarchive/Products/Applications/App.app"
+  codesign --verify --strict "$app"
+fi
+
+python3 - "$app" "$origin" "$mode" "${4:-}" "${5:-}" <<'PY'
+import json, plistlib, subprocess, sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+app = Path(sys.argv[1])
+origin = sys.argv[2].rstrip("/")
+with (app / "Info.plist").open("rb") as file:
+    info = plistlib.load(file)
+config = json.loads((app / "capacitor.config.json").read_text())
+assert info["CFBundleIdentifier"] == config["appId"] == "app.elysium.xijie"
+assert info["XijieServiceOrigin"] == config["server"]["url"] == origin
+assert config["loggingBehavior"] == "none" and config["ios"]["limitsNavigationsToAppBoundDomains"]
+for relative in [info["CFBundleExecutable"], "public/index.html", "public/release-offline.html", "Assets.car", "PrivacyInfo.xcprivacy"]:
+    assert (app / relative).stat().st_size > 0, relative
+assert any((app / "public/assets").glob("*.js"))
+if sys.argv[3] == "archive":
+    assert info["CFBundleShortVersionString"] == sys.argv[4] and info["CFBundleVersion"] == sys.argv[5]
+    signed = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(app)]))
+    host = urlsplit(origin).hostname
+    assert signed["application-identifier"].endswith("." + info["CFBundleIdentifier"])
+    assert set(signed["com.apple.developer.associated-domains"]) == {"applinks:" + host, "webcredentials:" + host}
+print("Verified iOS app resources:", app)
+PY
+if [[ $mode == archive ]]; then
+  mv "$stage/App.xcarchive" "$archive"
+  rmdir "$stage"
+  echo "Archive ready: $archive"
+fi

@@ -1,0 +1,255 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		000000000000000000000006 /* Project */ = {
+			isa = PBXProject;
+			attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2600; };
+			buildConfigurationList = 000000000000000000000001 /* Project configurations */;
+			developmentRegion = zh_CN;
+			knownRegions = (zh_CN, en, Base,);
+			mainGroup = 000000000000000000000002 /* Files */;
+			packageReferences = (000000000000000000000003 /* capacitor-swift-pm */,);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 000000000000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (000000000000000000000005 /* App */,);
+		};
+
+		000000000000000000000002 /* Files */ = {
+			isa = PBXGroup;
+			children = (000000000000000000000007 /* App sources */, 000000000000000000000008 /* Config */, 000000000000000000000009 /* Generated */, 000000000000000000000004 /* Products */,);
+			sourceTree = "<group>";
+		};
+
+		000000000000000000000007 /* App sources */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+
+		000000000000000000000008 /* Config */ = {
+			isa = PBXGroup;
+			children = (00000000000000000000000A /* Info.plist */, 00000000000000000000000B /* App.entitlements */,);
+			path = Config;
+			sourceTree = "<group>";
+		};
+
+		000000000000000000000009 /* Generated */ = {
+			isa = PBXGroup;
+			children = (00000000000000000000000C /* Service.xcconfig */, 00000000000000000000000D /* capacitor.config.json */, 00000000000000000000000E /* public */,);
+			path = Generated;
+			sourceTree = "<group>";
+		};
+
+		000000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (00000000000000000000000F /* App.app */,);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		00000000000000000000000A /* Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+
+		00000000000000000000000B /* App.entitlements */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.entitlements;
+			path = App.entitlements;
+			sourceTree = "<group>";
+		};
+
+		00000000000000000000000C /* Service.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = Service.xcconfig;
+			sourceTree = "<group>";
+		};
+
+		00000000000000000000000D /* capacitor.config.json */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.json;
+			path = capacitor.config.json;
+			sourceTree = "<group>";
+		};
+
+		00000000000000000000000E /* public */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder;
+			path = public;
+			sourceTree = "<group>";
+		};
+
+		00000000000000000000000F /* App.app */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = wrapper.application;
+			path = App.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+
+		000000000000000000000005 /* App */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000000010 /* App configurations */;
+			buildPhases = (000000000000000000000011 /* Sources */, 000000000000000000000012 /* Frameworks */, 000000000000000000000013 /* Resources */,);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (000000000000000000000007 /* App sources */,);
+			name = App;
+			packageProductDependencies = (000000000000000000000014 /* Capacitor */, 000000000000000000000015 /* Cordova */,);
+			productName = App;
+			productReference = 00000000000000000000000F /* App.app */;
+			productType = "com.apple.product-type.application";
+		};
+
+		000000000000000000000011 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		000000000000000000000012 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000016 /* Link Capacitor */, 000000000000000000000017 /* Link Cordova */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		000000000000000000000013 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (000000000000000000000018 /* Bundle public */, 000000000000000000000019 /* Bundle capacitor.config.json */,);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+
+		000000000000000000000016 /* Link Capacitor */ = {
+			isa = PBXBuildFile;
+			productRef = 000000000000000000000014 /* Capacitor */;
+		};
+
+		000000000000000000000014 /* Capacitor */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 000000000000000000000003 /* capacitor-swift-pm */;
+			productName = Capacitor;
+		};
+
+		000000000000000000000017 /* Link Cordova */ = {
+			isa = PBXBuildFile;
+			productRef = 000000000000000000000015 /* Cordova */;
+		};
+
+		000000000000000000000015 /* Cordova */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 000000000000000000000003 /* capacitor-swift-pm */;
+			productName = Cordova;
+		};
+
+		000000000000000000000018 /* Bundle public */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000000E /* public */;
+		};
+
+		000000000000000000000019 /* Bundle capacitor.config.json */ = {
+			isa = PBXBuildFile;
+			fileRef = 00000000000000000000000D /* capacitor.config.json */;
+		};
+
+		000000000000000000000003 /* capacitor-swift-pm */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/ionic-team/capacitor-swift-pm.git";
+			requirement = { kind = exactVersion; version = 8.5.2; };
+		};
+
+		000000000000000000000001 /* Project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000001A /* Project Debug */, 00000000000000000000001B /* Project Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		00000000000000000000001A /* Project Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+
+		00000000000000000000001B /* Project Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+
+		000000000000000000000010 /* App configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000001C /* App Debug */, 00000000000000000000001D /* App Release */,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+
+		00000000000000000000001C /* App Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 00000000000000000000000C /* Service.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.elysium.xijie;
+				PRODUCT_NAME = App;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+
+		00000000000000000000001D /* App Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 00000000000000000000000C /* Service.xcconfig */;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Config/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.elysium.xijie;
+				PRODUCT_NAME = App;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+	};
+	rootObject = 000000000000000000000006 /* Project */;
+}

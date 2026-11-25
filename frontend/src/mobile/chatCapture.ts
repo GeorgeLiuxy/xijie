@@ -65,7 +65,13 @@ function capture(value: unknown, identity: CaptureIdentity, allowExpired = false
   return clone(value as CaptureRecord)
 }
 export function chatCaptureAvailable() {
-  try { const b = bridge(); return b?.isNativePlatform?.() === true && b.getPlatform?.() === 'android' && typeof b.nativePromise === 'function' && (typeof b.isPluginAvailable !== 'function' || b.isPluginAvailable('ChatCapture')) } catch { return false }
+  try {
+    const b = bridge()
+    if (!b?.isNativePlatform?.() || typeof b.nativePromise !== 'function') return false
+    const platform = b.getPlatform?.()
+    if (platform === 'ios') return b.isPluginAvailable?.('ChatCapture') === true
+    return platform === 'android' && (typeof b.isPluginAvailable !== 'function' || b.isPluginAvailable('ChatCapture'))
+  } catch { return false }
 }
 export function setChatCaptureIdentity(identity?: CaptureIdentity) { if (identity || currentIdentity) { if (!sameIdentity(identity, currentIdentity)) identityEpoch++ }; currentIdentity = identity ? { accountId: identity.accountId, sessionId: identity.sessionId } : undefined }
 async function call(method: string, data: Record<string, unknown>) {
@@ -128,7 +134,13 @@ export class ChatCaptureClient {
     const key = handleKey(target, operationId); remember({ ...target }, operationId)
     let raw: unknown
     try { raw = await call('capture', { owner: target, operationId, pageId }) }
-    catch (error) { if (error instanceof ChatCaptureError && ['CAPTURE_PENDING', 'CAPTURE_CANCELLED', 'INVALID_ARGUMENT'].includes(error.code)) { cleanupHandles.delete(key); if (error.code === 'CAPTURE_PENDING') await this.refresh().catch(() => {}) }; throw error }
+    catch (error) {
+      if (error instanceof ChatCaptureError && ['CAPTURE_PENDING', 'CAPTURE_CANCELLED', 'CAPTURE_CAMERA_ACCESS_DENIED', 'INVALID_ARGUMENT'].includes(error.code)) {
+        cleanupHandles.delete(key)
+        if (error.code === 'CAPTURE_PENDING') await this.refresh().catch(() => {})
+      }
+      throw error
+    }
     const result = capture(raw, this.identity); this.current(); if (retired.has(key)) throw aborted()
     if (!sameOwner(result.owner, target) || result.operationId !== operationId || result.pageId !== pageId || result.state !== 'ready' || result.restored) throw new ChatCaptureError('CAPTURE_CHANGED', 409)
     this.accept(result); return result
@@ -201,6 +213,7 @@ export type CaptureTransaction = { operationId: string; owner: CaptureOwner; cur
 export function captureFailure(error: unknown, zh: boolean) {
   const code = error instanceof ChatCaptureError ? error.code : ''
   return code === 'CAPTURE_WEBVIEW_OUTDATED' ? zh ? '手机的 Android System WebView 或 Chrome 版本较旧，请更新系统网页组件后重试。待发照片会保留。' : 'Update Android System WebView or Chrome, then try again. Your pending photo is kept.'
+    : code === 'CAPTURE_CAMERA_ACCESS_DENIED' ? zh ? '请在系统设置中允许西界使用相机，然后重新拍摄。' : 'Allow camera access for Elysium in Settings, then take the photo again.'
     : code === 'CAPTURE_PERMISSION_REQUIRED' || code === 'CAPTURE_AUTHORIZATION_CHANGED' ? zh ? '请到「我」里的「隐私与 AI 说明」查看同意状态，再回来继续。' : 'Review your agreement in Me → Privacy & AI, then return to continue.'
     : code === 'CAPTURE_FILE_MISSING' || code === 'CAPTURE_EXPIRED' ? zh ? '这张待发照片已无法恢复。请回到原聊天，点「照片」后停止这次本机重试，再重新拍摄。' : 'This pending photo cannot be restored. Return to the original chat, choose Photos and stop this local retry before taking another.'
     : zh ? '暂时无法继续处理这张照片，请稍后重试；未确认的发送结果会保留。' : 'This photo cannot be continued right now. Try again later; unconfirmed sending progress is kept.'
