@@ -759,3 +759,120 @@ test('private photo bytes are lazy, revoked on leaving view or consent change, a
  waits[1].resolve(new Blob(['late permission result']));await settle();assert.equal(h.objectURLs.length,1)
  h.unmount();waits[2].resolve(new Blob(['late after unmount']));await settle();assert.equal(h.objectURLs.length,1);assert.equal(h.afterUnmount,0)
 })
+
+
+test('a full or blocked device storage keeps the complete prior account snapshot', async () => {
+ const code = ts.transpileModule(await readFile(new URL('../src/previewAccountStorage.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+ }).outputText
+ const saved = new Map()
+ let fault, calls = 0
+ const module = new vm.SourceTextModule(code, { context: vm.createContext({ DOMException, localStorage: {
+  setItem(key, value) { calls++; if (fault) throw new DOMException(fault, fault); saved.set(key, value) },
+ } }) })
+ await module.link(() => assert.fail('unexpected runtime import')); await module.evaluate()
+ const write = module.namespace.savePreviewAccount
+ const first = { people: [{photos:['data:album']}], posts: [{images:['data:old']}] }
+ assert.equal(write('account.A', first), undefined)
+ for (const [name, expected] of [['QuotaExceededError', 'storage-full'], ['SecurityError', 'storage-unavailable']]) {
+  fault = name; const priorCalls = calls
+  assert.equal(write('account.A', {...first, posts: [{images:['data:new']}, ...first.posts]}), expected)
+  assert.equal(calls, priorCalls + 1); assert.deepEqual(JSON.parse(saved.get('account.A')), first)
+ }
+})
+
+test('a partial selection names each missing slot, blocks accidental publication and replaces just that slot', async () => {
+ let record, publications = 0
+ const device = {devicePostKey: () => 'key', DraftChanged: class extends Error {}, readDevicePost: async () => record,
+  writeDevicePost: async (_key, _prior, next) => record = {...next, revision: randomUUID()}}
+ const options = {device, photoReader: async file => {
+  if (file.broken) throw Error('unreadable')
+  return file.name
+ }}
+ const h = await harness('moments.tsx', undefined, new Map(), options)
+ const draft = h.sessionDraft('account.a', 'a', 'login'); await settle()
+ const input = {...props, postDraft: draft, onPost: () => { publications++; return true }}
+ find(h.render(input), node => node.props['aria-label'] === 'moments.post').props.onClick()
+ const form = () => composer(h.render(input)).props
+ await form().onAddPhotos([{name:'first'}, {name:'family.jpg', broken:true}, {name:'third'}, {name:'lost.jpg', broken:true}])
+ form().onPost(); await settle(); assert.equal(publications, 0)
+ assert.deepEqual(Array.from(form().imgs), ['first', 'third'])
+ let sheet = composer(h.render(input)); const tree = h.renderType(sheet.type, sheet.props)
+ assert(find(tree, node => node.props.children === 'family.jpg')); assert(find(tree, node => node.props['aria-label'] === '补选第 2 张照片'))
+ assert(find(tree, node => node.props.children === 'lost.jpg')); assert(find(tree, node => node.props.children === '发表到私人空间').props.disabled)
+ await draft.save(); assert.deepEqual(JSON.parse(JSON.stringify(record.body.missingPhotos)), [{slot:1, name:'family.jpg'}, {slot:3, name:'lost.jpg'}])
+ h.unmount()
+ const restored = await harness('moments.tsx', undefined, new Map(), options)
+ const restoredDraft = restored.sessionDraft('account.a', 'a', 'login'); await settle()
+ let posted
+ const fresh = {...input, postDraft: restoredDraft, onPost: (_text, images) => { posted = [...images]; return true }}
+ find(restored.render(fresh), node => node.props['aria-label'] === '继续编辑动态').props.onClick()
+ const reopened = () => composer(restored.render(fresh)).props
+ assert.equal(reopened().postState.missingPhotos[1].name, 'lost.jpg')
+ reopened().onRemovePhoto(0)
+ await reopened().onAddPhotos([{name:'second'}], 0)
+ assert.deepEqual(Array.from(reopened().imgs), ['second', 'third'])
+ assert.equal(reopened().postState.missingPhotos[0].slot, 2)
+ reopened().onRemovePhoto(2); reopened().onPost(); await settle()
+ assert.deepEqual(posted, ['second', 'third'])
+ restored.unmount()
+})
+
+test('known local publication failure retains the opted-in draft and allows an edited retry', async () => {
+ let record, result = 'storage-full', success
+ const device = {devicePostKey: () => 'key', DraftChanged: class extends Error {}, readDevicePost: async () => record,
+  writeDevicePost: async (_key, _prior, next) => record = {...next, revision: randomUUID()}}
+ const h = await harness('moments.tsx', undefined, new Map(), {device, photoReader: async file => file.name})
+ const draft = h.sessionDraft('account.a', 'a', 'login'); await settle()
+ const input = {...props, postDraft:draft, onPost: (_text, images) => { if (result === true) success = [...images]; return result }}
+ find(h.render(input), node => node.props['aria-label'] === 'moments.post').props.onClick()
+ const form = () => composer(h.render(input)).props
+ form().onText('album'); await form().onAddPhotos([{name:'one'}, {name:'two'}])
+ await draft.enableAutoSave()
+ form().onPost(); await settle()
+ assert.equal(record.sending, undefined); assert.equal(record.autoSave, true)
+ assert.deepEqual(Array.from(form().imgs), ['one','two']); assert.equal(form().text, 'album')
+ const sheet = composer(h.render(input))
+ assert.match(find(h.renderType(sheet.type, sheet.props), node => node.props.role === 'alert').props.children, /空间不足.*未发表/)
+ assert.equal(h.haptics.length, 0)
+ form().onRemovePhoto(0); result = true; form().onPost(); await settle()
+ assert.deepEqual(success, ['two']); assert.equal(record.body, undefined); assert.equal(h.haptics.length, 1)
+ h.unmount()
+})
+
+test('own-text records pin every feed page to the signed-in author, skip comments and ignore generation status', async () => {
+ const first = makePost({commentCount: 2}), second = makePost()
+ const calls = []
+ const h = await harness('serviceSocial.ts', async (route, init) => {
+  calls.push({route, init})
+  assert.equal(new URL(route, 'https://test.invalid').searchParams.get('author'), 'self')
+  return new Response(JSON.stringify({data:route.includes('cursor=') ? [second] : [first],
+   meta:{nextCursor:route.includes('cursor=') ? null : 'second-page', generationStatus: {irrelevant:true}}}))
+ })
+ const ctx = makeContext(), people = []
+ await h.render(ctx, people, 'own-text').service.refresh(true)
+ const state = h.render(ctx, people, 'own-text')
+ assert.equal(state.readStatus, 'ready')
+ assert.equal(state.posts.length, 2); assert.equal(state.notice, null); assert.equal(state.noticeAction, undefined)
+ assert.equal(calls.length, 2); assert(calls.every(call => call.route.startsWith('/v1/feed?author=self&') && call.init.headers.get('X-Xijie-Expected-Session') === ctx.sessionId))
+ assert(state.posts.every(post => post.author === 'me' && post.comments.length === 0))
+ const changes = h.render(makeContext(), people, 'own-text')
+ assert.equal(changes.posts.length, 0); assert.equal(changes.readStatus, 'loading')
+ h.unmount()
+})
+
+test('own-text records fail closed on an out-of-scope item and never fetch a comment or AI job', async () => {
+ const own = makePost(), foreign = echoFixture().item
+ let calls = 0
+ const h = await harness('serviceSocial.ts', async route => {
+  assert.match(route, /^\/v1\/feed\?author=self&/)
+  return json([calls++ ? foreign : own])
+ })
+ const ctx = makeContext(), people = []
+ await h.render(ctx, people, 'own-text').service.refresh()
+ assert.equal(h.render(ctx, people, 'own-text').posts.length, 1)
+ await h.render(ctx, people, 'own-text').service.refresh()
+ const denied = h.render(ctx, people, 'own-text')
+ assert.equal(denied.posts.length, 0); assert.equal(denied.readStatus, 'error'); assert.equal(calls, 2)
+ h.unmount()
+})

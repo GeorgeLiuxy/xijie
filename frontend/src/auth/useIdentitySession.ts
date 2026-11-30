@@ -74,8 +74,8 @@ function storeAttempt(attempt: PendingAttempt | null) {
   } catch { /* Server state is still authoritative. */ }
 }
 
-export function useIdentitySession() {
-  const [initialEntry] = useState(readEntry)
+export function useIdentitySession(phoneOnly = false) {
+  const [initialEntry] = useState<Entry>(() => phoneOnly ? { callback: null, attempt: null } : readEntry())
   const [view, setView] = useState<View>({ kind: 'checking' })
   const verifiedView=useRef<View>(view);verifiedView.current=view
   const authScope = useRef({ key: identityScope(view) })
@@ -117,6 +117,7 @@ export function useIdentitySession() {
     return()=>window.removeEventListener('xijie:private-drafts-erased',erased)
   },[])
   useEffect(()=>{
+    if (phoneOnly) return
     const controller=new AbortController()
     void readData<{id:string;enabled:boolean;nativeHandoffEnabled?:boolean;nativeSdkEnabled?:boolean}[]>('/v1/auth/providers',controller.signal).then(async items=>{
       if(!Array.isArray(items)||items.some(item=>!item||!['apple','wechat','google'].includes(item.id)||typeof item.enabled!=='boolean'||['nativeHandoffEnabled','nativeSdkEnabled'].some(key=>item[key as keyof typeof item]!==undefined&&typeof item[key as keyof typeof item]!=='boolean'))||new Set(items.map(item=>item.id)).size!==items.length)throw new Error('Invalid provider capabilities')
@@ -139,15 +140,15 @@ export function useIdentitySession() {
       }
     }).catch(()=>{if(!controller.signal.aborted)setProviders({apple:false,wechat:false,google:false})})
     return()=>controller.abort()
-  },[])
+  },[phoneOnly])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (keepForm = false) => {
     activeRead.current?.abort()
     const controller = new AbortController()
     const { signal } = controller
     activeRead.current = controller
     // Keep the original successful OTP animation on screen until the verified account can replace it.
-    setView(previous => previous.kind === 'signed-in' || entry.current?.callback === 'success' ? previous : { kind: 'checking' })
+    setView(previous => keepForm || previous.kind === 'signed-in' || entry.current?.callback === 'success' ? previous : { kind: 'checking' })
     try {
       const session = await readData<Session>('/v1/sessions/current', signal)
       const account = await readData<Account>('/v1/accounts/me', signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
@@ -229,7 +230,7 @@ export function useIdentitySession() {
       activeAction.current?.abort()
       activeAction.current = null
       setAction(null)
-      restore(readEntry())
+      restore(phoneOnly ? { callback: null, attempt: null } : readEntry())
     }
 
     restore(initialEntry)
@@ -239,7 +240,7 @@ export function useIdentitySession() {
       activeAction.current?.abort()
       window.removeEventListener('pageshow', returnFromProvider)
     }
-  }, [initialEntry, refresh])
+  }, [initialEntry, phoneOnly, refresh])
 
   const expiresAt = view.kind === 'signed-in' ? view.session.expiresAt : null
   useEffect(() => {

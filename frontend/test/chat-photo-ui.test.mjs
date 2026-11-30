@@ -22,6 +22,21 @@ function harness(remote,lang='zh-CN',runEffects=false){
 const props=()=>({person:{id:1,serverId:'synthetic',name:'合成TA',world:'courtyard',memories:[]},neighbors:[],draftOwner:'account.synthetic',serviceAccount:true,serviceConversation:{},overlayRoot:{current:null},onUpdate(){throw Error('local person update')},onPersist(){throw Error('local transcript write')},onLetter(){},onGather(){},onGift(){},onProfile(){},onEcho(){}})
 const remoteState=()=>({conversationId:'bound-service-conversation',messages:[],loading:false,sending:false,typing:false,feedback:null,clearFeedback(){},readPhoto:async()=>{},sendPhoto:async()=>false})
 
+test('keeping a personal message writes its exact words and verified source to the current person without an AI request',async()=>{
+ const source={id:45,serverId:'private-message',serverVersion:3,kind:'me',text:'外婆总把鱼留给我。',time:'10:00'}
+ const h=harness({...remoteState(),messages:[source]}),p=props(),writes=[]
+ p.memoryService={save:async(...args)=>{writes.push(args);return{id:7,title:'合成记忆',body:source.text}}}
+ const row=all(h.render(p)).find(n=>n.props?.onKeepOriginal)
+ const first=row.props.onKeepOriginal(source);const second=row.props.onKeepOriginal(source)
+ await Promise.all([first,second])
+ assert.equal(writes.length,1);const [person,original,ref]=writes[0]
+ assert.equal(person,p.person.serverId);assert.equal(original.title,source.text);assert.equal(original.body,source.text)
+ assert.equal(ref.sourceMessageId,source.serverId);assert.equal(ref.sourceMessageVersion,source.serverVersion)
+ p.person.memories=[{id:7,source:{kind:'message',messageId:source.serverId},body:source.text}]
+ await all(h.render(p)).find(n=>n.props?.onKeepOriginal).props.onKeepOriginal(source)
+ assert.equal(writes.length,1)
+})
+
 test('reply failure stays next to the composer and clears when a new message is edited', () => {
  const text = '消息已保存，TA 暂时无法回复。'
  const remote = { ...remoteState(), feedback: { id: 1, text, placement: 'composer' }, clearFeedback() { this.feedback = null } }

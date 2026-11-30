@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react'
 import { isZh, useI18n } from './i18n'
 import type { Person } from './model'
 import type { MemoryService } from './serviceMemories'
 import { I, Sheet } from './ui'
-import { useNativeBack } from './mobile/back'
+import { useBrowserBackStep, useNativeBack } from './mobile/back'
 import { acceptGuestPerson, beginGuestTransfer, completeGuestPerson, completeGuestTransfer, readGuestJournal, saveGuestOriginal, saveGuestPerson, watchGuestJournal, type GuestJournal, type GuestPersonSeed } from './guestJournal'
 
 const fieldClass = 'mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2 text-[15px] text-ink'
@@ -35,9 +35,27 @@ export function useGuestTransferAvailable(accountId?: string) {
   return !!(accountId && journal && (!journal.owner || journal.owner === accountId) && (!journal.personHandoff || journal.original))
 }
 
-export function GuestJourney({ onClose, onSignIn }: { onClose: () => void; onSignIn: () => void }) {
+type GuestJourneyProps = { open: boolean; onClose: () => void; onSignIn: () => void }
+
+export function GuestJourney(props: GuestJourneyProps) {
+  const state = useJournal()
+  const layer = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!props.open) return
+    const opener = document.activeElement
+    layer.current?.querySelector('button')?.focus({ preventScroll: true })
+    return () => {
+      requestAnimationFrame(() => {
+        if (!layer.current && opener instanceof HTMLElement && opener.isConnected && !opener.closest('[inert]') && document.activeElement === document.body)
+          opener.focus({ preventScroll: true })
+      })
+    }
+  }, [props.open])
+  return <GuestEditor key={JSON.stringify([state.journal?.guestId, state.journal?.owner])} {...props} {...state} layer={layer} />
+}
+
+function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJourneyProps & JournalState & { layer: RefObject<HTMLDivElement | null> }) {
   const { lang } = useI18n(), zh = isZh(lang)
-  const { status, journal } = useJournal()
   const [name, setName] = useState('')
   const [story, setStory] = useState('')
   const [title, setTitle] = useState('')
@@ -45,8 +63,14 @@ export function GuestJourney({ onClose, onSignIn }: { onClose: () => void; onSig
   const [editing, setEditing] = useState<'person' | 'memory'>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
-  const layer = useRef<HTMLDivElement>(null)
-  useNativeBack(() => { onClose(); return true }, true, 52, layer)
+  function leave() {
+    if (busy) return
+    setNotice('')
+    onClose()
+  }
+  useNativeBack(() => { leave(); return true }, open, 52, layer)
+  useBrowserBackStep(open)
+  if (!open) return null
 
   async function preserve(event: FormEvent, kind: 'person' | 'memory') {
     event.preventDefault()
@@ -54,7 +78,7 @@ export function GuestJourney({ onClose, onSignIn }: { onClose: () => void; onSig
     setBusy(true)
     setNotice('')
     try {
-      if (kind === 'person') await saveGuestPerson(name, story)
+      if (kind === 'person') await saveGuestPerson(name, story, journal?.guestId)
       else if (journal) await saveGuestOriginal(journal.guestId, title, body)
       setEditing(undefined)
       setNotice(zh ? '已保存在此设备。' : 'Saved on this device.')
@@ -63,11 +87,15 @@ export function GuestJourney({ onClose, onSignIn }: { onClose: () => void; onSig
   }
   return <div ref={layer} className="absolute inset-0 z-[100] flex flex-col bg-canvas text-ink" role="dialog" aria-modal="true" aria-label={zh ? '本机体验' : 'Try on this device'}>
     <header className="px-5 pt-[calc(var(--app-status-height)+8px)]">
-      <button type="button" onClick={onClose} className="grid h-11 w-11 place-items-center rounded-full glass-light" aria-label={zh ? '返回登录' : 'Back to sign in'}><I.Back className="h-5 w-5" /></button>
+      <button type="button" onClick={leave} disabled={busy} className="grid h-11 w-11 place-items-center rounded-full glass-light" aria-label={zh ? '返回登录' : 'Back to sign in'}><I.Back className="h-5 w-5" /></button>
     </header>
     <div className="scroll-quiet flex-1 overflow-y-auto px-6 pb-8">
       <h1 className="mt-4 font-serif text-[29px]">{zh ? '从一段回忆开始' : 'Begin with a memory'}</h1>
       <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '先在这台设备记录 TA 和一段回忆。登录后，你可以选择带进自己的账号。' : 'Write about someone and a memory on this device. You can choose to bring them into your account when you sign in.'}</p>
+      {status === 'ready' && !journal?.owner && (
+        ((!journal || editing === 'person') && (name !== (journal?.name ?? '') || story !== (journal?.story ?? '')))
+        || (journal && (!journal.original || editing === 'memory') && (title !== (journal.original?.title ?? '') || body !== (journal.original?.body ?? '')))
+      ) && <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '输入已在当前页面暂留。要在下次打开时找回，请先点下方的保存按钮。' : 'Your input stays on this page. To find it the next time you open the app, save it below.'}</p>}
       {status === 'loading' && <p role="status" className="mt-4">{zh ? '正在读取本机内容…' : 'Loading from this device…'}</p>}
       {status === 'error' && <p role="alert" className="mt-4">{zh ? '暂时无法读取本机内容。' : 'Content on this device is unavailable.'}</p>}
       {status === 'ready' && (journal?.owner

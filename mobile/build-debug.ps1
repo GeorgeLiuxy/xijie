@@ -26,6 +26,12 @@ $debugAssets = Join-Path $mobileRoot ('.tmp/debug-assets-' + [guid]::NewGuid().T
 Copy-Item -LiteralPath (Join-Path $mobileRoot 'android/app/src/debug/assets') -Destination $debugAssets -Recurse
 $debugConfigPath = Join-Path $debugAssets 'capacitor.config.json'
 $debugConfig = Get-Content -LiteralPath $debugConfigPath -Raw | ConvertFrom-Json
+$offlinePath = Join-Path (Join-Path $debugAssets $debugConfig.webDir) $debugConfig.server.errorPath
+$offlineHtml = [IO.File]::ReadAllText($offlinePath)
+$templateHref = 'href="' + $debugConfig.server.url.TrimEnd('/') + '/"'
+if (-not $offlineHtml.Contains($templateHref)) { throw 'Debug offline page is missing the reconnect link for the template origin.' }
+$retryHref = 'href="' + $Origin + '/"'
+[IO.File]::WriteAllText($offlinePath, $offlineHtml.Replace($templateHref, $retryHref), [Text.UTF8Encoding]::new($false))
 $debugConfig.server.url = $Origin
 [IO.File]::WriteAllText($debugConfigPath, ($debugConfig | ConvertTo-Json -Depth 10) + "`n", [Text.UTF8Encoding]::new($false))
 $vars = @('JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_USER_HOME', 'CAP_PUBLISH', 'TEMP', 'TMP')

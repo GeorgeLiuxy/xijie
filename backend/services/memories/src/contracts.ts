@@ -8,7 +8,7 @@ export const unauthorized=()=>new MemoryError(401,'UNAUTHENTICATED','Sign in to 
 export const unavailable=()=>new MemoryError(503,'DEPENDENCY_UNAVAILABLE','A required service is unavailable.')
 export const forbidden=()=>new MemoryError(403,'FORBIDDEN','Saving or reading private stories is not permitted.')
 export const conflict=()=>new MemoryError(409,'IDEMPOTENCY_CONFLICT','This operation identity was already used with different input.')
-export type Memory={id:string;personId:string;title:string;body:string;origin:'manual'|'ai_candidate'|'shared_contribution'|'import';source?:{kind:'message';messageId:string}|{kind:'shared_contribution';albumId:string;contributionId:string};confirmedAt:string;createdAt:string;updatedAt:string;version:number}
+export type Memory={id:string;personId:string;title:string;body:string;origin:'manual'|'ai_candidate'|'shared_contribution'|'import';source?:{kind:'message';messageId:string;authorKind?:'self';createdAt?:string}|{kind:'shared_contribution';albumId:string;contributionId:string};confirmedAt:string;createdAt:string;updatedAt:string;version:number}
 export type CreateInput={clientMemoryId:string;title:string;body:string;sourceMessageId?:string;sourceMessageVersion?:number;candidateId?:string;candidateVersion?:number}
 export type PatchInput={title?:string;body?:string}
 export type SearchHit={kind:'person'|'memory'|'world';id:string;title:string;excerpt?:string;personId?:string;memoryId?:string;worldId?:string;worldCode?:string;version?:number}

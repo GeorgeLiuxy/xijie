@@ -83,9 +83,9 @@ export function watchGuestJournal(listener: () => void) {
   }
 }
 
-export function saveGuestPerson(name: string, story: string) {
+export function saveGuestPerson(name: string, story: string, expectedId?: string) {
   return change(current => {
-    if (current?.owner || !field(name, 80) || !field(story, 20000)) throw new Error('Guest person cannot be saved')
+    if (current?.guestId !== expectedId || current?.owner || !field(name, 80) || !field(story, 20000)) throw new Error('Guest person cannot be saved')
     return { ...current, guestId: current?.guestId ?? crypto.randomUUID(), name: name.trim(), story: story.trim() }
   })
 }

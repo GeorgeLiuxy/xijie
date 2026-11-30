@@ -11,7 +11,7 @@ import { WORLDS } from './worlds'
 export type Memory = {
   id: number; title: string; body: string
   serverId?: string; serverVersion?: number; personServerId?: string; confirmedAt?: string; origin?: string
-  source?: { kind: 'shared'; goalId: string; seat: number } | { kind: 'message'; messageId: string } | {kind:'shared_contribution';albumId:string;contributionId:string}
+  source?: { kind: 'shared'; goalId: string; seat: number } | { kind: 'message'; messageId: string; authorKind?: 'self'; createdAt?: string } | { kind: 'local_message'; messageId: number; createdAt?: string } | {kind:'shared_contribution';albumId:string;contributionId:string}
 }
 export type Gift = string
 export type Story = { id: number; title: string; text: string[]; imagined?: boolean }

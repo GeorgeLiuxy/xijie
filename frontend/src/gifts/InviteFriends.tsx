@@ -16,12 +16,13 @@ function RewardRules() {
   </ol>
 }
 
-export function InviteFriends({ owner, nickname, onClose, onUseReward, rewardActionLabel, presentation = 'page',serviceContext }: {
-  owner: string; nickname?: string; onClose: () => void; onUseReward: () => void; rewardActionLabel?: string; presentation?: 'sheet' | 'page';serviceContext?:ReferralContext
+export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynced, nickname, onClose, onUseReward, rewardActionLabel, presentation = 'page',serviceContext }: {
+  owner: string; retryMemoryReward?: () => Promise<void>; onPreviewProgressSynced?: (owner: string) => void; nickname?: string; onClose: () => void; onUseReward: () => void; rewardActionLabel?: string; presentation?: 'sheet' | 'page';serviceContext?:ReferralContext
 }) {
   const { lang } = useI18n(), zh = isZh(lang)
   useStatusTone(useContext(NightCtx) ? 'light' : 'dark')
   const [status, setStatus] = useState<InviteStatus | null>(null)
+  const [retryingMemory, setRetryingMemory] = useState(false)
   const [name, setName] = useState((nickname || (zh ? '一位朋友' : 'A friend')).slice(0, 32))
   const [refresh, setRefresh] = useState(0), [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false), [stored, setStored] = useState(false)
@@ -40,7 +41,10 @@ export function InviteFriends({ owner, nickname, onClose, onUseReward, rewardAct
         const next = service?await service.status():await inviteStatus(owner)
         if (!live) return
         setStatus(next)
-        if(!service)await syncInviteRewards(owner, next)
+        if (!service) {
+          await syncInviteRewards(owner, next)
+          if (live) onPreviewProgressSynced?.(owner)
+        }
         if (live) { setStored(true); setFailed(false) }
       } catch { if (live) { setFailed(true); setStored(false) } }
       finally { reading = false }
@@ -49,7 +53,7 @@ export function InviteFriends({ owner, nickname, onClose, onUseReward, rewardAct
     const timer = window.setInterval(read, 3500)
     document.addEventListener('visibilitychange', read)
     return () => { live = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', read) }
-  }, [owner, refresh,service])
+  }, [owner, refresh, service, onPreviewProgressSynced])
   async function create() {
     if (busy || !name.trim()) return
     setBusy(true)
@@ -84,6 +88,14 @@ export function InviteFriends({ owner, nickname, onClose, onUseReward, rewardAct
       <p className="gi-benefit"><strong>{zh ? '你和朋友各得 1 张基础赠礼券。' : 'You each receive 1 basic gift voucher.'}</strong><span>{zh ? '可寄一件不超过 8 邮资的基础礼物。' : 'Each voucher sends one basic gift worth up to 8 postage.'}</span></p>
       <h2 className="gi-conditions-title">{zh ? '朋友完成这两步后到账' : 'Awarded after your friend completes both steps'}</h2>
       <RewardRules />
+      {retryMemoryReward && <div className="gg-error" role="status">
+        {zh ? '首段记忆的邀请进度暂未更新。' : 'Your invitation progress for the first memory is awaiting an update.'}
+        <button type="button" className="gg-secondary" disabled={retryingMemory} onClick={async () => {
+          setRetryingMemory(true)
+          try { await retryMemoryReward(); setRefresh(value => value + 1) }
+          finally { setRetryingMemory(false) }
+        }}>{retryingMemory ? (zh ? '正在重试…' : 'Retrying…') : (zh ? '重试更新进度' : 'Retry progress update')}</button>
+      </div>}
       {status && <div className="gi-share">
         {!status.inviteId && <label className="gg-label">{zh ? '邀请中展示的称呼' : 'Your name on the invitation'}
           <input maxLength={32} value={service?.pendingName??name} disabled={busy||!!service?.pendingName} onChange={event => setName(event.target.value)} /></label>}

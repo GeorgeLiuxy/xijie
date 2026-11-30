@@ -22,7 +22,7 @@ export class MemoryStore{
   if(!(await sharedAvailable(this.dependencies,[row])).length)throw notFound()
   let source:Memory['source']=row.origin==='shared_contribution'?{kind:'shared_contribution',albumId:row.source_album_id!,contributionId:row.source_contribution_id!}:undefined
   if(row.source_message_id){
-   try{const current=await this.dependencies.source(row.account_id,row.source_message_id);if(current.personId===row.person_id&&current.author.kind==='persona'&&current.version===row.source_message_version)source={kind:'message',messageId:current.id}}
+   try{const current=await this.dependencies.source(row.account_id,row.source_message_id);if(current.personId===row.person_id&&current.version===row.source_message_version)source={kind:'message',messageId:current.id,...(current.author.kind==='self'?{authorKind:'self' as const,createdAt:current.createdAt}:{})}}
    catch(error){
     if(!(error instanceof MemoryError&&[404,503].includes(error.status)))throw error
     // The confirmed original has independent rights. A missing optional source or
@@ -64,18 +64,48 @@ export class MemoryStore{
  async create(accountId:string,personId:string,key:string,input:CreateInput,requestId:string=randomUUID()){
   const {account}=await this.access(accountId,personId)
   const hash=fingerprint(input)
+  let ownMessage = false
   let sourceError:unknown
   if(input.candidateId){
    try{if(!this.candidates)throw new MemoryError(503,'DEPENDENCY_UNAVAILABLE','The candidate service is unavailable.');await this.candidates.prepareConfirmation(accountId,personId,input.candidateId,input.candidateVersion!)}catch(error){sourceError=error}
   }
   if(input.sourceMessageId){
-   try{const source=await this.dependencies.source(accountId,input.sourceMessageId);if(source.personId!==personId||source.author.kind!=='persona'||source.version!==input.sourceMessageVersion)throw new MemoryError(409,'SOURCE_CHANGED','The source is no longer valid. Your edited text can be retained.')}
+   try{
+    const source = await this.dependencies.source(accountId,input.sourceMessageId)
+    ownMessage = source.author.kind === 'self'
+    if(source.personId!==personId || source.version!==input.sourceMessageVersion || (ownMessage && source.text.trim()!==input.body))
+     throw new MemoryError(409,'SOURCE_CHANGED','The source is no longer valid. Your edited text can be retained.')
+   }
    catch(error){sourceError=error instanceof MemoryError&&error.status===404?new MemoryError(409,'SOURCE_CHANGED','The source is no longer available.'):error}
   }
   const reference=await this.write(accountId,'create',personId,key,hash,async db=>{
    const prior=(await db.query<MemoryRow>('SELECT * FROM memories WHERE account_id=$1 AND person_id=$2 AND client_memory_id=$3',[accountId,personId,input.clientMemoryId])).rows[0]
    if(prior){if(prior.request_hash!==hash)throw conflict();if(prior.removed_at)throw notFound();return {id:prior.id,version:prior.version}}
+   // Another device may have used this client ID for a coalesced creation.
+   // Keep that identity even after a command expires or the original is removed.
+   const alias = (await db.query<{request_hash:string;response:Reference}>(
+    "SELECT request_hash,response FROM memory_commands WHERE account_id=$1 AND operation='original_client' AND target=$2 AND idempotency_key=$3",
+    [accountId,personId,input.clientMemoryId],
+   )).rows[0]
+   if (alias) {
+    if (alias.request_hash !== hash) throw conflict()
+    return alias.response
+   }
    if(sourceError)throw sourceError
+   if (ownMessage) {
+    // write() holds the account lock, including when another device uses a fresh command ID.
+    const existing = (await db.query<Reference>(
+     "SELECT id,version FROM memories WHERE account_id=$1 AND person_id=$2 AND source_message_id=$3 AND origin='manual' AND removed_at IS NULL ORDER BY confirmed_seq LIMIT 1",
+     [accountId,personId,input.sourceMessageId],
+    )).rows[0]
+    if (existing) {
+     await db.query(
+      "INSERT INTO memory_commands(account_id,operation,target,idempotency_key,request_hash,response,expires_at) VALUES($1,'original_client',$2,$3,$4,$5,'infinity')",
+      [accountId,personId,input.clientMemoryId,hash,existing],
+     )
+     return existing
+    }
+   }
    const candidate=input.candidateId?await this.candidates!.consume(db,accountId,personId,input.candidateId,input.candidateVersion!):undefined
    const seq=(await db.query<{last_confirmed_seq:string}>('UPDATE memory_account_cursors SET last_confirmed_seq=last_confirmed_seq+1,updated_at=clock_timestamp() WHERE account_id=$1 RETURNING last_confirmed_seq',[accountId])).rows[0].last_confirmed_seq
    const row=(await db.query<MemoryRow>('INSERT INTO memories(account_id,person_id,client_memory_id,request_hash,confirmed_seq,title,body,source_message_id,source_message_version,origin,candidate_id,created_at,confirmed_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,statement_timestamp(),statement_timestamp(),statement_timestamp()) RETURNING *',[accountId,personId,input.clientMemoryId,hash,seq,input.title,input.body,candidate?.source_message_id??input.sourceMessageId??null,candidate?.source_version??input.sourceMessageVersion??null,candidate?'ai_candidate':'manual',candidate?.id??null])).rows[0]

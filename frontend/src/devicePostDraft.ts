@@ -1,7 +1,8 @@
 import { openDeviceJournal } from './guestJournal'
 import type { PostRetryIdentity } from './serviceSocial'
 
-type DraftBody = { text: string; images: string[] }
+export type MissingPhoto = { slot: number; name: string }
+type DraftBody = { text: string; images: string[]; missingPhotos?: MissingPhoto[] }
 export type DevicePostRecord = { revision: string; body?: DraftBody; autoSave?: boolean; sending?: boolean; retry?: PostRetryIdentity }
 export class DraftChanged extends Error {
   constructor(readonly latest?: DevicePostRecord) { super('The saved draft changed') }
@@ -37,6 +38,13 @@ function checked(raw: unknown): DevicePostRecord | undefined {
   if (row?.autoSave !== undefined && (typeof row.autoSave !== 'boolean' || !row.body)) throw Error('Unreadable autosave preference')
   if (!row || typeof row.revision !== 'string' || (row.body !== undefined && (typeof row.body.text !== 'string'
     || !Array.isArray(row.body.images) || row.body.images.length > 9 || row.body.images.some(url => typeof url !== 'string' || !url.startsWith('data:image/jpeg;base64,'))))) throw Error('Unreadable saved draft')
+  const missing = row.body?.missingPhotos
+  if (missing !== undefined) {
+    if (!Array.isArray(missing) || !row.body || row.body.images.length + missing.length > 9) throw Error('Unreadable photo selection')
+    const slots = row.body.images.length + missing.length
+    if (missing.some((item, index) => !item || !Number.isInteger(item.slot) || item.slot < 0 || item.slot >= slots
+      || index > 0 && item.slot <= missing[index - 1].slot || typeof item.name !== 'string')) throw Error('Unreadable photo selection')
+  }
   if (row.retry) {
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
     const ids = row.retry.mediaIds

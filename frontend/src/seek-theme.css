@@ -48,7 +48,14 @@
   --beacon-glow: 235, 201, 149;
 }
 
-.seek-console { color: var(--seek-orbit-fg); }
+.seek-console {
+  color: var(--seek-orbit-fg);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+/* The smallest orbit is 340px at 80% scale. Keep its buttons clear of the footer. */
+.seek-console-center[data-orbit="true"] { min-height: 272px; }
 .seek-console-muted { color: var(--seek-orbit-muted); }
 .seek-console-link { color: var(--seek-orbit-fg); }
 .seek-console-control {

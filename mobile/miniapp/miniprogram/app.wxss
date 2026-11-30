@@ -1,0 +1,16 @@
+page { background: #f7f5ef; color: #294542; font-family: sans-serif; font-size: 16px; }
+.page { max-width: 620px; margin: auto; padding: 20px 20px 48px; }
+.title { display: block; font-size: 27px; font-family: serif; margin: 12px 0 16px; }
+.hint { display: block; color: #526763; line-height: 1.65; font-size: 14px; margin: 10px 0; }
+.card { display: block; box-sizing: border-box; width: 100%; margin: 12px 0; padding: 16px; border-radius: 16px; background: #fff; border: 1px solid #d8dfda; }
+.action { display: block; min-height: 46px; line-height: 1.45; padding: 12px 18px; font-size: 16px; border-radius: 24px; color: #294542; background: #fff; margin: 12px 0; }
+.action::after, .record::after { border: 0; }
+.primary { background: #294542; color: #fff; }
+.action[disabled] { color: #62726e; background: #e5e8e2; }
+.record { width: 100%; text-align: left; margin: 10px 0; line-height: 1.5; font-weight: normal; }
+.date { display: block; font-size: 13px; color: #526763; margin-bottom: 6px; }
+.body { white-space: pre-wrap; word-break: break-all; }
+.section { display: block; font-weight: bold; margin-top: 26px; }
+.error { color: #893c24; line-height: 1.6; }
+.field { min-height: 44px; box-sizing: border-box; }
+.writing { width: 100%; min-height: 150px; line-height: 1.6; }

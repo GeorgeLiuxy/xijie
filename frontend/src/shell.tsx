@@ -68,6 +68,7 @@ export function ReturnSplash({ worlds }: { worlds: WorldId[] }) {
 /* ============================== 登录 ============================== */
 /* 界启动画与登录是同一个连续画面：光点 → 地平线 → 两道分离 → 界膜 → 西界 */
 export type EmbeddedAuthControls = {
+  phoneOnly?: boolean
   state: 'ready' | 'unavailable'
   providers:Record<SocialProvider,boolean>
   startProvider:(provider:SocialProvider,signal:AbortSignal)=>Promise<void>
@@ -351,7 +352,9 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
     <p className={isAlert ? 'auth-feedback auth-feedback--error' : 'auth-feedback'} role={isAlert ? 'alert' : 'status'}>{noticeText}</p>
     {embedded && (unavailable || notice === 'unavailable') && <button type="button" disabled={verifyingAccount} onClick={() => { if (verifyingAccount) return; cancelRequest(); setNotice(null); embedded.onRetry() }} className="auth-accent auth-method-link">{zh ? '重试' : 'Try again'}</button>}
   </>
-  const methodButton = <button onClick={openMethods} disabled={success || verifyingAccount} aria-haspopup="dialog" aria-expanded={sheet === 'methods'} className="auth-accent auth-method-link">
+  const methodButton = embedded?.phoneOnly ? <button type="button" disabled={success || verifyingAccount || !!pending} className="auth-accent auth-method-link" onClick={() => {
+    cancelRequest(); setStep('phone'); setNotice(null); onMethodChange?.('password')
+  }}>{zh ? '密码登录' : 'Sign in with password'}</button> : <button onClick={() => openMethods()} disabled={success || verifyingAccount} aria-haspopup="dialog" aria-expanded={sheet === 'methods'} className="auth-accent auth-method-link">
     {t('auth.methods.other')} <I.Chevron className="h-3.5 w-3.5" />
   </button>
   function agreementControl(inProvider = false) {
@@ -363,7 +366,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
         disabled={success} aria-pressed={agree} aria-describedby={invalid ? errorId : undefined} data-invalid={invalid}
         className="auth-agreement auth-secondary mx-auto flex min-h-11 items-center gap-2 text-left">
         <span className="auth-agree-mark h-4 w-4 shrink-0 rounded-full flex items-center justify-center transition-colors" aria-hidden>{agree && <I.Check className="h-3 w-3" />}</span>
-        <span className="text-[12px] leading-relaxed">{t('auth.agree')}</span>
+        <span className="text-[12px] leading-relaxed">{embedded?.phoneOnly ? (zh ? '同意《服务条款》《隐私政策》' : 'I agree to the Terms and Privacy Policy') : t('auth.agree')}</span>
       </button>
       {invalid && <p id={errorId} className="auth-inline-error text-center" role="alert">{t('auth.feedback.agreement')}</p>}
     </div>

@@ -1,0 +1,9 @@
+{
+  "pages": ["pages/journal/index", "pages/write/index", "pages/read/index", "pages/account/index"],
+  "window": {
+    "navigationBarTitleText": "西界",
+    "navigationBarBackgroundColor": "#f7f5ef",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f7f5ef"
+  }
+}

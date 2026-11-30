@@ -196,6 +196,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const [savedMemoryId, setSavedMemoryId] = useState<number | null>(null)
   const [readingSaved, setReadingSaved] = useState(false)
   const savedMemory = person.memories.find(memory => memory.id === savedMemoryId)
+  const originalSaves = useRef(new Set<number>())
   const savedMemoryOpener = useRef<HTMLButtonElement>(null)
   const [readingContext, setReadingContext] = useState(false)
   useEffect(() => setReadingContext(false), [memoryContext?.id])
@@ -345,6 +346,37 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     requestAnimationFrame(() => savedMemoryOpener.current?.focus({ preventScroll: true }))
   }
 
+  async function keepOriginal(message: Msg) {
+    if (message.kind !== 'me' || message.sourceDomain || message.generationKind || originalSaves.current.has(message.id)) return
+    const existing = person.memories.find(memory => message.serverId
+      ? memory.source?.kind === 'message' && memory.source.messageId === message.serverId
+      : memory.source?.kind === 'local_message' && memory.source.messageId === message.id)
+    if (existing) { setSelected(null); setSavedMemoryId(existing.id); return }
+    const text = message.text.trim()
+    if (!text) return
+    const title = Array.from(text.split(/\r?\n/, 1)[0]).slice(0, 32).join('')
+    const original: Memory = { id: 0, title, body: text }
+    originalSaves.current.add(message.id)
+    try {
+      let kept: Memory | undefined
+      if (serviceAccount) {
+        if (!memoryService || !person.serverId || !message.serverId || !message.serverVersion || !serviceConversation || serviceConversation.storyBranchId) { unavailable(); return }
+        kept = await memoryService.save(person.serverId, original, { sourceMessageId: message.serverId, sourceMessageVersion: message.serverVersion })
+      } else {
+        kept = { ...original, id: nid(), origin: 'manual', confirmedAt: new Date().toISOString(), source: {kind: 'local_message', messageId: message.id, createdAt: message.at ? new Date(message.at).toISOString() : undefined} }
+        onUpdate({ memories: [kept, ...person.memories] })
+        onEcho(kept)
+      }
+      if (kept) {
+        setSelected(current => current === message.id ? null : current)
+        setSavedMemoryId(kept.id)
+        haptic(6)
+      }
+    } catch (error) {
+      if (!(error instanceof MemoryCandidateError)) unavailable()
+    } finally { originalSaves.current.delete(message.id) }
+  }
+
   /* 按住说话：同心信号环 + 实时转文字，上滑取消 */
   const speechFailure=(error:unknown)=>{const code=error instanceof VoiceInputError?error.code:String(error);flash(code==='MICROPHONE_DENIED'?(isZh(lang)?'还没有麦克风使用权限。请在手机或浏览器设置中允许后重试，也可以直接打字。':'Allow microphone and voice input access, then try again. Nothing has been sent.'):code==='RECOGNITION_UNAVAILABLE'?(isZh(lang)?'这台设备暂时不能把语音转成文字，请先打字发送。':'Voice typing is unavailable right now. You can type instead.'):code==='RECOGNITION_NETWORK_ERROR'?(isZh(lang)?'语音识别服务暂时连不上，这次没有发送。可以稍后再试，或直接打字。':'The speech recognition service could not be reached. Nothing was sent. Try again later, or type your message.'):code==='NO_SPEECH'?(isZh(lang)?'没听清你刚才说的话，请再说一次，或直接打字。':'We could not make out your words. Please try again. Nothing has been sent.'):(isZh(lang)?'刚才的话没能转成文字，还没有发送，请重试或直接打字。':'Voice typing did not finish. Please try again. Nothing has been sent.'))}
   const toggleVoice=()=>{if(voiceFinishing)cancelHold();if(serviceAccount&&!voiceMode&&!speechAllowed){if(!browserRecognition()){speechFailure(new VoiceInputError('RECOGNITION_UNAVAILABLE'));return};setSpeechNotice(true);return};setVoiceMode(v=>!v);setPanel(false)}
@@ -413,11 +445,8 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     : <CallOverlay person={person} mode={call} onSwitchVoice={() => setCall('voice')} onClose={() => setCall(null)}
         onEnd={(secs) => { const mode = call; setCall(null); push({ kind: 'call', time: nowT(), mode, secs } as Msg); after(500, () => push({ kind: 'him', time: nowT(), text: callLines(lang).end } as Msg)) }} />)
   const writeFromMemory = serviceConversation && !serviceConversation.storyBranchId ? onLetter : undefined
-  const memoryContextOverlay = readingContext && memoryContext && (memoryService && person.serverId
-    ? <MemoryReader memory={memoryContext} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => setReadingContext(false)} onWriteLetter={writeFromMemory} />
-    : <Sheet title={memoryContext.title} onClose={() => setReadingContext(false)}>
-    <p className="chat-memory-original">{memoryContext.body}</p>
-  </Sheet>)
+  const memoryContextOverlay = readingContext && memoryContext && <MemoryReader memory={memoryContext} personName={person.name}
+    personId={person.serverId} service={memoryService} onClose={() => setReadingContext(false)} onWriteLetter={writeFromMemory} />
   const savedMemoryOverlay = readingSaved && savedMemory && <MemoryReader memory={savedMemory} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => setReadingSaved(false)} onWriteLetter={writeFromMemory} />
 
   return (
@@ -443,6 +472,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
                 onSelect={() => setSelected((s) => (s === m.id ? null : m.id))}
                 onSpeak={(tx) => { setSelected(null); speak(tx, lang) }}
                 onCopy={copy}
+                onKeepOriginal={serviceConversation?.storyBranchId ? undefined : keepOriginal}
                 onRemember={(mem) => {
                   memorySource.current = m.serverId && m.serverVersion ? { sourceMessageId: m.serverId, sourceMessageVersion: m.serverVersion } : undefined
                   memoryOpening.current++
@@ -564,9 +594,9 @@ type RecEvt = { results: ArrayLike<ArrayLike<{ transcript: string }>> }
 type Rec = { lang: string; interimResults: boolean; start: () => void; stop: () => void; onresult: (e: RecEvt) => void }
 
 /* ------------------------------- 气泡 ------------------------------- */
-export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember, onDelete, speaker, onAvatar, readPhoto }: {
+export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember, onKeepOriginal, onDelete, speaker, onAvatar, readPhoto }: {
   m: Msg; who?: Person; selected: boolean; onSelect: () => void; onSpeak: (t: string) => void; onCopy: (t: string) => void
-  onRemember?: (mem: Memory) => void; onDelete: (id: number) => void; speaker?: Pick<Person, 'name' | 'world' | 'avatar'>; onAvatar?: () => void; readPhoto?: ReadPrivatePhoto
+  onRemember?: (mem: Memory) => void; onKeepOriginal?: (message: Msg) => void; onDelete: (id: number) => void; speaker?: Pick<Person, 'name' | 'world' | 'avatar'>; onAvatar?: () => void; readPhoto?: ReadPrivatePhoto
 }) {
   const { t, lang } = useI18n()
   const reports=useContentReports()
@@ -603,6 +633,7 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
           <div className={`chat-message-actions mt-1.5 flex flex-wrap gap-1.5 animate-rise ${mine ? 'justify-end' : ''}`}>
             {!mine && <Act icon={I.Speaker} label={t('talk.speak')} onClick={() => onSpeak(m.text)} />}
             <Act icon={I.Copy} label={t('talk.copy')} onClick={() => onCopy(m.text)} />
+            {mine && !m.sourceDomain && !m.generationKind && onKeepOriginal && <Act icon={I.Keep} label={isZh(lang) ? '珍藏原话' : 'Keep my words'} onClick={() => onKeepOriginal(m)} />}
             {!mine && m.kind === 'him' && m.generationKind !== 'photo_reply' && m.sourceDomain === undefined && onRemember && <Act icon={I.Keep} label={t('talk.remember')} onClick={() => onRemember(m.canRemember ?? { id: 0, title: t('talk.mentioned'), body: m.text })} />}
             <Act icon={I.Trash} label={t('talk.delete')} onClick={() => onDelete(m.id)} danger />
             {reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!})}/>}

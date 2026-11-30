@@ -5,7 +5,7 @@ import { nid, type Memory } from './model'
 type RemoteMemory = {
   id: string; personId: string; title: string; body: string; origin: string; version: number
   confirmedAt: string; createdAt?: string; updatedAt?: string
-  source?: { kind: 'message'; messageId: string } | {kind:'shared_contribution';albumId:string;contributionId:string}
+  source?: { kind: 'message'; messageId: string; authorKind?: 'self'; createdAt?: string } | {kind:'shared_contribution';albumId:string;contributionId:string}
 }
 export type MemorySearchHit = {
   kind: 'person' | 'memory' | 'world'; id: string; title: string; excerpt?: string
@@ -122,6 +122,8 @@ export function useServiceMemories(context?: Context) {
       if (!item || !uuid.test(item.id) || item.personId !== personId || typeof item.title !== 'string' || typeof item.body !== 'string'
         || !Number.isSafeInteger(item.version) || item.version < 1 || !Number.isFinite(Date.parse(item.confirmedAt))) throw new MemoryError(502, 'INVALID_RESPONSE')
       if(item.source&&(item.source.kind==='message'?!uuid.test(item.source.messageId):item.source.kind==='shared_contribution'?(item.origin!=='shared_contribution'||!uuid.test(item.source.albumId)||!uuid.test(item.source.contributionId)):true))throw new MemoryError(502,'INVALID_RESPONSE')
+      if (item.source?.kind === 'message' && (item.source.authorKind !== undefined && item.source.authorKind !== 'self'
+        || item.source.createdAt !== undefined && !Number.isFinite(Date.parse(item.source.createdAt)))) throw new MemoryError(502, 'INVALID_RESPONSE')
       let id = scope!.ids.get(item.id)
       if (id === undefined) { id = nid(); scope!.ids.set(item.id, id) }
       return { id, serverId: item.id, serverVersion: item.version, personServerId: personId, title: item.title, body: item.body,

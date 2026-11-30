@@ -432,7 +432,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
             <p className="seek-console-muted mt-1 text-[12.5px] tracking-[0.34em] pl-[0.34em]">{t('seek.sub')}</p>
           </div>
 
-          <div className="seek-console-center flex-1 min-h-0 flex items-center justify-center">
+          <div data-orbit={!large || phase !== 'console'} className="seek-console-center flex-1 min-h-0 flex items-center justify-center">
             {large && phase === 'console' ? (
               <div className="w-full px-6 space-y-2.5 overflow-y-auto scroll-quiet max-h-full py-2">
                 {ORDER.map((k) => {

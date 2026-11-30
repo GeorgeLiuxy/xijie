@@ -17,6 +17,7 @@ import { useServiceGiftPhotos } from './serviceGiftPhotos'
 import { GiftServiceContext, giftNoticeText } from './gifts/giftServiceContext'
 import { preparePhotos } from './serviceMedia'
 import { Moments, useMomentsPostDraft } from './moments'
+import { savePreviewAccount } from './previewAccountStorage'
 import { eraseDevicePosts } from './devicePostDraft'
 import { Seek } from './seek'
 import type { ServicePerson } from './auth/PeopleDraftExperience'
@@ -342,6 +343,10 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     try { return JSON.parse(sessionStorage.getItem(GIFT_RESUME) || 'null') } catch { return null }
   })
   const [rewardNotice, setRewardNotice] = useState('')
+  const [pendingMemoryRewardOwner, setPendingMemoryRewardOwner] = useState<string | null>(null)
+  const clearSyncedMemoryReward = useCallback((owner: string) => {
+    setPendingMemoryRewardOwner(current => current === owner ? null : current)
+  }, [])
   const [rewardRetry, setRewardRetry] = useState(0)
   const restoredSession = useRef(!!user)
   const giftTrigger = useRef<HTMLElement | null>(null)
@@ -455,8 +460,20 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   async function refreshInviteRewards() {
     const before = getGiftState(draftOwner).usedRewards.length
     await syncInviteRewards(draftOwner)
+    clearSyncedMemoryReward(draftOwner)
     if (rewardOwner.current === draftOwner && getGiftState(draftOwner).usedRewards.length > before) {
       setRewardNotice('系统通知：邀请回礼已到账，点这里查看赠礼券。')
+    }
+  }
+  async function registerMemoryReward() {
+    if (memoryRegistered.current.has(draftOwner)) return
+    memoryRegistered.current.add(draftOwner)
+    try {
+      await recordPreviewMemory(draftOwner)
+      await refreshInviteRewards()
+    } catch {
+      memoryRegistered.current.delete(draftOwner)
+      if (rewardOwner.current === draftOwner) setPendingMemoryRewardOwner(draftOwner)
     }
   }
   function openGift(personId: number, options: GiftOpenOptions = {}, returnReceived?: string) {
@@ -661,24 +678,15 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     if (serviceMode || !user) return
     const data = { people, chats, posts, nickname: user.nick }
     const key = accountStateKey(draftOwner)
-    let saved = false
-    try { localStorage.setItem(key, JSON.stringify(data)); saved = true } catch {
-      // 空间不足时逐级退让：先去掉动态里本机上传的大图，仍不够再去掉相册大图
-      const slimPosts = posts.map((p) => ({ ...p, images: p.images.filter((s) => !s.startsWith('data:')) }))
-      try { localStorage.setItem(key, JSON.stringify({ ...data, posts: slimPosts })); saved = true } catch {
-        try {
-          const slim = people.map((p) => ({ ...p, photos: (p.photos ?? []).filter((s) => !s.startsWith('data:')) }))
-          localStorage.setItem(key, JSON.stringify({ ...data, people: slim, posts: slimPosts }))
-          saved = true
-        } catch { /* 存储不可用时忽略 */ }
-      }
+    const failure = savePreviewAccount(key, data)
+    if (failure) {
+      window.clearTimeout(serviceNoticeTimer.current)
+      setServiceNotice(isZh(lang) ? '本次更改未保存到此设备。' : 'These changes could not be saved on this device.')
+      serviceNoticeTimer.current = window.setTimeout(() => setServiceNotice(null), 4500)
+      return
     }
-    if (saved && !memoryRegistered.current.has(draftOwner) && people.some(person => person.memories.some(memory => memory.body.trim()))) {
-      memoryRegistered.current.add(draftOwner)
-      void recordPreviewMemory(draftOwner).then(refreshInviteRewards).catch(() => {
-        memoryRegistered.current.delete(draftOwner)
-        if (rewardOwner.current === draftOwner) setRewardNotice('记忆已保存，邀请奖励的进度稍后会更新。')
-      })
+    if (!memoryRegistered.current.has(draftOwner) && people.some(person => person.memories.some(memory => memory.body.trim()))) {
+      void registerMemoryReward()
     }
   }, [serviceMode, people, chats, posts, draftOwner, user?.nick])
   useEffect(() => {
@@ -769,6 +777,9 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   const addPost = (text: string, images: string[], journal?: PostRetryJournal) => {
     if (serviceMode) return socialService?.post(text, images, journal) ?? unavailable('发布动态')
     const post: Post = { id: nid(), author: 'me', kind: 'mine', text, images, at: Date.now(), likes: [], comments: [] }
+    if (!user) return false
+    const failure = savePreviewAccount(accountStateKey(draftOwner), { people, chats, posts: [post, ...posts], nickname: user.nick })
+    if (failure) return failure
     setPosts((ps) => [post, ...ps])
     // 联系人陆续来点赞、评论（AI 生成，评论带标注）
     ;[...people].sort(() => Math.random() - 0.5).slice(0, 2).forEach((p, i) => {
@@ -1054,14 +1065,14 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
               ? <AuthFlow intro={false} embedded={embedded!} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message} onCancel={() => { void cancelHostedSwitch() }} />
               : <AuthFlow intro={false} onDone={finishLogin} onCancel={cancelAccountSwitch} />)}
             {user && !switchingAccount && updatesOpen && <ProductUpdates onClose={() => setUpdatesOpen(false)} onRecommendation={openRecommendedFeature} />}
-            {user && !switchingAccount && rewardNotice && !checkout && !gift && !giftHub && !invites && !systemInbox && <button className="absolute bottom-[96px] left-5 right-5 z-[91] rounded-2xl bg-paper px-4 py-3 text-sm text-ink shadow-lg" onClick={() => { setRewardRetry(value => value + 1); openSystemInbox() }}>{rewardNotice}</button>}
+            {user && !switchingAccount && route.s === 'home' && !overlayOpen && rewardNotice && !checkout && !gift && !giftHub && !invites && !systemInbox && <button className="absolute bottom-[96px] left-5 right-5 z-[91] rounded-2xl bg-paper px-4 py-3 text-sm text-ink shadow-lg" onClick={() => { setRewardRetry(value => value + 1); openSystemInbox() }}>{rewardNotice}</button>}
             {user && !switchingAccount && deliveryError && !checkout && <button className="absolute bottom-[96px] left-5 right-5 z-[115] rounded-2xl bg-paper px-4 py-3 text-sm text-ink shadow-lg" onClick={() => { setDeliveryError(false); setDeliveryRetry(value => value + 1) }}>{isZh(lang) ? '回礼暂未保存，点这里重试' : 'The return gift was not saved. Tap to retry.'}</button>}
             <Suspense fallback={<div className="absolute inset-0 z-[100] flex items-center justify-center bg-canvas text-ink-soft">正在打开…</div>}>
               <div hidden={hasGiftReturn(route)} inert={!!checkout}>
                 {user && giftHub && <AssetWallet owner={draftOwner} onClose={closeWallet} onPurchase={() => openCheckout('purchase')} onOrders={() => openCheckout('orders')} />}
               </div>
               {user && systemInbox && <SystemInbox owner={draftOwner} onClose={() => setSystemInbox(false)} onAssets={() => { openGiftHub(); setWalletReturnSystem(true) }} onNavigate={giftService ? navigateGiftNotification : undefined} reminders={personReminders} onReminder={notice=>{const person=people.find(p=>p.serverId===notice.personId);if(person){setSystemInbox(false);openProfile(person.id)}}}/>}
-              {user && invites && <Suspense fallback={<ContextLoading label={isZh(lang) ? '邀请朋友' : 'Invite friends'} onClose={closeInvites} />}><InviteFriends owner={draftOwner} nickname={user.nick} onClose={closeInvites} presentation="sheet" serviceContext={giftContext}
+              {user && invites && <Suspense fallback={<ContextLoading label={isZh(lang) ? '邀请朋友' : 'Invite friends'} onClose={closeInvites} />}><InviteFriends owner={draftOwner} onPreviewProgressSynced={clearSyncedMemoryReward} retryMemoryReward={!serviceMode && pendingMemoryRewardOwner === draftOwner ? registerMemoryReward : undefined} nickname={user.nick} onClose={closeInvites} presentation="sheet" serviceContext={giftContext}
                 onUseReward={gift ? closeInvites : openGiftHub}
                 rewardActionLabel={gift ? (isZh(lang) ? '返回继续赠礼' : 'Continue choosing a gift') : undefined} /></Suspense>}
               <div hidden={mySpaceOpen || invites || !!incomingGiftId} inert={!!incomingGiftId || invites || !!checkout}>
@@ -1088,7 +1099,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 {serviceMode && !giftContext ? <ContextLoading label={isZh(lang) ? '订单记录' : 'Order history'} onClose={closeCheckout} /> : <CheckoutPreview owner={draftOwner} initialView={checkout} onClose={closeCheckout} serviceContext={giftContext} onChanged={() => void giftService?.refresh()} onUnavailable={() => unavailable('购买')} />}
               </Suspense>}
             </Suspense>
-            {!user && guestJourney && <GuestJourney onClose={() => setGuestJourney(false)} onSignIn={() => { setIntro(false); setGuestJourney(false) }} />}
+            {!user && embedded && <GuestJourney open={guestJourney} onClose={() => setGuestJourney(false)} onSignIn={() => { setIntro(false); setGuestJourney(false) }} />}
             {verified && guestTransfer && memoryService && <GuestTransfer accountId={verified.account.id} accountLabel={user?.nick ?? verified.account.displayName}
               people={people} service={memoryService} onClose={() => setGuestTransfer(false)} onSeek={seed => {
                 if (!canSeek) { unavailable('寻找 TA'); return }

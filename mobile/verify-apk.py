@@ -76,7 +76,9 @@ with zipfile.ZipFile(artifact) as package:
     assert config['android']['allowMixedContent'] is False
     assert config.get('includePlugins') == []
     assert json.loads(package.read('assets/capacitor.plugins.json')) == []
-    assert 'assets/public/usb-offline.html' in package.namelist()
+    offline_page = package.read('assets/public/' + config['server']['errorPath']).decode('utf-8')
+    retry_links = re.findall(r'<a\b[^>]*\bhref="([^"]+)"', offline_page, re.IGNORECASE)
+    assert retry_links == [expected_origin + '/'], f'Debug offline reconnect address does not match {expected_origin}: {retry_links}'
     dex = b''.join(package.read(name) for name in package.namelist() if name.endswith('.dex'))
     assert b'Lapp/elysium/figma/dev/ChatCapturePlugin;' in dex, 'Native camera recovery plugin is missing.'
     assert all(value in dex for value in [b'reconcileOwner', b'CAPTURE_VERSION_CONFLICT', b'xijie-chat-capture']), 'Native camera recovery protocol is incomplete.'
@@ -104,6 +106,7 @@ report = {
     'debuggable': True, 'launcher': 'app.elysium.figma.dev.MainActivity',
     'minSdk': 24, 'targetSdk': 36, 'adjustResize': True,
     'developmentUrl': config['server']['url'],
+    'offlineReconnectUrl': retry_links[0],
     'cleartextScope': 'debug only, 127.0.0.1 without subdomains',
     'webViewDebugging': True, 'additionalPlugins': [],
     'microphonePermissionDeclared': True, 'audioSettingsPermissionDeclared': True,

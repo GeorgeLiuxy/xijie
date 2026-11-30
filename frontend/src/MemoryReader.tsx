@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { isZh, useI18n } from './i18n'
+import { fmtFullDate, isZh, useI18n } from './i18n'
 import type { Memory } from './model'
 import { ContextSheet } from './mobile/ContextSheet'
 import { I, Sheet } from './ui'
@@ -33,6 +33,8 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
   }, [remote, service, personId, memory.serverId, memory.serverVersion])
   const value = remote ? loadedFor?.service === service && loadedFor?.personId === personId
     && loadedFor?.id === memory.serverId && loadedFor?.version === memory.serverVersion ? loaded : null : memory
+  const source = value?.source
+  const ownWords = source?.kind === 'local_message' || source?.kind === 'message' && source.authorKind === 'self'
   const reader = <ContextSheet label={label} onClose={onClose} className="memory-reader-sheet">
     <header className="memory-reader-heading">
       <h2 className="mr-auto">{label}</h2>
@@ -41,11 +43,11 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
     </header>
     {value ? <>
       <article className="memory-reader-content">
-        <p>{personName}</p>
-        <h3>{value.title}</h3>
+        <p>{personName}{ownWords && (zh ? ' · 我发的消息' : ' · My chat message')}{ownWords && source.createdAt && ' · ' + fmtFullDate(lang, Date.parse(source.createdAt))}</p>
+        {value.title?.trim() !== value.body?.trim() && <h3>{value.title}</h3>}
         {value.body && <p className="memory-reader-original">{value.body}</p>}
       </article>
-      {onWriteLetter && value.body.trim() && <div className="mx-5 mb-5">
+      {onWriteLetter && value.body?.trim() && <div className="mx-5 mb-5">
         <button type="button" className="min-h-11 w-full inline-flex items-center justify-center gap-2 rounded-full btn-dark px-4 text-[14px]" onClick={() => {
           onClose()
           onWriteLetter(value)
