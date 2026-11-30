@@ -32,7 +32,7 @@ function stored(value: unknown): GuestJournal | undefined {
   return journal
 }
 
-function openJournal(): Promise<IDBDatabase> {
+export function openDeviceJournal(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('xijie-device-guest-journey', 1)
     request.onupgradeneeded = () => request.result.createObjectStore(STORE)
@@ -42,7 +42,7 @@ function openJournal(): Promise<IDBDatabase> {
 }
 
 async function journalTransaction(update?: (current: GuestJournal | undefined) => GuestJournal | undefined): Promise<GuestJournal | undefined> {
-  const db = await openJournal()
+  const db = await openDeviceJournal()
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE, update ? 'readwrite' : 'readonly')

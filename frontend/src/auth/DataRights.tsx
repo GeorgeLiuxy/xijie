@@ -3,6 +3,7 @@ import { isZh, useI18n } from '../i18n'
 import { ContextSheet } from '../mobile/ContextSheet'
 import { I } from '../ui'
 import { downloadDataExport, type ExportDownload } from './downloadDataExport'
+import { nationalPhoneInput, phoneInputError } from './phoneNumber'
 import { passwordFailure, type AccountAuthenticationControls, type AuthenticationMethods, type SocialProvider } from './password'
 import {
   RightsError, clearDeletionReceipt, createDeletionReceipt, jsonWrite, readDeletionReceipt, readExportIntent,
@@ -158,12 +159,9 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
   }
   async function sendCode() {
     await run(async signal => {
-      if (!/^\+[1-9]\d{0,3}$/.test(dial)) {
-        setFieldError({ field: 'dial', text: zh ? '请输入有效的国家或地区代码。' : 'Enter a valid country calling code.' })
-        return
-      }
-      if (!/^\d{6,14}$/.test(phone) || !/^\+[1-9]\d{6,14}$/.test(dial + phone)) {
-        setFieldError({ field: 'phone', text: zh ? '请检查手机号位数。' : 'Check the number of digits in your phone number.' })
+      const issue = phoneInputError(dial, phone, zh)
+      if (issue) {
+        setFieldError(issue)
         return
       }
       setFieldError(undefined)
@@ -284,7 +282,7 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
         </div>
         <div className="me-field">
           <label htmlFor={`data-rights-${mode}-phone`}>{zh ? '当前账号手机号' : 'Current account phone number'}</label>
-          <input {...fieldAttributes('phone')} value={phone} onChange={event => { setPhone(event.currentTarget.value.replace(/\D/g, '')); clearFieldError('phone') }} inputMode="tel" autoComplete="tel-national" maxLength={14} disabled={busy} />
+          <input {...fieldAttributes('phone')} value={phone} onChange={event => { setPhone(nationalPhoneInput(dial, event.currentTarget.value)); clearFieldError('phone') }} inputMode="tel" autoComplete="tel-national" disabled={busy} />
           {fieldMessage('phone')}
         </div>
       </> : <div className="me-field">

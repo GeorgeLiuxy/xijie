@@ -1,7 +1,9 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { PostRetryJournal } from './serviceSocial'
+import { devicePostKey, DraftChanged, readDevicePost, writeDevicePost, type DevicePostRecord } from './devicePostDraft'
 import {useContentReports} from './ContentReports'
 import { useI18n, isZh, type WorldId } from './i18n'
-import { type Author, type Person, type Post, type User } from './model'
+import { accountOwner, loadUser, USER_STORE, type Author, type Person, type Post, type User } from './model'
 import { socialPhotoDataUrl } from './serviceMedia'
 import { PrivatePhoto, type ReadPrivatePhoto } from './PrivatePhoto'
 import { WORLDS, WorldScene } from './worlds'
@@ -10,7 +12,7 @@ import { I, NightCtx, Sheet, Toast, haptic, useStatusTone } from './ui'
 import { PersonalGiftScene } from './gifts/PersonalGiftScene'
 import type { GiftOpenOptions } from './gifts/types'
 import { ReceivedGiftsShelf } from './gifts/ReceivedGiftsShelf'
-import { useNativeBack } from './mobile/back'
+import { useBrowserBackStep, useNativeBack } from './mobile/back'
 import './moments-theme.css'
 
 /* ------------------------------------------------------------------ *
@@ -22,11 +24,223 @@ import './moments-theme.css'
  * ------------------------------------------------------------------ */
 
 type Commenting = { postId: number; to?: Author; toName?: string; replyToCommentId?: string }
+const maxPostLength = 500
+const maxPostPhotos = 9
 const commentDraftKey = ({ postId, to, replyToCommentId }: Commenting) => JSON.stringify([postId, to ?? null, replyToCommentId ?? null])
 
-export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
+type DeviceState = 'idle' | 'loading' | 'working' | 'conflict' | 'error' | 'uncertain' | 'cleanup'
+type PostDraft = { text: string; images: string[]; reading: boolean; posting: boolean; failures: number; overLimit: number; generation: number; device: DeviceState; saved?: DevicePostRecord; autoSave: boolean }
+const emptyPostDraft = (generation = 0): PostDraft => ({ text: '', images: [], reading: false, posting: false, failures: 0, overLimit: 0, generation, device: 'idle', saved: undefined, autoSave: false })
+function matchesSaved(value: PostDraft) {
+  const body = value.saved?.body
+  return !!body && body.text === value.text && body.images.length === value.images.length && body.images.every((image, index) => image === value.images[index])
+}
+function unsavedWhilePaused(value: PostDraft) {
+  return value.autoSave && (!matchesSaved(value) || !value.saved?.autoSave) && (['error', 'conflict', 'uncertain'].includes(value.device) || !!value.saved?.sending)
+}
+
+function createPostDraft(owner: string, session?: string, accountId?: string) {
+  const key = session && devicePostKey(owner, session)
+  let value = emptyPostDraft()
+  if (key) value.device = 'loading'
+  let active = false
+  let readId = 0
+  let transaction: Promise<boolean> | undefined
+  let timer: number | undefined
+  let firstEdit = 0
+  const listeners = new Set<() => void>()
+  const update = (patch: Partial<PostDraft>) => {
+    value = { ...value, ...patch }
+    listeners.forEach(notify => notify())
+  }
+  function cancelAutoSave() {
+    if (timer !== undefined) window.clearTimeout(timer)
+    timer = undefined; firstEdit = 0
+  }
+  const clear = () => { cancelAutoSave(); update(emptyPostDraft(value.generation + 1)) }
+  const allowed = (generation: number) => {
+    if (!active || value.generation !== generation) return false
+    try {
+      if (accountId) return localStorage.getItem('xijie.private-drafts-erased.' + accountId) !== '1'
+      if (session) {
+        const current = loadUser()
+        return !!current && accountOwner(current) === owner && (current.postDraftSession ?? 'preview') === session
+      }
+    } catch { return false }
+    return true
+  }
+  function adopt(saved?: DevicePostRecord) {
+    cancelAutoSave()
+    update({ ...emptyPostDraft(value.generation + 1), ...(saved?.body ?? {}), saved, autoSave: saved?.autoSave === true, device: saved?.sending ? 'uncertain' : 'idle' })
+  }
+  async function refresh() {
+    if (!active || !key || transaction || value.posting || value.reading) return
+    if (!allowed(value.generation)) { update({ device: 'error' }); return }
+    const turn = ++readId, generation = value.generation
+    const initial = !value.saved && !value.text && !value.images.length
+    if (initial) update({ device: 'loading' })
+    try {
+      const saved = await readDevicePost(key)
+      if (turn !== readId || !active || generation !== value.generation || transaction || value.posting) return
+      if (!allowed(generation)) { update({ device: 'error' }); return }
+      if (saved?.revision === value.saved?.revision) {
+        if (value.device === 'loading' || value.device === 'error') {
+          update({ device: value.saved?.sending ? 'uncertain' : 'idle' })
+          scheduleAutoSave()
+        }
+        return
+      }
+      if (value.device !== 'conflict' && (matchesSaved(value) || (!value.saved?.body && !value.text && !value.images.length && !value.reading))) adopt(saved)
+      else update({ saved, device: 'conflict' })
+    } catch { if (turn === readId && active && generation === value.generation) update({ device: 'error' }) }
+  }
+  function change(next: Omit<DevicePostRecord, 'revision'>): Promise<boolean> {
+    if (!key || transaction || !active) return Promise.resolve(false)
+    cancelAutoSave()
+    if (!allowed(value.generation)) { update({ device: 'error' }); return Promise.resolve(false) }
+    const generation = value.generation
+    ++readId; update({ device: 'working' })
+    transaction = writeDevicePost(key, value.saved?.revision, next, () => allowed(generation)).then(saved => {
+      if (!active || generation !== value.generation) return false
+      if (!allowed(generation)) { update({ device: 'error' }); return false }
+      update({ saved, autoSave: saved.autoSave === true, device: 'idle' })
+      return true
+    }).catch(error => {
+      if (active && value.generation === generation) {
+        if (error instanceof DraftChanged) update({ saved: error.latest, device: 'conflict' })
+        else update({ device: 'error' })
+      }
+      return false
+    }).finally(() => { transaction = undefined; scheduleAutoSave() })
+    return transaction
+  }
+  function save(autoSave = value.autoSave) {
+    return change({ body: { text: value.text, images: value.images }, autoSave, retry: value.saved?.retry })
+  }
+  function canAutoSave() {
+    return active && value.autoSave && value.device === 'idle' && !value.posting && !value.reading && !value.saved?.sending && (!matchesSaved(value) || !value.saved?.autoSave)
+  }
+  async function flushAutoSave() {
+    cancelAutoSave()
+    const generation = value.generation
+    while (active && generation === value.generation) {
+      if (transaction) { if (!await transaction) return false; continue }
+      if (value.autoSave && value.reading) {
+        await new Promise<void>(resolve => {
+          const ready = () => {
+            if (active && generation === value.generation && value.reading) return
+            listeners.delete(ready); resolve()
+          }
+          listeners.add(ready)
+        })
+        continue
+      }
+      if (!canAutoSave()) break
+      if (!await save(true)) return false
+    }
+    return !unsavedWhilePaused(value)
+  }
+  function scheduleAutoSave() {
+    if (!canAutoSave() || transaction) return
+    if (timer !== undefined) window.clearTimeout(timer)
+    const now = Date.now()
+    firstEdit ||= now
+    timer = window.setTimeout(() => { void flushAutoSave() }, Math.max(0, Math.min(550, 2500 - (now - firstEdit))))
+  }
+  async function published() {
+    const generation = value.generation
+    if (!value.saved?.body) { adopt(value.saved); return }
+    if (await change({})) { adopt(value.saved); return }
+    if (!allowed(generation)) return
+    if (value.device === 'conflict') { adopt(value.saved); return }
+    // The post was acknowledged. A failed local deletion must never enable a second publication.
+    update({ ...emptyPostDraft(generation + 1), saved: value.saved, device: 'cleanup' })
+  }
+  return {
+    read: () => value, update: (patch: Partial<PostDraft>) => { update(patch); scheduleAutoSave() },
+    clear, key, refresh, adopt: () => adopt(value.saved),
+    activate: () => { active = true; void Promise.resolve().then(refresh) },
+    stop: () => { active = false; ++readId; clear() },
+    save: () => save(), enableAutoSave: () => { update({ autoSave: true }); return save(true) }, flushAutoSave,
+    disableAutoSave: () => {
+      cancelAutoSave(); update({ autoSave: false })
+      if (!value.saved?.body) { update({ device: 'idle' }); return Promise.resolve(true) }
+      return save(false)
+    },
+    forget: () => { cancelAutoSave(); update({ autoSave: false }); return change({}) },
+    beforePosting: () => value.saved?.body ? change({ body: value.autoSave ? { text: value.text, images: value.images } : value.saved.body, autoSave: value.autoSave, sending: true, retry: value.saved.retry }) : undefined,
+    retryJournal(generation: number): PostRetryJournal | undefined {
+      if (!value.saved?.body || !value.posting || !allowed(generation)) return
+      return {
+        previous: value.saved.retry,
+        remember: intent => {
+          if (!value.posting || !value.saved?.body || !allowed(generation) || value.device === 'conflict') return Promise.resolve(false)
+          return change({ body: value.saved.body, autoSave: value.autoSave, sending: true, retry: intent })
+        },
+      }
+    },
+    published,
+    subscribe: (notify: () => void) => { listeners.add(notify); return () => { listeners.delete(notify) } },
+  }
+}
+
+// Keep private text and photo bytes in the active account's memory across its routes.
+export function useMomentsPostDraft(owner: string, accountId?: string, session?: string) {
+  const draft = useMemo(() => createPostDraft(owner, session, accountId), [owner, accountId, session])
+  useEffect(() => {
+    const retired = typeof BroadcastChannel === 'function' && session ? new BroadcastChannel('xijie-post-draft-session') : undefined
+    if (retired) retired.onmessage = event => {
+      if (event.data?.owner === owner && (event.data.session === undefined || event.data.session === session)) draft.stop()
+    }
+    const erased = (event: Event) => {
+      if (accountId && (event as CustomEvent<{ accountId?: string }>).detail?.accountId === accountId) draft.stop()
+    }
+    const switched = (event: StorageEvent) => {
+      if (!accountId && event.key === USER_STORE && event.oldValue !== event.newValue) {
+        const user = loadUser()
+        if (!user || accountOwner(user) !== owner || (user.postDraftSession ?? 'preview') !== session) draft.stop()
+      }
+    }
+    draft.activate()
+    const flushOnHide = () => { if (document.visibilityState === 'hidden') void draft.flushAutoSave() }
+    let guardingClose = false
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      void draft.flushAutoSave()
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    const updateGuard = () => {
+      const value = draft.read()
+      const hasDraft = !!(value.text || value.images.length || value.saved?.body)
+      const needed = value.device !== 'cleanup' && (value.reading || (hasDraft && !matchesSaved(value)))
+      if (needed === guardingClose) return
+      guardingClose = needed
+      if (needed) window.addEventListener('beforeunload', beforeUnload)
+      else window.removeEventListener('beforeunload', beforeUnload)
+    }
+    const unsubscribeGuard = draft.subscribe(updateGuard)
+    updateGuard()
+    window.addEventListener('storage', switched)
+    window.addEventListener('focus', draft.refresh)
+    window.addEventListener('pagehide', draft.flushAutoSave)
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', flushOnHide)
+    window.addEventListener('xijie:private-drafts-erased', erased)
+    return () => {
+      unsubscribeGuard(); window.removeEventListener('beforeunload', beforeUnload)
+      retired?.close()
+      window.removeEventListener('storage', switched); window.removeEventListener('focus', draft.refresh)
+      window.removeEventListener('pagehide', draft.flushAutoSave)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', flushOnHide)
+      window.removeEventListener('xijie:private-drafts-erased', erased); draft.stop()
+    }
+  }, [draft, accountId, owner, session])
+  return draft
+}
+
+export function Moments({ user, people, posts, postDraft, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
   user: User; people: Person[]; posts: Post[]; filter?: number | 'me'
-  onBack?: () => void; onPost?: (text: string, images: string[]) => void | boolean | Promise<boolean>; onLike: (postId: number) => void | boolean | Promise<boolean>
+  postDraft: ReturnType<typeof createPostDraft>
+  onBack?: () => void; onPost?: (text: string, images: string[], journal?: PostRetryJournal) => void | boolean | Promise<boolean>; onLike: (postId: number) => void | boolean | Promise<boolean>
   onRemove?: (postId: number, expectedVersion?: number) => Promise<boolean>; readPhoto?: ReadPrivatePhoto
   onComment: (postId: number, text: string, to?: Author, replyToCommentId?: string) => void | boolean | Promise<boolean>; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
   giftOwner?: string; focusGiftId?: string; onGift?: (personId: number, options?: GiftOpenOptions) => void
@@ -43,15 +257,13 @@ export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, o
   const [scrolled, setScrolled] = useState(false)
   useStatusTone(night ? 'light' : 'dark')
   const [compose, setCompose] = useState(false)
-  const [composeText, setComposeText] = useState('')
-  const [composeImgs, setComposeImgs] = useState<string[]>([])
+  useBrowserBackStep(compose)
+  const postState = useSyncExternalStore(postDraft.subscribe, postDraft.read)
+  const { text: composeText, images: composeImgs, reading: readingPhotos, posting, failures: photoFailures } = postState
   const [pending, setPending] = useState<'post' | 'comment' | 'remove' | null>(null)
   const operation = useRef<'post' | 'comment' | 'remove' | null>(null)
   const mounted = useRef(true)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  const [readingPhotos, setReadingPhotos] = useState(false)
-  const [photoFailures, setPhotoFailures] = useState(0)
-  const readingPhotosRef = useRef(false)
   const [menu, setMenu] = useState<number | null>(null)
   const [commenting, setCommenting] = useState<Commenting | null>(null)
   const [removing, setRemoving] = useState<Post | null>(null)
@@ -73,6 +285,7 @@ export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, o
   const isFeed = filter == null
   const self = filter === 'me'
   const zh = isZh(lang)
+  const resumeLabel = composeText.trim() || composeImgs.length || readingPhotos ? (zh ? '继续编辑动态' : 'Resume draft') : undefined
   const owner = typeof filter === 'number' ? people.find((p) => p.id === filter) : undefined
   const list = posts.filter((p) => isFeed || p.author === filter || typeof filter === 'number' && p.relatedPersonId === filter).sort((a, b) => b.at - a.at)
   /* 「赞 / 评论」菜单与按钮同高：若这一行贴近底部（全局空间有悬浮导航），先把它滚上来再展开 */
@@ -105,40 +318,60 @@ export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, o
     finally { operation.current = null; if (mounted.current) setPending(null) }
   }
   const addPhotos = async (files: FileList | null) => {
-    if (!files?.length || readingPhotosRef.current) return
-    const selected = Array.from(files).slice(0, 9 - composeImgs.length)
+    const before = postDraft.read()
+    if (!files?.length || before.reading || before.posting) return
+    const selected = Array.from(files).slice(0, maxPostPhotos - before.images.length)
+    postDraft.update({ reading: selected.length > 0, failures: 0, overLimit: files.length - selected.length })
     if (!selected.length) return
-    readingPhotosRef.current = true
-    setReadingPhotos(true); setPhotoFailures(0)
     const urls: string[] = []
     let failures = 0
-    try {
-      for (const file of selected) {
-        try { urls.push(await socialPhotoDataUrl(file)) } catch { failures += 1 }
-      }
-      // The draft belongs to Moments, so closing the sheet does not discard late image reads.
-      if (mounted.current) { setComposeImgs((current) => [...current, ...urls].slice(0, 9)); setPhotoFailures(failures) }
-    } finally {
-      readingPhotosRef.current = false
-      if (mounted.current) setReadingPhotos(false)
+    for (const file of selected) {
+      if (postDraft.read().generation !== before.generation) return
+      try { urls.push(await socialPhotoDataUrl(file)) } catch { failures += 1 }
     }
+    const current = postDraft.read()
+    if (current.generation === before.generation) postDraft.update({ images: [...current.images, ...urls], failures, reading: false })
   }
   const publishPost = async () => {
-    const text = composeText.trim()
-    if (operation.current || readingPhotosRef.current || (!text && !composeImgs.length)) return
+    const before = postDraft.read()
+    const text = before.text.trim()
+    if (operation.current || before.reading || before.posting || ['working', 'loading', 'uncertain', 'conflict', 'cleanup'].includes(before.device) || [...text].length > maxPostLength || (!text && !before.images.length)) return
     if (!onPost) {
       setUnavailableText(zh ? '暂时无法发表，内容已保留，请稍后再试。' : 'Posting is unavailable right now. Your draft is kept; please try again later.')
       return
     }
     operation.current = 'post'; setPending('post')
+    postDraft.update({ posting: true })
     try {
-      if (await onPost(text, composeImgs) === false || !mounted.current) return
-      setComposeText(''); setComposeImgs([]); setPhotoFailures(0)
-      setCompose(false); haptic([8, 30, 8])
-    } catch { if (mounted.current) setUnavailableText(zh ? '还没能确认是否保存成功，内容已保留，请重试。' : 'We could not confirm whether it was saved. Your draft is kept; please retry.') }
-    finally { operation.current = null; if (mounted.current) setPending(null) }
+      const protecting = postDraft.beforePosting()
+      if (protecting && !await protecting) return
+      if (postDraft.read().generation !== before.generation) return
+      const journal = postDraft.retryJournal(before.generation)
+      if (before.saved?.body && !journal) return
+      const accepted = await onPost(text, before.images, journal)
+      if (postDraft.read().generation !== before.generation) return
+      if (accepted === false) return
+      await postDraft.published()
+      if (!mounted.current) return
+      if (postDraft.read().device !== 'cleanup') setCompose(false)
+      haptic([8, 30, 8])
+    } catch {
+      if (postDraft.read().generation === before.generation) {
+        if (mounted.current) setUnavailableText(zh ? '还没能确认是否保存成功，内容已保留，请重试。' : 'We could not confirm whether it was saved. Your draft is kept; please retry.')
+      }
+    }
+    finally {
+      if (postDraft.read().generation === before.generation) postDraft.update({ posting: false })
+      operation.current = null; if (mounted.current) setPending(null)
+    }
   }
   const openComposer = () => { setMenu(null); setCompose(true) }
+  const closeComposer = () => {
+    if (operation.current) return
+    const draft = postDraft.read()
+    if (!draft.autoSave && draft.device !== 'working') { setCompose(false); return }
+    void postDraft.flushAutoSave().then(ok => { if (ok && mounted.current) setCompose(false) })
+  }
   const removePost = async () => {
     if (!removing || !onRemove || operation.current) return
     operation.current = 'remove'; setPending('remove')
@@ -155,8 +388,8 @@ export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, o
           <h1>{t('nav.space')}</h1>
           <div className="moments-feed-actions">
             {onMySpace && <button className="moments-feed-own" onClick={event => onMySpace(event.currentTarget)}>{zh ? '我的空间' : 'My space'}</button>}
-            <button className="moments-feed-publish btn-dark" onClick={openComposer} aria-label={t('moments.post')}>
-              <I.Camera aria-hidden /><span>{zh ? t('moments.post') : t('moments.post.publish')}</span>
+            <button className="moments-feed-publish btn-dark" onClick={openComposer} aria-label={resumeLabel ?? t('moments.post')}>
+              <I.Camera aria-hidden /><span>{resumeLabel ?? (zh ? t('moments.post') : t('moments.post.publish'))}</span>
             </button>
           </div>
         </header> : <>
@@ -178,6 +411,10 @@ export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, o
         </>}
 
         <div className={isFeed ? 'pb-[140px]' : 'mt-2 pb-[140px]'}>
+          {!owner && !compose && postState.device === 'error' && !composeText && !composeImgs.length && <div className="mx-5 py-3 text-[14px] text-ink-soft">
+            <p role="status">{zh ? '暂时无法确认本机是否有已保存的草稿。' : 'Saved drafts on this device could not be checked.'}</p>
+            <button className="min-h-11 text-sky-deep" onClick={() => { void postDraft.refresh() }}>{zh ? '重试读取本机草稿' : 'Retry loading device draft'}</button>
+          </div>}
           {self && giftOwner && onReceivedGift && <ReceivedGiftsShelf owner={giftOwner} onOpen={onReceivedGift}/>}
           {list.length === 0 && <p className="px-10 py-12 text-center text-[13.5px] leading-relaxed text-muted">{self ? (isZh(lang) ? '这里会留下你发布的日常，也可以陈列收到的心意。' : 'A place for your own moments and the gifts you choose to display.') : owner ? t('moments.ofEmpty') : t('moments.empty')}</p>}
           {list.map((p, i) => (
@@ -198,7 +435,7 @@ export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, o
           : <span className="w-11 shrink-0" />}
         <span className={`min-w-0 truncate px-2 font-serif text-[18px] text-ink transition-opacity duration-300 ${scrolled ? 'opacity-100' : 'opacity-0'}`} aria-hidden={!scrolled}>{owner ? t('moments.of', { name: owner.name }) : self ? (zh ? '我的空间' : 'My space') : t('nav.space')}</span>
         {!owner
-          ? <button onClick={openComposer} aria-label={t('moments.post')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full bg-paper text-ink active:bg-cloud"><I.Camera className="h-[22px] w-[22px]" weight="fill" /></button>
+          ? <button onClick={openComposer} aria-label={resumeLabel ?? t('moments.post')} className={`h-11 shrink-0 flex items-center justify-center rounded-full bg-paper text-ink active:bg-cloud ${resumeLabel ? 'gap-1.5 px-3 text-[13px] font-semibold' : 'w-11'}`}><I.Camera aria-hidden className="h-[22px] w-[22px]" weight="fill" />{resumeLabel && <span>{resumeLabel}</span>}</button>
           : <span className="w-11 shrink-0" />}
       </div>}
 
@@ -226,9 +463,10 @@ export function Moments({ user, people, posts, filter, giftOwner, focusGiftId, o
           </div>
         </div>
       )}
-      {compose && <Composer text={composeText} imgs={composeImgs} pending={pending === 'post'} readingPhotos={readingPhotos} photoFailures={photoFailures}
-        onText={setComposeText} onRemovePhoto={(index) => setComposeImgs((current) => current.filter((_, i) => i !== index))}
-        onAddPhotos={addPhotos} onClose={() => { if (!operation.current) setCompose(false) }} onPost={() => { void publishPost() }} />}
+      {compose && <Composer text={composeText} imgs={composeImgs} pending={posting} readingPhotos={readingPhotos} photoFailures={photoFailures} postDraft={postDraft} postState={postState}
+        onText={text => { if (!postDraft.read().posting) postDraft.update({ text }) }}
+        onRemovePhoto={index => { const current = postDraft.read(); if (!current.posting) postDraft.update({ images: current.images.filter((_, i) => i !== index), overLimit: 0 }) }}
+        onAddPhotos={addPhotos} onClose={closeComposer} onCloseWithoutSaving={() => setCompose(false)} onPost={() => { void publishPost() }} />}
       {removing && <Sheet title={zh ? '删除这条动态？' : 'Delete this post?'} onClose={() => { if (!operation.current) setRemoving(null) }}
         footer={<div className="flex gap-2.5"><button disabled={pending === 'remove'} onClick={() => setRemoving(null)} className="flex-1 rounded-full ring-1 ring-line py-3 text-[16px] text-ink disabled:opacity-50">{t('del.cancel')}</button><button disabled={pending === 'remove'} aria-busy={pending === 'remove'} onClick={() => { void removePost() }} className="rounded-full bg-coral text-white px-7 py-3 text-[15px] font-semibold disabled:opacity-50">{t('del.confirm')}</button></div>}>
         <p className="text-[14px] leading-relaxed text-ink-soft">{zh ? '动态、配图及其下的评论会一起删除。' : 'This post, its photos and comments will be removed.'}</p>
@@ -310,7 +548,7 @@ function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, o
                 {reports&&p.serverId&&<><span className="h-5 w-px bg-line"/><button onClick={()=>{onMenu(null);reports.open({subjectType:'post',subjectId:p.serverId!})}} className="min-h-11 whitespace-nowrap px-3 text-[13.5px] text-ink active:bg-cloud">{zh?'举报':'Report'}</button></>}
               </div>
             )}
-            <button onClick={(e) => { e.stopPropagation(); onMenu(menuOpen ? null : p.id, e.currentTarget) }} aria-label={`${t('moments.like')} / ${t('moments.comment')}`} aria-expanded={menuOpen} className="-my-1.5 h-11 w-11 rounded-lg text-sky-deep flex items-center justify-center active:scale-95 transition-transform"><span className="h-7 w-10 rounded-lg bg-cloud grid place-items-center"><I.More className="h-5 w-5" /></span></button>
+            <button onClick={(e) => { e.stopPropagation(); onMenu(menuOpen ? null : p.id, e.currentTarget) }} aria-label={zh ? '动态操作' : 'Post actions'} aria-expanded={menuOpen} className="-my-1.5 h-11 w-11 rounded-lg text-sky-deep flex items-center justify-center active:scale-95 transition-transform"><span className="h-7 w-10 rounded-lg bg-cloud grid place-items-center"><I.More className="h-5 w-5" /></span></button>
           </div>
         </div>
 
@@ -344,25 +582,49 @@ function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, o
 }
 
 /* ------------------------------- 发动态 ------------------------------- */
-function Composer({ text, imgs, pending, readingPhotos, photoFailures, onText, onRemovePhoto, onAddPhotos, onClose, onPost }: {
+function Composer({ text, imgs, pending, readingPhotos, photoFailures, postDraft, postState, onText, onRemovePhoto, onAddPhotos, onClose, onCloseWithoutSaving, onPost }: {
   text: string; imgs: string[]; pending: boolean; readingPhotos: boolean; photoFailures: number
+  postDraft: ReturnType<typeof createPostDraft>; postState: PostDraft
   onText: (text: string) => void; onRemovePhoto: (index: number) => void; onAddPhotos: (files: FileList | null) => Promise<void>
-  onClose: () => void; onPost: () => void
+  onClose: () => void; onCloseWithoutSaving: () => void; onPost: () => void
 }) {
   const { t, lang } = useI18n()
   const input = useRef<HTMLInputElement>(null)
+  const excess = [...text.trim()].length - maxPostLength
+  const zh = isZh(lang)
+  const state = postState.device
+  const persisted = !!postState.saved?.body
+  const busy = pending || readingPhotos || state === 'working' || state === 'loading'
+  const needsReview = ['conflict', 'uncertain', 'cleanup'].includes(state)
+  const automatic = postState.autoSave
+  const localNote = state === 'working' ? (zh ? '正在更新本机副本…' : 'Updating the device copy…')
+    : state === 'conflict' ? (zh ? '另一页已更改本机草稿。请选择保留哪一版。' : 'Another tab changed the saved draft. Choose which version to keep.')
+    : state === 'uncertain' ? (zh ? '上次发表结果待确认，请先查看空间，再决定是否继续。' : 'Check your space to see whether the last post was published before continuing.')
+    : state === 'cleanup' ? (zh ? '动态已发表，本机副本暂未移除。请重试移除。' : 'The post was published. Retry removing its device copy.')
+    : state === 'error' ? (zh ? '本机草稿暂未确认，请保留此页并重试。' : 'The device copy could not be confirmed. Keep this page open and retry.')
+    : automatic && postState.saved?.sending ? (zh ? '发表结果待核对，自动保存已暂停。' : 'Autosave is paused while the publication result is unconfirmed.')
+    : automatic && readingPhotos ? (zh ? '照片读取完成后会自动保存。' : 'Photos will be autosaved once they finish loading.')
+    : automatic ? (matchesSaved(postState) ? (zh ? '已自动保存到此设备。' : 'Autosaved on this device.') : (zh ? '正在等待自动保存…' : 'Waiting to autosave…'))
+    : persisted ? (matchesSaved(postState) ? (zh ? '文字和照片已保存在此设备。' : 'Your text and photos are saved on this device.') : (zh ? '当前修改尚未保存到此设备。' : 'Your latest changes have not been saved on this device.'))
+    : (zh ? '关闭编辑器后可继续写。要在刷新或离开后找回，请先保存到此设备。退出或切换账号、清除浏览数据或结束无痕浏览会移除本机副本。' : 'You can close the editor and come back. Save on this device to keep the draft after reloading or leaving. Signing out, switching accounts, clearing browsing data or ending private browsing removes the device copy.')
   return (
     <Sheet tall onClose={onClose} title={t('moments.post')}
-      footer={<button onClick={onPost} disabled={pending || readingPhotos || (!text.trim() && !imgs.length)} aria-busy={pending} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-60">{pending ? isZh(lang) ? '正在发布…' : 'Publishing…' : t('moments.post.publish')}</button>}>
-      <textarea autoFocus disabled={pending} value={text} onChange={(e) => onText([...e.target.value].slice(0, 500).join(''))} rows={5} placeholder={t('moments.post.ph')} className="w-full resize-none bg-transparent outline-none text-[17px] leading-relaxed text-ink placeholder:text-muted" />
-      <div className="mt-3 grid grid-cols-3 gap-2">
+      footer={<button onClick={onPost} disabled={busy || needsReview || excess > 0 || (!text.trim() && !imgs.length)} aria-busy={pending} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-60">{pending ? zh ? '正在发布…' : 'Publishing…' : zh ? '发表到私人空间' : 'Post to my private space'}</button>}>
+      <textarea autoFocus disabled={pending} value={text} onChange={(e) => onText(e.target.value)} rows={5} placeholder={t('moments.post.ph')} aria-label={t('moments.post.ph')} aria-invalid={excess > 0} aria-describedby={excess > 0 ? 'post-length-feedback' : undefined} className="w-full resize-none bg-transparent outline-none text-[17px] leading-relaxed text-ink placeholder:text-muted" />
+      {excess > 0 && <p id="post-length-feedback" role="status" className="text-[13px] text-coral">{zh ? `请再精简 ${excess} 个字，就可以发表。` : `Shorten your post by ${excess} more character${excess === 1 ? '' : 's'}.`}</p>}
+      <p role="status" className="mt-3 text-[13px] text-ink-soft">{zh ? `照片 ${imgs.length} / ${maxPostPhotos} 张` : `Photos: ${imgs.length} / ${maxPostPhotos}`}</p>
+      {postState.overLimit > 0 && <p role="status" className="mt-1 text-[14px] text-ink">{zh ? `最后选择的 ${postState.overLimit} 张照片超出上限，未添加。可移除已选照片后重新选择。` : `The last ${postState.overLimit} selected exceeded the photo limit. Remove a photo to choose another.`}</p>}
+      <div className="mt-2 grid grid-cols-3 gap-2">
         {imgs.map((s, i) => (
           <div key={i} className="relative aspect-square overflow-hidden rounded-xl">
-            <img src={s} alt="" className="h-full w-full object-cover" />
-            <button disabled={pending} onClick={() => onRemovePhoto(i)} aria-label={t('talk.delete')} className="absolute right-1 top-1 h-6 w-6 rounded-full bg-black/55 text-white flex items-center justify-center"><I.X className="h-3.5 w-3.5" /></button>
+            <img src={s} alt={zh ? `第 ${i + 1} 张配图` : `Attached photo ${i + 1}`} className="h-full w-full object-cover" />
+            <button type="button" disabled={pending} onClick={() => onRemovePhoto(i)} aria-label={zh ? `移除第 ${i + 1} 张照片` : `Remove photo ${i + 1}`}
+              className="group absolute right-0 top-0 flex h-11 w-11 items-start justify-end p-1 focus-visible:outline-none">
+              <span className="grid h-6 w-6 place-items-center rounded-full bg-black/55 text-white group-focus-visible:ring-2 group-focus-visible:ring-white group-focus-visible:ring-offset-2 group-focus-visible:ring-offset-ink"><I.X className="h-3.5 w-3.5" /></span>
+            </button>
           </div>
         ))}
-        {imgs.length < 9 && (
+        {imgs.length < maxPostPhotos && (
           <button onClick={() => input.current?.click()} disabled={pending || readingPhotos} className="aspect-square rounded-xl border border-dashed border-line flex flex-col items-center justify-center gap-1 text-muted active:bg-black/[0.03] disabled:opacity-50">
             <I.Photos className="h-7 w-7" /><span className="text-[12px]">{t('moments.post.photos')}</span>
           </button>
@@ -373,6 +635,17 @@ function Composer({ text, imgs, pending, readingPhotos, photoFailures, onText, o
           : isZh(lang) ? `${photoFailures} 张照片未能读取，请重新选择。` : `${photoFailures} photo${photoFailures === 1 ? '' : 's'} could not be read. Please choose again.`}
       </p>}
       <input ref={input} type="file" accept="image/jpeg,image/png,image/webp" multiple className="hidden" onChange={(e) => { void onAddPhotos(e.target.files); e.target.value = '' }} />
+      {postDraft.key && (text || imgs.length > 0 || persisted || needsReview || state === 'error') && <div className="mt-4 border-t border-line pt-3">
+        <p role="status" className="text-[13px] leading-relaxed text-ink-soft">{localNote}</p>
+        <div className="flex flex-wrap gap-x-4">
+          {!needsReview && !postState.saved?.sending && <button type="button" disabled={busy || (!automatic && !text.trim() && !imgs.length)} onClick={() => { void (automatic ? postDraft.disableAutoSave() : postDraft.enableAutoSave()) }} className="min-h-11 text-[14px] text-sky-deep disabled:opacity-50">{automatic ? (zh ? '改为手动保存' : 'Switch to manual save') : (zh ? '开启自动保存' : 'Enable autosave')}</button>}
+          {state === 'error' && <button type="button" disabled={busy} onClick={() => { void postDraft.refresh() }} className="min-h-11 text-[14px] text-sky-deep">{zh ? '重试读取本机草稿' : 'Retry loading device draft'}</button>}
+          {state !== 'cleanup' && <button type="button" disabled={busy || (!text.trim() && !imgs.length && !automatic && !persisted && state !== 'conflict') || state === 'idle' && matchesSaved(postState) && !postState.saved?.sending} onClick={() => { void postDraft.save() }} className="min-h-11 text-[14px] text-sky-deep disabled:opacity-50">{state === 'conflict' ? (zh ? '保存当前编辑版' : 'Save this version') : state === 'uncertain' || postState.saved?.sending ? (zh ? '已核对，继续编辑' : 'I checked, continue editing') : automatic ? (zh ? '立即保存' : 'Save now') : persisted ? (zh ? '更新本机草稿' : 'Update device copy') : (zh ? '保存草稿到此设备' : 'Save draft on this device')}</button>}
+          {state === 'conflict' && <button type="button" disabled={busy} onClick={postDraft.adopt} className="min-h-11 text-[14px] text-ink-soft">{zh ? '采用另一页的结果' : 'Use the other tab’s version'}</button>}
+          {unsavedWhilePaused(postState) && <button type="button" disabled={busy} onClick={onCloseWithoutSaving} className="min-h-11 text-[14px] text-ink-soft">{zh ? '仅在当前页面保留并关闭编辑器' : 'Close editor and keep unsaved changes in this tab only'}</button>}
+          {persisted && state !== 'conflict' && <button type="button" disabled={busy} onClick={() => { void postDraft.forget() }} className="min-h-11 text-[14px] text-ink-soft">{zh ? '移除本机副本' : 'Remove device copy'}</button>}
+        </div>
+      </div>}
     </Sheet>
   )
 }

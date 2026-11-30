@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
+import * as phoneNumber from '../src/auth/phoneNumber.ts'
 
 const code = ts.transpileModule(await readFile(new URL('../src/auth/DataRights.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React },
@@ -41,6 +42,7 @@ async function harness(failureCode, lang = 'zh-CN', options = {}) {
   const module = new vm.SourceTextModule(code, { context })
   await module.link(name => name === 'react' ? react : name === '../i18n' ? synthetic({ useI18n: () => ({ lang }), isZh: () => lang === 'zh-CN' })
     : name === './dataRightsClient' ? synthetic(rights)
+      : name === './phoneNumber' ? synthetic(phoneNumber)
       : name === './password' ? synthetic({ passwordFailure: () => 'Account verification is unavailable.' })
       : name === './downloadDataExport' ? synthetic({ downloadDataExport: async () => { downloads++;if(failureCode===null)return{kind:'saved'};throw new RightsError(failureCode === 'UNAUTHENTICATED' ? 401 : failureCode==='REAUTHENTICATION_REQUIRED'?403:503, failureCode) } })
         : name === '../mobile/ContextSheet' ? synthetic({ ContextSheet: 'sheet' }) : name === '../ui' ? synthetic({ I: {} }) : Promise.reject(Error('Unexpected import ' + name)))

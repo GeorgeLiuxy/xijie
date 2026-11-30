@@ -15,6 +15,7 @@ import {
 } from './i18n'
 import { nid, clarity, fileToDataUrl, nextMorning, isTomorrow, type Letter, type Memory, type Msg, type Person } from './model'
 import { useConversationDraft, useConversationHistory } from './conversationHistory'
+import { pendingPreviewReply } from './previewReplies'
 import { useServiceConversation, type ServiceConversation } from './serviceConversations'
 import {useVoiceCall,useVoiceCallRecords,type VoiceCallContext} from './voiceCalls'
 import {VoiceCallsPermission} from './auth/AiTextPermission'
@@ -148,7 +149,34 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const draftRevision = useRef(0)
   const setDraft = (value: string) => { draftRevision.current++; storeDraft(value) }
   const [demoTyping, setTyping] = useState(false)
-  const typing = serviceConversation ? remote.typing : demoTyping
+  const expectedReplies = useRef(new Set<number>())
+  const nextTyping = useMemo(() => {
+    if (serviceAccount) return Infinity
+    return demoThread.reduce((first, message) => {
+      const reply = pendingPreviewReply(message)
+      return reply ? Math.min(first, reply.at - 1150) : first
+    }, Infinity)
+  }, [demoThread, serviceAccount])
+  useEffect(() => {
+    setTyping(false)
+    if (!Number.isFinite(nextTyping)) return
+    const timer = window.setTimeout(() => setTyping(true), Math.max(0, nextTyping - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [nextTyping])
+  useEffect(() => {
+    if (serviceAccount) return
+    const pendingIds = new Set<number>()
+    for (const message of demoThread) {
+      const pending = pendingPreviewReply(message)
+      if (message.kind === 'me' && pending) pendingIds.add(pending.id)
+      if (message.kind === 'him' && expectedReplies.current.has(message.id)) {
+        haptic(6)
+        if (readAloud) speak(message.text, lang)
+      }
+    }
+    expectedReplies.current = pendingIds
+  }, [demoThread, serviceAccount, readAloud, lang])
+  const typing = serviceConversation ? remote.typing : Number.isFinite(nextTyping) && demoTyping
   const [selected, setSelected] = useState<number | null>(null)
   const [panel, setPanel] = useState(false)
   const [voiceMode, setVoiceMode] = useState(false)
@@ -262,13 +290,9 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     after(600, () => { setStreaks((s) => s.filter((f) => f.id !== id)); setArrivals((a) => [...a, { id, x, h }]) })
     after(1500, () => setArrivals((a) => a.filter((f) => f.id !== id)))
   }
-  const reply = (text: string) => {
-    if (serviceAccount) { unavailable(); return }
-    const res = buildReply(lang, person, text)
-    setTyping(false)
-    push({ kind: 'him', time: nowT(), text: res.text, canRemember: res.remember ? { id: 0, ...res.remember } : undefined } as Msg)
-    haptic(6)
-    if (readAloud) speak(res.text, lang)
+  const previewReply = (text: string, delay: number, canRemember?: Memory) => {
+    const at = Date.now() + delay
+    return { id: nid(), at, time: fmtTime(lang, new Date(at)), text, canRemember }
   }
   const send = (text: string, voice?: boolean) => {
     const tx = text.trim(); if (!tx) return
@@ -288,9 +312,10 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     }
     if (serviceAccount) { unavailable(); return }
     setDraft(''); setPanel(false)
-    push({ kind: 'me', time: nowT(), text: tx, voice } as Msg)
+    const res = buildReply(lang, person, tx)
+    push({ kind: 'me', time: nowT(), text: tx, voice,
+      pendingPreviewReply: previewReply(res.text, 1900, res.remember ? { id: 0, ...res.remember } : undefined) } as Msg)
     beam(); haptic(6)
-    after(750, () => setTyping(true)); after(1900, () => reply(tx))
   }
   const sendPhoto = async (files: FileList | null) => {
     const file = files?.[0]
@@ -301,9 +326,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     let src: string
     try { src = await fileToDataUrl(file, 720) }
     catch { flash(isZh(lang) ? '这张照片没能打开，请重新选择' : "Couldn't open photo. Try again."); return }
-    push({ kind: 'photo', time: nowT(), src } as Msg); beam()
-    after(700, () => setTyping(true))
-    after(1800, () => { setTyping(false); push({ kind: 'him', time: nowT(), text: photoReply(lang) } as Msg) })
+    push({ kind: 'photo', time: nowT(), src, pendingPreviewReply: previewReply(photoReply(lang), 1800) } as Msg); beam()
   }
   const confirmMemory = async (m: Memory, selection?: MemoryConfirmation) => {
     if (serviceAccount) {

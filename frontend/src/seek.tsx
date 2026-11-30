@@ -4,12 +4,12 @@ import {
   seekSamples, worldWeather, archetype, speechLang, TONES, WORLD_IDS,
   type Age, type RelKey, type Tone, type WorldId,
 } from './i18n'
-import { nid, fileToDataUrl, HEADER_AVATAR, type Person } from './model'
+import { accountOwner, loadUser, nid, fileToDataUrl, HEADER_AVATAR, type Person } from './model'
 import { WORLDS, WorldScene } from './worlds'
 import { DeepField, Veil, Lens, ArcRing, Dust, Beacon } from './fx'
 import { I, Sheet, haptic, chime, fxPrefs, useStatusTone, NightCtx, AiBadge, type IP } from './ui'
 import { DraftFeedback, PeopleDraftSheets, usePeopleDraft, type ServiceDraft } from './auth/PeopleDraftExperience'
-import { useNativeBack } from './mobile/back'
+import { isNativeRuntime, useBrowserBackStep, useNativeBack } from './mobile/back'
 import {PersonVoiceInput} from './PersonVoiceInput'
 import type {PersonVoiceContext} from './model'
 import './seek-theme.css'
@@ -38,11 +38,25 @@ const EMPTY: Draft = { called: '', realName: '', faces: [], voice: 0, story: '',
 type Phase = 'console' | 'search' | 'reveal' | 'bond' | 'connect'
 type SeekDraft = {
   d: Draft; tone: Tone; timbre: 'warm' | 'bright' | 'deep'; mainFace: number
-  relKey: RelKey | null; custom: string; calledMe: string; world: WorldId; exclude: WorldId[]; sampleIdx: number
+  relKey: RelKey | null; custom: string; calledMe: string; calledMeEdited?: boolean; world: WorldId; exclude: WorldId[]; sampleIdx: number
 }
 type SeekSample = ReturnType<typeof seekSamples>[number]
 // Session-only, matching conversation drafts. Account identities never share a key with the nickname fallback.
 const seekDrafts = new Map<string, { session: object; value: SeekDraft }>()
+let openPreviewDraft: string | undefined
+function warnBeforeLosingPreviewDraft(event: BeforeUnloadEvent) {
+  const user = loadUser()
+  const key = openPreviewDraft ?? (user ? JSON.stringify(['owner', accountOwner(user)]) : undefined)
+  if (!key || !seekDrafts.has(key)) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+function updatePreviewUnloadGuard() {
+  if (isNativeRuntime()) return
+  if (seekDrafts.size) window.addEventListener('beforeunload', warnBeforeLosingPreviewDraft)
+  else window.removeEventListener('beforeunload', warnBeforeLosingPreviewDraft)
+}
+if (import.meta.hot) import.meta.hot.dispose(() => window.removeEventListener('beforeunload', warnBeforeLosingPreviewDraft))
 const hasSeekInput = ({ d, tone, timbre, relKey, custom, calledMe }: SeekDraft) =>
   [d.called, d.realName, d.story, d.birthday, d.years, d.place, custom, calledMe].some(value => !!value.trim())
   || d.faces.length > 0 || d.voice > 0 || tone !== 'gentle' || timbre !== 'warm' || relKey !== null
@@ -100,6 +114,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const [relKey, setRelKey] = useState<RelKey | null>(restored?.relKey ?? null)
   const [custom, setCustom] = useState(restored?.custom ?? '')
   const [calledMe, setCalledMe] = useState(restored?.calledMe ?? '')
+  const [calledMeEdited, setCalledMeEdited] = useState(restored?.calledMeEdited ?? false)
   const [pulse, setPulse] = useState<NodeKey[]>([])
   const [launch, setLaunch] = useState<{ x: number; y: number; dx: number; dy: number } | null>(null)
   const [thread, setThread] = useState<{ x: number; y: number } | null>(null)
@@ -114,11 +129,17 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const sampleButton = useRef<HTMLButtonElement>(null)
 
   useLayoutEffect(() => {
+    if (serviceDraft) return
+    openPreviewDraft = draftKey
+    return () => { if (openPreviewDraft === draftKey) openPreviewDraft = undefined }
+  }, [serviceDraft, draftKey])
+  useLayoutEffect(() => {
     if (serviceDraft || completed.current) return
-    const value: SeekDraft = { d: prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, world, exclude, sampleIdx }
+    const value: SeekDraft = { d: prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx }
     if (hasSeekInput(value)) seekDrafts.set(draftKey, { session: draftSession.current, value })
     else seekDrafts.delete(draftKey)
-  }, [serviceDraft, draftKey, prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, world, exclude, sampleIdx])
+    updatePreviewUnloadGuard()
+  }, [serviceDraft, draftKey, prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx])
 
   const timers = useRef<number[]>([])
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
@@ -126,13 +147,16 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   useEffect(() => () => { clearTimers(); window.speechSynthesis?.cancel() }, [])
 
   const rootRef = useRef<HTMLDivElement>(null)
-  useNativeBack(() => {
+  const previousStep = () => {
     if (draft.busy || voiceActive.current || phase === 'connect') return true
     if (phase === 'bond') setPhase('reveal')
     else if (phase !== 'console' || launch) returnToDraft()
-    else draft.close()
+    else if (serviceDraft) draft.close()
+    else onClose()
     return true
-  }, !!serviceDraft, 20, rootRef)
+  }
+  useNativeBack(previousStep, true, 20, rootRef)
+  useBrowserBackStep(true)
   const orbitRef = useRef<HTMLDivElement>(null)
   const beginRef = useRef<HTMLButtonElement>(null)
   const lensRef = useRef<HTMLSpanElement>(null)
@@ -147,7 +171,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     clearTimers()
     setD({ ...EMPTY, faces: [], story: pendingClue })
     setTone('gentle'); setTimbre('warm'); setMainFace(0)
-    setRelKey(null); setCustom(''); setCalledMe('')
+    setRelKey(null); setCustom(''); setCalledMe(''); setCalledMeEdited(false)
     setWorld('courtyard'); setExclude([]); setSampleIdx(0)
     setPhase('console'); setSub(0); setKeywords([]); setLine(''); setTyped(0); setFocusKey(0)
     setPulse([]); setLaunch(null); setThread(null); setNeedHint(false)
@@ -194,7 +218,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     setPendingSample(null)
     setSampleIdx((i) => i + 1)
     setD({ called: s.called, realName: s.realName, faces: s.faces, faceAge: s.faceAge, voice: s.voice, story: s.story, birthday: s.birthday, years: s.years, place: s.place })
-    setTone(s.tone); setRelKey(s.rel); setMainFace(0); setExclude([]); setCalledMe(''); setCustom(''); setTimbre('warm')
+    setTone(s.tone); setRelKey(s.rel); setMainFace(0); setExclude([]); setCalledMe(''); setCalledMeEdited(false); setCustom(''); setTimbre('warm')
     setWorld('courtyard'); setKeywords([]); setLine('')
     setPulse(ORDER.filter((k) => k !== 'voice' || s.voice > 0)); haptic([8, 40, 8]); after(1500, () => setPulse([]))
     requestAnimationFrame(() => sampleButton.current?.focus({ preventScroll: true }))
@@ -270,7 +294,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     servicePreviewAction.current = 'begin'
     if (action === 'refocus') { setFocusKey(key => key + 1); haptic(8) }
     else if (action === 'elsewhere') runSearch(2)
-    else if (action === 'bond') { setPhase('bond'); if (!calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick)); haptic(8) }
+    else if (action === 'bond') { setPhase('bond'); if (!calledMeEdited && !calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick)); haptic(8) }
     else runSearch(0)
   }
   function returnToDraft() {
@@ -327,7 +351,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const like = () => {
     if (serviceDraft && draft.dirty) { servicePreviewAction.current = 'bond'; void draft.saveDraft('preview', world); return }
     setPhase('bond'); haptic(8)
-    if (!calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick))
+    if (!calledMeEdited && !calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick))
   }
 
   /* ------------------------------ 建立连接 ------------------------------ */
@@ -357,6 +381,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     animateConnection(() => {
       completed.current = true
       if (seekDrafts.get(draftKey)?.session === draftSession.current) seekDrafts.delete(draftKey)
+      updatePreviewUnloadGuard()
       onDone?.(person)
     })
   }
@@ -605,6 +630,12 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
           </div>
 
           {/* 第四幕：确认关系 */}
+          {(phase === 'reveal' || phase === 'bond') && (
+            <button type="button" onClick={previousStep} disabled={draft.busy} aria-label={zh ? '上一步' : 'Previous step'}
+              className="seek-console-control absolute left-4 top-[calc(var(--app-status-height)+4px)] z-30 grid h-11 w-11 place-items-center rounded-full">
+              <I.Back className="h-5 w-5" />
+            </button>
+          )}
           {phase === 'bond' && (
             <div className="seek-bond absolute inset-x-0 bottom-0 z-20 rounded-t-[30px] bg-canvas px-6 pt-6 pb-9 animate-sheet">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -613,14 +644,14 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
                 {relKeys(lang).map((k) => (
-                  <button key={k} disabled={serviceBusy || !!serviceDraft && draft.confirmationAttempted} onClick={() => { setRelKey(k); setCalledMe(calledDefault(lang, k, nick)); haptic(6) }} aria-pressed={relKey === k}
+                  <button key={k} disabled={serviceBusy || !!serviceDraft && draft.confirmationAttempted} onClick={() => { setRelKey(k); if (!calledMeEdited) setCalledMe(calledDefault(lang, k, nick)); haptic(6) }} aria-pressed={relKey === k}
                     className="seek-chip rounded-full px-3.5 py-2 text-[14.5px] transition-colors">{t(`rel.${k}`)}</button>
                 ))}
               </div>
               {relKey === 'custom' && <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={custom} onChange={(e) => setCustom(e.target.value.slice(0, 10))} placeholder={t('bond.custom.ph')} className={`mt-3 ${field}`} />}
               <label className="mt-5 block">
                 <span className="text-[12.5px] tracking-[0.16em] text-ink-soft">{t('bond.called')}</span>
-                <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={calledMe} onChange={(e) => setCalledMe(e.target.value.slice(0, 12))} className={`mt-2.5 ${field}`} />
+                <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={calledMe} onChange={(e) => { setCalledMeEdited(true); setCalledMe(e.target.value.slice(0, 12)) }} className={`mt-2.5 ${field}`} />
               </label>
               {serviceDraft && <DraftFeedback feedback={draft.feedback} />}
               <button onClick={connect} disabled={!relKey || serviceBusy} className="seek-journey-action mt-6 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.1em] active:scale-[0.98] transition-all">{t('bond.add')}</button>

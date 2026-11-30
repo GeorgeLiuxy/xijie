@@ -18,6 +18,7 @@ import type { SocialProvider } from './auth/nativeAuth'
 import type { AccountAuthenticationControls, PasswordService } from './auth/password'
 import { socialFailure } from './auth/password'
 import { PasswordLogin, PasswordSetup } from './auth/PasswordSetup'
+import { nationalPhoneInput, phoneInputError } from './auth/phoneNumber'
 import './auth-theme.css'
 import './me.css'
 
@@ -226,7 +227,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   }
   useNativeBack(() => { backFromAuth(); return true }, !!onCancel || method === 'password' || step === 'code' && !success, 20, authRoot)
 
-  const phoneOk = phone.length >= 6
+  const phoneIssue = phoneInputError(dial, phone, isZh(lang))
   function canProceed() {
     if (agree) return true
     setNotice('agreement')
@@ -236,7 +237,12 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   }
 
   function getCode() {
-    if (verifyingAccount || !phoneOk || embedded?.state === 'unavailable' || Date.now() < retryAt || !canProceed()) return
+    if (verifyingAccount || embedded?.state === 'unavailable' || Date.now() < retryAt) return
+    if (phoneIssue) {
+      setNotice('invalid-phone')
+      return
+    }
+    if (!canProceed()) return
     if (step === 'phone' && matchingChallenge && Date.now() < matchingChallenge.expiresAt) {
       setStep('code')
       setNotice(null)
@@ -335,7 +341,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
     : notice === 'rate-limited'
       ? retryIn > 0 ? zh ? `操作太频繁，请 ${retryIn} 秒后重试。` : `Too many attempts. Try again in ${retryIn} seconds.` : zh ? '现在可以重新尝试。' : 'You can try again now.'
     : notice === 'unavailable' || notice === 'canceled' ? t(`auth.feedback.${notice}`) : ''
-  const phoneError = notice === 'invalid-phone' ? zh ? '手机号格式不正确，请检查号码和国家或地区代码。' : 'Check your phone number and country or region code.' : ''
+  const phoneError = notice === 'invalid-phone' ? phoneIssue?.text ?? (zh ? '手机号格式不正确，请检查号码和国家或地区代码。' : 'Check your phone number and country or region code.') : ''
   const codeError = notice === 'expired' || expired ? t('auth.feedback.expired') : notice === 'incorrect' ? t('auth.feedback.incorrect') : ''
   const phoneErrorId = `${feedbackId}-phone`
   const codeErrorId = `${feedbackId}-code`
@@ -422,8 +428,8 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
                 <div className="auth-phone-row relative flex items-center gap-3 h-14" data-invalid={!!phoneError}>
                   <button onClick={() => { if (!verifyingAccount) setSheet('region') }} disabled={pending === 'sms' || success || verifyingAccount} aria-label={`${t('auth.region.title')} · ${dial}`} aria-haspopup="dialog" aria-expanded={sheet === 'region'} className="flex min-h-11 shrink-0 items-center gap-1 text-[17px] active:opacity-60">{dial}<I.Chevron className="auth-secondary h-3.5 w-3.5 rotate-90" /></button>
                   <span className="auth-divider h-5 w-px" aria-hidden />
-                  <input ref={phoneInput} value={phone} onChange={(e) => { setPhone(e.target.value.replace(/\D/g, '').slice(0, 14)); setNotice(null) }}
-                    onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+                  <input ref={phoneInput} value={phone} onChange={(e) => { setPhone(nationalPhoneInput(dial, e.target.value)); setNotice(null) }}
+                    onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); if (phone && phoneIssue) setNotice('invalid-phone') }}
                     onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) getCode() }}
                     readOnly={pending === 'sms' || success || verifyingAccount} inputMode="numeric" type="tel" autoComplete="tel-national"
                     aria-label={t('auth.phone.ph')} aria-invalid={!!phoneError} aria-describedby={phoneError ? phoneErrorId : undefined}
@@ -432,7 +438,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
                   <span className="auth-field-active absolute inset-x-0 bottom-0 h-px origin-left transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]" aria-hidden style={{ transform: `scaleX(${focus || phone || phoneError ? 1 : 0})` }} />
                 </div>
                 {phoneError && <p id={phoneErrorId} className="auth-inline-error mt-1.5" role="alert">{phoneError}</p>}
-                <button onClick={getCode} disabled={!phoneOk || !!pending || success || unavailable || retryIn > 0} aria-busy={pending === 'sms'}
+                <button onClick={getCode} disabled={!phone || !!pending || success || unavailable || retryIn > 0} aria-busy={pending === 'sms'}
                   className="auth-primary mt-4 w-full min-h-14 rounded-full px-4 py-2 text-[17px] font-semibold transition-all active:scale-[0.98]">
                   {t(success ? 'auth.feedback.success' : pending === 'sms' ? 'auth.feedback.sending' : matchingChallenge && Date.now() < matchingChallenge.expiresAt ? 'auth.code.continue' : 'auth.getCode')}
                 </button>
@@ -521,9 +527,16 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
         <Sheet dark={night} onClose={() => setSheet(null)} title={t('auth.region.title')}>
           <div className="auth-options divide-y">
             {COUNTRIES.map((c) => (
-              <button key={c.iso} disabled={verifyingAccount} onClick={() => { if (verifyingAccount) return; setCountry(c); if (notice === 'invalid-phone') setNotice(null); setSheet(null) }} aria-pressed={country.iso === c.iso} className="w-full flex items-center gap-3 py-3.5 text-left">
+              <button key={c.iso} disabled={verifyingAccount} onClick={() => {
+                if (verifyingAccount) return
+                const nextPhone = nationalPhoneInput(c.dial, phone)
+                setCountry(c)
+                setPhone(nextPhone)
+                setNotice(nextPhone && phoneInputError(c.dial, nextPhone, zh) ? 'invalid-phone' : null)
+                setSheet(null)
+              }} aria-pressed={country.iso === c.iso} className="w-full flex items-center gap-3 py-3.5 text-left">
                 <span className="auth-secondary w-9 shrink-0 font-mono text-[11px] tracking-[0.1em]">{c.iso}</span>
-                <span className="min-w-0 flex-1 text-[15.5px]">{c.name}</span>
+                <span className="min-w-0 flex-1 text-[15.5px]">{zh ? c.nameZh : c.name}</span>
                 <span className="auth-secondary font-mono text-[13px]">{c.dial}</span>
                 <span className="auth-accent h-4 w-4 shrink-0" aria-hidden>{country.iso === c.iso && <I.Check className="h-full w-full" />}</span>
               </button>

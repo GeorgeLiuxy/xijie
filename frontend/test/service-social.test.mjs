@@ -21,7 +21,7 @@ const echoFixture=()=>{
  return {item,person,author,excerpt}
 }
 const sources={}
-for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','PrivatePhoto.tsx'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
+for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','PrivatePhoto.tsx','devicePostDraft.ts','guestJournal.ts'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
 const uiSource=ts.createSourceFile('ui.tsx',await readFile(new URL('../src/ui.tsx',import.meta.url),'utf8'),ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX)
 const toastSource=uiSource.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='Toast').getText(uiSource)
 sources['toast.tsx']=ts.transpileModule(toastSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
@@ -36,9 +36,10 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  class BrowserURL extends URL {static createObjectURL(blob){const value='blob:synthetic-'+objectURLs.length;objectURLs.push({value,blob});return value}static revokeObjectURL(value){revokedURLs.push(value)}}
  const runtime=vm.createContext({fetch:(...args)=>fetcher(...args),crypto:globalThis.crypto,Headers,Response,Blob,atob,btoa,URL:BrowserURL,AbortController,AbortSignal,DOMException,URLSearchParams,TextEncoder,console,setTimeout:later,clearTimeout:cancel,
   ...(options.observer?{IntersectionObserver:options.observer}:{}),
-  window:{setTimeout:later,clearTimeout:cancel,addEventListener:(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},removeEventListener:(name,fn)=>listeners.get(name)?.delete(fn)},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
+  window:{setTimeout:later,clearTimeout:cancel,addEventListener:(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},removeEventListener:(name,fn)=>listeners.get(name)?.delete(fn)},localStorage:{getItem:options.localRead??(()=>null)},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
  const synthetic=(names,values)=>new vm.SyntheticModule(names,function(){for(const name of names)this.setExport(name,values[name])},{context:runtime})
- const react=synthetic(['useState','useRef','useMemo','useEffect','useContext'],{
+ const react=synthetic(['useState','useRef','useMemo','useEffect','useContext','useSyncExternalStore'],{
+  useSyncExternalStore:(_subscribe,read)=>read(),
   useState(initial){const fiber=current,index=fiber.stateIndex++;if(!(index in fiber.states))fiber.states[index]=typeof initial==='function'?initial():initial;return [fiber.states[index],value=>{if(fiber.unmounted)afterUnmount++;fiber.states[index]=typeof value==='function'?value(fiber.states[index]):value}]},
   useRef(initial){const index=current.refIndex++;return current.refs[index]??(current.refs[index]={current:initial})},
   useMemo(fn,deps){const index=current.memoIndex++,old=current.memos[index];if(!old||deps.some((value,i)=>value!==old.deps[i]))current.memos[index]={deps:[...deps],value:fn()};return current.memos[index].value},
@@ -48,19 +49,26 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  const jsx=(type,props,key)=>({type,props:props??{},key})
  const i18n=synthetic(['WORLD_IDS','isZh','useI18n'],{WORLD_IDS:['courtyard','tide','isles'],isZh:()=>true,useI18n:()=>({lang:'zh-CN',t:key=>key})})
  const modules={react,'./i18n':i18n,'react/jsx-runtime':synthetic(['jsx','jsxs','Fragment'],{jsx,jsxs:jsx,Fragment:'Fragment'}),
-  './model':synthetic(['nid','fileToDataUrl'],{nid:()=>++uid,fileToDataUrl:async()=> 'data:synthetic'}),
-  './worlds':synthetic(['WORLDS','WorldScene'],{WORLDS:Object.fromEntries(['courtyard','tide','isles'].map((code,index)=>[code,{code:'ELY-'+index,glow:'',thumb:''}])) ,WorldScene:'WorldScene'}),
+  './model':synthetic(['nid','fileToDataUrl','accountOwner','loadUser','USER_STORE'],{nid:()=>++uid,fileToDataUrl:async()=> 'data:synthetic',accountOwner:u=>'account.'+u.id,loadUser:()=>undefined,USER_STORE:'elysium.user.v1'}),
+  './worlds':synthetic(['DAY_WORLD_SCENES','WORLDS','WorldScene'],{DAY_WORLD_SCENES:{courtyard:'day-courtyard',tide:'day-tide',isles:'day-isles'},WORLDS:Object.fromEntries(['courtyard','tide','isles'].map((code,index)=>[code,{code:'ELY-'+index,img:'stock-'+code,glow:'',thumb:''}])) ,WorldScene:'WorldScene'}),
   './fx':synthetic(['DeepField','Lens'],{DeepField:'DeepField',Lens:'Lens'}),
   './ui':synthetic(['I','NightCtx','Sheet','Toast','haptic','useStatusTone'],{I:new Proxy({},{get:(_,key)=>'Icon'+String(key)}),NightCtx:{},Sheet:'Sheet',Toast:'Toast',haptic:value=>haptics.push(value),useStatusTone:()=>{}}),
   './gifts/PersonalGiftScene':synthetic(['PersonalGiftScene'],{PersonalGiftScene:'PersonalGiftScene'}),
   './gifts/ReceivedGiftsShelf':synthetic(['ReceivedGiftsShelf'],{ReceivedGiftsShelf:'ReceivedGiftsShelf'}),
-  './mobile/back':synthetic(['useNativeBack'],{useNativeBack:()=>{}}),
+  './mobile/back':synthetic(['useNativeBack','useBrowserBackStep'],{useNativeBack:()=>{},useBrowserBackStep:()=>{}}),
   './moments-theme.css':synthetic([],{}),
   './PrivatePhoto':synthetic(['PrivatePhoto'],{PrivatePhoto:'PrivatePhoto'}),
   './ContentReports':synthetic(['useContentReports'],{useContentReports:()=>options.reports}),
  }
  const mediaModule=new vm.SourceTextModule(sources['serviceMedia.ts'],{context:runtime});await mediaModule.link(spec=>Promise.reject(new Error('Unexpected media runtime import '+spec)));await mediaModule.evaluate()
  modules['./serviceMedia']=file==='moments.tsx'?synthetic(['socialPhotoDataUrl'],{socialPhotoDataUrl:options.photoReader??(async()=> 'data:synthetic')}):mediaModule
+ if(file==='moments.tsx'){
+  const guest=new vm.SourceTextModule(sources['guestJournal.ts'],{context:runtime})
+  await guest.link(()=>assert.fail('Unexpected guest import'));await guest.evaluate()
+  const device=new vm.SourceTextModule(sources['devicePostDraft.ts'],{context:runtime})
+  await device.link(spec=>spec==='./guestJournal'?guest:assert.fail('Unexpected device draft import'));await device.evaluate()
+  modules['./devicePostDraft']=options.device?synthetic(Object.keys(options.device),options.device):device
+ }
  const module=new vm.SourceTextModule(sources[file],{context:runtime})
  await module.link(spec=>modules[spec]??Promise.reject(new Error('Unexpected runtime import '+spec)));await module.evaluate()
  function render(fn,args,flush=true){
@@ -68,7 +76,10 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
   current=fiber;Object.assign(fiber,{stateIndex:0,refIndex:0,memoIndex:0,effectIndex:0});const value=fn(...args);if(flush)while(effects.length)effects.shift()();return value
  }
  const exported=file==='serviceSocial.ts'?'useServiceSocial':file==='toast.tsx'?'Toast':file==='PrivatePhoto.tsx'?'PrivatePhoto':'Moments'
- return {storage,haptics,objectURLs,revokedURLs,get afterUnmount(){return afterUnmount},render(...args){return render(module.namespace[exported],args)},renderType(fn,props){return render(fn,[props])},renderWithoutEffects(...args){return render(module.namespace[exported],args,false)},flushEffects(){while(effects.length)effects.shift()()},dispatch(name){for(const fn of [...(listeners.get(name)??[])])fn()},
+ function sessionDraft(owner,accountId,session){return render(module.namespace.useMomentsPostDraft,[owner,accountId,session])}
+ const localDraft=file==='moments.tsx'?sessionDraft('fixture'):undefined
+ return {storage,haptics,objectURLs,revokedURLs,sessionDraft,get afterUnmount(){return afterUnmount},render(...args){if(localDraft)args[0]={postDraft:localDraft,...args[0]};return render(module.namespace[exported],args)},renderType(fn,props){return render(fn,[props])},renderWithoutEffects(...args){return render(module.namespace[exported],args,false)},flushEffects(){while(effects.length)effects.shift()()},dispatch(name,detail){for(const fn of [...(listeners.get(name)??[])])fn({detail})},
+  wouldBlockUnload(){let blocked=false;const event={preventDefault(){blocked=true}};for(const fn of listeners.get('beforeunload')??[])fn(event);return blocked},
   fireTimers(delay){for(const [id,timer] of [...timers])if(timer.delay===delay){timers.delete(id);timer.fn()}},
   unmount(){for(const fiber of fibers.values()){fiber.unmounted=true;fiber.effects.forEach(effect=>effect?.cleanup?.())}},api:module.namespace,mediaApi:mediaModule.namespace}
 }
@@ -204,6 +215,143 @@ test('repeated cursors and the page budget fail without publishing a truncated f
 })
 
 const props={user:{nick:'合成用户'},people:[],posts:[],onLike(){},onComment(){},onProfile(){},onWorld(){}}
+test('removing the second attachment by its accessible name keeps the first and third images in order', async () => {
+ const h=await harness('moments.tsx',undefined,new Map(),{photoReader:async file=>file.name})
+ find(h.render(props),n=>n.type==='button'&&n.props['aria-label']==='moments.post').props.onClick()
+ const open=composer(h.render(props))
+ await open.props.onAddPhotos(['first','second','third'].map(name=>({name})))
+ function controls(){
+  const sheet=composer(h.render(props))
+  return nodes(h.renderType(sheet.type,sheet.props))
+ }
+ const before=controls()
+ assert.deepEqual(before.filter(n=>n.type==='img').map(n=>n.props.alt),['第 1 张配图','第 2 张配图','第 3 张配图'])
+ before.find(n=>n.type==='button'&&n.props['aria-label']==='移除第 2 张照片').props.onClick()
+ const after=controls()
+ assert.deepEqual(after.filter(n=>n.type==='img').map(n=>[n.props.src,n.props.alt]),[['first','第 1 张配图'],['third','第 2 张配图']])
+ assert(after.some(n=>n.props.role==='status'&&n.props.children==='照片 2 / 9 张'))
+ assert(!after.some(n=>n.props['aria-label']==='移除第 3 张照片'))
+ h.unmount()
+})
+
+test('the composer shows how many files exceeded the nine-photo limit and allows replacements',async()=>{
+ const h=await harness('moments.tsx',undefined,new Map(),{photoReader:async file=>file.name})
+ find(h.render(props),n=>n.type==='button'&&n.props['aria-label']==='moments.post').props.onClick()
+ const form=()=>composer(h.render(props)).props
+ const files=Array.from({length:10},(_,index)=>({name:String(index+1)}))
+ await form().onAddPhotos(files.slice(0,8))
+ await form().onAddPhotos(files.slice(8))
+ assert.deepEqual(Array.from(form().imgs),files.slice(0,9).map(file=>file.name))
+ const formElement=composer(h.render(props))
+ assert(find(h.renderType(formElement.type,formElement.props),n=>n.props.role==='status'&&String(n.props.children).includes('最后选择的 1 张照片超出上限')))
+ form().onRemovePhoto(1);await form().onAddPhotos(files.slice(9))
+ assert.equal(form().postState.overLimit,0);assert.equal(form().imgs.at(-1),'10')
+ h.unmount()
+})
+
+test('unsaved edits request confirmation on leaving without opting into device storage',async()=>{
+ let record,writes=0
+ const device={devicePostKey:()=> 'key',DraftChanged:class extends Error{},readDevicePost:async()=>record,
+  writeDevicePost:async(_key,_expected,next)=>{writes++;return record={...next,revision:randomUUID()}}}
+ const h=await harness('moments.tsx',undefined,new Map(),{device}),draft=h.sessionDraft('account.a','a','login')
+ await settle();assert.equal(h.wouldBlockUnload(),false)
+ draft.update({text:'未保存'});assert.equal(h.wouldBlockUnload(),true)
+ await settle();assert.equal(writes,0)
+ await draft.save();assert.equal(h.wouldBlockUnload(),false)
+ draft.update({text:''});assert.equal(h.wouldBlockUnload(),true)
+ await settle();assert.equal(writes,1);assert.equal(record.body.text,'未保存')
+ draft.update({text:'未保存',images:['image']});assert.equal(h.wouldBlockUnload(),true)
+ h.unmount();assert.equal(h.wouldBlockUnload(),false)
+})
+
+test('device drafts require explicit saves and an interrupted publication stays gated after reopening',async()=>{
+ let record,blocked=false
+ const device={devicePostKey:(a,s)=>a+'/'+s,DraftChanged:class extends Error{},
+  readDevicePost:async()=>record,writeDevicePost:async(_key,expected,next,live)=>{
+   assert(live());assert.equal(record?.revision,expected);record={...next,revision:randomUUID()};return record
+  }}
+ const options={device,localRead:()=>{if(blocked)throw Error('Device unavailable');return null}}
+ const page=await harness('moments.tsx',undefined,new Map(),options),draft=page.sessionDraft('account.a','a','login')
+ await settle();draft.update({text:'本机草稿',images:['data:image/jpeg;base64,eA==']});assert.equal(record,undefined)
+ assert.equal(await draft.save(),true);assert.equal(record.body.text,'本机草稿')
+ draft.update({posting:true});assert.equal(await draft.beforePosting(),true)
+ const retry={fingerprint:'f'.repeat(64),key:randomUUID(),clientId:randomUUID(),mediaIds:[randomUUID()]}
+ const journal=draft.retryJournal(draft.read().generation);assert.equal(await journal.remember(retry),true)
+ assert.equal(record.sending,true);assert.equal(record.retry.key,retry.key);page.unmount()
+ blocked=true
+ const next=await harness('moments.tsx',undefined,new Map(),options),restored=next.sessionDraft('account.a','a','login')
+ await settle();assert.equal(restored.read().device,'error');assert.equal(restored.read().text,'')
+ blocked=false;await restored.refresh();assert.equal(restored.read().text,'本机草稿');assert.equal(restored.read().device,'uncertain')
+ await restored.save();assert(!record.sending);restored.update({posting:true});await restored.beforePosting()
+ assert.equal(restored.retryJournal(restored.read().generation).previous.key,retry.key)
+ await restored.published();assert.equal(record.body,undefined);assert.equal(record.retry,undefined);assert.equal(restored.read().text,'');next.unmount()
+})
+test('an opted-in draft serializes late writes and keeps autosave through an empty rewrite until removal',async()=>{
+ let record={revision:randomUUID(),body:{text:'旧手动稿',images:[]}},gate,writes=0
+ const device={devicePostKey:()=> 'key',DraftChanged:class extends Error{},readDevicePost:async()=>record,
+  writeDevicePost:async(_key,expected,next,live)=>{const wait=gate;gate=undefined;if(wait)await wait.promise
+   assert(live());assert.equal(expected,record.revision);writes++;return record={...next,revision:randomUUID()}}}
+ const h=await harness('moments.tsx',undefined,new Map(),{device,fakeTimers:true}),draft=h.sessionDraft('account.a','a','login')
+ await settle();draft.update({text:'手动修改'});h.fireTimers(550);await settle();assert.equal(writes,0);assert.equal(record.body.text,'旧手动稿')
+ await draft.enableAutoSave();assert.equal(record.autoSave,true)
+ const delayed=defer();gate=delayed;draft.update({text:'较早输入'});h.fireTimers(550);await settle()
+ draft.update({text:'最终输入',images:['data:image/jpeg;base64,AA==']});delayed.resolve();await settle()
+ await draft.flushAutoSave();assert.equal(record.body.text,'最终输入');assert.equal(record.body.images.length,1)
+ draft.update({text:'',images:[]});await draft.flushAutoSave();assert.equal(record.body.text,'');assert.equal(record.autoSave,true)
+ draft.update({text:'从空白重写'});h.fireTimers(550);await settle();assert.equal(record.body.text,'从空白重写')
+ draft.update({text:'撤销前'});await draft.forget();draft.update({text:'只留在编辑器'});h.fireTimers(550);await settle()
+ assert.equal(record.body,undefined);assert.equal(draft.read().autoSave,false);assert.equal(draft.read().text,'只留在编辑器');h.unmount()
+})
+test('autosave pauses on unavailable storage, remote conflicts and unconfirmed submission',async()=>{
+ let record,fail=false,writes=0
+ class Changed extends Error {constructor(latest){super('conflict');this.latest=latest}}
+ const device={devicePostKey:()=> 'key',DraftChanged:Changed,readDevicePost:async()=>record,
+  writeDevicePost:async(_key,expected,next)=>{if(fail)throw Error('Quota');if(record?.revision!==expected)throw new Changed(record)
+   writes++;return record={...next,revision:randomUUID()}}}
+ const h=await harness('moments.tsx',undefined,new Map(),{device,fakeTimers:true}),draft=h.sessionDraft('account.a','a','login')
+ await settle();draft.update({text:'第一次'});fail=true;assert.equal(await draft.enableAutoSave(),false);assert.equal(record,undefined)
+ assert.equal(await draft.flushAutoSave(),false);fail=false;await draft.refresh();h.fireTimers(550);await settle();assert.equal(record.autoSave,true)
+ fail=true;draft.update({text:'重试后应写入'});h.fireTimers(550);await settle();assert.equal(draft.read().device,'error');assert.equal(record.body.text,'第一次');assert.equal(await draft.flushAutoSave(),false)
+ fail=false;await draft.refresh();h.fireTimers(550);await settle();assert.equal(record.body.text,'重试后应写入')
+ draft.update({text:''});record={revision:randomUUID(),autoSave:true,body:{text:'另一页',images:[]}};await draft.refresh()
+ assert.equal(draft.read().device,'conflict');assert.equal(draft.read().text,'');assert.equal(await draft.flushAutoSave(),false);h.fireTimers(550);await settle();assert.equal(record.body.text,'另一页')
+ draft.adopt();draft.update({text:'准备发表',posting:true});await draft.beforePosting();assert.equal(record.body.text,'准备发表')
+ const sentAt=writes;draft.update({posting:false,text:'结果未确认'});h.fireTimers(550);await settle();assert.equal(writes,sentAt);assert(record.sending)
+ await draft.published();h.fireTimers(550);await settle();assert.equal(record.body,undefined);assert.equal(draft.read().autoSave,false);h.unmount()
+})
+test('the same login keeps an unpublished post across routes; erasure, sign-out and confirmed publication clear it',async()=>{
+ const session=await harness('moments.tsx')
+ const document=session.sessionDraft('account.a','a')
+ const open=(view,input,label='moments.post')=>{
+  find(view.render(input),node=>node.type==='button'&&node.props['aria-label']===label).props.onClick()
+  return composer(view.render(input)).props
+ }
+ const input={...props,postDraft:document,onPost:async()=>false}
+ const first=await harness('moments.tsx')
+ const start=open(first,input)
+ start.onText('待授权的草稿');await start.onAddPhotos([{name:'photo'}])
+ composer(first.render(input)).props.onPost();await settle();first.unmount()
+ const second=await harness('moments.tsx')
+ const resumed=open(second,{...input,filter:'me'},'继续编辑动态')
+ assert.equal(resumed.text,'待授权的草稿');assert.equal(resumed.imgs.length,1)
+ session.dispatch('xijie:private-drafts-erased',{accountId:'b'})
+ assert.equal(document.read().text,'待授权的草稿')
+ const wait=defer(),accepted={...input,onPost:()=>wait.promise}
+ composer(second.render(accepted)).props.onPost();second.unmount()
+ wait.resolve(true);await settle()
+ assert.equal(document.read().text,'');assert.equal(document.read().images.length,0)
+ const original=defer(),third=await harness('moments.tsx',undefined,new Map(),{photoReader:()=>original.promise})
+ const edit=open(third,input);edit.onText('删除前');const reading=edit.onAddPhotos([{name:'late'}])
+ document.update({saved:{revision:'saved-version',body:{text:'已选保存的私密文字',images:['data:private']}}})
+ session.dispatch('xijie:private-drafts-erased',{accountId:'a'});original.resolve('private-photo');await reading
+ assert.equal(document.read().text,'');assert.equal(document.read().images.length,0)
+ assert.equal(document.read().saved,undefined)
+ composer(third.render(input)).props.onText('切换账号前')
+ const other=session.sessionDraft('account.b','b')
+ assert.notEqual(other,document);assert.equal(other.read().text,'');assert.equal(document.read().text,'')
+ third.unmount();session.unmount()
+})
+
 test('the original composer keeps its draft while pending or rejected, then clears only an acknowledged success',async()=>{
  const waits=[defer(),defer()];let calls=0
  const h=await harness('moments.tsx'),input={...props,onPost:()=>waits[calls++].promise}
@@ -488,6 +636,44 @@ test('lost photo publish acknowledgements reuse uploads across remount while cha
  const changed=wire.calls.filter(call=>call.route==='/v1/posts')[2];assert.notEqual(changed.body.clientPostId,original.body.clientPostId);assert.notEqual(changed.body.mediaIds[0],original.body.mediaIds[0]);h.unmount()
 })
 
+test('an opted-in photo draft replays its exact post from another tab after a lost receipt', async () => {
+ const wire = photoWire({ losePost: true, denyMediaAfterPost: true })
+ const context = makeContext(), photos = [photoSource('red'), photoSource('blue')], text = '保留两张照片的顺序'
+ let remembered
+ const remember = async identity => { remembered = structuredClone(identity); return true }
+ const firstTab = await harness('serviceSocial.ts', wire.fetcher)
+ const first = firstTab.render(context, []).service
+ assert.equal(await first.post(text, photos, { remember }), false)
+ assert.equal(wire.savedPosts.size, 1)
+ assert.match(remembered.fingerprint, /^[0-9a-f]{64}$/)
+ assert(!JSON.stringify(remembered).includes(text))
+ const otherTab = await harness('serviceSocial.ts', wire.fetcher)
+ assert.equal(await otherTab.render(context, []).service.post(text, photos, { previous: remembered, remember }), true)
+ const posts = wire.calls.filter(call => call.route === '/v1/posts')
+ assert.equal(posts[0].key, posts[1].key)
+ assert.deepEqual(posts[0].body, posts[1].body)
+ assert.equal(wire.calls.filter(call => call.method === 'PUT').length, 2)
+ assert.equal(wire.savedPosts.size, 1)
+ // Starting another draft in the original tab must remain a deliberate new post.
+ assert.equal(await first.post(text, photos, { remember }), true)
+ assert.equal(wire.savedPosts.size, 2)
+ const previous = remembered
+ assert.equal(await first.post(text, [...photos].reverse(), { previous, remember }), true)
+ assert.notEqual(remembered.fingerprint, previous.fingerprint)
+ assert.notEqual(remembered.clientId, previous.clientId)
+ assert.equal(wire.savedPosts.size, 3)
+ firstTab.unmount(); otherTab.unmount()
+})
+
+test('a local conflict before sending an opted-in post prevents any social submission', async () => {
+ const wire = photoWire(), context = makeContext()
+ const tab = await harness('serviceSocial.ts', wire.fetcher)
+ const social = tab.render(context, []).service
+ assert.equal(await social.post('冲突的本机草稿', [], { remember: async () => false }), false)
+ assert(!wire.calls.some(call => call.route === '/v1/posts'))
+ tab.unmount()
+})
+
 test('different image contents with the same caption have separate post identities',async()=>{
  const wire=photoWire(),ctx=makeContext(),h=await harness('serviceSocial.ts',wire.fetcher),state=h.render(ctx,[])
  assert.equal(await state.service.post('同一文案',[photoSource('first')]),true);assert.equal(await state.service.post('同一文案',[photoSource('second')]),true)
@@ -547,7 +733,7 @@ test('photo selection preserves order and a closed sheet draft, and cannot updat
  let tree=h.render(input);find(tree,n=>n.type==='button'&&n.props['aria-label']==='moments.post').props.onClick();tree=h.render(input)
  const reading=composer(tree).props.onAddPhotos([{name:'first'},{name:'second'}]);await entered.promise
  composer(h.render(input)).props.onClose();first.resolve('data:first');second.resolve('data:second');await reading
- find(h.render(input),n=>n.type==='button'&&n.props['aria-label']==='moments.post').props.onClick();tree=h.render(input)
+ find(h.render(input),n=>n.type==='button'&&n.props['aria-label']==='继续编辑动态').props.onClick();tree=h.render(input)
  assert.equal(JSON.stringify(composer(tree).props.imgs),JSON.stringify(['data:first','data:second']))
  const late=defer(),h2=await harness('moments.tsx',undefined,new Map(),{photoReader:()=>late.promise});let next=h2.render(input);find(next,n=>n.type==='button'&&n.props['aria-label']==='moments.post').props.onClick();next=h2.render(input)
  const work=composer(next).props.onAddPhotos([{name:'late'}]);h2.unmount();late.resolve('data:late');await work;assert.equal(h2.afterUnmount,0);h.unmount()

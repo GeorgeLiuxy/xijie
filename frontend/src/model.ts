@@ -70,17 +70,18 @@ export function withPersonIdentity(person: Person): Person {
   return person.localId ? person : { ...person, localId: crypto.randomUUID() }
 }
 
+export type PreviewReply = { id: number; at: number; time: string; text: string; canRemember?: Memory }
 export type Msg = (
   | { id: number; kind: 'note'; text: string }
   | { id: number; kind: 'him'; text: string; time: string; canRemember?: Memory; who?: number; speakerDisplayName?: string; speakerPersonId?: string }
-  | { id: number; kind: 'me'; text: string; time: string; voice?: boolean }
-  | { id: number; kind: 'photo'; time: string; src?: string; photo?: PostPhoto }
+  | { id: number; kind: 'me'; text: string; time: string; voice?: boolean; pendingPreviewReply?: PreviewReply }
+  | { id: number; kind: 'photo'; time: string; src?: string; photo?: PostPhoto; pendingPreviewReply?: PreviewReply }
   | { id: number; kind: 'call'; time: string; mode: 'voice' | 'video'; secs: number }
   | { id: number; kind: 'gift'; owner: string; time: string; direction: 'sent' | 'received'; giftId: string; text: string }
 ) & { at?: number; serverId?: string; serverVersion?: number; sequence?: string; generationJobId?: string; generationKind?: 'gather_reply' | 'photo_reply' | 'story_reply'; sourceDomain?: 'virtual_action' | 'virtual_context'; canSuggestMemory?: boolean }
 export type Chats = Record<string, Msg[]>
 
-export type User = { phone: string; dial: string; nick: string; localLoginId?: string }
+export type User = { phone: string; dial: string; nick: string; localLoginId?: string; postDraftSession?: string }
 
 export function withLocalIdentity(user: User): User {
   if (user.phone || user.localLoginId) return user

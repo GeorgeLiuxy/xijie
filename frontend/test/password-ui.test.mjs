@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
+import * as phoneNumber from '../src/auth/phoneNumber.ts'
 const compile = async name => ts.transpileModule(await readFile(new URL('../src/auth/' + name, import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React } }).outputText
 const [code, policyCode] = await Promise.all([compile('PasswordSetup.tsx'), compile('password.ts')])
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)) }
@@ -30,7 +31,7 @@ async function harness(name, props, lang = 'zh-CN') {
   const react = synthetic({ useId() { return `test-${ii++}` }, useState(v) { const i = si++; if (!(i in states)) states[i] = typeof v === 'function' ? v() : v; return [states[i], v => states[i] = typeof v === 'function' ? v(states[i]) : v] }, useRef(v) { const i = ri++; return refs[i] ?? (refs[i] = { current: v }) }, useEffect(fn, deps) { const i = ei++, old = effects[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) queued.push(() => { old?.cleanup?.(); effects[i] = { deps, cleanup: fn() } }) } })
   const policyModule = new vm.SourceTextModule(policyCode, { context }); await policyModule.link(() => assert.fail('Unexpected policy import')); await policyModule.evaluate()
   const mod = new vm.SourceTextModule(code, { context })
-  await mod.link(n => n === 'react' ? react : n === '@phosphor-icons/react' ? synthetic({ Eye: 'Eye', EyeSlash: 'EyeSlash' }) : n === '../i18n' ? synthetic({ useI18n: () => ({ lang }), isZh: () => lang !== 'en' }) : n === './password' ? policyModule : assert.fail('Unexpected import ' + n))
+  await mod.link(n => n === 'react' ? react : n === '@phosphor-icons/react' ? synthetic({ Eye: 'Eye', EyeSlash: 'EyeSlash' }) : n === '../i18n' ? synthetic({ useI18n: () => ({ lang }), isZh: () => lang !== 'en' }) : n === './password' ? policyModule : n === './phoneNumber' ? synthetic(phoneNumber) : assert.fail('Unexpected import ' + n))
   await mod.evaluate()
   const render = next => {
     if (next) props = next

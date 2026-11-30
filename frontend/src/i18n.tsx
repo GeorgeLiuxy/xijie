@@ -50,19 +50,19 @@ type ContentLang = 'zh-CN' | 'en'
 const contentLang = (l: Lang): ContentLang => (l === 'zh-CN' || l === 'zh-TW' ? 'zh-CN' : 'en')
 export const isZh = (l: Lang) => contentLang(l) === 'zh-CN'
 
-export const COUNTRIES: { iso: string; dial: string; name: string }[] = [
-  { iso: 'CN', dial: '+86', name: 'China' },
-  { iso: 'HK', dial: '+852', name: 'Hong Kong' },
-  { iso: 'TW', dial: '+886', name: 'Taiwan' },
-  { iso: 'US', dial: '+1', name: 'United States' },
-  { iso: 'GB', dial: '+44', name: 'United Kingdom' },
-  { iso: 'JP', dial: '+81', name: 'Japan' },
-  { iso: 'KR', dial: '+82', name: 'South Korea' },
-  { iso: 'SG', dial: '+65', name: 'Singapore' },
-  { iso: 'AU', dial: '+61', name: 'Australia' },
-  { iso: 'CA', dial: '+1', name: 'Canada' },
-  { iso: 'DE', dial: '+49', name: 'Germany' },
-  { iso: 'FR', dial: '+33', name: 'France' },
+export const COUNTRIES = [
+  { iso: 'CN', dial: '+86', name: 'China', nameZh: '中国大陆' },
+  { iso: 'HK', dial: '+852', name: 'Hong Kong', nameZh: '中国香港' },
+  { iso: 'TW', dial: '+886', name: 'Taiwan', nameZh: '中国台湾' },
+  { iso: 'US', dial: '+1', name: 'United States', nameZh: '美国' },
+  { iso: 'GB', dial: '+44', name: 'United Kingdom', nameZh: '英国' },
+  { iso: 'JP', dial: '+81', name: 'Japan', nameZh: '日本' },
+  { iso: 'KR', dial: '+82', name: 'South Korea', nameZh: '韩国' },
+  { iso: 'SG', dial: '+65', name: 'Singapore', nameZh: '新加坡' },
+  { iso: 'AU', dial: '+61', name: 'Australia', nameZh: '澳大利亚' },
+  { iso: 'CA', dial: '+1', name: 'Canada', nameZh: '加拿大' },
+  { iso: 'DE', dial: '+49', name: 'Germany', nameZh: '德国' },
+  { iso: 'FR', dial: '+33', name: 'France', nameZh: '法国' },
 ]
 
 /* -------------------------------- storage ------------------------------- */

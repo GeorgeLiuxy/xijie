@@ -23,6 +23,7 @@ import {isModelAttemptUsage} from '../../../runtime/model-execution.mjs'
 import { CallInterestError, CallInterestStore, callInterestInput } from './call-interests.js'
 import {NativeAuthStore,NativeAuthError} from './native-auth.js'
 import {PasswordAuth} from './password.js'
+import { accountPhoneNumber } from './phone-number.js'
 import {PasswordError} from './password-provider.js'
 import {NativeWechatAuth} from './native-wechat.js'
 
@@ -206,10 +207,9 @@ class IdentityController {
     const key = request.get('Idempotency-Key')
     if (!key || !UUID.test(key) || !body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
     const input = body as Record<string, unknown>
+    const phone = accountPhoneNumber(input.dial, input.phone)
     if (Object.keys(input).some(field => !['dial', 'phone', 'purpose'].includes(field)) ||
-        typeof input.dial !== 'string' || !/^\+[1-9]\d{0,3}$/.test(input.dial) ||
-        typeof input.phone !== 'string' || !/^\d{6,14}$/.test(input.phone) ||
-        !/^\+[1-9]\d{6,14}$/.test(input.dial + input.phone) ||
+        !phone ||
         !['sign_in','switch','reauthenticate'].includes(String(input.purpose))) throw invalid()
     if (input.purpose==='reauthenticate'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if (request.get('X-Xijie-Expected-Session') !== undefined || input.purpose !== 'sign_in') await activeSession(this.config, this.store, request)
@@ -219,7 +219,7 @@ class IdentityController {
     const session = readCookie(this.config, request, 'session')
     return { data: await this.embedded.start({
       browserHash: digest(browser), sessionHash: session ? digest(session) : null,
-      key, phone: input.dial + input.phone, purpose: input.purpose as 'sign_in'|'switch'|'reauthenticate',
+      key, phone, purpose: input.purpose as 'sign_in'|'switch'|'reauthenticate',
     }) }
   }
 
@@ -246,7 +246,11 @@ class IdentityController {
   private passwordService(){if(!this.passwords)throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE');return this.passwords}
   private passwordScope(request:Request){const browser=readCookie(this.config,request,'browser'),session=readCookie(this.config,request,'session'),expected=request.get('X-Xijie-Expected-Session');if(!browser)throw new PasswordError(404,'NOT_FOUND');if(expected!==undefined&&!UUID.test(expected))throw invalid();return{browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:expected}}
   private passwordInput(body:unknown,fields:string[]){if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k)))throw invalid();return body as Record<string,unknown>}
-  private passwordPhone(input:Record<string,unknown>){if(typeof input.dial!=='string'||!/^\+[1-9]\d{0,3}$/.test(input.dial)||typeof input.phone!=='string'||!/^\d{6,14}$/.test(input.phone)||!/^\+[1-9]\d{6,14}$/.test(input.dial+input.phone))throw invalid();return input.dial+input.phone}
+  private passwordPhone(input: Record<string, unknown>) {
+    const phone = accountPhoneNumber(input.dial, input.phone)
+    if (!phone) throw invalid()
+    return phone
+  }
   private passwordValue(value:unknown){if(typeof value!=='string'||value.length<1||value.length>4096)throw invalid();return value}
   @Get('auth/password-policy')
   async passwordPolicy(@Req()request:Request){if(Object.keys(request.query).length)throw invalid();return{data:await this.passwordService().policy()}}

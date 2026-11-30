@@ -40,7 +40,10 @@
   outline-offset: 3px;
 }
 .person-space .chat-system-note {
-  color: var(--color-ink-soft);
+  color: var(--color-ink);
+  background: var(--color-paper);
+  padding: .375rem .75rem;
+  border-radius: .75rem;
   text-wrap: balance;
 }
 .person-space .chat-message-bubble[data-direction] {

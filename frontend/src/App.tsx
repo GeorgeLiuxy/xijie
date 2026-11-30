@@ -16,7 +16,8 @@ import { useServiceGifts, type GiftNotification } from './serviceGifts'
 import { useServiceGiftPhotos } from './serviceGiftPhotos'
 import { GiftServiceContext, giftNoticeText } from './gifts/giftServiceContext'
 import { preparePhotos } from './serviceMedia'
-import { Moments } from './moments'
+import { Moments, useMomentsPostDraft } from './moments'
+import { eraseDevicePosts } from './devicePostDraft'
 import { Seek } from './seek'
 import type { ServicePerson } from './auth/PeopleDraftExperience'
 import { displayConfirmedPerson, PeopleReadError, readConfirmedPeople, readConversationWorlds, usePersonManagement, type WorldCard } from './servicePeople'
@@ -25,8 +26,9 @@ import type { ConversationAnchor } from './serviceConversationSearch'
 import type {StoryBranch} from './serviceStoryControls'
 import { useServiceLetters } from './serviceLetters'
 import { useServiceMemories } from './serviceMemories'
-import { useServiceSocial } from './serviceSocial'
+import { useServiceSocial, type PostRetryJournal } from './serviceSocial'
 import { clearConversationDraft } from './conversationHistory'
+import { usePreviewReplies } from './previewReplies'
 import { inferAudience } from './gifts/catalog'
 import { applyGiftReward, getGiftState, receiveGift, openReceivedGift, hasArrived, targetMatchesPerson, receiptMatchesPerson } from './gifts/store'
 import { useGiftState, useArrivalClock } from './gifts/GiftLedger'
@@ -93,6 +95,14 @@ function ServiceApplication() {
   const identity = useIdentitySession()
   const [authMethod,setAuthMethod]=useState<'sms'|'password'>('sms'),[authMessage,setAuthMessage]=useState('')
   const sessionId = identity.view.kind === 'signed-in' ? identity.view.session.id : 'signed-out'
+  const lastDraftSession = useRef<{ owner: string; session: string } | undefined>(undefined)
+  useEffect(() => {
+    if (identity.view.kind !== 'signed-in' && identity.view.kind !== 'signed-out') return
+    const next = identity.view.kind === 'signed-in' ? { owner: 'account.' + identity.view.account.id, session: identity.view.session.id } : undefined
+    const previous = lastDraftSession.current
+    if (previous && (previous.owner !== next?.owner || previous.session !== next.session)) void eraseDevicePosts(previous.owner, previous.session).catch(() => {})
+    lastDraftSession.current = next
+  }, [identity.view.kind, sessionId])
   useEffect(()=>{if(identity.view.kind==='signed-in'){setAuthMethod('sms');setAuthMessage('')}},[sessionId])
   useEffect(()=>{const token=new URLSearchParams(location.search).get('sharedAlbum');if(identity.view.kind==='signed-in'&&token&&/^[A-Za-z0-9_-]{43}$/.test(token))location.assign(import.meta.env.BASE_URL+'gifts/'+token+'?claim=1')},[sessionId])
   const [receipt, setReceipt] = useState(readDeletionReceipt)
@@ -354,6 +364,8 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   const content = useRef<HTMLDivElement>(null)
   const night = isNight(theme)
   const draftOwner = verified ? `account.${verified.account.id}` : user ? accountOwner(user) : 'login.undefined'
+  const postDraft = useMomentsPostDraft(draftOwner, verified?.account.id, verified?.session.id ?? (previewUser ? previewUser.postDraftSession ?? 'preview' : undefined))
+  usePreviewReplies(!serviceMode && user ? draftOwner : null, chats, setChats)
   const giftContext = verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh } : undefined
   const personReminders=useServiceReminders(giftContext)
   const memoryImports=useMemoryImports(giftContext?{...giftContext,onChanged:id=>memoryService?.refresh([id])}:undefined)
@@ -754,8 +766,8 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   useEffect(() => () => { reactTimers.current.forEach(clearTimeout); reactTimers.current = [] }, [draftOwner])
   const later = (ms: number, fn: () => void) => { reactTimers.current.push(window.setTimeout(fn, ms)) }
   const patchPost = (id: number, fn: (p: Post) => Post) => setPosts((ps) => ps.map((p) => (p.id === id ? fn(p) : p)))
-  const addPost = (text: string, images: string[]) => {
-    if (serviceMode) return socialService?.post(text, images) ?? unavailable('发布动态')
+  const addPost = (text: string, images: string[], journal?: PostRetryJournal) => {
+    if (serviceMode) return socialService?.post(text, images, journal) ?? unavailable('发布动态')
     const post: Post = { id: nid(), author: 'me', kind: 'mine', text, images, at: Date.now(), likes: [], comments: [] }
     setPosts((ps) => [post, ...ps])
     // 联系人陆续来点赞、评论（AI 生成，评论带标注）
@@ -763,6 +775,16 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
       later(1800 + i * 2400, () => patchPost(post.id, (x) => (x.likes.includes(p.id) ? x : { ...x, likes: [...x.likes, p.id] })))
       later(3200 + i * 2600, () => patchPost(post.id, (x) => ({ ...x, comments: [...x.comments, { id: nid(), author: p.id, text: buildReply(lang, p, text || '…').text, ai: true, at: Date.now() }] })))
     })
+  }
+  const removePost = serviceMode ? socialService?.remove : async (id: number) => {
+    const keep = (post: Post) => post.id !== id || post.author !== 'me' || post.kind !== 'mine'
+    if (!user || posts.every(keep)) return false
+    const key = accountStateKey(draftOwner)
+    const stored = localStorage.getItem(key)
+    const snapshot = stored ? JSON.parse(stored) : { people, chats, posts, nickname: user.nick }
+    localStorage.setItem(key, JSON.stringify({ ...snapshot, posts: (snapshot.posts ?? []).filter(keep) }))
+    setPosts(current => current.filter(keep))
+    return true
   }
   const toggleLike = (id: number) => {
     if (serviceMode) return socialService?.like(id) ?? unavailable('动态互动')
@@ -830,6 +852,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
       cancelAccountSwitch()
       return
     }
+    if (previewUser && owner !== accountOwner(previewUser)) void eraseDevicePosts(accountOwner(previewUser), previewUser.postDraftSession ?? 'preview').catch(() => {})
     const saved = loadState(lang, owner)
     accountSwitchTrigger.current = null
     setSwitchingAccount(false)
@@ -838,10 +861,11 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     setPeople(saved?.people ?? [])
     setChats(withoutGiftMessages(saved?.chats))
     setPosts(saved?.posts ?? [])
-    setUser({ ...account, nick: saved?.nickname ?? account.nick }); setIntro(false); setRoute({ s: 'home' }); setIris('login')
+    setUser({ ...account, nick: saved?.nickname ?? account.nick, postDraftSession: crypto.randomUUID() }); setIntro(false); setRoute({ s: 'home' }); setIris('login')
   }
   const logout = () => {
     if (identity) { void identity.perform('logout'); return }
+    if (previewUser) void eraseDevicePosts(accountOwner(previewUser), previewUser.postDraftSession ?? 'preview').catch(() => {})
     giftReturnReceived.current = null
     setGift(null); setGiftHub(false); setInvites(false); setGiftResume(null); setRewardNotice('')
     setIncomingGiftId(null); setMySpaceOpen(false); setMySpaceReturnGiftId(null); setSystemInbox(false); setDeliveryError(false)
@@ -938,12 +962,12 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 onSeek={openSeek} />
             )}
             {user && route.s === 'space' && (
-              <Moments user={user} people={people} posts={visiblePosts} onMySpace={openMySpace} onPost={addPost} onRemove={serviceMode ? socialService?.remove : undefined} readPhoto={serviceMode ? socialService?.readPhoto : undefined}
+              <Moments user={user} people={people} posts={visiblePosts} postDraft={postDraft} onMySpace={openMySpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined}
                 onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={(w) => openWorld(w)} />
             )}
             {user && route.s === 'moments' && (
-              <Moments user={user} people={people} posts={visiblePosts} filter={route.author} giftOwner={draftOwner} focusGiftId={route.focusGiftId}
-                onGift={openGift} onBack={backFromPersonalSpace} onPost={addPost} onRemove={serviceMode ? socialService?.remove : undefined} readPhoto={serviceMode ? socialService?.readPhoto : undefined} onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={(w) => openWorld(w)} />
+              <Moments user={user} people={people} posts={visiblePosts} postDraft={postDraft} filter={route.author} giftOwner={draftOwner} focusGiftId={route.focusGiftId}
+                onGift={openGift} onBack={backFromPersonalSpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined} onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={(w) => openWorld(w)} />
             )}
             {user && route.s === 'me' && (
               <MePage user={user} postage={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.credits} vouchers={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.entitlements['return-stamp'] ?? 0}
@@ -1054,8 +1078,8 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 onAdopt={adoptSharedMemory} adopted={giftPerson.memories.flatMap(memory => memory.source?.kind === 'shared' ? [`${memory.source.goalId}:${memory.source.seat}`] : [])} /></Suspense>}
               </div>
               {user && mySpaceOpen && <div className="absolute inset-0 z-[106] bg-canvas" role="dialog" aria-modal="true" inert={!!incomingGiftId} aria-label={isZh(lang) ? '我的空间' : 'My space'}>
-                <Moments user={user} people={people} posts={visiblePosts} filter="me" giftOwner={draftOwner} onReceivedGift={showReceivedGift}
-                  onBack={closeMySpace} onPost={addPost} onRemove={serviceMode ? socialService?.remove : undefined} readPhoto={serviceMode ? socialService?.readPhoto : undefined} onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={openWorld}/>
+                <Moments user={user} people={people} posts={visiblePosts} postDraft={postDraft} filter="me" giftOwner={draftOwner} onReceivedGift={showReceivedGift}
+                  onBack={closeMySpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined} onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={openWorld}/>
               </div>}
               {user && incomingGiftId && <Suspense fallback={<ContextLoading label={isZh(lang) ? '收到的礼物' : 'Received gift'} onClose={closeReceivedGift} />}><ReceivedGiftDetail key={incomingGiftId} owner={draftOwner} id={incomingGiftId}
                 onClose={closeReceivedGift} onVisitSpace={visitMyGiftSpace}
