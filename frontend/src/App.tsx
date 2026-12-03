@@ -27,7 +27,7 @@ import type { ConversationAnchor } from './serviceConversationSearch'
 import type {StoryBranch} from './serviceStoryControls'
 import { useServiceLetters } from './serviceLetters'
 import { useServiceMemories } from './serviceMemories'
-import { useServiceSocial, type PostRetryJournal } from './serviceSocial'
+import { useServiceSocial, type PostPhotoReview, type PostRetryJournal } from './serviceSocial'
 import { clearConversationDraft } from './conversationHistory'
 import { usePreviewReplies } from './previewReplies'
 import { inferAudience } from './gifts/catalog'
@@ -774,8 +774,8 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   useEffect(() => () => { reactTimers.current.forEach(clearTimeout); reactTimers.current = [] }, [draftOwner])
   const later = (ms: number, fn: () => void) => { reactTimers.current.push(window.setTimeout(fn, ms)) }
   const patchPost = (id: number, fn: (p: Post) => Post) => setPosts((ps) => ps.map((p) => (p.id === id ? fn(p) : p)))
-  const addPost = (text: string, images: string[], journal?: PostRetryJournal) => {
-    if (serviceMode) return socialService?.post(text, images, journal) ?? unavailable('发布动态')
+  const addPost = (text: string, images: string[], journal?: PostRetryJournal, onPhotoReview?: (feedback: PostPhotoReview) => void) => {
+    if (serviceMode) return socialService?.post(text, images, journal, onPhotoReview) ?? unavailable('发布动态')
     const post: Post = { id: nid(), author: 'me', kind: 'mine', text, images, at: Date.now(), likes: [], comments: [] }
     if (!user) return false
     const failure = savePreviewAccount(accountStateKey(draftOwner), { people, chats, posts: [post, ...posts], nickname: user.nick })

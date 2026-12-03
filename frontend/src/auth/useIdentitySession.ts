@@ -74,7 +74,8 @@ function storeAttempt(attempt: PendingAttempt | null) {
   } catch { /* Server state is still authoritative. */ }
 }
 
-export function useIdentitySession(phoneOnly = false) {
+export function useIdentitySession(phoneOnly = false, returnRouteKey: 'home' | 'account_deletion' = 'home') {
+  const existingAccountOnly = returnRouteKey === 'account_deletion'
   const [initialEntry] = useState<Entry>(() => phoneOnly ? { callback: null, attempt: null } : readEntry())
   const [view, setView] = useState<View>({ kind: 'checking' })
   const verifiedView=useRef<View>(view);verifiedView.current=view
@@ -122,7 +123,7 @@ export function useIdentitySession(phoneOnly = false) {
     void readData<{id:string;enabled:boolean;nativeHandoffEnabled?:boolean;nativeSdkEnabled?:boolean}[]>('/v1/auth/providers',controller.signal).then(async items=>{
       if(!Array.isArray(items)||items.some(item=>!item||!['apple','wechat','google'].includes(item.id)||typeof item.enabled!=='boolean'||['nativeHandoffEnabled','nativeSdkEnabled'].some(key=>item[key as keyof typeof item]!==undefined&&typeof item[key as keyof typeof item]!=='boolean'))||new Set(items.map(item=>item.id)).size!==items.length)throw new Error('Invalid provider capabilities')
       if(!controller.signal.aborted){
-        const native=isNativeRuntime(), enabled:Record<SocialProvider,boolean>={apple:false,wechat:false,google:false}
+        const native=!existingAccountOnly&&isNativeRuntime(), enabled:Record<SocialProvider,boolean>={apple:false,wechat:false,google:false}
         let browser:SocialProvider[]=[]
         let wechatSdk=false
         if(native){
@@ -140,7 +141,7 @@ export function useIdentitySession(phoneOnly = false) {
       }
     }).catch(()=>{if(!controller.signal.aborted)setProviders({apple:false,wechat:false,google:false})})
     return()=>controller.abort()
-  },[phoneOnly])
+  },[phoneOnly,existingAccountOnly])
 
   const refresh = useCallback(async (keepForm = false) => {
     activeRead.current?.abort()
@@ -257,7 +258,7 @@ export function useIdentitySession(phoneOnly = false) {
     if(providers[provider]!==true)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
     if(purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{})
     currentScope()
-    if(isNativeRuntime()){
+    if(!existingAccountOnly&&isNativeRuntime()){
       if(!nativeEnabled)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
       const transport=nativeTransports.current[provider]??'browser'
       const intent={provider,purpose,...(transport==='wechat_sdk'?{transport}:{}),...(view.kind==='signed-in'?{expectedSessionId:view.session.id,previousAccountId:view.account.id}:{})}
@@ -281,7 +282,7 @@ export function useIdentitySession(phoneOnly = false) {
       await nativeAuth('launch',{...result,...(transport==='wechat_sdk'?{transport}:{}),startKey:saved.startKey,expiresAt:Date.parse(result.expiresAt)});currentScope();return
     }
     if(!providerRequest.current||providerRequest.current.provider!==provider||providerRequest.current.purpose!==purpose||providerRequest.current.scope!==renderedScope)providerRequest.current={provider,purpose,key:crypto.randomUUID(),scope:renderedScope}
-    const result=await readData<{attemptId:string;expiresAt:string;authorizationUrl:string}>('/v1/auth/attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':providerRequest.current.key,...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{})},body:JSON.stringify({client:'web',purpose,provider,returnRouteKey:'home'})})
+    const result=await readData<{attemptId:string;expiresAt:string;authorizationUrl:string}>('/v1/auth/attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':providerRequest.current.key,...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{})},body:JSON.stringify({client:'web',purpose,provider,returnRouteKey})})
     currentScope()
     const target=new URL(result.authorizationUrl)
     if(!/^[0-9a-f-]{36}$/i.test(result.attemptId)||!Number.isFinite(Date.parse(result.expiresAt))||Date.parse(result.expiresAt)<=Date.now()||target.username||target.password||target.hash||target.protocol!=='https:'&&!(target.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(target.hostname)))throw new Error('Invalid provider attempt')
@@ -305,7 +306,7 @@ export function useIdentitySession(phoneOnly = false) {
         method: 'POST', headers: {
           'Content-Type': 'application/json', 'Idempotency-Key': current.key,
           ...(view.kind === 'signed-in' ? { [EXPECTED_SESSION_HEADER]: view.session.id } : {}),
-        }, body: JSON.stringify({ dial, phone, purpose }),
+        }, body: JSON.stringify({ dial, phone, purpose, ...(existingAccountOnly ? { existingAccountOnly } : {}) }),
       })
       currentScope()
       const details: PendingAttempt = {
@@ -361,7 +362,7 @@ export function useIdentitySession(phoneOnly = false) {
     scopeKey:renderedScope.key,
     policy:async signal=>{const value=await passwordData<unknown>('/v1/auth/password-policy',signal);if(!validPasswordPolicy(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     authentication:async signal=>{if(view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED');const value=await passwordData<unknown>('/v1/accounts/me/authentication',signal);if(!validAuthentication(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
-    signIn:async(input,key,signal)=>{const check=requestScope(signal);if(input.purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();const value=await passwordData<{status:string}>('/v1/auth/password-attempts',signal,'POST',input,key);if(value.status!=='verified')throw new IdentityRequestError(502,'INVALID_RESPONSE');passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose:input.purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})};return{status:'verified'}},
+    signIn:async(input,key,signal)=>{const check=requestScope(signal);if(input.purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();const value=await passwordData<{status:string}>('/v1/auth/password-attempts',signal,'POST',existingAccountOnly?{...input,existingAccountOnly}:input,key);if(value.status!=='verified')throw new IdentityRequestError(502,'INVALID_RESPONSE');passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose:input.purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})};return{status:'verified'}},
     challenge:async(input,key,signal)=>{const value=await passwordData<unknown>('/v1/auth/password-challenges',signal,'POST',input,key);if(!validChallenge(value)||value.purpose!==input.purpose)throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     verify:async(id,code,key,signal)=>{if(!authUuid.test(id))throw new IdentityRequestError(400,'INVALID_ARGUMENT');const value=await passwordData<{status:string}>('/v1/auth/password-challenges/'+id+'/verify',signal,'POST',{code},key);if(!['verified','incorrect','expired'].includes(value.status))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value as {status:'verified'|'incorrect'|'expired'}},
     save:async(id,value,key,signal)=>{if(!authUuid.test(id))throw new IdentityRequestError(400,'INVALID_ARGUMENT');const result=await passwordData<{status:string;requiresSignIn:boolean}>('/v1/auth/password-challenges/'+id+'/password',signal,'PUT',{password:value},key);if(result.status!=='completed'||result.requiresSignIn!==true)throw new IdentityRequestError(502,'INVALID_RESPONSE');return{status:'completed',requiresSignIn:true}},

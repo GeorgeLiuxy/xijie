@@ -54,9 +54,9 @@ export class PasswordAuth {
     const legacySocial=!phone&&providers.length===0
     return{password:{canManage:!!phone&&policy.enabled&&policy.resetEnabled,phoneBound:!!phone,maskedPhone:phone?'+'+'*'.repeat(phone.length-4)+phone.slice(-4):null},reauthenticationMethods:{sms:!!phone,social:(['apple','google','wechat'] as const).filter(p=>this.config.socialProviders?.[p]===true&&(legacySocial||providers.includes(p)))}}
   }
-  async login(input:Scope&{key:string;phone:string;password:string;purpose:'sign_in'|'switch';requestId:string}){
+  async login(input:Scope&{key:string;phone:string;password:string;purpose:'sign_in'|'switch';requestId:string;existingAccountOnly?:boolean}){
     const policy=await this.policy();if(!policy.enabled)throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE')
-    const fingerprint=this.proof(JSON.stringify(['login',input.browserHash,input.key,input.phone,input.password,input.purpose,input.expectedSessionId??null])),phoneHash=this.proof('phone:'+input.phone)
+    const fingerprint=this.proof(JSON.stringify(['login',input.browserHash,input.key,input.phone,input.password,input.purpose,input.expectedSessionId??null,...(input.existingAccountOnly?['existing-account-only']:[])])),phoneHash=this.proof('phone:'+input.phone)
     const reserved=await this.tx(async db=>{
       for(const key of ['browser:'+input.browserHash,'phone:'+phoneHash].sort())await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['xijie/password-login/'+key])
       const prior=(await db.query('SELECT * FROM auth_password_logins WHERE browser_hash=$1 AND idempotency_key=$2',[input.browserHash,input.key])).rows[0]
@@ -70,7 +70,7 @@ export class PasswordAuth {
     let claimId:string|undefined,attemptId:string|undefined
     try{
       const state=token(),nonce=token(),verifier=token(),authorizationUrl=await this.oidc.authorize({state,nonce,verifier,fresh:true})
-      const attempt=await this.store.begin({id:row.id,password:true,browserHash:input.browserHash,sessionHash:input.sessionHash,key:'password:'+input.key,purpose:input.purpose,clientRegistrationKey:this.config.clientRegistrationKey,stateHash:hash(state),nonce,verifier,authorizationUrl,expiresAt:new Date(Date.now()+300000)})
+      const attempt=await this.store.begin({id:row.id,password:true,browserHash:input.browserHash,sessionHash:input.sessionHash,key:'password:'+input.key,purpose:input.purpose,clientRegistrationKey:this.config.clientRegistrationKey,stateHash:hash(state),nonce,verifier,authorizationUrl,expiresAt:new Date(Date.now()+300000),...(input.existingAccountOnly?{returnRouteKey:'account_deletion'}:{})})
       attemptId=attempt.id;await this.pool.query('UPDATE auth_password_logins SET attempt_id=$2 WHERE id=$1',[row.id,attempt.id])
       const result=await this.provider.passwordSignIn(attempt.authorizationUrl,input.phone,input.password)
       if(result.callback.searchParams.get('state')!==state)throw conflict()
@@ -78,7 +78,7 @@ export class PasswordAuth {
       if(!claimed||claimed==='completed')throw conflict()
       const principal=await this.oidc.exchange(result.callback,{state,nonce:claimed.nonce,verifier:claimed.verifier,freshSince:claimed.createdAt}),session=token()
       const accepted=await this.store.finish({browserHash:input.browserHash,attemptId:attempt.id,claimId,sessionHash:hash(session),requestId:input.requestId,principal:{issuer:principal.issuer,subject:principal.subject,authenticatedAt:new Date((principal.authTime??Math.floor(Date.now()/1000))*1000)}},async db=>{await db.query("UPDATE auth_password_logins SET phase='completed',result_cipher=$2 WHERE id=$1",[row.id,this.seal(row.id,session)])})
-      if(!accepted)throw scopeChanged();return session
+      if(!accepted)throw input.existingAccountOnly?new PasswordError(401,'AUTH_INVALID_CREDENTIALS'):scopeChanged();return session
     }catch(error){await this.pool.query("UPDATE auth_password_logins SET phase='failed',result_cipher=NULL WHERE id=$1 AND phase='running'",[row.id]);if(attemptId&&claimId)await this.store.fail({browserHash:input.browserHash,attemptId,claimId});throw this.map(error)}
   }
   private dto(row:Row){return{id:row.id,purpose:row.purpose,expiresAt:row.expires_at.toISOString(),resendAt:row.resend_at.toISOString()}}

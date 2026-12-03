@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="webview_upgrade_title">需要更新网页组件</string>
+    <string name="webview_upgrade_explanation">西界需要 %2$d 或更新的网页组件，当前版本为 %1$d。请在手机应用商店更新 Android 系统 WebView 或 Chrome，再回到西界重新检查。如果设备没有可用更新，请换一台设备。</string>
+    <string name="webview_update_open">查看更新方式</string>
+    <string name="webview_update_retry">重新检查</string>
+    <string name="webview_update_open_failed">请打开手机应用商店，搜索 Android 系统 WebView 或 Chrome。</string>
+</resources>

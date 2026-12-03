@@ -1,9 +1,9 @@
 import { openDeviceJournal } from './guestJournal'
-import type { PostRetryIdentity } from './serviceSocial'
+import type { PostPhotoUpload, PostRetryIdentity } from './serviceSocial'
 
 export type MissingPhoto = { slot: number; name: string }
 type DraftBody = { text: string; images: string[]; missingPhotos?: MissingPhoto[] }
-export type DevicePostRecord = { revision: string; body?: DraftBody; autoSave?: boolean; sending?: boolean; retry?: PostRetryIdentity }
+export type DevicePostRecord = { revision: string; body?: DraftBody; autoSave?: boolean; sending?: boolean; retry?: PostRetryIdentity; photoUpload?: PostPhotoUpload }
 export class DraftChanged extends Error {
   constructor(readonly latest?: DevicePostRecord) { super('The saved draft changed') }
 }
@@ -45,11 +45,19 @@ function checked(raw: unknown): DevicePostRecord | undefined {
     if (missing.some((item, index) => !item || !Number.isInteger(item.slot) || item.slot < 0 || item.slot >= slots
       || index > 0 && item.slot <= missing[index - 1].slot || typeof item.name !== 'string')) throw Error('Unreadable photo selection')
   }
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
   if (row.retry) {
-    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
     const ids = row.retry.mediaIds
     if (!row.body || !/^[0-9a-f]{64}$/i.test(row.retry.fingerprint) || !uuid.test(row.retry.key) || !uuid.test(row.retry.clientId)
       || !Array.isArray(ids) || ids.length > 9 || new Set(ids).size !== ids.length || ids.some(id => !uuid.test(id))) throw Error('Unreadable publication attempt')
+  }
+  if (row.photoUpload) {
+    const { fingerprint, key, clientId, keys } = row.photoUpload
+    if (!row.body || !/^[0-9a-f]{64}$/i.test(fingerprint) || !uuid.test(key) || !uuid.test(clientId)
+      || !Array.isArray(keys) || keys.length < 1 || keys.length > 9
+      || keys.some(item => !item || ![item.allocateKey, item.uploadKey, item.completeKey].every(id => typeof id === 'string' && uuid.test(id)))) {
+      throw Error('Unreadable photo upload attempt')
+    }
   }
   return row
 }

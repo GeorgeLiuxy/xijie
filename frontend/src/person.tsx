@@ -263,12 +263,14 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
 
   const flash = (m: string) => { setToast(m); after(2200, () => setToast(null)) }
   const unavailable = () => flash(isZh(lang) ? '这项功能暂时无法使用，输入内容已保留，请稍后再试。' : 'This feature is unavailable right now. Your input is kept; please try again later.')
+  const photoReviewCopy = mediaReviewMessage(remote.photoReviewCode, isZh(lang))
   useEffect(() => {
     if (!remote.feedback) return
+    if (photoReviewCopy && remote.feedback.text === photoReviewCopy) { remote.clearFeedback(); return }
     if (remote.feedback.placement === 'composer') setComposerStatus(remote.feedback.text)
     else flash(remote.feedback.text)
     remote.clearFeedback()
-  }, [remote.feedback, remote.clearFeedback])
+  }, [remote.feedback, remote.clearFeedback, photoReviewCopy])
   useEffect(() => { if (startCall && !canOpenCall) unavailable() }, [startCall, canOpenCall]) // eslint-disable-line react-hooks/exhaustive-deps
   const push = (m: Omit<Msg, 'id'>) => setThread((tt) => [...tt, { ...m, id: nid(), at: Date.now() } as Msg])
   const copy = async (text: string) => {
@@ -426,9 +428,14 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     setPanel(false)
     setCall(mode)
   }
+  const continuePhoto = async () => {
+    if (remote.sending || remote.photoReviewCode === 'CONTENT_REJECTED' || remote.photoCaptureMissing) return
+    setComposerStatus(null)
+    if (await remote.sendPhoto()) { setPanel(false); beam() }
+  }
   const actions = [
-    { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void remote.sendPhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
-    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void remote.sendPhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
+    { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
+    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
     { key: 'voice', icon: I.Phone, run: () => openCall('voice') },
     { key: 'video', icon: I.Video, run: () => openCall('video') },
     { key: 'letter', icon: I.Mail, run: () => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onLetter() } },
@@ -559,11 +566,23 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
             ))}
           </div>
         )}
-        {serviceConversation && remote.pendingPhoto && (remote.photoReviewCode || remote.photoNeedsSelection || remote.photoCaptureMissing) && <div className="chat-photo-recovery" role="status">
-          <p className="mt-3 text-[12px] leading-relaxed text-muted">{remote.photoReviewCode ? mediaReviewMessage(remote.photoReviewCode, isZh(lang)) : remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
+        {serviceConversation && remote.pendingPhoto && <div className="chat-photo-recovery" role="status">
+          <p className="mt-3 text-[12px] leading-relaxed text-muted">{photoReviewCopy
+            ?? (remote.photoCaptureMissing
+              ? (isZh(lang) ? '本机原图已无法恢复。停止重试后可以重新选图，已发送的照片仍在聊天里。' : 'The original is unavailable. Stop retrying to choose another photo. Any photo already sent stays in the chat.')
+              : remote.photoNeedsSelection
+                ? (isZh(lang) ? '请重选原照片继续发送。找不到原图时，可以停止本机重试。' : 'Choose the original photo to continue. If you cannot find it, stop retrying on this device.')
+                : remote.sending
+                  ? (isZh(lang) ? '正在处理照片…' : 'Processing the photo…')
+                  : (isZh(lang) ? '这张照片的发送结果尚未确认，可以继续原来的发送。' : 'Sending this photo is unconfirmed. You can continue the previous send.'))}</p>
           <div className="mt-2 flex flex-wrap gap-3 text-[13px] text-sky-deep">
-            {!remote.photoCaptureMissing && !remote.photoReviewCode && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
-            <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>
+            {!remote.photoCaptureMissing && !remote.photoNeedsSelection && remote.photoReviewCode !== 'CONTENT_REJECTED' &&
+              <button disabled={remote.sending} onClick={() => { void continuePhoto() }} className="min-h-11 disabled:opacity-50">
+                {photoReviewCopy ? (isZh(lang) ? '查看审核并继续发送' : 'Check review and continue sending') : (isZh(lang) ? '继续发送这张照片' : 'Continue sending this photo')}
+              </button>}
+            {!remote.photoCaptureMissing && !photoReviewCopy && remote.photoNeedsSelection && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
+            {(remote.photoCaptureMissing || remote.photoNeedsSelection || photoReviewCopy) &&
+              <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>}
           </div>
         </div>}
         <input ref={photoInput} type="file" accept="image/*" className="hidden" onChange={(e) => { sendPhoto(e.target.files); e.target.value = '' }} />

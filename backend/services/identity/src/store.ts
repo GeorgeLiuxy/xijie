@@ -1,6 +1,7 @@
 import { type Pool, type PoolClient } from 'pg'
 
 export type ClientPurpose = 'sign_in' | 'switch' | 'reauthenticate'
+export type AuthReturnRoute = 'home' | 'account_deletion'
 export type StorePrincipal = { issuer: string; subject: string; authenticatedAt: Date;authenticationTimeVerified?:boolean }
 export type AttemptDraft = {
   password?:boolean
@@ -12,6 +13,7 @@ export type AttemptDraft = {
   key: string
   purpose: ClientPurpose
   clientRegistrationKey?: string
+  returnRouteKey?: AuthReturnRoute
   stateHash: string
   nonce: string
   verifier: string
@@ -33,6 +35,7 @@ type Attempt = {
   id: string
   purpose: ClientPurpose
   client_registration_key: string
+  return_route_key: AuthReturnRoute
   initiating_session_id: string | null
   expected_generation: number
   state: AttemptState
@@ -68,6 +71,7 @@ export interface RegistrationReferrals {
 }
 
 const attemptColumns = `id, purpose, client_registration_key, initiating_session_id, expected_generation, state, nonce,
+  COALESCE(to_jsonb(auth_attempts)->>'return_route_key','home') AS return_route_key,
   to_jsonb(auth_attempts)->>'credential_kind' AS credential_kind,
   to_jsonb(auth_attempts)->>'social_provider' AS social_provider,
   COALESCE((to_jsonb(auth_attempts)->>'native_handoff')::boolean,false) AS native_handoff,
@@ -161,7 +165,7 @@ export class IdentityStore {
       const prior = attempts.rows[0]
       const registration = draft.clientRegistrationKey ?? 'web-local'
       if (prior) {
-        if (prior.purpose !== draft.purpose || prior.credential_kind!==(draft.password?'password':null)||prior.client_registration_key !== registration || prior.social_provider!==(draft.provider??null)||prior.native_handoff!==(draft.nativeHandoff===true)||
+        if (prior.purpose !== draft.purpose || prior.return_route_key !== (draft.returnRouteKey ?? 'home') || prior.credential_kind!==(draft.password?'password':null)||prior.client_registration_key !== registration || prior.social_provider!==(draft.provider??null)||prior.native_handoff!==(draft.nativeHandoff===true)||
             prior.initiating_session_id !== initiatingSessionId) {
           throw new StoreError('IDEMPOTENCY_CONFLICT')
         }
@@ -191,46 +195,52 @@ export class IdentityStore {
       if(draft.provider)await client.query('UPDATE auth_attempts SET social_provider=$2 WHERE id=$1',[draft.id,draft.provider])
       if(draft.password)await client.query("UPDATE auth_attempts SET credential_kind='password' WHERE id=$1",[draft.id])
       if(draft.nativeHandoff)await client.query('UPDATE auth_attempts SET native_handoff=true WHERE id=$1',[draft.id])
+      if(draft.returnRouteKey==='account_deletion')await client.query("UPDATE auth_attempts SET return_route_key='account_deletion' WHERE id=$1",[draft.id])
       await onAccepted?.(client,draft.id)
-      await this.referrals?.capture(client,draft.browserHash,draft.id,draft.purpose)
+      if(draft.returnRouteKey!=='account_deletion')await this.referrals?.capture(client,draft.browserHash,draft.id,draft.purpose)
       return { id: draft.id, expiresAt: draft.expiresAt, authorizationUrl: draft.authorizationUrl }
     })
   }
 
   async claim(input: { browserHash: string; stateHash: string; claimId: string }): Promise<Claim | 'completed' | null> {
+    return (await this.claimWeb(input)).attempt
+  }
+
+  async claimWeb(input: { browserHash: string; stateHash: string; claimId: string }): Promise<{returnRouteKey:AuthReturnRoute;attempt:Claim|'completed'|null}> {
     return this.transaction(async client => {
       const slot = await this.lockSlot(client, input.browserHash)
-      if (!slot) return null
+      if (!slot) return {returnRouteKey:'home',attempt:null}
       const result = await client.query<Attempt>(
         `SELECT ${attemptColumns} FROM auth_attempts WHERE slot_id = $1 AND state_hash = $2 FOR UPDATE`,
         [slot.id, input.stateHash],
       )
       const attempt = result.rows[0]
-      if (attempt?.state === 'completed') return 'completed'
-      if (!attempt || attempt.state !== 'pending' || !attempt.nonce || !attempt.pkce_verifier) return null
+      const returnRouteKey=attempt?.return_route_key??'home'
+      if (attempt?.state === 'completed') return {returnRouteKey,attempt:'completed'}
+      if (!attempt || attempt.state !== 'pending' || !attempt.nonce || !attempt.pkce_verifier) return {returnRouteKey,attempt:null}
 
       const now = await this.now(client)
       if (attempt.expires_at <= now) {
         await this.closeAttempt(client, attempt.id, 'expired', now)
-        return null
+        return {returnRouteKey,attempt:null}
       }
       if (attempt.expected_generation !== slot.generation ||
           !await this.initiatingSessionIsCurrent(client, attempt, now)) {
         await this.closeAttempt(client, attempt.id, 'cancelled', now)
-        return null
+        return {returnRouteKey,attempt:null}
       }
-      if (attempt.exchange_lease_until && attempt.exchange_lease_until > now) return null
+      if (attempt.exchange_lease_until && attempt.exchange_lease_until > now) return {returnRouteKey,attempt:null}
 
       await client.query(
         `UPDATE auth_attempts SET exchange_claim_id = $2,
           exchange_lease_until = LEAST(expires_at, $3::timestamptz + interval '30 seconds')
          WHERE id = $1`, [attempt.id, input.claimId, now],
       )
-      return {
+      return {returnRouteKey,attempt:{
         id: attempt.id, purpose: attempt.purpose, clientRegistrationKey: attempt.client_registration_key,
         nonce: attempt.nonce,
         verifier: attempt.pkce_verifier, createdAt: attempt.created_at,
-      }
+      }}
     })
   }
 
@@ -282,7 +292,8 @@ export class IdentityStore {
         return false
       }
 
-      if (attempt.purpose === 'reauthenticate' && (!identity || identity.account_id !== startingSessions.rows[0]?.account_id)) {
+      if ((!identity && attempt.return_route_key === 'account_deletion')
+        || (attempt.purpose === 'reauthenticate' && (!identity || identity.account_id !== startingSessions.rows[0]?.account_id))) {
         await this.closeAttempt(client, attempt.id, 'cancelled', now)
         return false
       }
@@ -310,7 +321,7 @@ export class IdentityStore {
         await this.closeAttempt(client,attempt.id,'cancelled',now);return false
       }
       // A fresh independent SMS/social proof restores access, without declaring the older password write successful.
-      if(!isNew)await this.referrals?.registered(client,{browserHash:input.browserHash,attemptId:attempt.id,accountId:identity.account_id,purpose:attempt.purpose,isNew:false,now})
+      if(!isNew&&attempt.return_route_key!=='account_deletion')await this.referrals?.registered(client,{browserHash:input.browserHash,attemptId:attempt.id,accountId:identity.account_id,purpose:attempt.purpose,isNew:false,now})
 
       if (attempt.purpose === 'reauthenticate') {
         if (!Number.isFinite(authenticatedAt.getTime()) || authenticatedAt < new Date(Math.floor(attempt.created_at.getTime()/1000)*1000) || authenticatedAt.getTime()>now.getTime()+30000) return false

@@ -18,7 +18,10 @@ const statusText = (status: DataRequest['status'], zh: boolean) => ({
   completed: zh ? '已完成' : 'Completed', failed: zh ? '暂未完成' : 'Not completed',
 })[status]
 
-export function DataRights({ context, mode, authentication }: { context: RightsContext; mode: 'export' | 'delete'; authentication?: AccountAuthenticationControls }) {
+export function DataRights({ context, mode, authentication, exportHint, onDeletionAccepted }: {
+  context: RightsContext; mode: 'export' | 'delete'; authentication?: AccountAuthenticationControls
+  exportHint?: string; onDeletionAccepted?: (receipt: DeletionReceipt) => void
+}) {
   const { lang } = useI18n(), zh = isZh(lang)
   const [request, setRequest] = useState<DataRequest>()
   const [scope, setScope] = useState<ExportIntent['scope']>('account_data')
@@ -224,7 +227,8 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
     await run(async signal => {
       const status = await receiptStatus(value, signal)
       if (!live(signal)) return
-      saveDeletionReceipt({ ...value, requestId: status.id }); setReceipt({ ...value, requestId: status.id }); callbacks.current.onUnauthorized()
+      const accepted = { ...value, requestId: status.id }
+      saveDeletionReceipt(accepted); setReceipt(accepted); onDeletionAccepted?.(accepted); callbacks.current.onUnauthorized()
     })
   }
   async function deleteAccount() {
@@ -237,7 +241,9 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
         const status = await rightsData<DataRequest>(requestPath, signal, context, jsonWrite({ kind: 'delete_account', scope: 'account_data', deletionReceiptId: value.receiptId, statusProof: value.statusProof }, value.key))
         if (!validRequest(status) || status.kind !== 'delete_account') throw new RightsError(502, 'INVALID_RESPONSE')
         if (!live(signal)) return
-        saveDeletionReceipt({ ...value, requestId: status.id })
+        const accepted = { ...value, requestId: status.id }
+        saveDeletionReceipt(accepted)
+        onDeletionAccepted?.(accepted)
         clearPrivateOperationDrafts(context.accountId)
         if (live(signal)) callbacks.current.onUnauthorized()
       } catch (error) {
@@ -251,7 +257,8 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
         try {
           const status = await receiptStatus(value, signal)
           if (!live(signal)) return
-          saveDeletionReceipt({ ...value, requestId: status.id }); callbacks.current.onUnauthorized(); return
+          const accepted = { ...value, requestId: status.id }
+          saveDeletionReceipt(accepted); onDeletionAccepted?.(accepted); callbacks.current.onUnauthorized(); return
         } catch { /* A missing acknowledgement cannot prove that deletion was not accepted. */ }
         throw error
       }
@@ -320,7 +327,7 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
     </> : <>
       <h3>{zh ? '注销当前账号' : 'Delete the current account'}</h3>
       <p>{zh ? '受理后将立即退出所有设备，并开始清除这个账号的人物、对话、珍藏和私人动态。这个操作无法撤销。' : 'Once accepted, all devices lose access and this account’s characters, chats, treasured memories and private posts are erased. This cannot be undone.'}</p>
-      <p>{zh ? '如需保留副本，请先到「隐私与 AI 说明」导出数据。' : 'To keep a copy, export your data from Privacy & AI first.'}</p>
+      <p>{exportHint ?? (zh ? '如需保留副本，请先到「隐私与 AI 说明」导出数据。' : 'To keep a copy, export your data from Privacy & AI first.')}</p>
       <label className="me-ai-check"><input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.currentTarget.checked)} /><span>{zh ? '我了解注销影响，确认删除当前账号' : 'I understand and confirm deletion of the current account'}</span></label>
       <button className="me-secondary me-destructive" disabled={busy || !confirmed} onClick={() => void deleteAccount()}>{busy ? zh ? '正在提交…' : 'Submitting…' : zh ? '确认注销账号' : 'Confirm account deletion'}</button>
       {receipt && receiptKnown && <button className="me-secondary btn-ghost" disabled={busy} onClick={() => void checkDeletion(receipt)}>{zh ? '查看上次注销进度' : 'View previous deletion progress'}</button>}

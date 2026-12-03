@@ -69,6 +69,7 @@ export function ReturnSplash({ worlds }: { worlds: WorldId[] }) {
 /* 界启动画与登录是同一个连续画面：光点 → 地平线 → 两道分离 → 界膜 → 西界 */
 export type EmbeddedAuthControls = {
   phoneOnly?: boolean
+  deletionEntry?: boolean
   state: 'ready' | 'unavailable'
   providers:Record<SocialProvider,boolean>
   startProvider:(provider:SocialProvider,signal:AbortSignal)=>Promise<void>
@@ -113,7 +114,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   const [sheet, setSheet] = useState<null | 'region' | 'lang' | 'methods'>(null)
   const [provider, setProvider] = useState<SocialProvider | null>(null)
   const [success, setSuccess] = useState(false)
-  const [notice, setNotice] = useState<'agreement' | 'unavailable' | 'incorrect' | 'expired' | 'canceled' | 'rate-limited' | 'invalid-phone' | null>(null)
+  const [notice, setNotice] = useState<'agreement' | 'unavailable' | 'incorrect' | 'expired' | 'canceled' | 'rate-limited' | 'invalid-phone' | 'account-unverified' | null>(null)
   const [providerError, setProviderError] = useState<string | false>(false)
   const [pending, setPending] = useState<'sms' | 'verify' | 'provider' | null>(null)
   const [passwordBusy,setPasswordBusy]=useState(false),passwordBusyRef=useRef(false),passwordBack=useRef<(()=>void)|undefined>(undefined)
@@ -197,6 +198,12 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
           setNotice('invalid-phone')
           phoneInput.current?.focus({ preventScroll: true })
         }
+        else if (action === 'verify' && error instanceof IdentityRequestError && error.code === 'AUTH_EXISTING_ACCOUNT_REQUIRED') {
+          setStep('phone')
+          setChallenge(null)
+          setCode('')
+          setNotice('account-unverified')
+        }
         else if (step === 'code' && error instanceof IdentityRequestError && (error.code === 'AUTH_CHALLENGE_EXPIRED' || error.code === 'AUTH_RESTART_REQUIRED')) {
           setChallenge(null)
           setCode('')
@@ -230,7 +237,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
 
   const phoneIssue = phoneInputError(dial, phone, isZh(lang))
   function canProceed() {
-    if (agree) return true
+    if (agree || embedded?.deletionEntry) return true
     setNotice('agreement')
     agreementInput.current?.focus()
     haptic(24)
@@ -341,6 +348,8 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
     ? zh ? '账号服务暂时不可用，请稍后重试。' : 'The account service is unavailable. Please try again.'
     : notice === 'rate-limited'
       ? retryIn > 0 ? zh ? `操作太频繁，请 ${retryIn} 秒后重试。` : `Too many attempts. Try again in ${retryIn} seconds.` : zh ? '现在可以重新尝试。' : 'You can try again now.'
+    : notice === 'account-unverified'
+      ? zh ? '未能验证原有账号，请用你原先的登录方式重试。' : 'We could not verify the existing account. Try your original sign-in method.'
     : notice === 'unavailable' || notice === 'canceled' ? t(`auth.feedback.${notice}`) : ''
   const phoneError = notice === 'invalid-phone' ? phoneIssue?.text ?? (zh ? '手机号格式不正确，请检查号码和国家或地区代码。' : 'Check your phone number and country or region code.') : ''
   const codeError = notice === 'expired' || expired ? t('auth.feedback.expired') : notice === 'incorrect' ? t('auth.feedback.incorrect') : ''
@@ -358,6 +367,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
     {t('auth.methods.other')} <I.Chevron className="h-3.5 w-3.5" />
   </button>
   function agreementControl(inProvider = false) {
+    if (embedded?.deletionEntry) return null
     const active = inProvider === Boolean(provider)
     const invalid = active && notice === 'agreement'
     const errorId = `${feedbackId}-agreement`

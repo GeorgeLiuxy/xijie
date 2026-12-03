@@ -893,3 +893,65 @@ test('a private photo post waits for safety approval and keeps its original cont
  assert.equal(wire.resources.size,1);assert.equal(wire.calls.filter(c=>c.method==='PUT').length,1);assert.equal(wire.savedPosts.size,0)
  decision=undefined;assert.equal(await state.service.post('需要保留的动态',photos),true);assert.equal(wire.savedPosts.size,1);assert.equal(wire.resources.size,1);h.unmount()
 })
+
+test('a draft resumes the same photo after complete browser session storage loss and keeps an unknown Social receipt uncertain',async()=>{
+ const context=makeContext(), wire=photoWire({losePost:true})
+ let awaitingReview=true
+ const fetcher=async (route, init={})=>{
+  const response=await wire.fetcher(route,init)
+  if(awaitingReview && (route.endsWith('/complete') || /^\/v1\/media\/[a-f0-9-]+$/.test(route))){
+   return json({...((await response.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+  }
+  return response
+ }
+ const seen=[], persisted=[], savedUploads=[]
+ const journal={
+  rememberUpload:async next=>{savedUploads.push(structuredClone(next));return true},
+  remember:async next=>{persisted.push(next);return true},
+ }
+ const photos=[photoSource('same-photo')]
+ const first=await harness('serviceSocial.ts',fetcher,new Map())
+ assert.equal(await first.render(context,[]).service.post('保留文字',photos,journal,result=>seen.push(result)),false)
+ assert.equal(persisted.length,0);assert.equal(wire.savedPosts.size,0);assert.equal(first.render(context,[]).notice,null)
+ assert.equal(seen.length,1);assert.equal(seen[0].index,0);assert.equal(seen[0].rejected,false)
+ assert.equal(savedUploads.length,1)
+ assert.deepEqual(Object.keys(savedUploads[0]).sort(),['clientId','fingerprint','key','keys'])
+ assert(!JSON.stringify(savedUploads[0]).includes('保留文字'))
+ assert.equal(savedUploads[0].keys[0].allocateKey,wire.calls.find(call=>call.route==='/v1/media').key)
+ first.unmount()
+ awaitingReview=false
+ const reopened=await harness('serviceSocial.ts',fetcher,new Map())
+ const fromDevice={...journal,photoUpload:savedUploads[0]}
+ assert.equal(await reopened.render(context,[]).service.post('保留文字',photos,fromDevice,result=>seen.push(result)),false)
+ assert.equal(seen.length,1);assert.equal(wire.savedPosts.size,1);assert.equal(persisted.length,1)
+ const retry={...journal,previous:persisted[0]}
+ assert.equal(await reopened.render(context,[]).service.post('保留文字',photos,retry,result=>seen.push(result)),true)
+ assert.equal(wire.calls.filter(call=>call.method==='PUT').length,1)
+ assert.equal(wire.resources.size,1)
+ assert.equal(wire.savedPosts.size,1)
+ reopened.unmount()
+})
+
+test('the post editor releases a saved draft after a pre-publication review and identifies the rejected photo',async()=>{
+ let saved,writes=0
+ const device={devicePostKey:()=> 'device-draft',DraftChanged:class extends Error{},readDevicePost:async()=>saved,
+  writeDevicePost:async (_key,_prior,next)=>{saved={...next,revision:randomUUID()};return saved}}
+ const h=await harness('moments.tsx',undefined,new Map(),{device,photoReader:async file=>file.name})
+ const draft=h.sessionDraft('account.a','a','session');await settle()
+ const input={...props,postDraft:draft,onPost:(_text,_images,_journal,review)=>{
+  writes++;review({message:'有照片未通过安全审核。',rejected:true,index:1});return false
+ }}
+ const open=()=>find(h.render(input),node=>node.props['aria-label']==='moments.post').props.onClick()
+ const form=()=>composer(h.render(input)).props
+ const body=()=>{const sheet=composer(h.render(input));return h.renderType(sheet.type,sheet.props)}
+ open();form().onText('保留的动态');await form().onAddPhotos([{name:'first'},{name:'second'},{name:'third'}]);await draft.enableAutoSave()
+ form().onPost();await settle()
+ assert.equal(saved.sending,undefined);assert.equal(form().text,'保留的动态');assert.equal(form().imgs.length,3)
+ assert(find(body(),node=>node.props['aria-label']==='更换第 2 张照片'))
+ assert.match(nodes(body()).find(node=>node.props.role==='status'&&Array.isArray(node.props.children)&&node.props.children.includes('这条动态尚未发表。')).props.children.join(''),/尚未发表/)
+ form().onPost();assert.equal(writes,1)
+ await form().onAddPhotos([{name:'replacement'}],1)
+ assert.deepEqual(Array.from(form().imgs),['first','replacement','third'])
+ assert.equal(form().postState.photoReview,undefined)
+ h.unmount()
+})

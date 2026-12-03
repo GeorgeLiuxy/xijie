@@ -46,7 +46,9 @@ HTTP 例外只在 debug XML 中允许 `127.0.0.1`，没有全局明文放行。d
 
 安装包核验与真机验收分开：键盘、安全区、系统返回和业务路径仍须在实际设备检查。
 
-原生资料导出有一项旧网页组件兼容限制：在独立 Android8.0/API26 镜像自带的 Chrome69 上，浏览器可以携带 `SameSite=Lax` 会话 cookie，但原生 `CookieManager.getCookie()` 返回空。原生导出现在仅在 cookie 为空、API26+ 能确认实际宿主是 Chromium 标准提供程序且主版本低于74时，返回 `EXPORT_WEBVIEW_OUTDATED`，提示到应用商店更新 Android System WebView 或 Chrome、重新打开应用后重试；不再把这一已知情况当作登录失效。API24/25、无法读取版本或厂商自有版本号不据此推测拦截。74仅是这项已知原生导出问题的判断边界，不是整个应用的最低 WebView 版本声明。HttpOnly、SameSite、固定第一方源、账号归属及会话校验保持原有规则；不能通过去除安全属性兼容旧组件。受控端点与系统 SAF 的真实保存、文件回读、取消和写后校验失败证据见 [API26验证说明](../.tmp/phone-ux-followup-20261116/legacy-export/README.md)，其中省略 SameSite 的诊断路径不能代替现行会话策略下的业务验收。
+Android 包的安装下限是 API24，当前发布网页面向 Chromium 111 或更新版本。启动时读取真实 WebView 的内核标记。识别到内核低于该版本时，应用会在加载网页前显示原生更新提示，用户可更新网页组件后重新检查。无法识别版本时由原宿主继续处理。更新提示使用系统语言，也能在离线时显示。iOS 工程仍以 iOS 16.4 为最低系统版本。各端实际支持范围还需用最低声明环境安装发布包并走完关键任务。[Vite 构建目标](https://vite.dev/guide/build.html#browser-compatibility)
+
+原生资料导出的旧组件故障记录：独立 Android 8.0/API26 镜像的 Chrome69 在网页请求中可以携带 `SameSite=Lax` 会话 cookie，原生 `CookieManager.getCookie()` 返回空。导出层在 cookie 为空，且 API26+ 上能够确认标准 Chromium 提供程序主版本低于74时返回 `EXPORT_WEBVIEW_OUTDATED`，避免把故障判断成登录失效。该条件只适用于导出层。受控端点与系统 SAF 的保存、回读、取消和写后校验失败证据见 [API26验证说明](../.tmp/phone-ux-followup-20261116/legacy-export/README.md)。
 
 麦克风的安装包检查同时要求 `RECORD_AUDIO` 和 `MODIFY_AUDIO_SETTINGS`：当前 Capacitor 的音频捕获权限请求包含这两项，后者是 Android normal 权限，无需另一个运行时确认框。缺少后者可能在用户已允许录音后仍被 WebView 拒绝，人物原声录制和 AI 通话的 `getUserMedia` 都受影响。2026-11-16 已在 Pixel 8／Android 16 定位该缺失并补充主 Manifest；严格检查器已对修复前 debug／unsigned release 实物明确拒验，修复后的最新构建见文末。设备录音仍须独立复验，不能沿用旧哈希或旧 PASS 记录。
 

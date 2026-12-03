@@ -35,6 +35,14 @@ node deploy/production/launch.mjs start --config D:/private/xijie/runtime.json
 
 根目录构建前设置 `VITE_XIJIE_AUTH_MODE=service` 和 `XIJIE_IDENTITY_URL=https://你的同源网页域名`，执行 `pnpm build`；由 TLS 入口提供根目录 `dist/`。静态构建中的相对 `/v1/...` 统一经入口分发，不使用 Vite 开发代理或预览成功数据。收到未知 API 必须返回 404，不能回退成 index.html。支付回调路径在同一个 HTTPS 公网入口转发至 Gifts，并保留原始请求内容及签名头。
 
+预发布时用 `python mobile/verify-shared-ui.py <Android APK> <iOS .app 或 Generated 目录> --check-deployed` 核对两个包配置的域名、包内网页与该域实际返回的网页。工具检查首页、`/account-deletion` 和发布资源的字节，并核对浏览器识别的网页、脚本和样式响应类型。重定向、缺文件、错误响应类型或版本差异均报错。登录、注销、数据保存和跨端回读仍从实际界面另行验收。
+
+### 网页注销入口
+
+应用 Identity 037 迁移，在全部 Identity 实例都升级后再发布服务模式网页。将实际域名下的 `/account-deletion` 填为商店账号删除网址。用无登录状态的手机浏览器直达，从原登录方式开始验证后提交申请。刷新网页后，可用同一浏览器查看该次回执。
+
+旧 Identity 进程不会识别网页注销专用的现有账号限制。升级时将认证流量切换至同版实例。若需回滚旧版本，先停用这个网页入口，再在网关暂停 `POST /v1/auth/attempts`、`POST /v1/auth/sms-challenges` 与 `POST /v1/auth/password-attempts`，阻止已经打开的页面继续创建认证尝试。暂停期间新登录会暂时中断。在网关保留新版处理剩余回跳、验证码核对和注销回执，直到存量尝试均已完成或过期。以停止新建尝试后的五分钟为过期上限，核对无待处理尝试后再将认证流量切回旧实例并恢复普通登录。
+
 ## 正式 AI
 
 把 `model.env.example` 的适用项合入 Identity 和四类模型 worker 的私有配置，配置绝对 `MODEL_API_KEY_FILE`，模型只允许 `https://api.openai.com/v1`。保持 `MODEL_EXECUTION_ENABLED=false` 与 `MODEL_PRODUCTION_APPROVED=false`，直到运营明确批准该环境后才同时置 true。小范围可指定 1–100 个账号 UUID；普通用户发布可明确设置 `MODEL_ALLOWED_ACCOUNT_IDS=*`，此值只在 production 且已批准时有效。

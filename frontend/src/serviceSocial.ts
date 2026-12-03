@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import { nid, type Person, type Post, type PostComment, type PostPhoto } from './model'
-import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto } from './serviceMedia'
+import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto, type MediaUploadKeys, type PostMediaJournal } from './serviceMedia'
 
 type Self = { kind: 'self' }
 type Persona = { kind: 'persona'; personId: string; displayName: string; aiGenerated: true }
@@ -16,8 +16,16 @@ type RemotePost = {
 }
 type CompletePost = { post: RemotePost; comments: RemoteComment[] }
 type Intent = { key: string; clientId: string; storageKey: string; mediaIds?: string[] }
-export type PostRetryIdentity = { fingerprint: string; key: string; clientId: string; mediaIds: string[] }
-export type PostRetryJournal = { previous?: PostRetryIdentity; remember: (intent: PostRetryIdentity) => Promise<boolean> }
+type PostOperation = { fingerprint: string; key: string; clientId: string }
+export type PostRetryIdentity = PostOperation & { mediaIds: string[] }
+export type PostPhotoUpload = PostOperation & { keys: MediaUploadKeys[] }
+export type PostRetryJournal = {
+  previous?: PostRetryIdentity;
+  photoUpload?: PostPhotoUpload;
+  remember: (intent: PostRetryIdentity) => Promise<boolean>;
+  rememberUpload?: (upload: PostPhotoUpload) => Promise<boolean>;
+}
+export type PostPhotoReview = { message: string; rejected: boolean; index?: number }
 async function fingerprintHash(fingerprint: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint))
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -30,7 +38,7 @@ export type FeedReadStatus = 'loading' | 'ready' | 'error'
 export type SocialService = {
   refresh: (announceFailures?: boolean) => Promise<void>
   retryFailed: () => Promise<void>
-  post: (text: string, images: string[], journal?: PostRetryJournal) => Promise<boolean>
+  post: (text: string, images: string[], journal?: PostRetryJournal, onPhotoReview?: (feedback: PostPhotoReview) => void) => Promise<boolean>
   remove: (postId: number, expectedVersion?: number) => Promise<boolean>
   readPhoto: (postId: number, photo: PostPhoto, signal: AbortSignal) => Promise<Blob>
   like: (postId: number) => Promise<boolean>
@@ -281,7 +289,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         if (live() && turn === scope!.refreshId && revision === scope!.revision) { scope!.cache.clear(); scope!.readStatus = 'error'; publish(); clearGeneration(); fail(error) }
       }
     }
-    async function intent(fingerprint: string, knownHash?: string): Promise<Intent> {
+    async function intent(fingerprint: string, knownHash?: string, previousUpload?: PostPhotoUpload): Promise<Intent> {
       let waiting = scope!.intents.get(fingerprint)
       if (!waiting) {
         waiting = (async () => {
@@ -290,13 +298,21 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
           let value: { key: string; clientId: string; mediaIds?: string[] } | undefined
           try { const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null'); if (saved && uuid.test(saved.key) && uuid.test(saved.clientId)
             && (saved.mediaIds === undefined || Array.isArray(saved.mediaIds) && saved.mediaIds.length <= 9 && saved.mediaIds.every((id: unknown) => typeof id === 'string' && uuid.test(id)) && new Set(saved.mediaIds).size === saved.mediaIds.length)) value = { key: saved.key, clientId: saved.clientId, ...(saved.mediaIds ? { mediaIds: saved.mediaIds } : {}) } } catch { /* A live retry retains its identity. */ }
+          if (previousUpload) value = { key: previousUpload.key, clientId: previousUpload.clientId }
           value ??= { key: crypto.randomUUID(), clientId: crypto.randomUUID() }
           try { sessionStorage.setItem(storageKey, JSON.stringify(value)) } catch { /* The live scope retains its intent. */ }
           return { ...value, storageKey }
         })()
         scope!.intents.set(fingerprint, waiting)
       }
-      return waiting
+      const value = await waiting
+      if (previousUpload && (value.key !== previousUpload.key || value.clientId !== previousUpload.clientId)) {
+        value.key = previousUpload.key
+        value.clientId = previousUpload.clientId
+        value.mediaIds = undefined
+        try { sessionStorage.setItem(value.storageKey, JSON.stringify({ key: value.key, clientId: value.clientId })) } catch { /* The device draft already holds the intent. */ }
+      }
+      return value
     }
     function finish(fingerprint: string, value: Intent) {
       scope!.intents.delete(fingerprint)
@@ -321,12 +337,13 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       }
       return item
     }
-    async function mutate(lock: string, execute: () => Promise<void>) {
+    async function mutate(lock: string, execute: () => Promise<void>, handled?: (error: unknown) => boolean) {
       if (!live() || scope!.busy.has(lock)) return false
       scope!.busy.add(lock)
       try { await execute(); return live() } catch (error) {
         if (live() && (error instanceof SocialError || error instanceof MediaError) && [401, 403, 404].includes(error.status) && error.code !== 'PHOTO_STORAGE_PERMISSION_REQUIRED') { scope!.cache.clear(); scope!.revision++; scope!.readStatus = 'error'; publish(); clearGeneration() }
-        fail(error, true); return false
+        if (live() && !handled?.(error)) fail(error, true)
+        return false
       } finally { scope!.busy.delete(lock) }
     }
     const service: SocialService = {
@@ -357,38 +374,66 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
           if (live()) { setRetryState({ key: scope!.key, available: scope!.retryableJobs.size > 0, busy: false }); await refresh(true) }
         }
       },
-      post: (body, images, journal) => mutate('post', async () => {
-        body = body.trim()
-        if ((!body && !images.length) || !text(body, 500)) throw new SocialError(400, 'INVALID_REQUEST')
-        const prepared = await preparePhotos(images)
-        if (!live()) throw new DOMException('Canceled', 'AbortError')
-        const fingerprint = prepared.length ? JSON.stringify(['post', body, prepared.map(photo => [photo.sha256, photo.mimeType, photo.byteSize])]) : JSON.stringify(['post', body])
-        const digest = journal ? await fingerprintHash(fingerprint) : undefined
-        const recovered = journal?.previous && journal.previous.fingerprint === digest ? journal.previous : undefined
-        const operation = recovered ?? await intent(fingerprint, digest)
-        if (!live()) throw new DOMException('Canceled', 'AbortError')
-        if (operation.mediaIds !== undefined && operation.mediaIds.length !== prepared.length) throw invalid()
-        const mediaIds = operation.mediaIds ?? (prepared.length ? await scope!.media.upload(prepared, operation.clientId) : [])
-        if (!live()) throw new DOMException('Canceled', 'AbortError')
-        // Once submission can have reached Social, its exact attachment list is
-        // part of that immutable intent. Retry Social directly even if Media
-        // reads have since been revoked; never replace an unknown committed post.
-        if (journal && digest) {
-          // Hand the exact request to the opted-in device draft before Social can receive it.
-          // Retiring the tab's copy also lets a later deliberate post use a fresh identity.
-          if (!await journal.remember({ fingerprint: digest, key: operation.key, clientId: operation.clientId, mediaIds })) throw new SocialError(409, 'DEVICE_DRAFT_UNCONFIRMED')
+      post: (body, images, journal, onPhotoReview) => {
+        let uploadingPhotos = false
+        return mutate('post', async () => {
+          body = body.trim()
+          if ((!body && !images.length) || !text(body, 500)) throw new SocialError(400, 'INVALID_REQUEST')
+          const prepared = await preparePhotos(images)
           if (!live()) throw new DOMException('Canceled', 'AbortError')
-          if ('storageKey' in operation) finish(fingerprint, operation)
-        } else if ('storageKey' in operation && prepared.length && operation.mediaIds === undefined) {
-          operation.mediaIds = mediaIds
-          try { sessionStorage.setItem(operation.storageKey, JSON.stringify({ key: operation.key, clientId: operation.clientId, mediaIds })) } catch { /* The live intent retains the binding. */ }
-        }
-        const item = post((await request<RemotePost>('/v1/posts', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key }, body: JSON.stringify({ clientPostId: operation.clientId, body, mediaIds }) })).data)
-        if (item.kind !== 'user' || item.body !== body || JSON.stringify(item.mediaIds) !== JSON.stringify(mediaIds)) throw invalid()
-        apply(await complete(item))
-        if (!journal && 'storageKey' in operation) finish(fingerprint, operation)
-        scope!.media.finish(operation.clientId)
-      }),
+          const fingerprint = prepared.length ? JSON.stringify(['post', body, prepared.map(photo => [photo.sha256, photo.mimeType, photo.byteSize])]) : JSON.stringify(['post', body])
+          const digest = journal ? await fingerprintHash(fingerprint) : undefined
+          const recovered = journal?.previous && journal.previous.fingerprint === digest ? journal.previous : undefined
+          const previousUpload = journal?.photoUpload && journal.photoUpload.fingerprint === digest ? journal.photoUpload : undefined
+          const operation = recovered ?? await intent(fingerprint, digest, previousUpload)
+          if (!live()) throw new DOMException('Canceled', 'AbortError')
+          if (operation.mediaIds !== undefined && operation.mediaIds.length !== prepared.length) throw invalid()
+          let postJournal: PostMediaJournal | undefined
+          uploadingPhotos = operation.mediaIds === undefined && prepared.length > 0
+          if (uploadingPhotos && journal?.rememberUpload && digest) {
+            const rememberUpload = journal.rememberUpload
+            let upload = previousUpload ?? { fingerprint: digest, key: operation.key, clientId: operation.clientId,
+              keys: await scope!.media.postUploadKeys(prepared, operation.clientId) }
+            if (!live()) throw new DOMException('Canceled', 'AbortError')
+            if (!previousUpload && !await rememberUpload(upload)) throw new SocialError(409, 'DEVICE_DRAFT_UNCONFIRMED')
+            postJournal = {
+              keys: upload.keys,
+              replaceKey: async (index, keys) => {
+                const next = { ...upload, keys: upload.keys.map((old, position) => position === index ? keys : old) }
+                if (!live() || !await rememberUpload(next)) return false
+                upload = next
+                return live()
+              },
+            }
+          }
+          const mediaIds = operation.mediaIds ?? (uploadingPhotos ? await scope!.media.upload(prepared, operation.clientId, undefined, postJournal) : [])
+          uploadingPhotos = false
+          if (!live()) throw new DOMException('Canceled', 'AbortError')
+          // Once the post request can have reached Social, replay its exact
+          // attachment list and keys even if Media reads are now denied.
+          if (journal && digest) {
+            if (!await journal.remember({ fingerprint: digest, key: operation.key, clientId: operation.clientId, mediaIds })) throw new SocialError(409, 'DEVICE_DRAFT_UNCONFIRMED')
+            if (!live()) throw new DOMException('Canceled', 'AbortError')
+            if ('storageKey' in operation) finish(fingerprint, operation)
+          } else if ('storageKey' in operation && prepared.length && operation.mediaIds === undefined) {
+            operation.mediaIds = mediaIds
+            try { sessionStorage.setItem(operation.storageKey, JSON.stringify({ key: operation.key, clientId: operation.clientId, mediaIds })) } catch { /* The live intent retains the binding. */ }
+          }
+          const item = post((await request<RemotePost>('/v1/posts', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key }, body: JSON.stringify({ clientPostId: operation.clientId, body, mediaIds }) })).data)
+          if (item.kind !== 'user' || item.body !== body || JSON.stringify(item.mediaIds) !== JSON.stringify(mediaIds)) throw invalid()
+          apply(await complete(item))
+          if (!journal && 'storageKey' in operation) finish(fingerprint, operation)
+          scope!.media.finish(operation.clientId)
+        }, error => {
+          // Only an explicit Media response before the post request can rule
+          // out publication. Unknown Social results keep their original intent.
+          if (!uploadingPhotos || !onPhotoReview || !(error instanceof MediaError)) return false
+          const message = mediaReviewMessage(error.code, zh)
+          if (!message) return false
+          onPhotoReview({ message, rejected: error.code === 'CONTENT_REJECTED', index: error.photoIndex })
+          return true
+        })
+      },
       remove: (id, expected) => mutate('remove:' + id, async () => {
         const cached = scope!.cache.values(), current = [...cached].find(item => identifier(item.post.id) === id)
         const previous = scope!.deleteTargets.get(id)

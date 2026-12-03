@@ -8,6 +8,7 @@ import { isNativeRuntime } from './mobile/back'
 if (isNativeRuntime()) document.documentElement.classList.add('native-app')
 
 const App = React.lazy(() => import('./App'))
+const AccountDeletionPage = React.lazy(() => import('./auth/AccountDeletionPage'))
 const MiniRecords = React.lazy(() => import('./mini/MiniRecords'))
 const GiftGoalEntry = React.lazy(() => import('./gifts/GiftGoals').then(module => ({ default: module.GiftGoalEntry })))
 const InviteEntry = React.lazy(() => import('./gifts/InviteFriends').then(module => ({ default: module.InviteEntry })))
@@ -23,7 +24,8 @@ const isInteractionPreview = pathname === '/design-interaction'
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <React.Suspense fallback={<div className="min-h-screen flex items-center justify-center text-ink-soft">正在打开西界…</div>}>
-      {pathname === '/mini/records' ? <MiniRecords /> : isNewUserInvitation ? <InviteEntry /> : isGiftInvitation ? <GiftGoalEntry /> : identityMode ? <App /> : isInteractionPreview ? <InteractionPreview /> : isRelay ? <RelayEntry /> : <App />}
+      {pathname === '/account-deletion' ? <AccountDeletionPage serviceEnabled={identityMode} />
+        : pathname === '/mini/records' ? <MiniRecords /> : isNewUserInvitation ? <InviteEntry /> : isGiftInvitation ? <GiftGoalEntry /> : identityMode ? <App /> : isInteractionPreview ? <InteractionPreview /> : isRelay ? <RelayEntry /> : <App />}
     </React.Suspense>
   </React.StrictMode>,
 )

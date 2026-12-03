@@ -41,10 +41,12 @@ https://app.example.test:8443 {
         @unknownApi path /v1/* /api/*
         respond @unknownApi 404
         root * /absolute/workspace/dist
-        handle /.well-known/apple-app-site-association {
+        @nativeAssociation path /.well-known/apple-app-site-association /.well-known/assetlinks.json
+        handle @nativeAssociation {
             header Content-Type application/json
             file_server
         }
+        file_server /assets/*
         try_files {path} /index.html
         file_server
     }

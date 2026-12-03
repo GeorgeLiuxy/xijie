@@ -73,14 +73,15 @@ test('the existing Photos action retries a pending intent without opening a new 
  const action=all(tree).find(n=>n.type==='button'&&n.props.key==='photo');assert(action);action.props.onClick();await settle();assert.equal(sent.length,1);assert.equal(sent[0],undefined);assert.equal(h.writes,0)
 })
 
-test('only a photo missing its original file shows recovery controls and neither control can act during sending',async()=>{
+test('a photo missing its original file presents selection and stop controls, both blocked during sending',async()=>{
  for(const lang of ['zh-CN','en']){
   let stopped=0;const remote={...remoteState(),pendingPhoto:true,photoNeedsSelection:true,stopPhotoRetry:async()=>{stopped++;return true}},h=harness(remote,lang),p=props()
   let tree=h.render(p),buttons=all(tree).filter(n=>n.type==='button'),retry=buttons.find(n=>(n.props.children??[]).join('')===(lang==='en'?'Choose original photo again':'重选原照片')),stop=buttons.find(n=>(n.props.children??[]).join('')===(lang==='en'?'Stop retrying this photo':'停止重试这张照片'))
   assert(retry&&stop);assert.equal(retry.props.disabled,false);assert.equal(stop.props.disabled,false)
   await stop.props.onClick();assert.equal(stopped,1);assert.equal(h.draft,'保留的文字草稿')
   remote.sending=true;tree=h.render(p);buttons=all(tree).filter(n=>n.type==='button');const disabled=buttons.filter(n=>[lang==='en'?'Choose original photo again':'重选原照片',lang==='en'?'Stop retrying this photo':'停止重试这张照片'].includes((n.props.children??[]).join('')));assert(disabled.every(n=>n.props.disabled));for(const control of disabled)await control.props.onClick();assert.equal(stopped,1)
-  remote.sending=false;remote.photoNeedsSelection=false;assert(!all(h.render(p)).some(n=>n.props?.className==='chat-photo-recovery'))
+  remote.sending=false;remote.photoNeedsSelection=false;assert(!all(h.render(p)).some(n=>[lang==='en'?'Choose original photo again':'重选原照片',lang==='en'?'Stop retrying this photo':'停止重试这张照片'].includes((n.props?.children??[]).join(''))))
+  remote.pendingPhoto=false;assert(!all(h.render(p)).some(n=>n.props?.className==='chat-photo-recovery'))
  }
 })
 
@@ -171,10 +172,22 @@ test('profile call routes open distinct reminder settings with the verified sess
 
 test('photo review uses the existing recovery area without losing text or presenting original-file selection as a review bypass',async()=>{
  for(const lang of ['zh-CN','en'])for(const code of ['MEDIA_REVIEW_PENDING','MEDIA_REVIEW_UNAVAILABLE','CONTENT_REJECTED']){
-  let stopped=0;const remote={...remoteState(),pendingPhoto:true,photoReviewCode:code,stopPhotoRetry:async()=>{stopped++;return true}},h=harness(remote,lang),p=props()
+  let stopped=0,continued=0;const remote={...remoteState(),pendingPhoto:true,photoReviewCode:code,sendPhoto:async()=>{continued++;return false},stopPhotoRetry:async()=>{stopped++;return true}},h=harness(remote,lang),p=props()
   const tree=all(h.render(p)),area=tree.find(n=>n.props?.className==='chat-photo-recovery')
   assert(area);assert.equal(area.props.role,'status');assert(!tree.some(n=>n.type==='button'&&(n.props.children??[]).join('')===(lang==='en'?'Choose original photo again':'重选原照片')))
+  const retry=tree.find(n=>n.type==='button'&&(n.props.children??[]).join('')===(lang==='en'?'Check review and continue sending':'查看审核并继续发送'))
+  if(code==='CONTENT_REJECTED')assert.equal(retry,undefined)
+  else{assert(retry);retry.props.onClick();await settle();assert.equal(continued,1)}
   const stop=tree.find(n=>n.type==='button'&&(n.props.children??[]).join('')===(lang==='en'?'Stop retrying this photo':'停止重试这张照片'))
   assert(stop);await stop.props.onClick();assert.equal(stopped,1);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.writes,0);assert.equal(h.templateCalls,0)
  }
+})
+
+test('a reopened chat with an unconfirmed photo offers a visible retry without touching the separate text draft',async()=>{
+ let continued=0
+ const remote={...remoteState(),pendingPhoto:true,sendPhoto:async()=>{continued++;return false}}
+ const h=harness(remote),tree=all(h.render(props()))
+ const continuePhoto=tree.find(node=>node.type==='button'&&node.props.children.join('')==='继续发送这张照片')
+ assert(continuePhoto);assert.equal(continued,0)
+ continuePhoto.props.onClick();await settle();assert.equal(continued,1);assert.equal(h.draft,'保留的文字草稿')
 })
