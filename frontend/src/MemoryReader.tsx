@@ -35,6 +35,9 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
     && loadedFor?.id === memory.serverId && loadedFor?.version === memory.serverVersion ? loaded : null : memory
   const source = value?.source
   const ownWords = source?.kind === 'local_message' || source?.kind === 'message' && source.authorKind === 'self'
+  const earlierEdit = source?.kind === 'message' && source.authorKind === 'self' && source.originalBody !== undefined
+  const original = earlierEdit ? source.originalBody : value?.body
+  const editLabel = ownWords ? (zh ? '修改标题' : 'Edit title') : t('mem.edit')
   const reader = <ContextSheet label={label} onClose={onClose} className="memory-reader-sheet">
     <header className="memory-reader-heading">
       <h2 className="mr-auto">{label}</h2>
@@ -44,8 +47,12 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
     {value ? <>
       <article className="memory-reader-content">
         <p>{personName}{ownWords && (zh ? ' · 我发的消息' : ' · My chat message')}{ownWords && source.createdAt && ' · ' + fmtFullDate(lang, Date.parse(source.createdAt))}</p>
-        {value.title?.trim() !== value.body?.trim() && <h3>{value.title}</h3>}
-        {value.body && <p className="memory-reader-original">{value.body}</p>}
+        {value.title?.trim() !== original?.trim() && <h3>{value.title}</h3>}
+        {original && <p className="memory-reader-original">{original}</p>}
+        {earlierEdit && <section className="mt-4 border-t border-line pt-3">
+          <h4 className="text-sm text-ink-soft">{zh ? '此前编辑的内容' : 'Earlier edits'}</h4>
+          <p className="memory-reader-original">{value.body}</p>
+        </section>}
       </article>
       {onWriteLetter && value.body?.trim() && <div className="mx-5 mb-5">
         <button type="button" className="min-h-11 w-full inline-flex items-center justify-center gap-2 rounded-full btn-dark px-4 text-[14px]" onClick={() => {
@@ -58,10 +65,12 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
   return <>
     <div hidden={actionsCurrent && (menu || !!editing || !!deleting)}>{reader}</div>
     {actionsCurrent && menu && <Sheet title={label} onClose={() => setMenu(false)}>
-      <button onClick={() => { setMenu(false); setEditing(value) }} className="w-full min-h-12 rounded-2xl glass-light px-4 text-left text-[15px] text-ink">{t('mem.edit')}</button>
+      <button onClick={() => { setMenu(false); setEditing(value) }} className="w-full min-h-12 rounded-2xl glass-light px-4 text-left text-[15px] text-ink">{editLabel}</button>
       <button onClick={() => { setMenu(false); setDeleting(value) }} className="mt-2 w-full min-h-12 rounded-2xl glass-light px-4 text-left text-[15px] text-coral">{t('talk.delete')}</button>
     </Sheet>}
-    {actionsCurrent && editing && <MemorySheet title={t('mem.edit')} draft={editing} editing onClose={() => setEditing(null)} onConfirm={async draft => {
+    {actionsCurrent && editing && <MemorySheet title={editLabel} draft={editing} editing originalBodyReadOnly={ownWords}
+      note={ownWords ? (zh ? '这段聊天原话会保留。' : 'The original chat message is preserved.') : undefined}
+      onClose={() => setEditing(null)} onConfirm={async draft => {
       const result = await service!.update(personId!, editing, draft)
       if (!result) return false
       setLoaded(result); setLoadedFor({ service: service!, personId: personId!, id: result.serverId!, version: result.serverVersion! }); setEditing(result); return true

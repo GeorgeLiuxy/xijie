@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { fmtTime, isZh, useI18n } from './i18n'
 import { validateGiftDelivery, validateReceivedGift, type GiftDeliveryDTO, type ReceivedGiftDTO } from './serviceGifts'
 import { nid, type Msg, type PostPhoto } from './model'
-import { MediaClient, MediaError, validatePostPhoto } from './serviceMedia'
+import { MediaClient, MediaError, mediaReviewMessage, validatePostPhoto } from './serviceMedia'
 import { ChatPhotoUpload, readChatPhotoIntent, type ChatPhotoIntent } from './serviceChatPhotos'
 import type { ReadPrivatePhoto } from './PrivatePhoto'
 import { giftMessageText } from './gifts/messageText'
@@ -62,9 +62,9 @@ type Scope = {
   deleteKeys: Map<string, string>; deleting: Set<string>; polling: boolean; intent?: Intent; uiMessages?: Msg[]; inaccessible?: boolean
   replyBaseline?: string; noticedReplies: Set<string>
   canSend?: boolean
-  photoUpload?: ChatPhotoUpload; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean
+  photoUpload?: ChatPhotoUpload; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string
 }
-type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'; pendingPhoto?: boolean; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean }
+type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'; pendingPhoto?: boolean; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const emptyView = (key = ''): View => ({ key, messages: [], loading: false, sending: false, typing: false, hasOlder: false, hasNewer: false })
 
@@ -248,6 +248,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (!live(scope)) return
     const report = (text: string) => notify(scope, text, sending ? 'composer' : 'toast')
     if (error instanceof MediaError) error = new ConversationError(error.status, error.code)
+    const review = error instanceof ConversationError ? mediaReviewMessage(error.code, zh, sending) : undefined
+    if (review) { report(review); return }
     if (error instanceof ConversationError && error.status === 401) {
       callbacks.current?.onUnauthorized()
       report(zh ? '登录已失效，输入仍保留，请重新登录。' : 'Your session expired. Your input is kept; sign in again.')
@@ -326,8 +328,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     setView(previous => previous.key === scope.key && previous.messages === visible && previous.loading === loading
       && previous.sending === scope.sending && previous.typing === typing && previous.hasOlder === hasOlder && previous.hasNewer === hasNewer && previous.focusServerId === scope.anchor
       && previous.canSend === scope.canSend && previous.pendingText === scope.intent?.text && previous.pendingInputMode===scope.intent?.body.inputMode
-      && previous.pendingPhoto === pendingPhoto && previous.photoNeedsSelection === scope.photoNeedsSelection && previous.photoCaptureMissing === scope.photoCaptureMissing
-      ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode, pendingPhoto, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing })
+      && previous.pendingPhoto === pendingPhoto && previous.photoNeedsSelection === scope.photoNeedsSelection && previous.photoCaptureMissing === scope.photoCaptureMissing && previous.photoReviewCode === scope.photoReviewCode
+      ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode, pendingPhoto, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing, photoReviewCode: scope.photoReviewCode })
     if (!same) callbacks.current?.onMessages?.(visible)
     if (!scope.anchor && scope.replyBaseline !== undefined) for (const message of visible) {
       if (message.kind !== 'him' || !message.serverId || !message.sequence || !message.generationJobId
@@ -567,7 +569,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     window.addEventListener('focus', focus)
     const changed = () => {
       scope.authorityRevision++; scope.readVersion++; scope.reading?.abort()
-      scope.photoUpload?.dispose(); scope.photoUpload = undefined; scope.photoNeedsSelection = false; scope.photoCaptureMissing = false
+      scope.photoUpload?.dispose(); scope.photoUpload = undefined; scope.photoNeedsSelection = false; scope.photoCaptureMissing = false; scope.photoReviewCode = undefined
       scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null
       publish(scope); focus()
     }
@@ -600,14 +602,15 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   async function stopPhotoRetry(expected?: ChatPhotoIntent): Promise<boolean> {
     const scope = current.current, upload = scope?.photoUpload
     if (!expected || !scope || scope.key !== key || !live(scope) || scope.inaccessible || scope.sending || gathering(scope.service) || scope.service.storyBranchId
-      || !upload || !(scope.photoCaptureMissing || scope.photoNeedsSelection && upload.needsSelection) || upload.intent !== expected) return false
+      || !upload || !(scope.photoReviewCode || scope.photoCaptureMissing || scope.photoNeedsSelection && upload.needsSelection) || upload.intent !== expected) return false
     const authority = scope.authorityRevision
     scope.sending = true; publish(scope)
     try {
-      if (scope.photoCaptureMissing) await upload.stopMissingCapture(expected.key)
+      if (scope.photoReviewCode) await upload.stopReviewedRetry(expected.key)
+      else if (scope.photoCaptureMissing) await upload.stopMissingCapture(expected.key)
       else await upload.stopRetry(expected.key)
       if (!live(scope) || authority !== scope.authorityRevision || scope.photoUpload !== upload) return false
-      scope.photoUpload = undefined; scope.photoNeedsSelection = false; scope.photoCaptureMissing = false
+      scope.photoUpload = undefined; scope.photoNeedsSelection = false; scope.photoCaptureMissing = false; scope.photoReviewCode = undefined
       notify(scope, zh ? '已停止在本机重试。若上次照片已发出，它仍会留在聊天里；现在可以选择新照片。' : 'Retrying has stopped on this device. If the photo was already sent, it stays in the chat. You can now choose a new photo.')
       return true
     } catch {
@@ -699,7 +702,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       publish(scope)
       const intent = await upload.ready()
       if (!live(scope) || authority !== scope.authorityRevision) return false
-      scope.photoNeedsSelection = false
+      scope.photoNeedsSelection = false; scope.photoReviewCode = undefined
       await upload.capture?.beforeMessage()
       if (!live(scope) || authority !== scope.authorityRevision) return false
       scope.readVersion++; scope.reading?.abort()
@@ -728,6 +731,12 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         scope.photoNeedsSelection = false; notify(scope, scope.service.chatCapture!.failure(error, zh)); return false
       }
       const code = error instanceof MediaError || error instanceof ConversationError ? error.code : ''
+      const review = mediaReviewMessage(code, zh)
+      if (review) {
+        scope.photoReviewCode = code; scope.photoNeedsSelection = false
+        notify(scope, review, 'composer')
+        return false
+      }
       if (error instanceof MediaError && code === 'AUTHORIZATION_CHANGED' && !scope.photoUpload?.intent?.media) {
         try { await scope.photoUpload?.finish() } catch { return false }
         if (!scope.photoUpload?.intent) { scope.photoUpload?.dispose(); scope.photoUpload = undefined }
@@ -877,7 +886,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     finally { scope.expanding = false }
   }
   const displayed = view.key === key ? view : emptyView(key)
-  const retryPhoto = displayed.pendingPhoto && (displayed.photoNeedsSelection || displayed.photoCaptureMissing) && current.current?.key === key ? current.current.photoUpload?.intent : undefined
+  const retryPhoto = displayed.pendingPhoto && (displayed.photoReviewCode || displayed.photoNeedsSelection || displayed.photoCaptureMissing) && current.current?.key === key ? current.current.photoUpload?.intent : undefined
   return { ...displayed, conversationId:current.current?.key===key?current.current.conversation:undefined,feedback, clearFeedback,
     safetySupport: support?.scopeKey === key ? support.jobId : undefined,
     dismissSafetySupport: () => setSupport(null),

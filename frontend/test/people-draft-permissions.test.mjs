@@ -45,7 +45,7 @@ async function harness(fetcher, options = {}) {
     }),
     '../i18n': synthetic({ useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true, WORLD_IDS: ['courtyard'] }),
     '../ui': synthetic({ Sheet }), './PrivacyStatement': synthetic({ PrivacyStatement }),
-    '../serviceMedia': synthetic({ MediaError, preparePhotos: async photos => photos, socialPhotoDataUrl: async () => 'data:image/png;base64,cGhvdG8=' }),
+    '../serviceMedia': synthetic({ MediaError, mediaReviewMessage: () => undefined, preparePhotos: async photos => photos, socialPhotoDataUrl: async () => 'data:image/png;base64,cGhvdG8=' }),
     '../servicePersonPhotos': synthetic({ usePersonPhotoMedia: () => ({ urls: {}, client: options.photoDenied ? { upload: async () => { throw new MediaError(403) } } : undefined }), personPhotos: value => value.media ?? [] }),
     '../guestJournal': synthetic(Object.fromEntries(['prepareGuestPersonDraft','readGuestJournal','recordGuestPersonDraft'].map(key => [key, () => assert.fail('A normal draft must not touch guest storage')]))),
   }

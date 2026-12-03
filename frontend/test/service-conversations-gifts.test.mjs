@@ -749,3 +749,66 @@ test('accepted send leaves an anchored window and loads recent history; gift vis
  })
  h.render(service);await settle();assert.equal(await h.render(service).send('新的真实输入'),true);await settle();const view=h.render(service);assert.equal(view.focusServerId,undefined);assert.equal(view.hasNewer,false);assert(view.messages.some(m=>m.sequence==='180'));assert.equal(view.messages.find(m=>m.serverId===f.outgoing.id).text,'[礼物] 送出 鲜花 ×1 · 合成赠言');assert.equal(view.messages.find(m=>m.serverId===f.incoming.id).text,'[礼物] 收到 鲜花 ×1 · 真实生成来源');h.unmount()
 })
+
+
+test('manual photo review survives remount without posting, reuploading or dropping the original retry, and rejection can be explicitly stopped',async()=>{
+ const f=photoFixture(),storage=new Map(),transport=photoTransport(f);let review='MEDIA_REVIEW_PENDING'
+ const fetcher=async(path,init={})=>{
+  const result=await transport.fetcher(path,init)
+  if(path==='/v1/media/'+f.mediaId||path==='/v1/media/'+f.mediaId+'/complete'){
+   const value=(await result.json()).data
+   return response({...value,status:review==='CONTENT_REJECTED'?'rejected':'verifying',failureCode:review})
+  }
+  return result
+ }
+ let h=await harness(fetcher,storage);h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).sendPhoto(f.file),false)
+ let state=h.render(f.context);assert.equal(state.pendingPhoto,true);assert.equal(state.photoReviewCode,review);assert.match(state.feedback.text,/安全审核/);assert.equal(state.feedback.placement,'composer');assert.equal(state.messages.length,0)
+ h.unmount();h=await harness(fetcher,storage);h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).sendPhoto(),false)
+ review='CONTENT_REJECTED';assert.equal(await h.render(f.context).sendPhoto(),false);state=h.render(f.context)
+ assert.equal(state.photoReviewCode,review);assert.equal(state.pendingPhoto,true);assert.match(state.feedback.text,/未通过/)
+ assert.equal(transport.requests.filter(c=>c.path==='/v1/media').length,1);assert.equal(transport.requests.filter(c=>c.method==='PUT').length,1)
+ assert.equal(transport.requests.filter(c=>c.path==='/v1/conversations/'+f.conversationId+'/messages').length,0)
+ const count=transport.requests.length;assert.equal(await state.stopPhotoRetry(),true);assert.equal(transport.requests.length,count);assert.equal(h.render(f.context).pendingPhoto,false);h.unmount()
+})
+
+
+test('a live selected photo waiting review can explicitly stop and choose a different photo without losing the typed channel',async()=>{
+ const f=photoFixture(),storage=new Map(),transport=photoTransport(f)
+ const fetcher=async(path,init={})=>{
+  const result=await transport.fetcher(path,init)
+  if(path.endsWith('/complete')||path==='/v1/media/'+f.mediaId)return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+  return result
+ }
+ const h=await harness(fetcher,storage);h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).sendPhoto(f.file),false)
+ const first=JSON.parse([...storage.entries()].find(([key])=>key.startsWith('xijie.chat-photo.intent.'))[1])
+ assert.equal(await h.render(f.context).stopPhotoRetry(),true);assert.equal(h.render(f.context).pendingPhoto,false);assert.equal(storage.size,0)
+ assert.equal(await h.render(f.context).sendPhoto({...f.file,source:'data:image/jpeg;base64,bmV3IQ=='}),false)
+ const next=JSON.parse([...storage.entries()].find(([key])=>key.startsWith('xijie.chat-photo.intent.'))[1])
+ assert.notEqual(first.clientMessageId,next.clientMessageId);assert.equal(h.render(f.context).photoReviewCode,'MEDIA_REVIEW_PENDING')
+ const allocations=transport.requests.filter(c=>c.path==='/v1/media');assert.equal(allocations.length,2);assert.notEqual(JSON.parse(allocations[0].body).sha256,JSON.parse(allocations[1].body).sha256);assert.equal(transport.requests.filter(c=>c.path.endsWith('/messages')&&c.method==='POST').length,0);h.unmount()
+})
+
+test('native review stop preserves the original and both journals when local or native cleanup fails, including a ready image blocked at binding',async()=>{
+ for(const stage of ['upload','binding']){
+  const f=photoFixture(),native=nativeCaptureProtocol(f),storage=new Map(),transport=photoTransport(f)
+  const fetcher=async(path,init={})=>{
+   native.guardMutation(path,init)
+   if(stage==='binding'&&path==='/v1/conversations/'+f.conversationId+'/messages')return error(423,'MEDIA_REVIEW_PENDING')
+   const result=await transport.fetcher(path,init)
+   if(stage==='upload'&&(path.endsWith('/complete')||path==='/v1/media/'+f.mediaId))return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+   return result
+  }
+  const h=await harness(fetcher,storage,native.bridge);h.capture.setChatCaptureIdentity(f.context)
+  const client=new h.capture.ChatCaptureClient(f.context,()=>true),context={...f.context,chatCapture:client};h.render(context);await settle()
+  assert.equal(await h.render(context).takePhoto(),false);assert.equal(h.render(context).photoReviewCode,'MEDIA_REVIEW_PENDING')
+  const before=[...storage.entries()].sort(),operation=native.record.operationId
+  const remove=storage.delete.bind(storage);storage.delete=key=>key.startsWith('xijie.media.intent.')?false:remove(key)
+  assert.equal(await h.render(context).stopPhotoRetry(),false);assert.equal(native.record.operationId,operation);assert.equal(native.calls.filter(c=>c.method==='release').length,0);assert.deepEqual([...storage.entries()].sort(),before)
+  storage.delete=remove;native.failCleanup()
+  assert.equal(await h.render(context).stopPhotoRetry(),false);assert.equal(native.record.operationId,operation);assert.deepEqual([...storage.entries()].sort(),before);assert.equal(h.render(context).pendingPhoto,true)
+  assert.equal(await h.render(context).stopPhotoRetry(),true);assert.equal(native.record,undefined);assert.equal(storage.size,0);assert.equal(h.render(context).pendingPhoto,false);h.unmount()
+ }
+})

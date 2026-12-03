@@ -68,7 +68,9 @@ export class MediaDataRights {
         )
       ).rows
 
-      return { rows, jobs }
+      const mediaStates=(await db.query('SELECT id,purpose,status,version,failure_code AS "failureCode",created_at AS "createdAt",updated_at AS "updatedAt" FROM media_objects WHERE account_id=$1 ORDER BY id',[accountId])).rows
+      const mediaReviews=(await db.query('SELECT id,media_id AS "mediaId",media_version AS "mediaVersion",policy_version AS "policyVersion",sha256,state,version,reason_code AS "reasonCode",created_at AS "createdAt",decided_at AS "decidedAt" FROM media_moderation_cases WHERE account_id=$1 ORDER BY id',[accountId])).rows
+      return { rows, jobs, mediaStates, mediaReviews }
     })
   }
 
@@ -208,7 +210,7 @@ export class MediaDataRights {
       giftBindings=rows.filter(r=>r.purpose==='gift_delivery_photo').map(r=>({mediaId:r.id,deliveryId:r.gift_delivery_id!,photoVersion:r.gift_photo_version!,mediaVersion:r.version})),
       conversationBindings=rows.filter(r=>r.purpose==='conversation_attachment').map(r=>({mediaId:r.id,conversationId:r.chat_conversation_id!,clientMessageId:r.chat_client_message_id!,messageVersion:r.chat_message_version!,mediaVersion:r.version})),
       voiceExport=await exportVoices(this.store,accountId),
-      data = { media, bindings, personBindings,giftBindings,conversationBindings, jobs: snapshot.jobs,...voiceExport.data }
+      data = { media, bindings, personBindings,giftBindings,conversationBindings, jobs: snapshot.jobs,mediaStates:snapshot.mediaStates,mediaReviews:snapshot.mediaReviews,...voiceExport.data }
 
     if (Buffer.byteLength(JSON.stringify(data)) > 20 * 1024 * 1024)
       throw new MediaError(413, "EXPORT_TOO_LARGE")
@@ -392,6 +394,7 @@ export class MediaDataRights {
         throw new MediaError(503, "MEDIA_CLEANUP_PENDING")
 
       for (const table of [
+        'media_moderation_audit','media_moderation_commands','media_moderation_cases',
         'person_voice_commands','person_voice_jobs','person_voice_grants','person_voice_upload_slots','person_voice_assets',
         "media_commands",
 

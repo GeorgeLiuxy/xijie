@@ -876,3 +876,20 @@ test('own-text records fail closed on an out-of-scope item and never fetch a com
  assert.equal(denied.posts.length, 0); assert.equal(denied.readStatus, 'error'); assert.equal(calls, 2)
  h.unmount()
 })
+
+test('a private photo post waits for safety approval and keeps its original content and upload on review retries',async()=>{
+ const wire=photoWire(),ctx=makeContext(),storage=new Map();let decision='MEDIA_REVIEW_PENDING'
+ const fetcher=async(route,init={})=>{
+  const result=await wire.fetcher(route,init)
+  if(route.endsWith('/complete')||/^\/v1\/media\/[a-f0-9-]+$/.test(route)){
+   const value=(await result.json()).data
+   return decision?json({...value,status:decision==='CONTENT_REJECTED'?'rejected':'verifying',failureCode:decision}):json(value)
+  }
+  return result
+ }
+ const h=await harness('serviceSocial.ts',fetcher,storage),state=h.render(ctx,[]),photos=[photoSource('under-review')]
+ assert.equal(await state.service.post('需要保留的动态',photos),false);assert.equal(wire.savedPosts.size,0);assert.match(h.render(ctx,[]).notice,/安全审核.*内容已保留/)
+ decision='CONTENT_REJECTED';assert.equal(await state.service.post('需要保留的动态',photos),false);assert.match(h.render(ctx,[]).notice,/未通过/)
+ assert.equal(wire.resources.size,1);assert.equal(wire.calls.filter(c=>c.method==='PUT').length,1);assert.equal(wire.savedPosts.size,0)
+ decision=undefined;assert.equal(await state.service.post('需要保留的动态',photos),true);assert.equal(wire.savedPosts.size,1);assert.equal(wire.resources.size,1);h.unmount()
+})

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import { nid, type Person, type Post, type PostComment, type PostPhoto } from './model'
-import { MediaClient, MediaError, preparePhotos, validatePostPhoto } from './serviceMedia'
+import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto } from './serviceMedia'
 
 type Self = { kind: 'self' }
 type Persona = { kind: 'persona'; personId: string; displayName: string; aiGenerated: true }
@@ -199,6 +199,8 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       }
       if (!writing && scope!.lastReadFailure === code) return
       if (!writing) scope!.lastReadFailure = code
+      const review = mediaReviewMessage(code, zh, writing)
+      if (review) { report(review); return }
       report(known && error.status === 403 && error.code === 'PHOTO_STORAGE_PERMISSION_REQUIRED'
         ? zh ? '请到「我」的「隐私与 AI 说明」同意说明，再回来发表。文字和照片已保留。' : 'Open Me → Privacy & AI, agree to the statement, then return to post. Your text and photos are kept.'
         : known && error.status === 403 && error.code === 'AI_PERMISSION_REQUIRED'

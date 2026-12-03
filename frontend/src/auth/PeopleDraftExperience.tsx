@@ -4,7 +4,7 @@ import { Sheet } from '../ui'
 import { PrivacyStatement } from './PrivacyStatement'
 import type { PostPhoto,ReadyPersonVoice,ConversationTone,VoiceTimbre,PersonVoiceContext } from '../model'
 export type {ReadyPersonVoice,ConversationTone,VoiceTimbre,PersonVoiceContext} from '../model'
-import { MediaError, preparePhotos, socialPhotoDataUrl } from '../serviceMedia'
+import { MediaError, mediaReviewMessage, preparePhotos, socialPhotoDataUrl } from '../serviceMedia'
 import { usePersonPhotoMedia, personPhotos, type PhotoChoice } from '../servicePersonPhotos'
 import { prepareGuestPersonDraft, readGuestJournal, recordGuestPersonDraft } from '../guestJournal'
 
@@ -48,7 +48,7 @@ const emptyFields: Fields = { displayName: '', relationship: '', story: '', real
 const limits: Record<Field, number> = { displayName: 80, relationship: 40, story: 20_000, realName: 80, calledMe: 80, birthMonthDay: 5, yearsText: 120, place: 200 }
 
 class DraftRequestError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly code?: string) {
     super('The draft request failed.')
   }
 }
@@ -119,7 +119,11 @@ export function usePeopleDraft(
     headers.set('X-Xijie-Expected-Session', sessionId)
     const response = await fetch(path, { ...options, headers, signal, credentials: 'same-origin', cache: 'no-store' })
     if(signal.aborted||renderedSession.current!==sessionId)throw new DOMException('Draft session changed','AbortError')
-    if (!response.ok) throw new DraftRequestError(response.status)
+    if (!response.ok) {
+      const problem = await response.json().catch(() => null)
+      if(signal.aborted||renderedSession.current!==sessionId)throw new DOMException('Draft session changed','AbortError')
+      throw new DraftRequestError(response.status, typeof problem?.error?.code === 'string' ? problem.error.code : undefined)
+    }
     const result = await response.json() as Envelope<T, M>
     if(signal.aborted||renderedSession.current!==sessionId)throw new DOMException('Draft session changed','AbortError')
     if (result.data == null) throw new Error('Missing draft service data.')
@@ -139,7 +143,7 @@ export function usePeopleDraft(
       if (signal.aborted||renderedSession.current!==sessionId) return
       if ((error instanceof DraftRequestError || error instanceof MediaError) && error.status === 401) onUnauthorized?.()
       else { if (error instanceof MediaError && error.status === 403) setPhotoPermission(true)
-        setFeedback({ kind: 'error', text: error instanceof MediaError && error.status === 403 ? (zh ? '请查阅隐私与 AI 使用声明后重试，所选照片已保留。' : 'Review the privacy and AI statement, then retry. Your selection is kept.') : message }) }
+        setFeedback({ kind: 'error', text: (error instanceof MediaError || error instanceof DraftRequestError) && mediaReviewMessage(error.code, zh) || (error instanceof MediaError && error.status === 403 ? (zh ? '请查阅隐私与 AI 使用声明后重试，所选照片已保留。' : 'Review the privacy and AI statement, then retry. Your selection is kept.') : message) }) }
     } finally {
       if (active.current === controller) {
         active.current = null
@@ -530,6 +534,7 @@ export function usePeopleDraft(
         if (!signal.aborted) onConfirmed(person, selected.code)
       } catch (error) {
         if (signal.aborted) return
+        if (error instanceof DraftRequestError && mediaReviewMessage(error.code, zh)) throw error
         if (error instanceof DraftRequestError && (error.status === 409 || error.status === 412 || error.status === 403)) {
           setJourney(null)
           retryKeys.current.clear()

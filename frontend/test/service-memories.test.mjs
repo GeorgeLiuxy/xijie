@@ -119,6 +119,35 @@ test('manual read, save, update and remove still report real failures during a c
  assert.equal(h.render(ctx).records[personId][0].body,original.body);assert.deepEqual(h.notices,[readNotice,readNotice,writeNotice,writeNotice,writeNotice]);h.unmount()
 })
 
+test('editing a kept chat message only sends its title while handwritten text stays editable', async () => {
+  const personId = randomUUID()
+  const own = memory(personId, {
+    source: { kind: 'message', messageId: randomUUID(), authorKind: 'self', createdAt: '2026-11-16T01:00:00Z' },
+    body: '周六去看海',
+  })
+  const handwritten = memory(personId)
+  const writes = []
+  const ctx = makeContext()
+  const h = await harness(async (route, init) => {
+    if (init.method !== 'PATCH') return json([own, handwritten])
+    const current = route.endsWith(own.id) ? own : handwritten
+    const input = JSON.parse(init.body)
+    writes.push(input)
+    return json({ ...current, ...input, version: 2 })
+  })
+  const service = h.render(ctx).service
+  await service.refresh([personId])
+  const shown = h.render(ctx).records[personId]
+  const quoted = shown.find(item => item.serverId === own.id)
+  const manual = shown.find(item => item.serverId === handwritten.id)
+  const kept = await service.update(personId, quoted, { ...quoted, title: '海边', body: '改写过的正文' })
+  const edited = await service.update(personId, manual, { ...manual, title: '手写标题', body: '修正后的手写正文' })
+  assert.deepEqual(writes, [{ title: '海边' }, { title: '手写标题', body: '修正后的手写正文' }])
+  assert.equal(kept.body, '周六去看海')
+  assert.equal(edited.body, '修正后的手写正文')
+  h.unmount()
+})
+
 test('current 401, 403 and 404 responses preserve their authority and cache invalidation behavior',async t=>{
  for(const status of [401,403,404])await t.test(String(status),async()=>{
   const personId=randomUUID(),original=memory(personId);let unauthorized=0,mode='seed'

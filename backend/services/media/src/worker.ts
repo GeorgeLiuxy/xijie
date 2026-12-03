@@ -57,6 +57,7 @@ try {
   await pool.query("SELECT 1 FROM media_jobs LIMIT 1")
   await pool.query('SELECT 1 FROM media_conversation_grants LIMIT 1')
   await pool.query('SELECT 1 FROM person_voice_jobs LIMIT 1')
+  await pool.query('SELECT 1 FROM media_moderation_cases LIMIT 1')
   await storage.ready()
   process.once("SIGINT", () => {
     void stop()

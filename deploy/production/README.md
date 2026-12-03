@@ -10,6 +10,8 @@
 
 每个调用服务使用自己独立的 64 位十六进制 `XIJIE_*_SERVICE_TOKEN`，在相应被调服务也配置同一角色；不同角色不可复用。数据权利使用独立 `XIJIE_DATA_RIGHTS_SERVICE_TOKEN` 与 `DATA_EXPORT_ENCRYPTION_KEY`。Media 还需私有 S3 兼容桶、专用凭据和独立读取证明密钥，正式 S3 endpoint 必须 HTTPS。OIDC issuer、注册 client、callback 及真实 SMS provider 由身份服务部署配置；本机 mock SMS 不能用于正式运行。
 
+图片内容安全还需应用 Media 006 和 Identity 036 增量迁移，部署对应前端与 API／Worker。Media 生产默认要求人工审核，禁止关闭；配置独立 `MEDIA_REVIEW_OPERATOR_TOKEN`、审核人标识与一致的策略版本。未审核图片和历史图片均不得默认通过。审核路径仅供受控运维私网访问，不能开放 `/internal/v1/media-reviews` 到公网。尚无外部审核商，不向第三方发送图片；具体流程见[图片人工审核](../media-review/README.md)。
+
 ## 预检、迁移、启动
 
 登录的短信、密码、Google、Apple、微信（网页和 Android SDK）配置见 [登录渠道配置](../logto-auth/README.md)。自建固定 Logto 版本的手机号读取必须使用独立只读视图角色，不能给 Identity 配置 `all` 管理权限来代替 reader；密码更新仍走提供方原策略。正式短信和第三方应用资质未就绪时保持相应渠道关闭。

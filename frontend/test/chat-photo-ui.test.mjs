@@ -8,6 +8,8 @@ const ast=ts.createSourceFile('person.tsx',source,ts.ScriptTarget.Latest,true,ts
 const code=ts.transpileModule(['TalkTab','Bubble'].map(name=>ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React}}).outputText
 const voiceCode=ts.transpileModule(await readFile(new URL('../src/voiceInput.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
 const voice=await import('data:text/javascript,'+encodeURIComponent(voiceCode))
+const mediaCode=ts.transpileModule(await readFile(new URL('../src/serviceMedia.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+const media=await import('data:text/javascript,'+encodeURIComponent(mediaCode))
 const element=(type,props,...children)=>({type,props:{...props,children:children.flat()}})
 const all=node=>node&&typeof node==='object'?[node,...(node.props?.children??[]).flatMap(all)]:[]
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r))}
@@ -15,7 +17,7 @@ function harness(remote,lang='zh-CN',runEffects=false){
  let si=0,ri=0,ei=0,draft='保留的文字草稿',writes=0,templateCalls=0;const states=[],refs=[],timers=[],effects=[],queued=[],I=new Proxy({},{get:(_,key)=>String(key)})
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return[states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){if(!runEffects)return;const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))queued.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useLayoutEffect(){},useMemo:fn=>fn()}
  const context=vm.createContext({...hooks,React:{createElement:element},useI18n:()=>({lang,t:k=>k}),isZh:()=>lang!=='en',quickReplies:()=>[],useNativeBack(){},useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useServiceConversation:()=>remote,useConversationDraft:()=>[draft,v=>{draft=v}],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),nid:()=>1,fmtTime:()=>'',fmtDuration:()=>'',fxPrefs:{calm:true},haptic(){},photoReply(){templateCalls++;throw Error('No service template')},fileToDataUrl(){throw Error('No local service photo')},I,Gift:'Gift',Lens:'Lens',PrivatePhoto:'PrivatePhoto',Act:'Act',HorizonSignal:'HorizonSignal',MessageRow:'MessageRow',GiftMessageCard:'GiftMessageCard',Toast:'Toast',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){}})
- context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
+ context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
  const component=vm.runInContext(code+'\n({TalkTab,Bubble})',context)
  return {render(props){si=ri=ei=0;const tree=component.TalkTab(props);while(queued.length)queued.shift()();return tree},bubble:component.Bubble,get draft(){return draft},set draft(v){draft=v},get writes(){return writes},get templateCalls(){return templateCalls},timers}
 }
@@ -164,4 +166,15 @@ test('profile call routes open distinct reminder settings with the verified sess
  }
  const h=harness(remoteState()),p=props();p.startCall='voice';p.serviceConversation.storyBranchId='unselected-branch-extension'
  assert.equal(all(h.render(p)).some(n=>['CallOverlay','CallInterestSheet'].includes(n.type)),false)
+})
+
+
+test('photo review uses the existing recovery area without losing text or presenting original-file selection as a review bypass',async()=>{
+ for(const lang of ['zh-CN','en'])for(const code of ['MEDIA_REVIEW_PENDING','MEDIA_REVIEW_UNAVAILABLE','CONTENT_REJECTED']){
+  let stopped=0;const remote={...remoteState(),pendingPhoto:true,photoReviewCode:code,stopPhotoRetry:async()=>{stopped++;return true}},h=harness(remote,lang),p=props()
+  const tree=all(h.render(p)),area=tree.find(n=>n.props?.className==='chat-photo-recovery')
+  assert(area);assert.equal(area.props.role,'status');assert(!tree.some(n=>n.type==='button'&&(n.props.children??[]).join('')===(lang==='en'?'Choose original photo again':'重选原照片')))
+  const stop=tree.find(n=>n.type==='button'&&(n.props.children??[]).join('')===(lang==='en'?'Stop retrying this photo':'停止重试这张照片'))
+  assert(stop);await stop.props.onClick();assert.equal(stopped,1);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.writes,0);assert.equal(h.templateCalls,0)
+ }
 })

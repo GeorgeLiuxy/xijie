@@ -212,3 +212,26 @@ test('gift upload authorization change never silently allocates under a new perm
   for (let i = 0; i < 2; i++) await assert.rejects(client.upload(prepared, f.id, operationKey), error => error.code === 'AUTHORIZATION_CHANGED')
   assert.equal(calls[0].init.headers.get('Idempotency-Key'), calls[1].init.headers.get('Idempotency-Key')); client.dispose()
 })
+
+
+test('a journey pending safety review keeps its original capture and only binds after approval; rejected replacement preserves the old photo',async()=>{
+ const f=fixture(),s=server(f);let decision='MEDIA_REVIEW_PENDING'
+ const transport=async(path,init={})=>{
+  const result=await s.transport(path,init)
+  if(path==='/v1/media'&&decision==='CONTENT_REJECTED'){const value=(await result.json()).data;return json({...value,media:{...value.media,status:'rejected',failureCode:decision}})}
+  if(path==='/v1/media/'+f.metadata.id||path==='/v1/media/'+f.metadata.id+'/complete'){
+   const value=(await result.json()).data
+   return decision?json({...value,status:decision==='CONTENT_REJECTED'?'rejected':'verifying',failureCode:decision}):json(value)
+  }
+  return result
+ }
+ const h=await harness(transport),client=h.client(f)
+ await assert.rejects(client.save(f.id,1,captured,0),e=>e.code==='MEDIA_REVIEW_PENDING')
+ assert(client.pending(f.id));assert.equal(s.view.photo,null);assert.equal(s.calls.filter(c=>c.path.endsWith('/photo')&&c.init.method==='PUT').length,0)
+ await assert.rejects(client.retry(f.id),e=>e.code==='MEDIA_REVIEW_PENDING');assert.equal(s.calls.filter(c=>c.path==='/v1/media').length,1)
+ decision=undefined;await client.retry(f.id);assert.equal(s.view.photo.id,f.metadata.id);assert.equal(client.pending(f.id),undefined)
+ const saved=s.view
+ decision='CONTENT_REJECTED';await assert.rejects(client.save(f.id,saved.version,captured,0),e=>e.code==='CONTENT_REJECTED')
+ assert.equal(s.view,saved);assert.equal(client.pending(f.id),undefined);assert.equal(s.calls.filter(c=>c.path.endsWith('/photo')&&c.init.method==='PUT').length,1)
+ client.dispose()
+})
