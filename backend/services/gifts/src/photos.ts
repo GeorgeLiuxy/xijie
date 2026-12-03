@@ -71,7 +71,11 @@ export class GiftPhotosStore {
         await this.target(account,id);
         // Permanent receipt recognition precedes CAS and remote prebind: the old media may already be collected.
         if(await this.command(account,key,fp))return this.get(account,id);
-        if(((await this.row(account,id))?.version??1)!==expected)throw conflict();
+        if(((await this.row(account,id))?.version??1)!==expected){
+            // A competing retry may commit between the receipt lookup and version read.
+            if(await this.command(account,key,fp))return this.get(account,id);
+            throw conflict();
+        }
         if(!this.store.dependencies.bindPhoto)throw unavailable();
         const binding=await this.store.dependencies.bindPhoto(account,id,mediaId,expected+1);
         if(binding.deliveryId!==id||binding.photoVersion!==expected+1||binding.media.id!==mediaId)throw unavailable();

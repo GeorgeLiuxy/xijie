@@ -18,6 +18,7 @@ try {
   await pool.query("SELECT 1 FROM media_objects LIMIT 1")
   await pool.query('SELECT 1 FROM media_conversation_grants LIMIT 1')
   await pool.query('SELECT 1 FROM person_voice_assets LIMIT 1')
+  await pool.query('SELECT 1 FROM media_moderation_cases LIMIT 1')
   await storage.ready()
   const app = await createMediaApp(
     config,

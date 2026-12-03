@@ -130,3 +130,14 @@ test('settings shows one disabled Agreed action after readback and does not auto
   assert.equal(h.calls.filter(([kind]) => kind === 'grant' || kind === 'retry').length, 0)
   h.unmount()
 })
+
+
+test('the same privacy statement discloses limited authorized photo review without expanding AI or third-party use',async()=>{
+ const h=await harness();await settle()
+ assert.match(h.text,/安全审核/);assert.match(h.text,/获授权的审核人员.*最小范围/)
+ assert.match(h.text,/不授予新的照片生成、人物模仿或第三方外发权限/)
+ assert.doesNotMatch(h.text,/私人内容仅自己可见/)
+ assert.equal(nodes(h.render()).filter(n=>n.type==='input').length,0)
+ assert.equal(h.calls.filter(([kind])=>kind==='grant').length,0)
+ h.unmount()
+})

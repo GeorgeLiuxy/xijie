@@ -573,3 +573,21 @@ test('private photo bytes are lazy, revoked on leaving view or consent change, a
  waits[1].resolve(new Blob(['late permission result']));await settle();assert.equal(h.objectURLs.length,1)
  h.unmount();waits[2].resolve(new Blob(['late after unmount']));await settle();assert.equal(h.objectURLs.length,1);assert.equal(h.afterUnmount,0)
 })
+
+
+test('a private photo post waits for safety approval and keeps its original content and upload on review retries',async()=>{
+ const wire=photoWire(),ctx=makeContext(),storage=new Map();let decision='MEDIA_REVIEW_PENDING'
+ const fetcher=async(route,init={})=>{
+  const result=await wire.fetcher(route,init)
+  if(route.endsWith('/complete')||/^\/v1\/media\/[a-f0-9-]+$/.test(route)){
+   const value=(await result.json()).data
+   return decision?json({...value,status:decision==='CONTENT_REJECTED'?'rejected':'verifying',failureCode:decision}):json(value)
+  }
+  return result
+ }
+ const h=await harness('serviceSocial.ts',fetcher,storage),state=h.render(ctx,[]),photos=[photoSource('under-review')]
+ assert.equal(await state.service.post('需要保留的动态',photos),false);assert.equal(wire.savedPosts.size,0);assert.match(h.render(ctx,[]).notice,/安全审核.*内容已保留/)
+ decision='CONTENT_REJECTED';assert.equal(await state.service.post('需要保留的动态',photos),false);assert.match(h.render(ctx,[]).notice,/未通过/)
+ assert.equal(wire.resources.size,1);assert.equal(wire.calls.filter(c=>c.method==='PUT').length,1);assert.equal(wire.savedPosts.size,0)
+ decision=undefined;assert.equal(await state.service.post('需要保留的动态',photos),true);assert.equal(wire.savedPosts.size,1);assert.equal(wire.resources.size,1);h.unmount()
+})

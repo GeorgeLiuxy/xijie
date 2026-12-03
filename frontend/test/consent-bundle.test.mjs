@@ -331,3 +331,17 @@ test('invalid policy metadata or missing authority cannot trigger any consent mu
     assert.equal(h.store.getItem(h.pendingKey(h.sessionId)), null)
   }
 })
+
+
+test('photo-safety notice updates require a newly read explicit agreement without silently renewing any image or AI permission',async()=>{
+ const h=await harness();h.seedAll();const {api}=h.client(),old=await api.load();assert.equal(old.complete,true)
+ const updated=['privacy_notice','private_photo_storage','private_person_photo_storage','gift_delivery_photo_storage','private_chat_photo_storage']
+ for(const purpose of updated)h.policies.get(purpose).version++
+ const shown=await api.load();assert.equal(shown.complete,false);assert.equal(shown.noticeAcknowledged,false);assert.equal(h.writes.length,0)
+ assert(h.definitions.every(({purpose})=>shown.allowed[purpose]===false))
+ await assert.rejects(api.grant(old),e=>e.code==='CONSENT_CHANGED');assert.equal(h.writes.length,0)
+ assert.equal((await api.grant(shown)).complete,true);assert.equal(h.writes.length,19)
+ assert.equal(h.writes[0].body.purpose,'privacy_notice')
+ for(const purpose of updated)assert.equal(h.record(h.sessionId,purpose).version,2)
+ assert(h.writes.every(write=>write.body.expectedAuthorizationVersion===1))
+})

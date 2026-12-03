@@ -8,6 +8,7 @@ import { type ContextProvider } from "./dependencies.js"
 
 import { type ObjectStorage } from "./storage.js"
 import {PersonVoiceStore} from './voice-store.js'
+import {MediaModerationStore,readMediaModerationConfig,type MediaModerationConfig} from './moderation.js'
 
 import {
   MediaError,
@@ -86,6 +87,7 @@ export function capturedAuthority(a: Account, r: MediaRow) {
 
 export class MediaStore {
   readonly voices:PersonVoiceStore
+  readonly moderation:MediaModerationStore
   constructor(
     readonly pool: Pool,
 
@@ -93,8 +95,19 @@ export class MediaStore {
 
     readonly storage: ObjectStorage,
 
-    readonly config: Pick<MediaConfig, "proofKey"> & {ffmpegPath?:string},
-  ) {this.voices=new PersonVoiceStore(this)}
+    readonly config: Pick<MediaConfig, "proofKey"> & {ffmpegPath?:string;moderation?:MediaModerationConfig},
+  ) {this.voices=new PersonVoiceStore(this);this.moderation=new MediaModerationStore(this,config.moderation??readMediaModerationConfig())}
+
+  /** Keep legacy ready images private until their exact canonical bytes are reviewed. */
+  async reviewed(row:MediaRow,db?:PoolClient) {
+    try { await this.moderation.assertReadable(row,db) }
+    catch(error) {
+      if(!db && row.status==='ready' && error instanceof MediaError && error.code==='MEDIA_REVIEW_PENDING') {
+        await this.moderation.ensure(row,{objectKey:row.object_key!,sha256:row.sha256!,byteSize:row.byte_size!,width:row.width!,height:row.height!})
+      }
+      throw error
+    }
+  }
 
   async gate(db: PoolClient, id: string, exclusive = false) {
     await db.query(
@@ -149,10 +162,11 @@ export class MediaStore {
     id: string,
 
     db: Pool | PoolClient = this.pool,
+    lock = false,
   ): Promise<MediaRow> {
     const r = (
       await db.query(
-        "SELECT m.* FROM media_objects m JOIN media_account_write_gates g ON g.account_id=m.account_id WHERE m.account_id=$1 AND m.id=$2 AND g.erased_at IS NULL",
+        "SELECT m.* FROM media_objects m JOIN media_account_write_gates g ON g.account_id=m.account_id WHERE m.account_id=$1 AND m.id=$2 AND g.erased_at IS NULL"+(lock?' FOR UPDATE OF m':''),
 
         [accountId, id],
       )
@@ -388,7 +402,12 @@ export class MediaStore {
   async get(accountId: string, id: string) {
     await this.dependencies.account(accountId)
 
-    return dto(await this.row(accountId, id))
+    const row=await this.row(accountId,id)
+    if(row.status==='ready')try { await this.reviewed(row) } catch(error) {
+      if(error instanceof MediaError && error.code==='MEDIA_REVIEW_PENDING')return dto({...row,status:'verifying',failure_code:error.code})
+      throw error
+    }
+    return dto(row)
   }
 
   async newSlot(accountId: string, id: string, key: string, expected: number) {
@@ -720,6 +739,8 @@ export class MediaStore {
   ) {
     const a = permitted(await this.dependencies.account(accountId))
 
+    for(const id of mediaIds){const row=await this.row(accountId,id);if(row.status==='ready')await this.reviewed(row)}
+
     const value = await this.tx(
       accountId,
 
@@ -743,8 +764,11 @@ export class MediaStore {
 
           const media: Metadata[] = []
 
-          for (const id of mediaIds)
-            media.push(metadata(await this.row(accountId, id, db)))
+          for (const id of mediaIds) {
+            const row=await this.row(accountId,id,db)
+            await this.reviewed(row,db)
+            media.push(metadata(row))
+          }
 
           return { postId, media }
         }
@@ -760,6 +784,8 @@ export class MediaStore {
             r.client_post_id !== clientPostId
           )
             throw new MediaError(409, "MEDIA_NOT_READY")
+
+          await this.reviewed(r,db)
 
           if (
             (
@@ -808,6 +834,8 @@ export class MediaStore {
 
     await this.dependencies.personTarget(accountId, draftId)
 
+    for(const id of mediaIds){const row=await this.row(accountId,id);if(row.status==='ready')await this.reviewed(row)}
+
     const value = await this.tx(
       accountId,
       async (db) => {
@@ -822,6 +850,8 @@ export class MediaStore {
             r.status !== "ready"
           )
             throw new MediaError(409, "MEDIA_NOT_READY")
+
+          await this.reviewed(r,db)
 
           const grant = (
             await db.query(
@@ -884,10 +914,12 @@ export class MediaStore {
     await this.dependencies.conversationTarget(accountId,conversationId)
     const initial=await this.row(accountId,mediaId)
     if(initial.purpose!=='conversation_attachment'||initial.chat_conversation_id!==conversationId||initial.chat_client_message_id!==clientMessageId||initial.status!=='ready'||initial.version!==version)throw new MediaError(409,'PHOTO_SELECTION_INVALID')
+    await this.reviewed(initial)
     try{capturedAuthority(a,initial)}catch(error){if(error instanceof MediaError&&error.code==='AUTHORIZATION_CHANGED')throw new MediaError(409,'PHOTO_SELECTION_INVALID');throw error}
     const value=await this.tx(accountId,async db=>{
       const r=await this.row(accountId,mediaId,db)
       if(r.status!=='ready'||r.version!==initial.version||r.authorization_version!==initial.authorization_version)throw new MediaError(409,'PHOTO_SELECTION_INVALID')
+      await this.reviewed(r,db)
       const prior=(await db.query('SELECT media_id,state FROM media_conversation_grants WHERE account_id=$1 AND conversation_id=$2 AND client_message_id=$3',[accountId,conversationId,clientMessageId])).rows[0]
       if(prior&&(prior.media_id!==mediaId||prior.state!=='active'))throw new MediaError(409,'MEDIA_BINDING_CONFLICT')
       await db.query('INSERT INTO media_conversation_grants(account_id,media_id,conversation_id,client_message_id,media_version) VALUES($1,$2,$3,$4,$5) ON CONFLICT(account_id,media_id) DO UPDATE SET last_bound_at=clock_timestamp()',[accountId,mediaId,conversationId,clientMessageId,r.version])
@@ -901,6 +933,7 @@ export class MediaStore {
   async conversationReadable(accountId:string,id:string,conversationId:string,clientMessageId:string){
     const a=permitted(await this.dependencies.account(accountId),'conversation_attachment'),r=await this.row(accountId,id)
     if(r.status!=='ready'||r.purpose!=='conversation_attachment'||r.chat_conversation_id!==conversationId||r.chat_client_message_id!==clientMessageId)throw missing()
+    await this.reviewed(r)
     const binding=(await this.pool.query("SELECT message_version,media_version FROM media_conversation_grants WHERE account_id=$1 AND media_id=$2 AND conversation_id=$3 AND client_message_id=$4 AND state='active'",[accountId,id,conversationId,clientMessageId])).rows[0]
     if(!binding||binding.media_version!==r.version)throw missing()
     const refs=[{conversationId,clientMessageId,messageVersion:binding.message_version,mediaId:id,version:r.version}]
@@ -908,6 +941,7 @@ export class MediaStore {
     sameAuthority(a,await this.dependencies.account(accountId),'conversation_attachment')
     const current=await this.row(accountId,id)
     if(current.status!=='ready'||current.version!==r.version||current.authorization_version!==r.authorization_version)throw missing()
+    await this.reviewed(current)
     return{a,r,sourceMessageVersion:binding.message_version as number,sourcePhotoVersion:undefined}
   }
 
@@ -947,6 +981,7 @@ export class MediaStore {
     await this.dependencies.giftTarget(accountId,deliveryId)
     const initial=await this.row(accountId,mediaId)
     if(initial.purpose!=='gift_delivery_photo'||initial.gift_delivery_id!==deliveryId||initial.status!=='ready')throw new MediaError(409,'PHOTO_SELECTION_INVALID')
+    await this.reviewed(initial)
     try{capturedAuthority(a,initial)}catch(error){
       if(!(error instanceof MediaError)||error.code!=='AUTHORIZATION_CHANGED')throw error
       // Regrant may reopen a current saved photo; it cannot accept an old,
@@ -962,6 +997,7 @@ export class MediaStore {
     const value=await this.tx(accountId,async db=>{
       const r=await this.row(accountId,mediaId,db)
       if(r.purpose!=='gift_delivery_photo'||r.gift_delivery_id!==deliveryId||r.status!=='ready'||r.version!==initial.version||r.authorization_version!==initial.authorization_version)throw new MediaError(409,'PHOTO_SELECTION_INVALID')
+      await this.reviewed(r,db)
       const prior=(await db.query('SELECT state FROM media_gift_grants WHERE account_id=$1 AND media_id=$2 AND photo_version=$3',[accountId,mediaId,photoVersion])).rows[0]
       if(prior?.state==='revoked')throw new MediaError(409,'MEDIA_BINDING_CONFLICT')
       await db.query('INSERT INTO media_gift_grants(account_id,media_id,delivery_id,photo_version,media_version) VALUES($1,$2,$3,$4,$5) ON CONFLICT(account_id,media_id,photo_version) DO UPDATE SET last_bound_at=clock_timestamp()',[accountId,mediaId,deliveryId,photoVersion,r.version])
@@ -1165,6 +1201,8 @@ export class MediaStore {
 
     if (r.status !== "ready" || r.purpose !== purpose) throw missing()
 
+    await this.reviewed(r)
+
     if(purpose==='gift_delivery_photo'){
       if(r.gift_delivery_id!==postId)throw missing()
       const target=await this.dependencies.giftTarget(session.accountId,postId),sourcePhotoVersion=target.photoVersion
@@ -1175,6 +1213,7 @@ export class MediaStore {
       sameAuthority(a,await this.dependencies.account(session.accountId),purpose)
       const current=await this.row(session.accountId,id)
       if(current.version!==r.version||current.status!=='ready'||current.authorization_version!==r.authorization_version)throw missing()
+      await this.reviewed(current)
       return{a,r,sourcePhotoVersion,sourceMessageVersion:undefined}
     }
 
@@ -1215,6 +1254,7 @@ export class MediaStore {
     )
       throw missing()
 
+    await this.reviewed(current)
     return { a, r,sourcePhotoVersion:undefined,sourceMessageVersion:undefined }
   }
 
@@ -1241,6 +1281,8 @@ export class MediaStore {
         purpose,
 
         mediaVersion: r.version,
+
+        reviewPolicyVersion:this.moderation.config.mode==='manual'?this.moderation.config.policyVersion:null,
 
         authorizationVersion: r.authorization_version,
 
@@ -1319,6 +1361,7 @@ export class MediaStore {
 
     if (
       p.mediaVersion !== r.version ||
+      (this.moderation.config.mode==='manual'&&p.reviewPolicyVersion!==this.moderation.config.policyVersion) ||
       p.authorizationVersion !== r.authorization_version ||
       p.photoVersion !== photoPermission(a, purpose)!.authorizationVersion ||
       (purpose==='conversation_attachment'&&p.sourceMessageVersion!==sourceMessageVersion) ||

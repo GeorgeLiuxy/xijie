@@ -4,6 +4,8 @@ Media is an independent TypeScript/Nest service on `127.0.0.1:3106`, with its ow
 
 This slice supports JPEG, PNG and WebP input up to 10 MiB / 32 million pixels per image, and 1–9 images per original post flow. An image-only post is supported by Social. Images are never sent to AI. Unknown types, malformed images and animated inputs are rejected without a fake successful upload.
 
+Content safety review is separate from technical validation. Migration `006_media_moderation.sql` adds private, exact-byte manual review for all four photo purposes. Production requires `MEDIA_REVIEW_MODE=manual` and an independent operator credential; unreviewed images, including legacy ready images, cannot bind, display or reach the image-reply model. Approval resumes the existing worker, while rejection or later restriction blocks access and schedules cleanup. This slice contacts no external review provider and does not enable video uploads. Configuration, private operator commands, updated notice and lifecycle details are in [manual media review](../../../deploy/media-review/README.md).
+
 ## Dependencies and configuration
 
 Reuse NestJS 11, `pg`, official AWS SDK v3 `@aws-sdk/client-s3@3.1168.0` and `sharp@0.35.5`. Sharp actually decodes, applies orientation, strips metadata and encodes a non-enlarged WebP of at most 2048 pixels on its longest edge and 1 MiB. It lowers dimensions/quality within that bound; an image that still cannot meet the bound is rejected.

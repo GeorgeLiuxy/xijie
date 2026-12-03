@@ -193,6 +193,9 @@ export class GiftPhotoClient {
       })
     } catch (error) {
       if (this.context.live() && revision === this.revision && error instanceof MediaError) {
+        if (!accepted && error.code === 'CONTENT_REJECTED') {
+          this.remember(id); client.finish(id)
+        }
         if (!accepted && (binding ? ['VERSION_CONFLICT','PHOTO_SELECTION_INVALID','DELIVERY_NOT_ARRIVED','VALIDATION_FAILED'].includes(error.code)
           : ['AUTHORIZATION_CHANGED','PHOTO_NOT_READY','MEDIA_UPLOAD_NOT_COMPLETE'].includes(error.code) || error.code === 'UPLOAD_SLOT_EXPIRED' && !this.captures.has(id))) {
           this.remember(id); void this.refresh()
