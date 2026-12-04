@@ -7,7 +7,7 @@ import UIKit
 final class ChatCapturePlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "ChatCapturePlugin"
     let jsName = "ChatCapture"
-    let pluginMethods = ["capture", "getPending", "read", "checkpoint", "release", "reconcileOwner"].map {
+    let pluginMethods: [CAPPluginMethod] = ["capture", "getPending", "read", "checkpoint", "release", "reconcileOwner"].map {
         CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise)
     }
 

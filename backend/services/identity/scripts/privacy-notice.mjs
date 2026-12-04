@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { resolve } from 'node:path'
 import { domainToASCII, pathToFileURL } from 'node:url'
+import { photoReviewNotice } from './photo-review-notice.mjs'
 
 const locales = ['zh-CN', 'en']
 const noticeId = '014ab349-a7c7-4764-98ec-c00cbec15e15'
@@ -51,6 +52,7 @@ export function preparePrivacyNotice(config) {
       zh ? '服务运营者：' + info.operator + '\n隐私问题与权利请求的公开联系渠道：' + contact
         : 'Service operator: ' + info.operator + '\nPublic contact for privacy questions and rights requests: ' + contact,
       (zh ? '收集哪些资料，以及怎样使用\n' : 'Data we collect and how we use it\n') + info.dataUses,
+      zh ? photoReviewNotice.zh : photoReviewNotice.en,
       (zh ? '资料接收方与处理地点\n' : 'Recipients and processing locations\n') + info.recipientsAndRegions,
       (zh ? '保存期限与删除安排\n' : 'Retention and deletion\n') + info.retention,
       zh ? '你的选择与联系途径\n你可以在「我 → 隐私与 AI 说明」查看处理用途与已有授权。允许一项用途后，可以在「管理授权」调整选择。撤回会停止相关的新处理，删除已有资料可使用对应的删除入口。'

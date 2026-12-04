@@ -1,5 +1,6 @@
 import {lstatSync} from 'node:fs'
 import {isAbsolute} from 'node:path'
+import {readMediaModerationConfig} from './moderation.js'
 
 const local = new Set(["127.0.0.1", "localhost", "[::1]"])
 
@@ -77,6 +78,7 @@ export function readConfig() {
     throw new Error("Invalid private bucket")
 
   return {
+    moderation: readMediaModerationConfig(),
     databaseUrl: requiredEnv("DATABASE_URL"),
 
     host,

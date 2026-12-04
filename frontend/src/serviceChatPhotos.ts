@@ -111,7 +111,7 @@ export class ChatPhotoUpload {
     this.intent = undefined; this.prepared = undefined
     try { sessionStorage.removeItem(storageKey(this.context.accountId, this.personId)) } catch { /* No private bytes were persisted. */ }
   }
-  private async retireLocal(expectedKey: string, requireSelection: boolean) {
+  private async retireLocal(expectedKey: string, requireSelection: boolean, discardCapture = false) {
     this.current()
     const intent = this.intent
     if (!intent || intent.key !== expectedKey || requireSelection && !this.needsSelection) throw new MediaError(409, 'PHOTO_RETRY_CHANGED')
@@ -129,6 +129,10 @@ export class ChatPhotoUpload {
       sessionStorage.removeItem(key); parentRemoved = true
       if (sessionStorage.getItem(key) !== null) throw new MediaError(503, 'PHOTO_RETRY_STORAGE_UNAVAILABLE')
       journal.remove()
+      // Validate and remove both browser journals before releasing the native
+      // original. Local storage failure must leave the camera file recoverable.
+      // A failed native release restores the browser retry and keeps live input.
+      if (discardCapture) { await this.capture?.discard(); this.current() }
     } catch (error) {
       if (parentRemoved) {
         try { journal.restore() } catch { /* Keep the original live operation below. */ }
@@ -138,10 +142,11 @@ export class ChatPhotoUpload {
     }
     this.intent = undefined; this.prepared = undefined; this.dispose()
   }
-  async stopRetry(expectedKey: string) { await this.capture?.discard(); await this.retireLocal(expectedKey, true) }
+  async stopRetry(expectedKey: string) { await this.retireLocal(expectedKey, true, true) }
+  async stopReviewedRetry(expectedKey: string) { await this.retireLocal(expectedKey, false, true) }
   async stopMissingCapture(expectedKey: string) {
     if (this.intent?.key !== this.intent?.clientMessageId) throw new MediaError(409, 'PHOTO_RETRY_CHANGED')
-    await this.capture?.discard(); await this.retireLocal(expectedKey, false)
+    await this.retireLocal(expectedKey, false, true)
   }
   dispose() { this.lifetime.abort(); this.prepared = undefined; this.media.dispose() }
 }

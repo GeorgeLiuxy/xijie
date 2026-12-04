@@ -27,6 +27,14 @@ test('privacy notice publication keeps historical reads, requires reviewed facts
   const release = preparePrivacyNotice(data)
   assert.equal(release.version, 5)
   assert.equal(release.bodies.en.split('\n')[0], 'Elynear (西界) Privacy Policy · Version 5')
+  assert.match(release.bodies.en, /must pass manual review/)
+  assert.match(release.bodies['zh-CN'], /获授权的审核人员/)
+  const mediaRelease = prepareMaterialPolicies({noticeVersion:6, purposes:{private_person_photo_storage:2, private_photo_storage:2, private_story_storage:2}})
+  for (const policy of mediaRelease.policies) {
+    const photo = policy.kind !== 'private_story_storage'
+    assert.equal(policy.en.includes('must pass manual review'), photo)
+    assert.equal(policy.zh.includes('获授权的审核人员'), photo)
+  }
   assert.equal(preparePrivacyNotice({...data, publicContact: 'contact@' + contactDomain}).bodies.en.includes('contact@' + contactDomain), true)
   for (const publicContact of [undefined, '', 'https://127.0.0.1/contact', 'https://one.example.com', 'https://name:secret@' + contactDomain, 'a@localhost', 'a@example.org', 'user@' + contactDomain + '?subject=help']) {
     assert.throws(() => preparePrivacyNotice({...data, publicContact}))

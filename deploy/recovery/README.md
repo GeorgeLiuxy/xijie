@@ -171,6 +171,12 @@ R01 世界迁居的恢复增量（2026-11-12）：新增 People `007_world_movem
 
 加密／检查点／域集合兼容等无 Docker 测试 23 项通过；Social 真实隔离数据库定向测试一项另验不可改迁居投影、评论删除差异、计数、正文保持与擦除后迟到写入拒绝。报告仅保存在本机忽略的 `.tmp/recovery-dev/archives/20261112071854532-dbe3cdcf/`。这些记录没有放行生产恢复、跨库原子撤权或旧包最新删除回放。
 
+### 图片审核恢复隔离（2026-11-26）
+
+Media006 的 `media_moderation_cases`、`media_moderation_commands`、`media_moderation_audit` 纳入逐资源检查点。恢复副本将全部审核案例单向设为 `recovery_blocked=true`，包括原先 approved、pending 和注销清理中的账号；保留原状态、版本、审核者、理由、决定时间、源媒体版本、策略版本、精确对象摘要及操作审计。不会重启审核、自动批准图片或恢复旧读取凭据。原生约束拒绝普通更新清除此标志；后续放行需独立核验与明确恢复流程。
+
+三张新表只出现部分时恢复失败。旧包完全没有这些表时保留原有隔离边界，不补造通过事实；升级服务仍须对旧图补审。检查点报告只显示资源标识与摘要，不输出照片路径、审核者或内容。`media-moderation-policy.test.mjs` 验证完整事实保持、部分迁移拒绝、隔离断言及历史删除检查；`media-moderation.integration.mjs` 使用显式 `XIJIE_TEST_DATABASE_URL` 在本地独立 schema 验证实际触发器、已注销隔离和重放，不代表完整生产恢复演练。
+
 ### 人物照片关联增量（2026-11-13）
 
 People008 的 `person_draft_media` 与 Media002 的 `media_person_grants` 纳入完整快照及逐资源检查点。`person-photos.mjs` 对每个有效来源核对同账号、稳定草稿目标、连续 1–6 位置、媒体版本、active grant、图像元数据，以及 `ready/{accountId}/{mediaId}/{attemptUUID}` 路径归属、WebP MIME、大小及实际对象摘要。旧包缺人物照片表时返回明确的 legacy 边界，不补造能力。封装备份前重新核对所有域和对象完整快照，拒绝顺序 dump 期间的跨域漂移；这仍不宣称跨库原子快照。

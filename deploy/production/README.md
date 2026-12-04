@@ -10,11 +10,13 @@
 
 每个调用服务使用自己独立的 64 位十六进制 `XIJIE_*_SERVICE_TOKEN`，在相应被调服务也配置同一角色；不同角色不可复用。数据权利使用独立 `XIJIE_DATA_RIGHTS_SERVICE_TOKEN` 与 `DATA_EXPORT_ENCRYPTION_KEY`。Media 还需私有 S3 兼容桶、专用凭据和独立读取证明密钥，正式 S3 endpoint 必须 HTTPS。OIDC issuer、注册 client、callback 及真实 SMS provider 由身份服务部署配置；本机 mock SMS 不能用于正式运行。
 
+图片内容安全还需应用 Media `006_media_moderation.sql` 和 Identity `036_media_safety_notice.sql`，部署对应前端与 API／Worker。Identity 按完整文件名记录迁移，同前缀的 `036_direct_chat_grant.sql` 也要保留。Media 生产默认要求人工审核，禁止关闭；配置独立 `MEDIA_REVIEW_OPERATOR_TOKEN`、审核人标识与一致的策略版本。未审核图片和历史图片均不得默认通过。审核路径仅供受控运维私网访问，不能开放 `/internal/v1/media-reviews` 到公网。尚无外部审核商，不向第三方发送图片；具体流程见[图片人工审核](../media-review/README.md)。
+
 ## 预检、迁移、启动
 
 ### 发布登录页的隐私政策
 
-登录页的《隐私政策》和账号内的详细告知共用 Identity 的版本记录。仓库自带的第 4 版用于开发联调，要求使用虚构人物与合成资料。启用真实用户前，请用实际运营资料准备两个语言版本。运营者应确认公开联系方式可供未登录者使用，并从相应地区实际测试联系渠道。
+登录页的《隐私政策》和账号内的详细告知共用 Identity 的版本记录。全新库应用图片审核迁移后，内置总告知为第 5 版，用于开发联调，要求使用虚构人物与合成资料。已有环境会从当前版本递增，请在迁移后核实实际版本和公开联系方式。启用真实用户前，请用实际运营资料准备两个语言版本。运营者应确认公开联系方式可供未登录者使用，并从相应地区实际测试联系渠道。
 
 将以下字段保存在运营者私有目录的同一个 UTF-8 JSON 文件。预览命令会组合中英文正文，包含资料用途、接收方、处理地点、保存期限、账号内的权利入口及公开联系方式。
 
@@ -49,7 +51,7 @@ Identity 迁移 037 用于记录总告知里的公开联系渠道和各用途可
 人物故事、人物照片、动态配图和虚拟赠礼记录各有独立授权。内置版本只覆盖虚构或合成资料。准备开放其中一项时，先核实该环境已发布总告知中的运营资料与实际服务相符，再从 `GET /v1/policies/current` 取得总告知和选定用途的当前版本。以下配置示例只选择文字与人物照片。
 
 ```json
-{"noticeVersion":5,"purposes":{"private_story_storage":2,"private_person_photo_storage":1}}
+{"noticeVersion":6,"purposes":{"private_story_storage":2,"private_person_photo_storage":2}}
 ```
 
 将配置存入私有目录，通过以下命令校对两种语言的完整授权正文。在数据用途、处理地点、保留与删除安排都和实际部署相符后，使用校对摘要发布。

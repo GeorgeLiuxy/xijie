@@ -72,7 +72,7 @@ private final class ExportJob {
 public final class DataExportPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate, WKHTTPCookieStoreObserver {
     public let identifier = "DataExportPlugin"
     public let jsName = "DataExport"
-    public let pluginMethods = [
+    public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "save", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancel", returnType: CAPPluginReturnPromise)
     ]

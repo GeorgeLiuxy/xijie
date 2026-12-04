@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { photoReviewNotice } from './photo-review-notice.mjs'
 
 // Published as independent permissions. Each text describes only its own data flow.
 const texts = {
@@ -31,7 +32,12 @@ export function prepareMaterialPolicies(config) {
     const previousVersion = purposes[kind]
     if (!Object.hasOwn(texts, kind) || !Number.isSafeInteger(previousVersion) || previousVersion < 1 || previousVersion >= 2147483647)
       throw Error('Invalid storage purpose or previous version: ' + kind)
-    return {kind, previousVersion, version:previousVersion + 1, ...texts[kind]}
+    const policy = {kind, previousVersion, version:previousVersion + 1, ...texts[kind]}
+    if (kind === 'private_person_photo_storage' || kind === 'private_photo_storage') {
+      policy.zh += '\n\n' + photoReviewNotice.zh
+      policy.en += '\n\n' + photoReviewNotice.en
+    }
+    return policy
   })
   const fingerprint = createHash('sha256').update(JSON.stringify([noticeVersion,policies])).digest('hex')
   return {noticeVersion, policies, fingerprint}

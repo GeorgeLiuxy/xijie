@@ -3,7 +3,10 @@ import type { GiftNotification, GiftService } from '../serviceGifts'
 export const GiftServiceContext = createContext<GiftService | undefined>(undefined)
 export const useGiftService = () => useContext(GiftServiceContext)
 export function giftPhotoMessage(code: string | undefined, zh: boolean) {
-  return code === 'GIFT_PHOTO_PERMISSION_REQUIRED' ? zh ? '请到「我」里的「隐私与 AI 说明」同意说明，再回来观看旅途。' : 'Agree to the statement in Me → Privacy & AI, then return to watch the journey.'
+  return code === 'MEDIA_REVIEW_PENDING' ? zh ? '这次留影正在安全审核，原有留影会保留。可稍后再点「观看这次旅途」查看结果。' : 'This photo is under safety review. Your previous photo is kept; select Watch the journey later to check the result.'
+    : code === 'MEDIA_REVIEW_UNAVAILABLE' ? zh ? '留影安全审核暂时不可用，尚未完成保存。原有留影会保留，请稍后重试。' : 'Photo safety review is unavailable and the save is not complete. Your previous photo is kept; please retry later.'
+    : code === 'CONTENT_REJECTED' ? zh ? '这次留影未通过安全审核，未替换原有留影。可以重新观看旅途。' : 'This photo did not pass safety review and has not replaced your previous photo. You can watch the journey again.'
+    : code === 'GIFT_PHOTO_PERMISSION_REQUIRED' ? zh ? '请到「我」里的「隐私与 AI 说明」同意说明，再回来观看旅途。' : 'Agree to the statement in Me → Privacy & AI, then return to watch the journey.'
     : code === 'DELIVERY_NOT_ARRIVED' ? zh ? '礼物抵达后，就可以观看这次旅途。' : 'You can watch this journey once the gift has arrived.'
     : code === 'JOURNEY_UNAVAILABLE' ? zh ? '这份礼物的旅途暂时无法观看，请稍后重试。' : 'This gift journey is unavailable. Please try again later.'
     : code === 'VERSION_CONFLICT' ? zh ? '留影已有更新，已保留当前照片。可以重新观看这次旅途。' : 'The photo has changed. The current photo is kept; you can watch the journey again.'

@@ -33,6 +33,7 @@ import { MediaStore } from "./store.js"
 
 import { MediaDataRights } from "./data-rights.js"
 import {voiceInput} from './voice-store.js'
+import {authorizeMediaReview,mediaReviewDecision,mediaReviewRestriction,type MediaReviewCase} from './moderation.js'
 
 import {
   MediaError,
@@ -385,6 +386,52 @@ class PersonVoicesController{
  @Post(':id/read-proof')@HttpCode(200)async proof(@Req()r:Request,@Param('id')id:string,@Body()body:unknown){const a=await this.writer(r,false);object(body,[]);return{data:await this.store.voices.proof(a.session,identifier(id))}}
  @Get(':id/content')async content(@Req()r:Request,@Param('id')id:string,@Res()response:Response){if(r.get('Range'))throw invalid();const a=await this.session(r),bytes=await this.store.voices.content(a,identifier(id),r.get('X-Media-Read-Proof')??'');response.setHeader('Content-Type','audio/wav');response.setHeader('Content-Length',bytes.length);response.setHeader('Content-Disposition','inline');response.send(bytes)}
 }
+function reviewDto(value:MediaReviewCase) {
+  const {objectKey,...image}=value.image
+  return{...value,image}
+}
+
+@Controller('internal/v1/media-reviews')
+class MediaReviewController {
+  constructor(@Inject(MediaStore) readonly store:MediaStore) {}
+  private actor(request:Request){return authorizeMediaReview(this.store.moderation.config,request.get('Authorization'))}
+
+  @Get() async list(@Req()request:Request,@Query()query:Record<string,unknown>){
+    this.actor(request)
+    if(Object.keys(query).some(key=>!['state','limit','cursor'].includes(key)))throw invalid()
+    const limit=query.limit===undefined?20:Number(query.limit)
+    const result=await this.store.moderation.list((query.state??'pending') as MediaReviewCase['state'],limit,query.cursor===undefined?undefined:identifier(query.cursor))
+    return{...result,data:result.data.map(reviewDto)}
+  }
+
+  @Get(':id/content') async evidence(@Req()request:Request,@Param('id')id:string,@Res()response:Response){
+    const actor=this.actor(request)
+    if(Object.keys(request.query).length||request.get('Range'))throw invalid()
+    const evidence=await this.store.moderation.evidence(identifier(id),actor)
+    response.setHeader('Content-Type','image/webp')
+    response.setHeader('Content-Length',evidence.bytes.length)
+    response.setHeader('Content-Disposition','inline')
+    response.setHeader('X-Review-Version',String(evidence.case.version))
+    response.setHeader('X-Content-SHA256',evidence.case.image.sha256)
+    response.send(evidence.bytes)
+  }
+
+  @Post(':id/decisions') @HttpCode(200) async decide(@Req()request:Request,@Param('id')id:string,@Body()body:unknown){
+    const actor=this.actor(request)
+    if(Object.keys(request.query).length)throw invalid()
+    const result=await this.store.moderation.decide(identifier(id),identifier(request.get('Idempotency-Key')),version(request),mediaReviewDecision(body),actor)
+    return{data:reviewDto(result)}
+  }
+
+  @Post(':id/restrictions') @HttpCode(200) async restrict(@Req()request:Request,@Param('id')id:string,@Body()body:unknown){
+    const actor=this.actor(request)
+    if(Object.keys(request.query).length)throw invalid()
+    const input=mediaReviewRestriction(body)
+    const result=await this.store.moderation.restrict(identifier(id),identifier(request.get('Idempotency-Key')),version(request),input,actor)
+    return{data:reviewDto(result)}
+  }
+}
+
 @Controller("internal/v1")
 class InternalMediaController {
   constructor(
@@ -550,7 +597,7 @@ class MediaModule {
     return {
       module: MediaModule,
 
-      controllers: [MediaController, PersonVoicesController, InternalMediaController],
+      controllers: [MediaController, PersonVoicesController, MediaReviewController, InternalMediaController],
 
       providers: [
         { provide: CONFIG, useValue: config },

@@ -9,6 +9,7 @@ import {
   missing,
   unavailable,
   hash,
+  MAX_OUTPUT,
   type MediaRow,
   type SlotRow,
 } from "./contracts.js"
@@ -215,21 +216,56 @@ export class MediaEngine {
       if (input.length !== m.declared_bytes || hash(input) !== m.input_sha256)
         throw new MediaError(422, "MEDIA_UPLOAD_MISMATCH")
 
-      const out = await normalize(input, m.declared_mime)
+      const review = this.store.moderation.config.mode==='manual'
+        ? await this.store.moderation.current(m.account_id,m.id,m.version) : undefined
+      let outputKey=review?.image.objectKey??job.output_key!
+      let out:Awaited<ReturnType<typeof normalize>>
+      if(review) {
+        const bytes=await this.store.storage.get(review.image.objectKey,MAX_OUTPUT)
+        if(bytes.length!==review.image.byteSize||hash(bytes)!==review.image.sha256)throw new MediaError(503,'MEDIA_REVIEW_EVIDENCE_UNAVAILABLE')
+        out={data:bytes,mime:'image/webp',width:review.image.width,height:review.image.height}
+      } else out=await normalize(input,m.declared_mime)
 
       await this.authority(m)
 
       await this.current(job)
 
-      await this.store.storage.put(job.output_key!, out.data, out.mime)
+      if(!review){
+        await this.store.storage.put(outputKey,out.data,out.mime)
+        outputWritten=true
+      }
 
-      outputWritten = true
+      if(this.store.moderation.config.mode==='manual') {
+        const decision=review??await this.store.moderation.ensure(m,{objectKey:outputKey,sha256:hash(out.data),byteSize:out.data.length,width:out.width,height:out.height})
+        // The review now owns its immutable evidence. Purge/erasure cleans it,
+        // including a crash after parking, instead of this attempt deleting it.
+        outputWritten=false
+        if(decision.image.objectKey!==outputKey){await this.store.storage.delete(outputKey);outputKey=decision.image.objectKey}
+        if(decision.state!=='approved') {
+          if(decision.state!=='pending'||decision.recoveryBlocked)throw new MediaError(409,'MEDIA_REVIEW_SOURCE_CHANGED')
+          const parked=await this.store.tx(job.account_id,async db=>{
+            const row=await this.store.row(job.account_id,job.media_id,db,true)
+            if(row.status!=='verifying'||row.version!==job.media_version)throw missing()
+            const live=(await db.query("SELECT 1 FROM media_jobs WHERE id=$1 AND attempt_id=$2 AND state='running' AND lease_until>clock_timestamp() FOR UPDATE",[job.id,job.attempt_id])).rowCount
+            if(!live)throw missing()
+            // Approval can race the first worker parking this image. Recheck
+            // under the same row lock so neither ordering strands approved work.
+            if(await this.store.moderation.approved(db,job.account_id,job.media_id,job.media_version,hash(out.data),outputKey))return false
+            await db.query("UPDATE media_objects SET failure_code='MEDIA_REVIEW_PENDING',updated_at=clock_timestamp() WHERE account_id=$1 AND id=$2",[job.account_id,job.media_id])
+            await db.query("UPDATE media_jobs SET state='blocked',attempt_id=NULL,lease_until=NULL,attempt_count=GREATEST(attempt_count-1,0),failure_code='MEDIA_REVIEW_PENDING',finished_at=clock_timestamp(),updated_at=clock_timestamp(),version=version+1 WHERE id=$1 AND attempt_id=$2",[job.id,job.attempt_id])
+            return true
+          })
+          if(parked)return
+        }
+      }
 
       await this.authority(m)
 
       await this.current(job)
 
       await this.store.tx(job.account_id, async (db) => {
+        const media=await this.store.row(job.account_id,job.media_id,db,true)
+        if(media.status!=='verifying'||media.version!==job.media_version)throw missing()
         const current = (
           await db.query(
             "SELECT * FROM media_jobs WHERE id=$1 AND attempt_id=$2 AND state='running' AND lease_until>clock_timestamp() FOR UPDATE",
@@ -240,8 +276,10 @@ export class MediaEngine {
 
         if (!current) throw missing()
 
+        if(!await this.store.moderation.approved(db,job.account_id,job.media_id,job.media_version,hash(out.data),outputKey))throw new MediaError(423,'MEDIA_REVIEW_PENDING')
+
         const result = await db.query(
-          "UPDATE media_objects SET status='ready',mime_type=$4,byte_size=$5,sha256=$6,width=$7,height=$8,object_key=$9,version=version+1,verified_at=clock_timestamp(),updated_at=clock_timestamp() WHERE account_id=$1 AND id=$2 AND version=$3 AND status='verifying' RETURNING id",
+          "UPDATE media_objects SET status='ready',mime_type=$4,byte_size=$5,sha256=$6,width=$7,height=$8,object_key=$9,failure_code=NULL,version=version+1,verified_at=clock_timestamp(),updated_at=clock_timestamp() WHERE account_id=$1 AND id=$2 AND version=$3 AND status='verifying' RETURNING id",
 
           [
             job.account_id,
@@ -260,7 +298,7 @@ export class MediaEngine {
 
             out.height,
 
-            job.output_key,
+            outputKey,
           ],
         )
 
@@ -374,6 +412,22 @@ export class MediaEngine {
   async reconcile() {
     await this.cleanupInputs()
 
+    // Parked manual review is durable, but must not freeze an abandoned or
+    // withdrawn upload outside the normal source/permission cleanup lifecycle.
+    const parked=(await this.store.pool.query("SELECT m.*,j.id AS review_job_id FROM media_objects m JOIN media_jobs j ON j.account_id=m.account_id AND j.media_id=m.id AND j.kind='verify' JOIN media_account_write_gates g ON g.account_id=m.account_id WHERE g.erased_at IS NULL AND m.status='verifying' AND j.state='blocked' AND j.failure_code='MEDIA_REVIEW_PENDING' ORDER BY m.last_source_checked_at NULLS FIRST,m.id LIMIT 20")).rows
+    for(const row of parked) {
+      try { await this.authority(row) }
+      catch(error) {
+        if(error instanceof MediaError&&[403,404,409].includes(error.status))await this.store.tx(row.account_id,async db=>{
+          const current=await this.store.row(row.account_id,row.id,db,true)
+          if(current.status!=='verifying'||current.version!==row.version)return
+          await this.reject(db,{account_id:row.account_id,media_id:row.id} as Job,error.code)
+          await db.query("UPDATE media_jobs SET failure_code=$2,updated_at=clock_timestamp(),version=version+1 WHERE id=$1 AND state='blocked' AND failure_code='MEDIA_REVIEW_PENDING'",[row.review_job_id,error.code])
+        })
+      }
+      await this.store.pool.query('UPDATE media_objects SET last_source_checked_at=clock_timestamp() WHERE account_id=$1 AND id=$2',[row.account_id,row.id])
+    }
+
     const slots = (
       await this.store.pool.query(
         "SELECT s.id,s.account_id,s.media_id,s.staging_key FROM media_upload_slots s JOIN media_account_write_gates g ON g.account_id=s.account_id WHERE g.erased_at IS NULL AND s.state='uploading' AND s.lease_until<clock_timestamp()-interval '20 seconds' LIMIT 20",
@@ -433,6 +487,10 @@ export class MediaEngine {
           )
 
           continue
+        }
+
+        if(this.store.moderation.config.mode==='manual')try { await this.store.reviewed(r) } catch(error) {
+          if(!(error instanceof MediaError&&error.code==='MEDIA_REVIEW_PENDING'))throw error
         }
 
         if (r.purpose === "person_photo") {

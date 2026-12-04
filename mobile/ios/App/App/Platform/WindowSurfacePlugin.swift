@@ -5,7 +5,7 @@ import UIKit
 public final class WindowSurfacePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "WindowSurfacePlugin"
     public let jsName = "WindowSurface"
-    public let pluginMethods = [CAPPluginMethod(name: "setBackground", returnType: CAPPluginReturnPromise)]
+    public let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "setBackground", returnType: CAPPluginReturnPromise)]
 
     @objc func setBackground(_ call: CAPPluginCall) {
         guard let hex = call.getString("color"), hex.utf8.count == 7, hex.first == "#",

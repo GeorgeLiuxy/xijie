@@ -68,6 +68,31 @@ test('same-key races commit one photo event while different-key CAS competitors 
  const competing=await Promise.allSettled([f.photos.put(f.account,d.id,randomUUID(),2,randomUUID()),f.photos.put(f.account,d.id,randomUUID(),2,randomUUID())]);assert.equal(competing.filter(x=>x.status==='fulfilled').length,1);assert.equal(competing.find(x=>x.status==='rejected').reason.code,'VERSION_CONFLICT')
  assert.equal((await f.pool.query("SELECT count(*)::int n FROM outbox_events WHERE type='GiftDeliveryPhotoUpdated'")).rows[0].n,2)
 })
+test('same-key commit between receipt lookup and version read returns the accepted photo without rebinding',async t=>{
+ const f=await fixture(t),d=await f.arrive(),key=randomUUID(),media=randomUUID(),read=f.photos.row.bind(f.photos)
+ let accepted
+ // Commit the competing request normally after the first receipt miss, before the actual version read.
+ f.photos.row=async(...args)=>{
+  if(args[2]===undefined){f.photos.row=read;accepted=await f.photos.put(f.account,d.id,key,1,media)}
+  return read(...args)
+ }
+ const replay=await f.photos.put(f.account,d.id,key,1,media)
+ assert.deepEqual(replay,accepted);assert.equal(replay.version,2);assert.equal(replay.photo.id,media)
+ assert.equal(f.state.bindCalls,1);assert.equal(await f.count('gift_delivery_photos'),1);assert.equal(await f.count('gift_photo_commands'),1)
+ assert.equal((await f.pool.query("SELECT count(*)::int n FROM outbox_events WHERE type='GiftDeliveryPhotoUpdated'")).rows[0].n,1)
+})
+test('same-key commit with changed media between receipt lookup and version read preserves the idempotency conflict',async t=>{
+ const f=await fixture(t),d=await f.arrive(),key=randomUUID(),media=randomUUID(),changedMedia=randomUUID(),read=f.photos.row.bind(f.photos)
+ let accepted
+ f.photos.row=async(...args)=>{
+  if(args[2]===undefined){f.photos.row=read;accepted=await f.photos.put(f.account,d.id,key,1,media)}
+  return read(...args)
+ }
+ await assert.rejects(f.photos.put(f.account,d.id,key,1,changedMedia),{code:'IDEMPOTENCY_CONFLICT'})
+ assert.deepEqual(await f.photos.get(f.account,d.id),accepted);assert.equal(accepted.photo.id,media)
+ assert.equal(f.state.bindCalls,1);assert.equal(await f.count('gift_delivery_photos'),1);assert.equal(await f.count('gift_photo_commands'),1)
+ assert.equal((await f.pool.query("SELECT count(*)::int n FROM outbox_events WHERE type='GiftDeliveryPhotoUpdated'")).rows[0].n,1)
+})
 test('prebind holds no SQL lock and lease is checked by database time after lock waiting',async t=>{
  const f=await fixture(t),d=await f.arrive()
  f.state.bind=async(a,id,media,v)=>{const db=await f.pool.connect();try{await db.query('BEGIN');await db.query("SET LOCAL lock_timeout='300ms'");await f.store.gate(db,a);await db.query('ROLLBACK')}finally{db.release()}return binding(id,media,v)}

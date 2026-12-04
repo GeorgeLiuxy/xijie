@@ -5,7 +5,7 @@ import { nid, type Memory } from './model'
 type RemoteMemory = {
   id: string; personId: string; title: string; body: string; origin: string; version: number
   confirmedAt: string; createdAt?: string; updatedAt?: string
-  source?: { kind: 'message'; messageId: string; authorKind?: 'self'; createdAt?: string } | {kind:'shared_contribution';albumId:string;contributionId:string}
+  source?: { kind: 'message'; messageId: string; authorKind?: 'self'; createdAt?: string; originalBody?: string } | {kind:'shared_contribution';albumId:string;contributionId:string}
 }
 export type MemorySearchHit = {
   kind: 'person' | 'memory' | 'world'; id: string; title: string; excerpt?: string
@@ -89,6 +89,8 @@ export function useServiceMemories(context?: Context) {
       if (!live()) return
       report(error instanceof MemoryError && error.code === 'AI_PERMISSION_REQUIRED'
         ? zh ? '如需让 AI 帮你整理，请到「我」的「隐私与 AI 说明」同意说明。你也可以自己填写并保存。' : 'To use AI suggestions, agree to the statement in Me → Privacy & AI. You can also write and save the memory yourself.'
+        : error instanceof MemoryError && error.code === 'ORIGINAL_BODY_READ_ONLY'
+        ? zh ? '聊天原话会保留，你可以修改标题。' : 'The original chat message is preserved. You can edit its title.'
         : error instanceof MemoryError && error.status === 409
         ? zh ? '这段记忆已有变化，请重新打开。填写的内容仍保留。' : 'This memory changed. Reopen it; your input is kept.'
         : error instanceof MemoryError && error.status === 404
@@ -123,6 +125,7 @@ export function useServiceMemories(context?: Context) {
         || !Number.isSafeInteger(item.version) || item.version < 1 || !Number.isFinite(Date.parse(item.confirmedAt))) throw new MemoryError(502, 'INVALID_RESPONSE')
       if(item.source&&(item.source.kind==='message'?!uuid.test(item.source.messageId):item.source.kind==='shared_contribution'?(item.origin!=='shared_contribution'||!uuid.test(item.source.albumId)||!uuid.test(item.source.contributionId)):true))throw new MemoryError(502,'INVALID_RESPONSE')
       if (item.source?.kind === 'message' && (item.source.authorKind !== undefined && item.source.authorKind !== 'self'
+        || item.source.originalBody !== undefined && (item.source.authorKind !== 'self' || typeof item.source.originalBody !== 'string')
         || item.source.createdAt !== undefined && !Number.isFinite(Date.parse(item.source.createdAt)))) throw new MemoryError(502, 'INVALID_RESPONSE')
       let id = scope!.ids.get(item.id)
       if (id === undefined) { id = nid(); scope!.ids.set(item.id, id) }
@@ -365,7 +368,9 @@ export function useServiceMemories(context?: Context) {
         } catch (error) { fail(error, true) }
       },
       async update(personId, memory, draft) {
-        const values = validate(draft); if (!values || !memory.serverId || !memory.serverVersion) return
+        const validated = validate(draft); if (!validated || !memory.serverId || !memory.serverVersion) return
+        const ownOriginal = memory.source?.kind === 'message' && memory.source.authorKind === 'self'
+        const values = ownOriginal ? { title: validated.title } : validated
         const id = operationKey(JSON.stringify(['update', personId, memory.serverId, memory.serverVersion, values]))
         try {
           const result = convert((await request<RemoteMemory>(pathFor(personId, memory), { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id, 'If-Match': '"v' + memory.serverVersion + '"' }, body: JSON.stringify(values) })).data, personId)

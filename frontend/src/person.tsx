@@ -1,4 +1,5 @@
 import { MemorySheet, type MemoryConfirmation } from './MemorySheet'
+import { mediaReviewMessage } from './serviceMedia'
 import {useContentReports} from './ContentReports'
 import {browserRecognition,startVoiceInput,VoiceInputError} from './voiceInput'
 import { PrivatePhoto, type ReadPrivatePhoto } from './PrivatePhoto'
@@ -670,10 +671,10 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
             ))}
           </div>
         )}
-        {serviceConversation && remote.pendingPhoto && (remote.photoNeedsSelection || remote.photoCaptureMissing) && <div className="chat-photo-recovery" role="status">
-          <p className="mt-3 text-[12px] leading-relaxed text-muted">{remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
+        {serviceConversation && remote.pendingPhoto && (remote.photoReviewCode || remote.photoNeedsSelection || remote.photoCaptureMissing) && <div className="chat-photo-recovery" role="status">
+          <p className="mt-3 text-[12px] leading-relaxed text-muted">{remote.photoReviewCode ? mediaReviewMessage(remote.photoReviewCode, isZh(lang)) : remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
           <div className="mt-2 flex flex-wrap gap-3 text-[13px] text-sky-deep">
-            {!remote.photoCaptureMissing && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
+            {!remote.photoCaptureMissing && !remote.photoReviewCode && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
             <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>
           </div>
         </div>}

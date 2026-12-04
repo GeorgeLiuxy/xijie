@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PostPhoto } from './model'
 import { isZh, useI18n } from './i18n'
-import { MediaError } from './serviceMedia'
+import { MediaError, mediaReviewMessage } from './serviceMedia'
 
 export type ReadPrivatePhoto = (postId: number, photo: PostPhoto, signal: AbortSignal) => Promise<Blob>
 
@@ -16,7 +16,7 @@ export function PrivatePhoto({ postId, photo, read, className, contain = false, 
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
   const [revision, setRevision] = useState(0)
   const [loaded, setLoaded] = useState<{ key: string; url: string }>()
-  const [failed, setFailed] = useState<{ key: string; permission: boolean }>()
+  const [failed, setFailed] = useState<{ key: string; permission: boolean; code?: string }>()
   const key = JSON.stringify([postId, photo.id, photo.version, photo.mimeType, photo.byteSize, photo.width, photo.height])
   const active = useRef<() => void>(() => {})
   useEffect(() => {
@@ -40,7 +40,7 @@ export function PrivatePhoto({ postId, photo, read, className, contain = false, 
       if (!live) { URL.revokeObjectURL(url); return }
       setLoaded({ key, url })
     }).catch(error => {
-      if (live && !controller.signal.aborted) setFailed({ key, permission: error instanceof MediaError && error.status === 403 })
+      if (live && !controller.signal.aborted) setFailed({ key, permission: error instanceof MediaError && error.status === 403, code: error instanceof MediaError ? error.code : undefined })
     })
     return stop
   }, [key, read, visible, revision])
@@ -50,7 +50,7 @@ export function PrivatePhoto({ postId, photo, read, className, contain = false, 
     <button type="button" aria-label={error ? zh ? '重新读取照片' : 'Retry photo' : label} className="relative block h-full w-full text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-deep"
       onClick={() => error ? retry() : onOpen?.()}>
       {source ? <img src={source} alt="" draggable={false} onError={() => { active.current(); setLoaded(undefined); setFailed({ key, permission: false }) }} className={'h-full w-full ' + (contain ? 'object-contain' : 'object-cover')} />
-        : error ? <span role="status" className="absolute inset-0 flex items-center justify-center px-3 text-center text-[12px] leading-relaxed text-ink-soft">{error.permission ? permissionLabel ?? (zh ? '允许私人照片保存后查看' : 'Allow private photo storage to view') : zh ? '照片暂时无法显示，点击重试' : 'Photo unavailable. Tap to retry.'}</span>
+        : error ? <span role="status" className="absolute inset-0 flex items-center justify-center px-3 text-center text-[12px] leading-relaxed text-ink-soft">{mediaReviewMessage(error.code, zh, false) ?? (error.permission ? permissionLabel ?? (zh ? '允许私人照片保存后查看' : 'Allow private photo storage to view') : zh ? '照片暂时无法显示，点击重试' : 'Photo unavailable. Tap to retry.')}</span>
           : <span role="status" aria-label={zh ? '正在读取照片' : 'Loading photo'} className="absolute inset-0 animate-pulse bg-cloud" />}
     </button>
   </div>

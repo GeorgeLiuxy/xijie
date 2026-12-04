@@ -7,13 +7,15 @@ import { MemoryImport } from './MemoryImport'
 import { PersonVoiceInput } from './PersonVoiceInput'
 import { PersonStoryReader, Row, type PersonManagement } from './person'
 import { MaterialGuidance } from './auth/MaterialGuidance'
-import { socialPhotoDataUrl } from './serviceMedia'
+import { mediaReviewMessage, socialPhotoDataUrl } from './serviceMedia'
 import type { MemoryImportService } from './serviceMemoryImports'
 import type { PhotoChoice } from './servicePersonPhotos'
 
 type ManagementFailure = { kind: 'conflict' | 'missing' | 'other'; text: string }
 function managementFailure(error: unknown, zh: boolean, editing = true): ManagementFailure {
   const problem = error && typeof error === 'object' ? error as { code?: unknown; status?: unknown } : {}
+  const review = mediaReviewMessage(typeof problem.code === 'string' ? problem.code : undefined, zh)
+  if (review) return { kind: 'other', text: review }
   if (problem.code === 'VERSION_CONFLICT' || problem.status === 412) return {
     kind: 'conflict', text: editing
       ? zh ? '资料已在另一处修改。你刚填写的内容还在；点击「查看最新资料」会用最新资料替换当前未保存的内容。' : 'This profile changed elsewhere. Your edits are kept. View latest profile will replace these unsaved edits with the latest saved information.'

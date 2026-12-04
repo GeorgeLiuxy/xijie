@@ -22,7 +22,19 @@ export class MemoryStore{
   if(!(await sharedAvailable(this.dependencies,[row])).length)throw notFound()
   let source:Memory['source']=row.origin==='shared_contribution'?{kind:'shared_contribution',albumId:row.source_album_id!,contributionId:row.source_contribution_id!}:undefined
   if(row.source_message_id){
-   try{const current=await this.dependencies.source(row.account_id,row.source_message_id);if(current.personId===row.person_id&&current.version===row.source_message_version)source={kind:'message',messageId:current.id,...(current.author.kind==='self'?{authorKind:'self' as const,createdAt:current.createdAt}:{})}}
+   try {
+    const current = await this.dependencies.source(row.account_id,row.source_message_id)
+    if (current.id === row.source_message_id && current.accountId === row.account_id && current.personId === row.person_id && current.version === row.source_message_version) {
+     source = {kind:'message',messageId:current.id}
+     if (current.author.kind === 'self') {
+      const originalBody = current.text.trim()
+      source = {
+       ...source, authorKind:'self', createdAt:current.createdAt,
+       ...(originalBody !== row.body ? {originalBody} : {}),
+      }
+     }
+    }
+   }
    catch(error){
     if(!(error instanceof MemoryError&&[404,503].includes(error.status)))throw error
     // The confirmed original has independent rights. A missing optional source or
@@ -115,9 +127,27 @@ export class MemoryStore{
  }
  async patch(accountId:string,personId:string,id:string,key:string,expected:number,input:PatchInput,requestId:string=randomUUID()){
   const {account}=await this.access(accountId,personId)
-  if(!(await sharedAvailable(this.dependencies,[await this.row(accountId,personId,id)])).length)throw notFound()
+  const initial = await this.row(accountId,personId,id)
+  if(!(await sharedAvailable(this.dependencies,[initial])).length)throw notFound()
+  let canChangeSourceBody = false
+  let sourceCheckError: unknown
+  // Resolve the source before taking the write lock. The version check and
+  // idempotency lookup below still govern the database write.
+  if (initial.origin === 'manual' && initial.source_message_id && input.body !== undefined && input.body !== initial.body) {
+   try {
+    const source = await this.dependencies.source(accountId,initial.source_message_id)
+    canChangeSourceBody = source.id === initial.source_message_id && source.accountId === accountId
+     && source.personId === personId && source.version === initial.source_message_version && source.author.kind === 'persona'
+   } catch (error) {
+    if (!(error instanceof MemoryError && error.status === 404)) sourceCheckError = error
+   }
+  }
   const reference=await this.write(accountId,'patch',personId+':'+id,key,fingerprint({expected,input}),async db=>{
    const previous=await this.row(accountId,personId,id,db);if(previous.version!==expected)throw new MemoryError(412,'VERSION_CONFLICT','This memory changed. Reload and review it before saving.')
+   if (previous.origin === 'manual' && previous.source_message_id && input.body !== undefined && input.body !== previous.body) {
+    if (sourceCheckError) throw sourceCheckError
+    if (!canChangeSourceBody) throw new MemoryError(409,'ORIGINAL_BODY_READ_ONLY','The original chat text cannot be changed. You can still edit the title.')
+   }
    const row=(await db.query<MemoryRow>('UPDATE memories SET title=$4,body=$5,version=version+1,updated_at=clock_timestamp() WHERE account_id=$1 AND person_id=$2 AND id=$3 RETURNING *',[accountId,personId,id,input.title??previous.title,input.body??previous.body])).rows[0]
    await this.event(db,row,'MemoryUpdated.v1',requestId,echoAiVersion(account));return {id:row.id,version:row.version}
   })
