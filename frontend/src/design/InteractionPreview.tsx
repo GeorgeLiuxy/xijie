@@ -191,7 +191,7 @@ function Preview({ onReset }: { onReset: () => void }) {
       </nav></>}
       <div className="ip-body">
         {section === 'list' && <section className="ip-conversations">
-          <header><small>ELYSIUM</small><h1>相见</h1></header>
+          <header><small>ELYNEAR</small><h1>相见</h1></header>
           <label className="ip-conversation-search"><MagnifyingGlass/><input aria-label="搜索人物或聊天内容" placeholder="搜索人物或聊天内容" value={conversationQuery} onChange={event => setConversationQuery(event.target.value)}/>{conversationQuery && <button className="ip-icon" aria-label="清空搜索" onClick={() => setConversationQuery('')}><X/></button>}</label>
           {conversationMatch ? <button className="ip-conversation-item" onClick={enterChat}><Lens world="courtyard" avatar={AV.grandma} name="外婆" size={52}/><span><strong>外婆<small>日光庭院</small></strong><span>{latestPreview}</span></span><CaretRight/></button> : <p className="ip-empty">没有找到相关人物或对话</p>}
         </section>}

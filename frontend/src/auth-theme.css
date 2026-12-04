@@ -13,6 +13,16 @@
   color: var(--color-ink);
 }
 
+.auth-root[data-tone=day] {
+  --auth-primary: var(--color-sky-deep);
+  --auth-primary-text: var(--color-paper);
+}
+.auth-day-horizon {
+  background: linear-gradient(to bottom, var(--color-canvas), rgba(242, 245, 247, .58) 25%,
+      rgba(242, 245, 247, .58) 63%, var(--color-canvas)),
+    url('./study/assets/isles/atmosphere.webp') center 43% / cover no-repeat;
+}
+
 .auth-root[data-tone=night] {
   --auth-muted: rgba(247, 245, 239, .78);
   --auth-line: rgba(247, 245, 239, .22);
@@ -57,12 +67,12 @@
   color: var(--auth-muted);
 }
 .auth-agree-mark { border: 1px solid var(--auth-muted); }
-.auth-root button[aria-pressed=true] .auth-agree-mark {
+.auth-agreement[aria-checked=true] .auth-agree-mark {
   background: var(--auth-accent);
   border-color: var(--auth-accent);
   color: var(--auth-primary-text);
 }
-.auth-root[data-tone=day] button[aria-pressed=true] .auth-agree-mark { color: var(--color-paper); }
+.auth-root[data-tone=day] .auth-agreement[aria-checked=true] .auth-agree-mark { color: var(--color-paper); }
 .auth-code:focus-within { outline: 2px solid var(--auth-accent); outline-offset: 3px; border-radius: 16px; }
 .auth-options > button { border-color: var(--auth-line); }
 

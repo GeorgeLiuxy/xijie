@@ -1,12 +1,12 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { Bell, Gift, MagnifyingGlass, Planet, Sparkle, Ticket, UserPlus } from '@phosphor-icons/react'
-import { conversationRows, serviceConversationRows } from './conversationList'
+import { Bell, Eye, EyeSlash, Gift, MagnifyingGlass, Planet, Sparkle, Ticket, UserPlus } from '@phosphor-icons/react'
+import { conversationDate, conversationRows, serviceConversationRows } from './conversationList'
 import { useConversationSearch, type ConversationAnchor, type SearchSession } from './serviceConversationSearch'
 import { useUnreadLetterReply, type ConversationSummary } from './serviceConversations'
 import { readConversationWorlds, type WorldCard } from './servicePeople'
 import { useHomeGiftActivity } from './gifts/GiftActivity'
 import { Lens } from './fx'
-import { WORLD_IDS, fmtTime, isZh, useI18n, type WorldId } from './i18n'
+import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import type { Chats, Person } from './model'
 import { I, NightCtx, haptic, useStatusTone } from './ui'
 import { useNativeBack } from './mobile/back'
@@ -40,8 +40,10 @@ type HomeProps = {
   canSeek?: boolean
   giftOwner: string
   query: string
+  onSearchMemories?: (query: string) => void
   onQuery: (value: string) => void
   onOpen: (id: number, messageId?: number, anchor?: ConversationAnchor) => void
+  onPrepareConversation?: () => void
   onGather: (world: WorldId, messageId?: number, anchor?: ConversationAnchor, worldId?: string) => void
   onSeek: () => void
   onLetter: (id: number) => void
@@ -95,12 +97,26 @@ function HomeGiftActivity({ giftOwner, people, chats, searching, onGiftActivity 
   </button>
 }
 
-export function Home({ people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', onRetryPeople, canSeek, giftOwner, query, onQuery, onOpen, onGather, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates }: HomeProps) {
+export function Home({ people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', onRetryPeople, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates }: HomeProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
   const night = useContext(NightCtx)
   const invitation = invitePromotion
+  const hasConversationHistory = conversationSummaries.some(row => row.conversationId && row.lastActivityAt)
+  useEffect(() => {
+    if (!hasConversationHistory || !onPrepareConversation || typeof window.requestIdleCallback !== 'function') return
+    const idle = window.requestIdleCallback(onPrepareConversation)
+    return () => window.cancelIdleCallback(idle)
+  }, [hasConversationHistory, onPrepareConversation])
   useStatusTone(night ? 'light' : 'dark')
+  const [hidePreviews, setHidePreviews] = useState(() => {
+    try { return localStorage.getItem('xijie.home.hide-previews') === '1' } catch { return false }
+  })
+  const togglePreviews = () => {
+    const next = !hidePreviews
+    setHidePreviews(next)
+    try { localStorage.setItem('xijie.home.hide-previews', next ? '1' : '0') } catch { /* Still applies while open. */ }
+  }
   const [searchMode, setSearchMode] = useState<'closed' | 'open' | 'restored'>(() => query.trim() ? 'restored' : 'closed')
   const [actions, setActions] = useState(false)
   const [choice, setChoice] = useState<Choice | null>(null)
@@ -244,6 +260,10 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
       </div> : <div className="meet-heading">
         <div className="meet-title"><h1>{t('nav.meet')}</h1></div>
         <div className="meet-tools">
+        <button type="button" className="meet-search-toggle" onClick={togglePreviews} aria-pressed={hidePreviews}
+          aria-label={zh ? '隐藏消息摘要' : 'Hide message previews'} title={hidePreviews ? (zh ? '显示消息摘要' : 'Show message previews') : (zh ? '隐藏消息摘要' : 'Hide message previews')}>
+          {hidePreviews ? <EyeSlash size={22} aria-hidden /> : <Eye size={22} aria-hidden />}
+        </button>
         <button ref={searchOpener} className="meet-search-toggle" aria-label={searchLabel} onClick={() => {
           setActions(false)
           setSearchMode('open')
@@ -286,25 +306,31 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
       {!searching && unreadLetter && letterWriter && onReadLetterReply && <button className="meet-row" onClick={() => onReadLetterReply(letterWriter.id, unreadLetter.letterId)}>
         <span className="meet-circle"><I.Mail aria-hidden /></span>
         <span className="meet-copy"><b>{t('home.row.reply')}</b><small>{zh ? `${letterWriter.name} 的来信 · 打开信匣` : `From ${letterWriter.name} · Open letterbox`}</small></span>
-        <span className="meet-time">{fmtTime(lang, new Date(unreadLetter.createdAt))}</span>
+        <span className="meet-time">{conversationDate(lang, new Date(unreadLetter.createdAt))}</span>
       </button>}
       {!searching && onGuestTransfer && <button type="button" className="meet-row" onClick={onGuestTransfer}>
         <span className="meet-circle"><I.Keep aria-hidden /></span>
         <span className="meet-copy"><b>{zh ? '找回访客时写的回忆' : 'Bring back your guest memory'}</b>
           <small>{zh ? '先查看，再决定是否保存到这里' : 'Review it before keeping it here'}</small></span>
       </button>}
-      {rows.map(row => <button key={row.key} className="meet-row" onClick={() => row.person ? onOpen(row.person.id, row.messageId, row.anchor) : onGather(row.world, row.messageId, row.anchor, row.worldId)}>
+      {rows.map(row => <button key={row.key} className="meet-row" onFocus={onPrepareConversation} onPointerDown={onPrepareConversation} onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
+        onClick={() => row.person ? onOpen(row.person.id, row.messageId, row.anchor) : onGather(row.world, row.messageId, row.anchor, row.worldId)}>
         {row.person ? <Lens world={row.world} avatar={row.person.avatar} name={row.person.name} size={48} />
           : <span className="meet-circle"><I.Gather /></span>}
-        <span className="meet-copy"><b>{matchText(row.title, query)}</b><small>{matchText(row.preview, query)}</small></span>
+        <span className="meet-copy"><b>{matchText(row.title, query)}{row.unread && <span className="meet-unread" aria-label={zh ? '有新回复' : 'Unread reply'} role="img" />}</b>
+          {hidePreviews ? row.unread && <small>{zh ? '有新回复' : 'New reply'}</small> : <small>{matchText(row.preview, query)}</small>}</span>
         {row.time && <span className="meet-time">{row.time}</span>}
       </button>)}
       {showSystem && <button className="meet-row" onClick={() => onSystem?.()}>
         <span className="meet-circle"><Bell weight="duotone" aria-hidden /></span>
-        <span className="meet-copy"><b>{matchText(systemTitle, query)}</b><small>{matchText(systemPreview, query)}</small></span>
+        <span className="meet-copy"><b>{matchText(systemTitle, query)}</b>{!hidePreviews && <small>{matchText(systemPreview, query)}</small>}</span>
         <I.Chevron className="meet-chevron" />
       </button>}
       {!serviceAccount && <HomeGiftActivity giftOwner={giftOwner} people={people} chats={chats} searching={searching} onGiftActivity={onGiftActivity} />}
+      {searching && onSearchMemories && <button type="button" className="meet-row" onClick={() => onSearchMemories(query.trim())}>
+        <span className="meet-circle"><I.Keep aria-hidden /></span>
+        <span className="meet-copy"><b>{zh ? `用「${query.trim()}」搜珍藏` : `Search memories for “${query.trim()}”`}</b></span><I.Chevron className="meet-chevron" />
+      </button>}
       {serviceAccount && searching && !searchReady && peopleLoad === 'ready' && <div className="meet-empty">
         <p role="status">{search.status === 'error' || worldError
           ? search.error === 'INVALID_QUERY' ? (zh ? '搜索词最多 160 个字，请检查后重试。' : 'Use a search phrase of up to 160 characters.')

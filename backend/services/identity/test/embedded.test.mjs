@@ -157,7 +157,7 @@ test('embedded authentication keeps provider verification and application-sessio
   })
   await admin.query('CREATE SCHEMA ' + schema)
   pool = new Pool({ connectionString, options: '-c search_path=' + schema })
-  for (const migration of ['001_identity.sql', '003_embedded_auth.sql', '005_data_rights.sql']) {
+  for (const migration of ['001_identity.sql', '003_embedded_auth.sql', '005_data_rights.sql','038_service_terms.sql']) {
     await pool.query(await readFile(new URL('../db/' + migration, import.meta.url), 'utf8'))
   }
   const store = new IdentityStore(pool)
@@ -172,8 +172,12 @@ test('embedded authentication keeps provider verification and application-sessio
   await t.test('same send key and wrong-code key replay without repeated provider calls; browser and code binding hold', async () => {
     const browser = 'browser-a', key = randomUUID(), phone = '+16505550101'
     const before = { ...provider.counts }
-    const challenge = await start(browser, phone, { key })
-    assert.deepEqual(await start(browser, phone, { key }), challenge)
+    const body = (await readFile(new URL('../../../../frontend/public/legal/terms.zh-CN.txt',import.meta.url),'utf8')).replace(/\r\n?/g,'\n')
+    const acceptedTerms=digest(body)
+    await assert.rejects(start(browser, phone, { key, acceptedTerms:'f'.repeat(64) }), {code:'TERMS_CHANGED'})
+    const challenge = await start(browser, phone, { key, acceptedTerms })
+    assert.deepEqual(await start(browser, phone, { key, acceptedTerms }), challenge)
+    await rejectsCode(start(browser,phone,{key}), 'IDEMPOTENCY_CONFLICT')
     assert.equal(provider.counts.sends, before.sends + 1)
     await rejectsCode(start(browser, '+16505550102', { key }), 'IDEMPOTENCY_CONFLICT')
     await rejectsCode(verify(challenge, 'other-browser'), 'NOT_FOUND')
@@ -186,6 +190,8 @@ test('embedded authentication keeps provider verification and application-sessio
     const goodKey = randomUUID()
     const result = await verify(challenge, browser, { key: goodKey })
     assert.equal(result.status, 'verified')
+    const captured=(await pool.query("SELECT d.body FROM app_sessions s JOIN auth_attempts a ON a.id=s.auth_attempt_id JOIN service_terms_documents d ON d.sha256=a.accepted_terms_sha256 WHERE s.credential_hash=$1",[digest(result.session)])).rows
+    assert.deepEqual(captured,[{body}])
     assert.deepEqual(await verify(challenge, browser, { key: goodKey }), result)
     assert.equal(provider.counts.checks, before.checks + 2)
     const counts = (await pool.query('SELECT (SELECT count(*)::int FROM accounts) AS accounts,(SELECT count(*)::int FROM app_sessions) AS sessions,(SELECT count(*)::int FROM outbox_events) AS events')).rows[0]

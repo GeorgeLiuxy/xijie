@@ -3,6 +3,7 @@ import { type Pool, type PoolClient } from 'pg'
 export type ClientPurpose = 'sign_in' | 'switch' | 'reauthenticate'
 export type StorePrincipal = { issuer: string; subject: string; authenticatedAt: Date;authenticationTimeVerified?:boolean }
 export type AttemptDraft = {
+  acceptedTerms?: string
   password?:boolean
   provider?:'apple'|'google'|'wechat'
   nativeHandoff?:boolean
@@ -19,7 +20,7 @@ export type AttemptDraft = {
   expiresAt: Date
 }
 
-type StoreCode = 'UNAUTHENTICATED' | 'CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'AUTH_RATE_LIMITED'
+type StoreCode = 'UNAUTHENTICATED' | 'CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'AUTH_RATE_LIMITED' | 'TERMS_CHANGED'
 export class StoreError extends Error {
   constructor(readonly code: StoreCode) { super(code) }
 }
@@ -27,6 +28,7 @@ export class StoreError extends Error {
 type Slot = { id: string; generation: number }
 type AttemptState = 'pending' | 'completed' | 'cancelled' | 'expired'
 type Attempt = {
+  accepted_terms_sha256: string | null
   credential_kind:'password'|null
   social_provider:'apple'|'google'|'wechat'|null
   native_handoff:boolean
@@ -69,6 +71,7 @@ export interface RegistrationReferrals {
 
 const attemptColumns = `id, purpose, client_registration_key, initiating_session_id, expected_generation, state, nonce,
   to_jsonb(auth_attempts)->>'credential_kind' AS credential_kind,
+  to_jsonb(auth_attempts)->>'accepted_terms_sha256' AS accepted_terms_sha256,
   to_jsonb(auth_attempts)->>'social_provider' AS social_provider,
   COALESCE((to_jsonb(auth_attempts)->>'native_handoff')::boolean,false) AS native_handoff,
   pkce_verifier, authorization_url, exchange_claim_id, exchange_lease_until, created_at, expires_at`
@@ -162,7 +165,7 @@ export class IdentityStore {
       const registration = draft.clientRegistrationKey ?? 'web-local'
       if (prior) {
         if (prior.purpose !== draft.purpose || prior.credential_kind!==(draft.password?'password':null)||prior.client_registration_key !== registration || prior.social_provider!==(draft.provider??null)||prior.native_handoff!==(draft.nativeHandoff===true)||
-            prior.initiating_session_id !== initiatingSessionId) {
+            prior.initiating_session_id !== initiatingSessionId || prior.accepted_terms_sha256 !== (draft.acceptedTerms ?? null)) {
           throw new StoreError('IDEMPOTENCY_CONFLICT')
         }
         if (prior.state !== 'pending' || prior.expected_generation !== slot.generation ||
@@ -191,6 +194,15 @@ export class IdentityStore {
       if(draft.provider)await client.query('UPDATE auth_attempts SET social_provider=$2 WHERE id=$1',[draft.id,draft.provider])
       if(draft.password)await client.query("UPDATE auth_attempts SET credential_kind='password' WHERE id=$1",[draft.id])
       if(draft.nativeHandoff)await client.query('UPDATE auth_attempts SET native_handoff=true WHERE id=$1',[draft.id])
+      if (draft.acceptedTerms !== undefined) {
+        const bound = await client.query(
+          `UPDATE auth_attempts SET accepted_terms_sha256=d.sha256 FROM service_terms_documents d
+           WHERE auth_attempts.id=$1 AND auth_attempts.purpose IN ('sign_in','switch') AND d.sha256=$2
+           AND NOT EXISTS (SELECT 1 FROM service_terms_documents newer WHERE newer.locale=d.locale AND newer.edition>d.edition)`,
+          [draft.id, draft.acceptedTerms],
+        )
+        if (!bound.rowCount) throw new StoreError('TERMS_CHANGED')
+      }
       await onAccepted?.(client,draft.id)
       await this.referrals?.capture(client,draft.browserHash,draft.id,draft.purpose)
       return { id: draft.id, expiresAt: draft.expiresAt, authorizationUrl: draft.authorizationUrl }
@@ -336,6 +348,13 @@ export class IdentityStore {
         [slot.id, attempt.client_registration_key, identity.account_id, identity.id, attempt.id, input.sessionHash,
           account.access_version, authenticatedAt, now, this.sessionSeconds],
       )
+      if (attempt.accepted_terms_sha256) {
+        await client.query(
+          `INSERT INTO account_terms_receipts(account_id,document_sha256,source_attempt_id,submitted_at,confirmed_at)
+           VALUES ($1,$2,$3,$4,$5) ON CONFLICT (account_id,document_sha256) DO NOTHING`,
+          [identity.account_id, attempt.accepted_terms_sha256, attempt.id, attempt.created_at, now],
+        )
+      }
       await client.query('UPDATE auth_identities SET verified_at = $2 WHERE id = $1', [identity.id, now])
       await this.closeAttempt(client, attempt.id, 'completed', now)
       await onAccepted?.(client)

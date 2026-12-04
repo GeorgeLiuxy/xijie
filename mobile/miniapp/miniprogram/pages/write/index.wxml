@@ -1,0 +1,8 @@
+<view class="page">
+  <text class="title">写一段手记</text>
+  <view class="card"><textarea class="writing" aria-label="手记正文" placeholder="写下今天想留下的话…" value="{{text}}" maxlength="2000" disabled="{{saved}}" bindinput="edit" adjust-position /></view>
+  <text class="hint">仅保存在此设备。共用设备的人可能看到。暂时返回可继续编辑，退出小程序前请先保存。</text>
+  <text wx:if="{{error}}" class="error">{{error}}</text>
+  <button wx:if="{{!saved}}" class="action primary" bindtap="save">保存到此设备</button>
+  <button class="action" bindtap="back">{{saved ? '已保存，返回手记' : '返回手记列表'}}</button>
+</view>

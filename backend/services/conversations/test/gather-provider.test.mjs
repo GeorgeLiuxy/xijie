@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {createGatherGenerationProvider,gatherOutput} from '../dist/gather-provider.js'
 import {worldContextRevision} from '../dist/virtual-world.js'
+import {personPerspective} from '../dist/person-reply-style.js'
 
 function fixture(t){
  const names=['MODEL_BASE_URL','MODEL_NAME','MODEL_API_KEY','MODEL_EXECUTION_ENABLED','MODEL_ALLOWED_ACCOUNT_IDS','NODE_ENV'],prior=new Map(names.map(name=>[name,process.env[name]]))
  t.after(()=>{for(const[name,value]of prior)value===undefined?delete process.env[name]:process.env[name]=value})
- const accountId=randomUUID(),person={id:randomUUID(),accountId,displayName:'Synthetic speaker',relationship:'friend',story:'Current speaker profile',worldId:randomUUID(),worldVersion:2,version:3,accessVersion:1,status:'active',photos:['PHOTO_SENTINEL'],otherPersonStory:'OTHER_PROFILE_SENTINEL'}
+ const accountId=randomUUID(),person={id:randomUUID(),accountId,displayName:'Synthetic speaker',relationship:'friend',story:'Current speaker profile',personality:['Notices small repairs'],conversationTone:'quiet',worldId:randomUUID(),worldVersion:2,version:3,accessVersion:1,status:'active',photos:['PHOTO_SENTINEL'],otherPersonStory:'OTHER_PROFILE_SENTINEL'}
  const card={id:person.worldId,code:'courtyard',displayName:'Synthetic courtyard',catalogVersion:1,enabled:true}
  const movement={id:randomUUID(),worldVersion:2,personVersion:3,fromWorld:{...card,id:randomUUID(),code:'tide',displayName:'Synthetic tide'},toWorld:card,occurredAt:'2026-11-14T01:00:00.000Z',recordedAt:'2026-11-14T01:00:00.000Z'}
  const core={accountId,personId:person.id,personVersion:3,worldVersion:2,reality:'virtual',branch:'main',currentWorld:card,recentMovements:[movement]},world={...core,revision:worldContextRevision(core)}
@@ -28,7 +29,10 @@ test('gather SDK transport keeps speaker identity, private memory owner and whit
   calls++;assert.equal(String(url),'https://api.openai.com/v1/chat/completions');assert.equal(options.redirect,'error')
   const body=JSON.parse(options.body);assert.equal(body.store,false);assert.equal(body.max_tokens,undefined);assert.equal(body.max_completion_tokens,3000);assert.equal(body.reasoning_effort,'none')
   const instructions=body.messages[0].content,context=JSON.parse(instructions.slice(instructions.indexOf('{"profile"')))
+  assert.ok(instructions.includes(personPerspective))
   assert.equal(context.profile.name,input.person.displayName)
+  assert.deepEqual(context.profile.personality,input.person.personality)
+  assert.equal(context.profile.userResponsePreferences.conversationTone,input.person.conversationTone)
   assert.deepEqual(context.confirmedMemories,[{title:'Own treasured original',body:'OWN_TREASURE_TEXT'}])
   assert.equal(context.automaticMemories[0].body,'OWN_AUTOMATIC_TEXT');assert.equal(context.automaticMemories[0].sourceAuthor,'self')
   assert.deepEqual(context.virtualWorld.currentWorld,{code:'courtyard',displayName:'Synthetic courtyard'})

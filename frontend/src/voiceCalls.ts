@@ -30,7 +30,7 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
  const clearPlayback=()=>{for(const source of sources.current){try{source.stop()}catch{}}sources.current.clear();playAt.current=0}
  const stopMedia=()=>{microphone.current?.getTracks().forEach(track=>track.stop());microphone.current=null;processor.current?.disconnect();processor.current=null;clearPlayback();if(audio.current)void audio.current.close().catch(()=>{});audio.current=null;gain.current=null;socket.current?.close(1000);socket.current=null}
  const message=(problem:unknown)=>{
-  if(problem instanceof DOMException&&problem.name==='NotAllowedError')return zh?'没有开启麦克风。请在设备设置中允许西界使用麦克风，再试一次。':'Microphone access is off. Allow Elysium to use it in your device settings, then retry.'
+  if(problem instanceof DOMException&&problem.name==='NotAllowedError')return zh?'没有开启麦克风。请在设备设置中允许西界使用麦克风，再试一次。':'Microphone access is off. Allow Elynear to use it in your device settings, then retry.'
   if(problem instanceof DOMException&&['NotFoundError','NotReadableError'].includes(problem.name))return zh?'暂时无法使用麦克风，可以先发文字消息。':'The microphone is unavailable. You can send a text message instead.'
   if(problem instanceof VoiceRequestError){
    if(['VOICE_CALL_PERMISSION_REQUIRED','STORAGE_PERMISSION_REQUIRED','AI_PERMISSION_REQUIRED'].includes(problem.code))return zh?'这次通话暂时无法开始。请到「我」里的「隐私与 AI 说明」查看同意状态；如果已同意，请稍后再试。':'The call cannot start. Review your agreement in Me → Privacy & AI. If you already agreed, try again later.'

@@ -44,6 +44,7 @@ export function photoInput(value:unknown):PhotoInput{
   return{clientMessageId:v.clientMessageId.toLowerCase(),kind:'photo',media:{id:m.id.toLowerCase(),version:Number(m.version)}}
 }
 export type Message = {
+  unreadReply?: true
   id: string
   conversationId: string
   sequence: string
@@ -84,6 +85,7 @@ export type GenerationJob = {
   updatedAt: string
 }
 export type Summary = {
+  firstUnreadReplyId?: string
   kind: "direct" | "gather"
   conversationId: string | null
   personId: string | null

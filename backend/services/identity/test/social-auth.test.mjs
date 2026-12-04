@@ -36,13 +36,16 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
  })().catch(error=>{fixtureFailure={name:error.name,message:error.message};json(res,500,{error:'synthetic_fixture_failed'})})})
  try{
   process.env.NODE_ENV='test';await new Promise(r=>provider.listen(0,'127.0.0.1',r));providerOrigin='http://127.0.0.1:'+provider.address().port
-  await admin.query('CREATE SCHEMA '+schema);for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
+  await admin.query('CREATE SCHEMA '+schema);for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','038_service_terms.sql','039_elynear_terms.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
   const config={issuer:new URL(providerOrigin+'/oidc'),clientId,clientSecret,callbackUrl:'http://127.0.0.1:5184/v1/auth/callback',origin:'http://127.0.0.1:5184',clientRegistrationKey:'web-social-test',secure:false,socialProviders:{apple:true,google:true,wechat:true},nativeHandoffEnabled:false}
   const store=new IdentityStore(pool),oidc=await createOidcProvider(config),exchange=oidc.exchange.bind(oidc);oidc.exchange=async(...args)=>{try{return await exchange(...args)}catch(error){exchangeFailure={name:error.name,code:error.code,message:error.message,cause:error.cause?.code};throw error}};app=await NestFactory.create(IdentityModule.register(config,store,oidc,new ConsentStore(pool,store),undefined,undefined,undefined,undefined,new NativeAuthStore(pool,store,oidc,config)),{logger:false,abortOnError:false});app.use(identityHeaders);app.useGlobalFilters(new IdentityErrors());await app.listen(0,'127.0.0.1');origin=await app.getUrl()
   const caps=await(await fetch(origin+'/v1/auth/providers')).json();assert.deepEqual(caps.data,[{id:'apple',enabled:true,nativeHandoffEnabled:false},{id:'google',enabled:true,nativeHandoffEnabled:false},{id:'wechat',enabled:true,nativeHandoffEnabled:false}])
   const headers={Origin:config.origin,'Content-Type':'application/json'}
-  async function begin(method,key=randomUUID(),cookie,purpose='sign_in',expected){const res=await fetch(origin+'/v1/auth/attempts',{method:'POST',headers:{...headers,'Idempotency-Key':key,...(cookie?{Cookie:cookie}:{}),...(expected?{'X-Xijie-Expected-Session':expected}:{})},body:JSON.stringify({client:'web',purpose,provider:method})});return{res,body:await res.json(),cookie:res.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_browser='))?.split(';')[0]??cookie}}
-  const apple=await begin('apple');assert.equal(apple.res.status,201);assert.equal(new URL(apple.body.data.authorizationUrl).searchParams.get('direct_sign_in'),'social:apple')
+  const body=(await readFile(new URL('../../../../frontend/public/legal/terms.en.txt',import.meta.url),'utf8')).replace(/\r\n?/g,'\n')
+  const acceptedTerms=createHash('sha256').update(body).digest('hex')
+  async function begin(method,key=randomUUID(),cookie,purpose='sign_in',expected,terms){const res=await fetch(origin+'/v1/auth/attempts',{method:'POST',headers:{...headers,'Idempotency-Key':key,...(cookie?{Cookie:cookie}:{}),...(expected?{'X-Xijie-Expected-Session':expected}:{})},body:JSON.stringify({client:'web',purpose,provider:method,acceptedTerms:terms})});return{res,body:await res.json(),cookie:res.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_browser='))?.split(';')[0]??cookie}}
+  assert.equal((await begin('apple',randomUUID(),undefined,'sign_in',undefined,'f'.repeat(64))).res.status,412)
+  const apple=await begin('apple',randomUUID(),undefined,'sign_in',undefined,acceptedTerms);assert.equal(apple.res.status,201);assert.equal(new URL(apple.body.data.authorizationUrl).searchParams.get('direct_sign_in'),'social:apple')
   const replayKey=randomUUID(),first=await begin('apple',replayKey),replay=await begin('apple',replayKey,first.cookie);assert.equal(replay.body.data.attemptId,first.body.data.attemptId);assert.equal((await begin('wechat',replayKey,first.cookie)).res.status,409)
   const disabled=config.socialProviders.wechat;config.socialProviders.wechat=false;assert.equal((await begin('wechat')).res.status,503);config.socialProviders.wechat=disabled
   config.socialProviders.google=false;assert.equal((await begin('google')).res.status,503);config.socialProviders.google=true
@@ -51,6 +54,8 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   const signed=await complete(apple);assert.equal(signed.headers.get('location'),'/?auth=success',JSON.stringify({fixtureFailure,exchangeFailure}));assert.ok(signed.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
   assert.equal((await complete(await begin('wechat'))).headers.get('location'),'/?auth=success');assert.equal((await complete(await begin('google'))).headers.get('location'),'/?auth=success');assert.equal((await pool.query('SELECT count(*)::integer AS n FROM accounts')).rows[0].n,3,'same email never merges verified subjects')
   const originalSession=signed.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0],originalCookies=apple.cookie+'; '+originalSession,originalCurrent=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:originalCookies}})).json()).data
+  const history=await fetch(origin+'/v1/accounts/me/terms-receipts',{headers:{Cookie:originalCookies,'X-Xijie-Expected-Session':originalCurrent.id}})
+  assert.equal(history.status,200);assert.equal((await history.json()).data[0].body,body)
   const sessionCountBefore=(await pool.query('SELECT count(*)::integer n FROM app_sessions')).rows[0].n
   assert.equal((await begin('apple',randomUUID(),originalCookies,'reauthenticate')).res.status,401,'reauth requires an explicit expected session')
   assert.equal((await begin('apple',randomUUID(),originalCookies,'switch')).res.status,401,'a social account switch also requires the explicit original session')
@@ -63,7 +68,7 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   config.nativeHandoffEnabled=true;invalidSignature=false
   const verifier=randomUUID().replaceAll('-','')+'abcdefghijk',launchProof=randomUUID().replaceAll('-','')+'ABCDEFGHIJK',nativeKey=randomUUID(),nativeBody={provider:'google',purpose:'sign_in',verifierChallenge:createHash('sha256').update(verifier).digest('hex'),launchProof}
   assert.equal((await fetch(origin+'/v1/auth/native-attempts',{method:'POST',headers:{...headers,Cookie:originalCookies,'Idempotency-Key':randomUUID()},body:JSON.stringify({...nativeBody,purpose:'switch'})})).status,401)
-  const nativeStart=await fetch(origin+'/v1/auth/native-attempts',{method:'POST',headers:{...headers,'Idempotency-Key':nativeKey},body:JSON.stringify(nativeBody)});assert.equal(nativeStart.status,201)
+  const nativeStart=await fetch(origin+'/v1/auth/native-attempts',{method:'POST',headers:{...headers,'Idempotency-Key':nativeKey},body:JSON.stringify({...nativeBody,acceptedTerms})});assert.equal(nativeStart.status,201)
   const native=(await nativeStart.json()).data,viewCookie=nativeStart.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_browser=')).split(';')[0],launchUrl=new URL(native.launchUrl)
   const browserLaunch=await fetch(origin+launchUrl.pathname+launchUrl.search,{redirect:'manual'});assert.equal(browserLaunch.status,303)
   const externalCookie=browserLaunch.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_native_browser=')).split(';')[0]
@@ -77,6 +82,9 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   async function redeem(overrides={},cookie=viewCookie,key=redeemKey,expected){return fetch(origin+'/v1/auth/native-attempts/'+native.attemptId+'/redeem',{method:'POST',headers:{...headers,Cookie:cookie,'Idempotency-Key':key,...(expected?{'X-Xijie-Expected-Session':expected}:{})},body:JSON.stringify({verifier,ticket,...overrides})})}
   assert.equal((await redeem({verifier:launchProof})).status,403);assert.equal((await redeem({},externalCookie)).status,400);assert.equal((await redeem({},viewCookie,redeemKey,randomUUID())).status,403)
   const redeemed=await redeem();assert.equal(redeemed.status,200);const sessionCookie=redeemed.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0]
+  const nativeCookies=viewCookie+'; '+sessionCookie,nativeSession=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:nativeCookies}})).json()).data
+  async function receipts(cookie, expected){return (await(await fetch(origin+'/v1/accounts/me/terms-receipts',{headers:{Cookie:cookie,'X-Xijie-Expected-Session':expected}})).json()).data}
+  assert.deepEqual((await receipts(nativeCookies,nativeSession.id)).map(row=>row.sha256),[acceptedTerms])
   const repeated=await redeem();assert.equal(repeated.status,200);assert.equal(repeated.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0],sessionCookie)
   assert.equal((await redeem({},viewCookie,randomUUID())).status,409)
   await pool.query("UPDATE app_sessions SET status='revoked',revoked_at=clock_timestamp() WHERE auth_attempt_id=$1",[native.attemptId]);assert.equal((await redeem()).status,409,'unknown-result replay never revives a revoked session')
@@ -103,5 +111,24 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   assert.equal((await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:originalCookies}})).json()).data.accountId,originalCurrent.accountId)
   const limited=await begin('apple');for(let i=0;i<9;i++)assert.equal((await begin('apple',randomUUID(),limited.cookie)).res.status,201);const throttled=await begin('apple',randomUUID(),limited.cookie);assert.equal(throttled.res.status,429);assert.equal(throttled.res.headers.get('retry-after'),'600')
   assert.ok((await pool.query('SELECT DISTINCT social_provider FROM auth_attempts WHERE social_provider IS NOT NULL')).rowCount===3)
+  // A new publication cannot relabel an earlier receipt. Switches bind new terms to the target.
+  const nextBody='Fixture terms, next edition\n',nextHash=createHash('sha256').update(nextBody).digest('hex')
+  const pendingBeforeRelease=await begin('apple',randomUUID(),undefined,'sign_in',undefined,acceptedTerms)
+  await pool.query("INSERT INTO service_terms_documents SELECT $1,max(edition)+1,'fixture-next','en',$2 FROM service_terms_documents WHERE locale='en'",[nextHash,nextBody])
+  assert.equal((await complete(pendingBeforeRelease)).headers.get('location'),'/?auth=success')
+  await assert.rejects(pool.query("UPDATE service_terms_documents SET version='changed' WHERE sha256=$1",[acceptedTerms]))
+  assert.equal((await begin('wechat',randomUUID(),originalCookies,'switch',originalCurrent.id,acceptedTerms)).res.status,412)
+  assert.deepEqual((await receipts(originalCookies,originalCurrent.id)).map(row=>row.body),[body])
+  const switched=await complete(await begin('google',randomUUID(),originalCookies,'switch',originalCurrent.id,nextHash))
+  assert.equal(switched.headers.get('location'),'/?auth=success')
+  const switchedCookies=apple.cookie+'; '+switched.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0]
+  const switchedSession=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:switchedCookies}})).json()).data
+  assert.equal(switchedSession.accountId,nativeSession.accountId);assert.notEqual(switchedSession.accountId,originalCurrent.accountId)
+  assert.deepEqual((await receipts(switchedCookies,switchedSession.id)).map(row=>row.body),[nextBody,body])
+  assert.equal(await receipts(switchedCookies,originalCurrent.id),undefined)
+  const appleAgain=await begin('apple'),appleSigned=await complete(appleAgain)
+  const appleCookies=appleAgain.cookie+'; '+appleSigned.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0]
+  const appleSession=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:appleCookies}})).json()).data
+  assert.deepEqual((await receipts(appleCookies,appleSession.id)).map(row=>row.body),[body])
  }finally{old===undefined?delete process.env.NODE_ENV:process.env.NODE_ENV=old;await app?.close();await new Promise(r=>provider.close(r));await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end()}
 })

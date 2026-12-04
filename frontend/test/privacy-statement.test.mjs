@@ -54,6 +54,24 @@ async function harness(options = {}) {
   return { render, find, calls, clients, unmount, get text() { return text(render()) }, get sessionId() { return props.sessionId } }
 }
 
+test('known unavailable AI offers only a configuration recheck, and a recovered model still needs a fresh consent click', async () => {
+  let available = false, grants = 0, continued = 0
+  const state = () => ({...snapshot(false), directChatModelAvailable: available})
+  const h = await harness({props: {scope: 'directChat', onAgreed() { continued++ }}, load: state,
+    grant() { grants++; return {...state(), complete: true} }})
+  await settle()
+  assert.match(h.text, /这条消息还没有发送/)
+  assert.deepEqual(nodes(h.render()).filter(node => node.type === 'button').map(text), ['重新检查 AI 回复'])
+  h.find('重新检查 AI 回复').props.onClick(); await settle()
+  assert.equal(grants, 0); assert.equal(continued, 0)
+  available = true
+  h.find('重新检查 AI 回复').props.onClick(); await settle()
+  assert.equal(grants, 0); assert.equal(continued, 0)
+  h.find('同意并继续').props.onClick(); await settle()
+  assert.equal(grants, 1); assert.equal(continued, 1)
+  h.unmount()
+})
+
 test('an existing agreement does not automatically resume the caller; explicit Continue performs readback without grant or retry', async () => {
   let continued = 0
   const h = await harness({ props: { onAgreed() { continued++ } } })

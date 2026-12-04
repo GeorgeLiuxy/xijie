@@ -23,7 +23,7 @@ const homePartsEn = ['Nameplate', 'Window', 'Lamp', 'Bench', 'Flower box', 'Roof
 
 function albumIssue(error: unknown, zh: boolean, fallback: string) {
   if (!(error instanceof AlbumError)) return fallback
-  if (error.status === 401) return zh ? '请返回西界登录，再打开这张邀请继续。' : 'Return to Elysium to sign in, then reopen this invitation.'
+  if (error.status === 401) return zh ? '请返回西界登录，再打开这张邀请继续。' : 'Return to Elynear to sign in, then reopen this invitation.'
   if (['ALBUM_VIEWER_CHANGED', 'VIEWER_SCOPE_CHANGED'].includes(error.code)) return zh ? '账号已切换，请刷新邀请后再操作。' : 'Your account changed. Refresh the invitation before continuing.'
   if (error.code === 'ALBUM_CLOSED') return zh ? '这张邀请已关闭，不能再投稿或领取新的赠礼券。' : 'This invitation is closed. New contributions and vouchers are no longer available.'
   if (error.code === 'CONTRIBUTION_NOT_APPROVED') return zh ? '这份投稿尚未通过审核，暂时不能领取赠礼券。' : 'This contribution has not been approved, so its voucher cannot be collected yet.'
@@ -42,7 +42,7 @@ function Header({ title, onClose, disabled = false }: { title: string; onClose: 
   const { lang } = useI18n()
   return <header className="gg-header">
     <button disabled={disabled} onClick={onClose} aria-label={isZh(lang) ? '返回' : 'Back'}><I.Back /></button>
-    <span>{title}<small>ELYSIUM / TOGETHER</small></span>
+    <span>{title}<small>ELYNEAR / TOGETHER</small></span>
     <I.Gather className="gg-header-mark" aria-hidden="true" />
   </header>
 }
@@ -277,7 +277,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
 
   let content
   if (loading && !goal) content = <div className="gg-empty"><I.Signal /><h1>{zh ? '正在打开邀请…' : 'Opening invitation…'}</h1></div>
-  else if (!goal) content = <div className="gg-empty"><I.Mail /><h1>{zh ? '暂未找到这份邀请' : 'Invitation unavailable'}</h1><p>{zh ? '可以刷新再试，或返回西界。' : 'Refresh to try again or return to Elysium.'}</p><button className="gg-primary" onClick={() => setRetry(value => value + 1)}>{zh ? '刷新' : 'Refresh'}</button></div>
+  else if (!goal) content = <div className="gg-empty"><I.Mail /><h1>{zh ? '暂未找到这份邀请' : 'Invitation unavailable'}</h1><p>{zh ? '可以刷新再试，或返回西界。' : 'Refresh to try again or return to Elynear.'}</p><button className="gg-primary" onClick={() => setRetry(value => value + 1)}>{zh ? '刷新' : 'Refresh'}</button></div>
   else content = <>
     <section className="gg-hero gg-hero-interactive">
       <Suspense fallback={<div style={{height:220}}/>}><GiftGoalScene kind={goal.kind} current={goal.current} target={goal.target} parts={goal.parts} world={goal.world}/></Suspense>

@@ -48,7 +48,7 @@
 .checkout-receipt .checkout-reference { color: var(--color-ink-soft); font-size: 11px; }
 
 .checkout-order-list button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 65px; padding: 10px 0; border-bottom: 1px solid var(--color-line); text-align: start; }
-.checkout-order-list button > div:first-child { flex: 1; min-width: 0; }
+.checkout-order-list button > div:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .checkout-order-list strong { display: block; font-size: 14px; line-height: 1.4; }
 .checkout-order-list small { display: block; margin-top: 3px; color: var(--color-ink-soft); font-size: 12px; line-height: 1.4; }
 .checkout-order-list svg { flex: none; color: var(--color-ink-soft); }

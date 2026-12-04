@@ -1,5 +1,21 @@
 # Conversations service — K03
 
+### 人物的离线生活
+
+个人离线生活需要先应用 Conversations 的 `025_life_interest_progression.sql`，再运行新版 API 和 Worker。一条新日记可以留下当前疑问、用原文记录解决或放下的原因，或者去做别的事。迁移前的日记仍按当时记录的线索读取。历史来源累积到单次可验证的上限时，Worker 会从当前场景和获准的人物资料独立写一个新片段，之前的日记继续接受聊天检索和来源撤回。
+
+### 世界里的偶遇
+
+世界故事面板可为单个人物开启匿名偶遇。两个不同账号的人物各自同意、位于同一个启用的世界时，Worker 每批最多处理八对，满批后一秒继续，空闲时每分钟检查一次。通常一次散步有四分之一的概率错开。若过去七天已经遇到同一个人两次，彼此错开的机会升至一半。每位人物按自己的步调独立抽取下次出门的间隔：错开后至少六小时，相遇后至少二十四小时。迁居使原世界的开启状态失效。
+
+`GET /v1/persons/{id}/encounters` 返回设置、版本和当前 `worldVersion`。`PUT` 开启时提交 `{enabled:true,worldVersion}`，暂停时提交 `{enabled:false}`。两种写入沿用 `If-Match`、幂等键和会话约束。`GET /v1/persons/{id}/encounters/events` 只向本人提供最近三十天的共同事实标识、世界、活动、本人视角及仍可见的上一次同伴活动。`DELETE /v1/persons/{id}/encounters/events/{eventId}` 从双方的世界回顾和主线回顾移除同一事件。暂停新偶遇保留此前的见闻。任一账号注销会清除共同记录。
+
+每次新偶遇记录共同的起因和结果。明信片受潮时，两位旅人可能先把事情搁下。若在同一世界重逢，他们可能一起回到整理桌，也可能做一件别的事。只有上次尚未完成且双方都能回顾的经历才能成为接续来源。撤回它后，本次实际发生的结果依然可以独立阅读。旧版记录保留原叙述。
+
+开启后可用同一个带版本的 PUT 更新散步兴趣，`interest` 接受 `market`、`music`、`garden` 或 `auto`。省略时保留原选择。默认去处由虚构角色的标识稳定生成。角色可以婉拒邀约，重逢时由曾婉拒的一方选去处。一起度过的经历会影响再遇见的机会，也可能逐渐发展成一次共同创作或对路人的分享。双方看到同一件事和各自的角色视角，撤回或到期会移除该次事实及后续有关它的回忆。
+
+偶遇活动与本人的叙述由应用提供。匹配只向 People 读取归属、世界和权限版本。部署前先执行 Conversations 迁移 `021_world_encounters.sql`、`022_encounter_scenes.sql` 和 `023_encounter_relationships.sql`，再更新 People、Conversations API 和 Worker。
+
 此服务实现现有聊天界面的文字私聊、世界围坐、独立礼物卡投影，以及原人物信匣的书信与真实回信，使用 TypeScript、NestJS、专用 PostgreSQL 数据库和 pg-boss。API 与回复 Worker 是独立进程；同一 Worker 消费独立的聊天、围坐和书信队列。人物、账号和授权信息通过 Identity/People 内部接口读取，礼物权威来自独立 Gifts 服务，不跨库查询。真实 AI 回礼在 Gifts 的独立 return worker 中执行，不复用普通聊天派发。
 
 本机专用账号的原入口三模式、真实即时／定时回信、撤权重授、导出／注销和新增原生恢复已验收，详见[统一书信记录](../../../docs/backend-api/conversations-memories.md)。
@@ -217,3 +233,7 @@ Identity027 与 Conversations015 增加独立 `person_voice_calls`、`voice_call
 元数据通过 `GET /v1/conversations/{id}/call-sessions?after=...` 每页 100 条按毫秒时间＋UUID 读全，在原聊天显示真实结束记录；撤回新语音处理不抹除依独立保存许可读取的历史。导出只含通话元数据、不含 WS grant/provider session credential；擦除清除两表，恢复删除全部 grants，并将活跃通话永久隔离为失败。生产入口需原 `/v1/conversations/*` 和 `/v1/call-sessions/*` 的 WebSocket 反代（Vite 与 Caddy 模板已包含）。
 
 验证分开记录：隔离 PostgreSQL/Nest/真实 WebSocket 的授权、一次 grant、源版本、lease、未知结束、分页及数据权利通过；实际官方 SDK 协议的受控对端测试通过；Headless Edge 的真实 WebAudio 与原 CallOverlay 通过。一次获准的 5 秒官方 Realtime 合成探测在握手确认前超时、没有音频；未重试。不能据此宣称当前网络／凭据已真实接通。Android 真机麦克风、系统路由、前后台切换及正式模型和域名，仍须实际环境验收。
+
+### 已读回复
+
+迁移 018 从升级后的新回复开始记录单聊和围坐的未读状态。旧回复沿用原有显示。会话摘要的 `firstUnreadReplyId` 指向最早一条可见的未读人物文字回复，消息读取只返回状态。前台真正看到气泡后，通过 `POST /v1/conversations/:id/read-replies` 提交最多 50 个 `messageIds`，沿用会话、同源和幂等请求头。服务端只更新当前账号与会话内仍存在的指定回复，跨设备共享，搜索、预加载和读到更新的一条均不会清空其他未读。

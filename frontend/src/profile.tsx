@@ -4,7 +4,9 @@ import { clarity, nid, type Memory, type Person, type Post } from './model'
 import { WORLDS, WorldScene } from './worlds'
 import { Lens } from './fx'
 import { I, Sheet, Switch, AiBadge, NightCtx, useStatusTone, Toast, type IP } from './ui'
-import { GearSheet, LetterComposer, LetterCard, MemorySheet, Row, type PersonManagement } from './person'
+import { GearSheet } from './PersonSettings'
+import { LetterComposer, LetterCard, PersonStoryReader, Row, type PersonManagement } from './person'
+import { MemorySheet } from './MemorySheet'
 import { GiftProfile } from './gifts/GiftProfile'
 import type { GiftOpenOptions } from './gifts/types'
 import type { MemoryService } from './serviceMemories'
@@ -35,7 +37,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
   const [toast, setToast] = useState<string | null>(null)
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(null), 2400); return () => clearTimeout(timer) }, [toast])
   const unavailable = () => setToast(lang.startsWith('zh') ? '这项功能暂时无法使用，资料未作修改。' : 'This feature is not connected yet. Your information has not changed.')
-  const [sheet, setSheet] = useState<null | 'mem' | 'letters' | 'time' | 'gear'>(initialLetterId ? 'letters' : null)
+  const [sheet, setSheet] = useState<null | 'mem' | 'letters' | 'time' | 'gear' | 'story'>(initialLetterId ? 'letters' : null)
   const [keep, setKeep] = useState(false)
   const [readingMemoryId, setReadingMemoryId] = useState<number | null>(null)
   const readingMemory = person.memories.find(memory => memory.id === readingMemoryId)
@@ -73,7 +75,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
 
   return (
     <div className={`absolute inset-0 overflow-hidden wb-${person.world}`} style={{ background: 'var(--wb)' }}>
-      <div className="contents" inert={!!letter}>
+      <div className="contents" inert={!!letter || sheet === 'story'}>
       <div className="absolute inset-0 overflow-y-auto scroll-quiet">
         {/* 封面：TA 所在的世界 */}
         <div className="relative h-[330px] overflow-hidden">
@@ -102,6 +104,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
             <I.Chevron className="h-4 w-4 shrink-0 text-muted" />
           </button>
           <div className="rounded-2xl glass-light divide-y divide-line overflow-hidden">
+            <PRow icon={I.Story} label={lang.startsWith('zh') ? '你写的人物故事' : 'Your original story'} value={lang.startsWith('zh') ? '原文' : ''} onClick={() => setSheet('story')} />
             <PRow icon={I.Keep} label={t('profile.memories')} value={String(person.memories.length)} onClick={() => setSheet('mem')} />
             <PRow icon={I.Mail} label={t('profile.letters')} value={reply ? t('profile.reply') : serviceAccount && letterSnapshot?.status !== 'ready' ? '—' : String(letters.length)} accent={reply} onClick={() => setSheet('letters')} />
             <GiftProfile owner={giftOwner} person={person} onOpen={onGift} enabled={!serviceAccount} />
@@ -124,8 +127,8 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
       {/* 底部：发消息 · 通话 */}
       <div className="absolute inset-x-0 bottom-0 px-5 pt-6 pb-[30px] flex gap-2.5" style={{ background: 'linear-gradient(to bottom, transparent, var(--wb) 45%)' }}>
         <button onClick={onChat} className="flex-1 h-14 rounded-full btn-dark text-[16.5px] font-semibold tracking-[0.08em] inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform shadow-[0_16px_36px_-18px_rgba(41,69,66,0.7)]"><I.Meet className="h-[22px] w-[22px]" weight="fill" />{t('profile.message')}</button>
-        <button onClick={() => onCall('voice')} aria-label={t('profile.call')} className="h-14 w-14 rounded-full glass-light text-ink flex items-center justify-center active:scale-95 transition-transform"><I.Phone className="h-6 w-6" /></button>
-        <button onClick={() => onCall('video')} aria-label={serviceAccount ? (lang.startsWith('zh') ? '视频通话' : 'Video call') : t('profile.video')} className="h-14 w-14 rounded-full glass-light text-ink flex items-center justify-center active:scale-95 transition-transform"><I.Video className="h-6 w-6" /></button>
+        <button onClick={() => onCall('voice')} aria-label={t(serviceAccount ? 'act.voiceReminder' : 'profile.call')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Phone className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{lang.startsWith('zh') ? '开通提醒' : 'Reminder'}</span>}</button>
+        <button onClick={() => onCall('video')} aria-label={t(serviceAccount ? (person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder') : 'profile.video')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Video className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{person.avatar ? (lang.startsWith('zh') ? '照片与提醒' : 'Photo / alert') : (lang.startsWith('zh') ? '开通提醒' : 'Reminder')}</span>}</button>
       </div>
 
       {sheet === 'mem' && (
@@ -195,6 +198,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
       )}
       {sheet === 'gear' && <GearSheet managed={serviceAccount ? managed : undefined} serviceAccount={serviceAccount} memoryImports={memoryImports} person={person} people={people} large={large} readAloud={readAloud} onClose={() => setSheet(null)} onUpdate={onUpdate} onDelete={onDelete} onToggleLarge={onToggleLarge} onToggleRead={onToggleRead} />}
       </div>
+      {sheet === 'story' && <PersonStoryReader person={person} managed={managed} serviceAccount={serviceAccount} onClose={() => setSheet(null)} />}
       {toast && <Toast text={toast} />}
       {readingMemory && <MemoryReader memory={readingMemory} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => setReadingMemoryId(null)} onWriteLetter={letterService ? setLetter : undefined} />}
       {letter && <LetterComposer serviceAccount={serviceAccount} service={letterService} person={person} draftOwner={giftOwner} memory={typeof letter === 'object' ? letter : undefined} onClose={closeLetter} onSent={(l) => onUpdate({ letters: [l, ...letters] })} />}

@@ -37,6 +37,7 @@ import { eraseInput, eraseConversations, exportConversations, rightsContext, rig
 import {AutomaticSourceStore,automaticEventQuery,automaticReferences,emptyAutomaticBody} from './automatic-sources.js'
 import {GiftProjectionStore} from './gifts.js'
 import {branchInput,lifeInput} from './story-store.js'
+import {encounterInput} from './encounter-store.js'
 import {letterInput,throughReply} from './letters.js'
 import {ConversationReviewController} from './content-review.js'
 import {VoiceCallsModule} from './voice-http.js'
@@ -274,6 +275,29 @@ class ConversationsController {
   async setLife(@Req()r:Request,@Res({passthrough:true})response:Response,@Param('personId')p:string,@Body()b:unknown){if(Object.keys(r.query).length)throw invalid();const{session,key}=await this.writer(r);return tagged(response,await this.store.stories.setLife(session.accountId,identifier(p),key,version(r),lifeInput(b)))}
   @Get('persons/:personId/offline-life/events')
   async lifeEvents(@Req()r:Request,@Param('personId')p:string,@Query()q:Record<string,unknown>){const a=(await this.session(r)).accountId;return this.storyPage(r,q,['life-events',a,p],await this.store.stories.lifeEvents(a,identifier(p)))}
+  @Get('persons/:personId/encounters')
+  async encounterState(@Req()r:Request,@Res({passthrough:true})res:Response,@Param('personId')p:string){
+    if(Object.keys(r.query).length)throw invalid()
+    return tagged(res,await this.store.encounters.state((await this.session(r)).accountId,identifier(p)))
+  }
+  @Put('persons/:personId/encounters')
+  async setEncounter(@Req()r:Request,@Res({passthrough:true})res:Response,@Param('personId')p:string,@Body()body:unknown){
+    if(Object.keys(r.query).length)throw invalid()
+    const {session,key}=await this.writer(r)
+    return tagged(res,await this.store.encounters.set(session.accountId,identifier(p),key,version(r),encounterInput(body)))
+  }
+  @Get('persons/:personId/encounters/events')
+  async encounterHistory(@Req()r:Request,@Param('personId')p:string){
+    if(Object.keys(r.query).length)throw invalid()
+    return {data:await this.store.encounters.history((await this.session(r)).accountId,identifier(p))}
+  }
+  @Delete('persons/:personId/encounters/events/:id')
+  async withdrawEncounter(@Req()r:Request,@Param('personId')p:string,@Param('id')id:string,@Body()body:unknown){
+    if(Object.keys(r.query).length)throw invalid()
+    emptyBody(body)
+    const {session}=await this.writer(r)
+    return {data:await this.store.encounters.withdraw(session.accountId,identifier(p),identifier(id))}
+  }
   @Get("conversations")
   async summaries(
     @Req() request: Request,
@@ -458,6 +482,15 @@ class ConversationsController {
     if(Object.keys(query).some(key=>key!=='limit'))throw invalid()
     const session=await this.session(request),conversationId=identifier(id),{limit}=page(query),result=await this.store.historyContext(session.accountId,conversationId,identifier(messageId),limit)
     return{data:{anchorMessageId:result.anchorMessageId,items:result.items,beforeCursor:result.before===null?null:this.sign(['messages',session.accountId,conversationId,'older',limit],result.before),afterCursor:result.after===null?null:this.sign(['messages',session.accountId,conversationId,'newer',limit],result.after)}}
+  }
+  @Post("conversations/:id/read-replies")
+  @HttpCode(200)
+  async readReplies(@Req() request:Request,@Param('id') id:string,@Body() body:unknown) {
+    const { session } = await this.writer(request)
+    const ids = (body as {messageIds?:unknown} | null)?.messageIds
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 50) throw invalid()
+    await this.store.markRepliesRead(session.accountId, identifier(id), ids.map(value => identifier(value)))
+    return { data: { read: true } }
   }
   @Post("conversations/:id/messages")
   @HttpCode(202)

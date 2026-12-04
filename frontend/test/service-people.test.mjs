@@ -83,6 +83,38 @@ test('lost acknowledgement retries the same mutation instead of committing a new
  await managed.move('isles');assert.equal(keys[0],keys[1]);assert.equal(h.log.saved[0].world,'isles');h.unmount()
 })
 
+test('original story uses only the current owner read and drops delayed responses after a scope change', async () => {
+ const p=person(), session=randomUUID(), account=randomUUID(), pending=defer(), signal=new AbortController().signal
+ const original='  第一段。\n\n'+'🪁'.repeat(1500)+'\n最后一行。  '
+ let response=()=>json({...p,story:original,life:['独立的记忆条目']})
+ const h=await harness(async (path,init)=>{
+  assert.equal(path,'/v1/persons/'+p.id)
+  assert.equal(init.method,'GET')
+  assert.equal(init.cache,'no-store')
+  assert.equal(init.headers['X-Xijie-Expected-Session'],session)
+  return response()
+ })
+ const reader=h.render(session,view(p),true,undefined,account)
+ assert.equal(await reader.readStory(signal),original)
+ for(const invalid of [undefined, null, '', '  ', {text:'invalid'}]){
+  response=()=>json({...p,story:invalid,life:['唯一一条生活点滴']})
+  await assert.rejects(reader.readStory(signal),error=>error.status===502)
+ }
+ for(const status of [403,404,503]){
+  response=()=>new Response('{}',{status})
+  await assert.rejects(reader.readStory(signal),error=>error.status===status)
+ }
+ response=()=>pending.promise
+ const stale=reader.readStory(signal)
+ h.render(randomUUID(),view(p),false,undefined,randomUUID())
+ pending.resolve(json({...p,story:original}))
+ await assert.rejects(stale,error=>error.name==='AbortError')
+ assert.equal(h.log.before,0)
+ assert.deepEqual(h.log.saved,[])
+ assert.deepEqual(h.log.removed,[])
+ h.flush();h.unmount()
+})
+
 test('edit and reload resolve the actual world, and a missing directory entry never removes the person',async()=>{
  const p=person(),session=randomUUID();let directoryMissing=false
  const h=await harness(async(route,init)=>{

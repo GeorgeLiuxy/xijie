@@ -1,4 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Noto+Serif+SC:wght@400;500;600&family=Source+Sans+3:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap');
 @import 'tailwindcss';
 
 :root { --app-status-height: 44px; --app-safe-bottom: 0px; }
@@ -28,25 +27,25 @@ html.native-app {
 }
 
 @theme {
-  /* 此岸：珍珠奶白 · 墨青 */
-  --color-canvas: #f7f5ef;
+  /* 日间此岸：雾蓝底、白瓷面、深蓝墨色 */
+  --color-canvas: #f2f5f7;
   --color-paper: #ffffff;
-  --color-cloud: #eceee8;
-  --color-ink: #294542;
-  --color-ink-soft: #5d716e;
-  --color-muted: #61726e;
-  --color-line: #e4e1d7;
+  --color-cloud: #e4ebef;
+  --color-ink: #203846;
+  --color-ink-soft: #4c626f;
+  --color-muted: #526875;
+  --color-line: #d5dfe4;
 
   /* 晨青湖蓝 */
-  --color-sky: #5e9a96;
-  --color-sky-deep: #3f716d;
-  --color-sky-tint: #e3eeec;
+  --color-sky: #386f84;
+  --color-sky-deep: #23617a;
+  --color-sky-tint: #dfedf2;
   --color-lake: #a9cac7;
 
   /* 暖阳杏金 */
   --color-sun: #ebc995;
-  --color-sun-deep: #b98d4f;
-  --color-sun-tint: #f6ecd8;
+  --color-sun-deep: #8a593a;
+  --color-sun-tint: #faecdc;
 
   /* 界隙：深界青 · 光核 */
   --color-pearl: #f7f5ef;
@@ -54,7 +53,7 @@ html.native-app {
   --color-abyss: #0a1719;
   --color-deep: #0f2426;
   --color-deep-2: #15302f;
-  --color-coral: #d98a74;
+  --color-coral: #a44f42;
 
   --font-serif: 'Cormorant Garamond', 'Noto Serif SC', 'Songti SC', Georgia, serif;
   --font-sans: 'Source Sans 3', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
@@ -75,6 +74,7 @@ html.native-app {
   --color-sky-tint: #263f40;
   --color-sun-deep: #e3bb7e;
   --color-sun-tint: #2c2a20;
+  --color-coral: #d98a74;
 }
 
 html,
@@ -89,6 +89,13 @@ body {
   color: var(--color-ink);
   -webkit-font-smoothing: antialiased;
   background: radial-gradient(120% 90% at 50% 0%, #e7ebe5 0%, #cfd7d4 60%, #c3ccc9 100%);
+}
+
+@media (min-width: 640px) {
+  .app-shell[data-tone="day"] {
+    background: radial-gradient(ellipse at 18% 12%, #f6eee4, transparent 52%),
+      linear-gradient(145deg, #e1ebee, #cedde3);
+  }
 }
 
 .scroll-quiet {
@@ -110,6 +117,37 @@ body {
 .night .glass-light {
   background: rgba(27, 42, 44, 0.66);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 10px 30px -18px rgba(0, 0, 0, 0.6);
+}
+.app-bottom-nav__indicator { box-shadow: 0 0 8px rgba(235, 201, 149, .95); }
+.app-shell[data-tone="day"] .app-bottom-nav {
+  background: rgba(255, 255, 255, .94);
+  box-shadow: inset 0 0 0 1px rgba(55, 88, 105, .14), 0 6px 20px -9px rgba(33, 64, 80, .27);
+}
+.app-shell[data-tone="day"] .app-bottom-nav__indicator {
+  top: 6px;
+  bottom: 6px;
+  height: auto;
+  width: calc(var(--nav-slot) - 10px);
+  transform: translateX(calc(2px - 50%));
+  border-radius: 20px;
+  background: var(--color-sky-tint);
+  box-shadow: none;
+  pointer-events: none;
+}
+.app-shell[data-tone="day"] .app-bottom-nav button {
+  position: relative;
+  color: var(--color-muted);
+}
+.app-shell[data-tone="day"] .app-bottom-nav [aria-current="page"] { color: var(--color-sky-deep); }
+.app-shell[data-tone="day"] .app-bottom-nav [aria-current="page"] span { font-weight: 600; }
+.app-shell[data-tone="day"] .calm .app-bottom-nav__indicator { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell[data-tone="day"] .app-bottom-nav__indicator { transition: none; }
+}
+.app-shell[data-tone="day"] .app-bottom-nav button:focus-visible {
+  outline: 2px solid var(--color-sky-deep);
+  outline-offset: -4px;
+  border-radius: 24px;
 }
 .glass-deep {
   background: rgba(13, 30, 32, 0.74);
@@ -144,10 +182,14 @@ body {
   color: rgba(247, 245, 239, 0.9);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.32);
 }
-/* 浅色界面（此岸）上的主按钮：墨青底 + 底色字；夜间自动反转为浅底深字 */
+/* 此岸主操作随外观切换，夜间为浅底深字。 */
+.app-shell[data-tone="day"] {
+  --button-primary: var(--color-sky-deep);
+  --button-primary-text: var(--color-paper);
+}
 .btn-dark {
-  background-color: var(--color-ink);
-  color: var(--color-canvas);
+  background-color: var(--button-primary, var(--color-ink));
+  color: var(--button-primary-text, var(--color-canvas));
 }
 .btn-dark:disabled {
   background-color: color-mix(in srgb, var(--color-ink) 16%, transparent);
@@ -155,9 +197,9 @@ body {
 }
 
 /* 世界底色：场景下方的可读底色，夜间同步变暗 */
-.wb-courtyard { --wb: #f5f0e6; }
-.wb-tide { --wb: #edf3f1; }
-.wb-isles { --wb: #f0eef4; }
+.wb-courtyard { --wb: #f5ede0; }
+.wb-tide { --wb: #e3eff3; }
+.wb-isles { --wb: #eeebf5; }
 .night .wb-courtyard { --wb: #26312c; }
 .night .wb-tide { --wb: #193239; }
 .night .wb-isles { --wb: #302e43; }

@@ -16,7 +16,7 @@ const actor = () => ({ session: { id: randomUUID(), accountId: randomUUID(), exp
 async function harness({ native = false, nativeHandler, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
   let si = 0, ri = 0, ei = 0, ci = 0, currentActor, last
   const states = [], refs = [], effects = [], callbacks = [], queued = [], storage = new Map(), requests = [], nativeCalls = [], assigned = [], listeners = new Map()
-  const context = vm.createContext({ AbortController, AbortSignal, DOMException, URLSearchParams, URL, Date, crypto: globalThis.crypto,
+  const context = vm.createContext({ AbortController, AbortSignal, DOMException, TextEncoder, URLSearchParams, URL, Date, crypto: globalThis.crypto,
     sessionStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     location: { search: '', pathname: '/', assign: value => assigned.push(value) },
     history: { replaceState() {} },
@@ -85,6 +85,19 @@ test('modern native Google requires both server and bridge capability and launch
   const launch=h.nativeCalls.find(c=>c[0]==='launch')[1];assert.equal(launch.attemptId,id);assert.equal(launch.startKey,startKey);assert.equal(launch.expiresAt,native.expiresAt);h.unmount()
 })
 
+test('lost native starts reuse their edition-scoped server key until the user submits different terms',async()=>{
+  const journal={startKey:randomUUID(),redeemKey:randomUUID(),verifierChallenge:'a'.repeat(64),launchProof:'b'.repeat(43),expiresAt:Date.now()+300000}
+  const id=randomUUID(), starts=[]
+  const h=await harness({native:true,providers:[{id:'google',enabled:true,nativeHandoffEnabled:true}],
+    nativeHandler(method){if(method==='prepare')return journal;if(method==='getPending')return {pending:false};if(method==='launch')return {};return {version:1,browserProviders:['google'],wechatNative:{configured:false,installed:false}}},
+    fetcher(path,init){assert.equal(path,'/v1/auth/native-attempts');starts.push({key:init.headers['Idempotency-Key'],digest:JSON.parse(init.body).acceptedTerms});if(starts.length<3)throw new Error('Start response lost');return data({attemptId:id,expiresAt:new Date(journal.expiresAt).toISOString(),launchUrl:'https://app.example/launch'})}})
+  const start=terms=>h.current.startProvider('google','sign_in',new AbortController().signal,terms)
+  await assert.rejects(start('a'.repeat(64)));await assert.rejects(start('a'.repeat(64)));await start('b'.repeat(64))
+  assert.deepEqual(starts[0],starts[1]);assert.notEqual(starts[1].key,starts[2].key)
+  assert.equal(starts[2].digest,'b'.repeat(64));assert.match(starts[2].key,/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.equal(h.nativeCalls.find(c=>c[0]==='launch')[1].startKey,journal.startKey);h.unmount()
+})
+
 test('WeChat SDK routing is enabled only by all server, configured-AppID and installed-app capabilities',async()=>{
   for(const [server,configured,installed]of [[false,true,true],[true,false,true],[true,true,false],[true,true,true]]){
     const id=randomUUID(),startKey=randomUUID(),h=await harness({native:true,providers:[{id:'wechat',enabled:false,nativeHandoffEnabled:true,nativeSdkEnabled:server}],nativeHandler:(method)=>method==='getCapabilities'?{version:1,browserProviders:[],wechatNative:{configured,installed}}:method==='getPending'?{pending:false}:method==='prepare'?{pending:true,provider:'wechat',purpose:'sign_in',transport:'wechat_sdk',startKey,redeemKey:randomUUID(),verifierChallenge:'a'.repeat(64),launchProof:'b'.repeat(43),expiresAt:Date.now()+300000}:method==='launch'?{}:assert.fail(method),fetcher:(path,init)=>{assert.equal(path,'/v1/auth/native-attempts');assert.equal(JSON.parse(init.body).transport,'wechat_sdk');return data({attemptId:id,expiresAt:new Date(Date.now()+300000).toISOString()})}})
@@ -97,7 +110,7 @@ test('WeChat SDK routing is enabled only by all server, configured-AppID and ins
 test('a pending native completion continues its original operation instead of deleting it and creating a second attempt',async()=>{
   const old={pending:true,provider:'wechat',purpose:'sign_in',transport:'wechat_sdk',stage:'completing',attemptId:randomUUID(),startKey:randomUUID(),redeemKey:randomUUID(),expiresAt:Date.now()+300000}
   const h=await harness({native:true,providers:[{id:'wechat',enabled:false,nativeHandoffEnabled:true,nativeSdkEnabled:true}],nativeHandler:method=>method==='getCapabilities'?{version:1,browserProviders:[],wechatNative:{configured:true,installed:true}}:method==='getPending'?old:method==='prepare'?old:assert.fail('No clear or launch: '+method)})
-  await h.current.startProvider('wechat','sign_in',new AbortController().signal)
+  await h.current.startProvider('wechat','sign_in',new AbortController().signal,'c'.repeat(64))
   assert(!h.requests.some(r=>r.path==='/v1/auth/native-attempts'||r.init.method==='DELETE'));assert(!h.nativeCalls.some(c=>c[0]==='clear'||c[0]==='launch'));assert.equal(h.render().pending.attemptId,old.attemptId);h.unmount()
 })
 

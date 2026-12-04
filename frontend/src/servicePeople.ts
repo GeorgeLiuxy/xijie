@@ -204,6 +204,13 @@ export function usePersonManagement(sessionId: string | undefined, person: Perso
 
   return {
     voiceContext:callbacks.accountId&&uuid.test(callbacks.accountId)&&person.voiceTarget?.kind==='person_draft'&&uuid.test(person.voiceTarget.id)?{accountId:callbacks.accountId,sessionId,draftId:person.voiceTarget.id,onUnauthorized:()=>{if(binding.current===scope&&scope.alive)latest.current.onUnauthorized()}}:undefined,
+    readStory: async signal => {
+      if (!owns(signal)) throw new DOMException('The profile view changed', 'AbortError')
+      const saved = await request(signal, 'GET')
+      if (!owns(signal)) throw new DOMException('The profile view changed', 'AbortError')
+      if (typeof saved?.story !== 'string' || !saved.story.trim()) throw new PersonWriteError(502, 'INVALID_RESPONSE')
+      return saved.story
+    },
     save: patch => perform(async signal => {
       const saved = await request(signal, 'PATCH', personProfileInput(patch))
       await applySaved(signal, saved)

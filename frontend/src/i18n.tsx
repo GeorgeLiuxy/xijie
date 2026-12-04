@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useState } from 'react'
+import {profileClues} from '../../backend/services/people/src/profile-clues'
 
 /* ================================================================== *
- * 西界 / ELYSIUM — i18n + locale + 内容生成
+ * 西界 / Elynear — i18n + locale + 内容生成
  *
  *  · UI 层完整多语言：zh-CN / en 为完整词典；zh-TW / ja / ko 留占位，
  *    回退到最近语言（zh-TW→zh-CN，ja/ko→en）。
@@ -50,22 +51,42 @@ type ContentLang = 'zh-CN' | 'en'
 const contentLang = (l: Lang): ContentLang => (l === 'zh-CN' || l === 'zh-TW' ? 'zh-CN' : 'en')
 export const isZh = (l: Lang) => contentLang(l) === 'zh-CN'
 
-export const COUNTRIES: { iso: string; dial: string; name: string }[] = [
-  { iso: 'CN', dial: '+86', name: 'China' },
-  { iso: 'HK', dial: '+852', name: 'Hong Kong' },
-  { iso: 'TW', dial: '+886', name: 'Taiwan' },
-  { iso: 'US', dial: '+1', name: 'United States' },
-  { iso: 'GB', dial: '+44', name: 'United Kingdom' },
-  { iso: 'JP', dial: '+81', name: 'Japan' },
-  { iso: 'KR', dial: '+82', name: 'South Korea' },
-  { iso: 'SG', dial: '+65', name: 'Singapore' },
-  { iso: 'AU', dial: '+61', name: 'Australia' },
-  { iso: 'CA', dial: '+1', name: 'Canada' },
-  { iso: 'DE', dial: '+49', name: 'Germany' },
-  { iso: 'FR', dial: '+33', name: 'France' },
+export const COUNTRIES = [
+  { iso: 'CN', dial: '+86', name: 'China', nameZh: '中国大陆' },
+  { iso: 'HK', dial: '+852', name: 'Hong Kong', nameZh: '中国香港' },
+  { iso: 'TW', dial: '+886', name: 'Taiwan', nameZh: '中国台湾' },
+  { iso: 'US', dial: '+1', name: 'United States', nameZh: '美国' },
+  { iso: 'GB', dial: '+44', name: 'United Kingdom', nameZh: '英国' },
+  { iso: 'JP', dial: '+81', name: 'Japan', nameZh: '日本' },
+  { iso: 'KR', dial: '+82', name: 'South Korea', nameZh: '韩国' },
+  { iso: 'SG', dial: '+65', name: 'Singapore', nameZh: '新加坡' },
+  { iso: 'AU', dial: '+61', name: 'Australia', nameZh: '澳大利亚' },
+  { iso: 'CA', dial: '+1', name: 'Canada', nameZh: '加拿大' },
+  { iso: 'DE', dial: '+49', name: 'Germany', nameZh: '德国' },
+  { iso: 'FR', dial: '+33', name: 'France', nameZh: '法国' },
 ]
 
 /* -------------------------------- storage ------------------------------- */
+const AUTH_COUNTRY_STORE = 'elysium.auth.country.v1'
+export function rememberAuthCountry(iso: string) {
+  try { localStorage.setItem(AUTH_COUNTRY_STORE, iso) } catch { /* The open form keeps the selection. */ }
+}
+export function initialAuthCountry() {
+  const unselected = { iso: '', dial: '', name: '' }
+  try {
+    const saved = localStorage.getItem(AUTH_COUNTRY_STORE)
+    const choice = COUNTRIES.find(country => country.iso === saved)
+    if (choice) return choice
+  } catch { /* Browser preferences can still supply an explicit region. */ }
+  if (typeof navigator !== 'undefined') {
+    for (const tag of [navigator.language, ...(navigator.languages ?? [])]) {
+      // Ignore language-only tags and extension subtags. Older Android WebViews lack Intl.Locale.
+      const match = /^[a-z]{2,8}(?:-[a-z]{4})?-([a-z]{2}|\d{3})(?:-|$)/i.exec(tag ?? '')
+      if (match) return COUNTRIES.find(country => country.iso === match[1].toUpperCase()) ?? unselected
+    }
+  }
+  return unselected
+}
 const LANG_STORE = 'elysium.lang.v1'
 export function detectLang(): Lang {
   try {
@@ -115,7 +136,7 @@ export function daysUntil(mmdd: string): number | null {
 /* =============================== UI 词典 ================================ */
 type Dict = Record<string, string>
 const ZH: Dict = {
-  'brand.cn': '西界', 'brand.en': 'ELYSIUM', tagline: 'A world for the stories we share.',
+  'brand.cn': '西界', 'brand.en': 'Elynear', tagline: 'A world for the stories we share.',
   'common.done': '完成', 'common.cancel': '取消', 'common.back': '返回', 'common.close': '关闭', 'common.save': '保存',
   'common.edit': '编辑', 'common.learn': '了解', 'common.ai': 'AI 呈现', 'common.aiBadge': 'AI',
   'nav.meet': '相见', 'nav.space': '空间', 'nav.atlas': '星图', 'nav.me': '我',
@@ -167,7 +188,8 @@ const ZH: Dict = {
   /* seek */
   'seek.title': '寻找 TA', 'seek.sub': '以记忆为坐标', 'seek.sample': '示例', 'seek.ai': 'TA 由 AI 依据你提供的记忆呈现',
   'seek.begin': '开始寻找', 'seek.need': '称呼，加上面容或故事，即可开始',
-  'seek.needStory': '一个称呼、一句回忆，就能开始寻找。',
+  'seek.needStory': '称呼和一句回忆就够了，其他线索可以稍后补充。',
+  'seek.meet': '去见 TA', 'seek.optionalLater': '照片、声音和其他线索都可以稍后补充。',
   'seek.shortStory': '写一句 TA 说过的话，或一件你记得的小事。',
   'seek.personalityHints': '从故事里找到的说话线索',
   'seek.node.name': '称呼', 'seek.node.face': '面容', 'seek.node.voice': '声音', 'seek.node.story': '故事', 'seek.node.time': '时光', 'seek.node.place': '地点',
@@ -186,12 +208,13 @@ const ZH: Dict = {
   'refine.timbre.warm': '温和', 'refine.timbre.bright': '明亮', 'refine.timbre.deep': '低沉', 'refine.tone': '语气',
   'refine.memory': '记忆', 'refine.memory.more': '补充故事', 'refine.world': '世界', 'refine.world.other': '另寻一处', 'refine.apply': '重新对焦',
   'tone.gentle': '温和', 'tone.witty': '风趣', 'tone.quiet': '寡言', 'tone.stern': '严谨',
+  'act.photoAndVideoReminder': '看照片与视频提醒', 'act.videoReminder': '视频开通提醒', 'act.voiceReminder': '语音开通提醒',
   'bond.relation': 'TA 是你的', 'bond.custom.ph': '自定义关系', 'bond.called': 'TA 对你的称呼', 'bond.add': '加入联系人',
   'ai.title': 'AI 呈现说明',
   'ai.body': '西界依据你提供的照片、声音与故事，以 AI 呈现 TA 的样子。TA 的回应由 AI 生成，不代表本人，也不表示本人的意识仍在延续。不知道的部分，我们诚实留白。',
   /* person */
   'ps.talk': '说话', 'ps.space': '空间', 'ps.gear': '关于 TA',
-  'talk.note': 'TA 由 AI 依据你提供的记忆呈现，回应不代表本人。', 'talk.ph': '说点什么', 'talk.hold': '按住 说话', 'talk.release': '松开 发送',
+  'talk.note': 'TA 由 AI 依据你提供的记忆呈现，回应不代表本人。', 'talk.ph': '说点什么', 'talk.hold': '按住 说话', 'talk.release': '松开 编辑',
   'talk.slideCancel': '上滑取消', 'talk.releaseCancel': '松开取消', 'talk.typing': '正在输入…', 'talk.voiceMode': '切换到语音输入',
   'talk.keyboardMode': '切换到键盘', 'talk.more': '更多', 'talk.send': '发送',
   'act.photo': '照片', 'act.camera': '拍摄', 'act.voice': '语音通话', 'act.video': '影像', 'act.letter': '写信', 'act.keep': '珍藏记忆', 'act.gather': '围坐',
@@ -245,14 +268,14 @@ const ZH: Dict = {
   'me.account.manage': '账号管理', 'me.switch': '切换账号', 'me.switch.cancel': '返回当前账号',
   'me.switch.body': '登录另一个账号，或返回当前账号。',
   'me.logout': '退出登录', 'me.logout.title': '退出登录？', 'me.logout.body': '你的星图与记忆仍保存在这台设备上，重新登录即可回来。',
-  'me.logout.cancel': '再想想', 'me.logout.confirm': '退出', 'me.footer': '西界 · ELYSIUM · 原型示例',
+  'me.logout.cancel': '再想想', 'me.logout.confirm': '退出', 'me.footer': '西界 · Elynear · 原型示例',
   /* relations */
   'rel.grandmaM': '外婆', 'rel.grandpaM': '外公', 'rel.grandma': '奶奶', 'rel.grandpa': '爷爷', 'rel.mother': '母亲', 'rel.father': '父亲',
   'rel.partner': '伴侣', 'rel.child': '孩子', 'rel.sibling': '兄弟姐妹', 'rel.friend': '挚友', 'rel.teacher': '老师', 'rel.custom': '自定义',
 }
 
 const EN: Dict = {
-  'brand.cn': '西界', 'brand.en': 'ELYSIUM', tagline: 'A world for the stories we share.',
+  'brand.cn': '西界', 'brand.en': 'Elynear', tagline: 'A world for the stories we share.',
   'common.done': 'Done', 'common.cancel': 'Cancel', 'common.back': 'Back', 'common.close': 'Close', 'common.save': 'Save',
   'common.edit': 'Edit', 'common.learn': 'Learn more', 'common.ai': 'AI presence', 'common.aiBadge': 'AI',
   'nav.meet': 'Meet', 'nav.space': 'Space', 'nav.atlas': 'Atlas', 'nav.me': 'Me',
@@ -271,8 +294,8 @@ const EN: Dict = {
   'auth.code.hint': 'Demo code {code}',
   'auth.preview': 'Login preview · On this device',
   'auth.code.title': 'Enter verification code', 'auth.code.continue': 'Continue verification', 'auth.code.changeNumber': 'Change number', 'auth.code.signIn': 'Verify and sign in',
-  'auth.methods.other': 'Other sign-in options', 'auth.methods.choose': 'Choose how to sign in', 'auth.methods.hint': 'Choose a method to preview signing in to Elysium.',
-  'auth.methods.provider': 'Sign in with {provider}', 'auth.methods.preview': 'This preview uses an account on this device. Continue to return to Elysium.',
+  'auth.methods.other': 'Other sign-in options', 'auth.methods.choose': 'Choose how to sign in', 'auth.methods.hint': 'Choose a method to preview signing in to Elynear.',
+  'auth.methods.provider': 'Sign in with {provider}', 'auth.methods.preview': 'This preview uses an account on this device. Continue to return to Elynear.',
   'auth.methods.confirm': 'Preview authorization', 'auth.methods.retry': 'Try again',
   'auth.feedback.agreement': 'Please accept the terms and privacy notice to continue.', 'auth.feedback.sending': 'Getting code…',
   'auth.feedback.verifying': 'Verifying…', 'auth.feedback.authorizing': 'Authorizing…', 'auth.feedback.success': 'Signed in',
@@ -297,7 +320,8 @@ const EN: Dict = {
   'gather.note': "You started this gathering. Each reply is rendered by AI from that person's memories.",
   'seek.title': 'Find them', 'seek.sub': 'Memories as coordinates', 'seek.sample': 'Sample', 'seek.ai': 'They are rendered by AI from the memories you provide',
   'seek.begin': 'Begin search', 'seek.need': 'A name, plus a face or a story, to begin',
-  'seek.needStory': 'A name and one memory are enough to start.',
+  'seek.needStory': 'Start with a name and one memory. Other details can wait.',
+  'seek.meet': 'Meet them', 'seek.optionalLater': 'Photos, voice and other details can wait.',
   'seek.shortStory': 'Something they used to say, or a little moment you remember.',
   'seek.personalityHints': 'Speaking clues from your story',
   'seek.node.name': 'Name', 'seek.node.face': 'Face', 'seek.node.voice': 'Voice', 'seek.node.story': 'Stories', 'seek.node.time': 'Dates', 'seek.node.place': 'Places',
@@ -316,11 +340,12 @@ const EN: Dict = {
   'refine.timbre.warm': 'Warm', 'refine.timbre.bright': 'Bright', 'refine.timbre.deep': 'Deep', 'refine.tone': 'Tone',
   'refine.memory': 'Memories', 'refine.memory.more': 'Add a story', 'refine.world': 'World', 'refine.world.other': 'Search elsewhere', 'refine.apply': 'Refocus',
   'tone.gentle': 'Gentle', 'tone.witty': 'Witty', 'tone.quiet': 'Reserved', 'tone.stern': 'Precise',
+  'act.photoAndVideoReminder': 'Photo & video call reminder', 'act.videoReminder': 'Video call reminder', 'act.voiceReminder': 'Voice call reminder',
   'bond.relation': 'They are your', 'bond.custom.ph': 'Custom relation', 'bond.called': 'What they call you', 'bond.add': 'Add to contacts',
   'ai.title': 'About AI presence',
-  'ai.body': "Elysium renders them with AI from the photos, voice and stories you provide. Their replies are generated by AI — not the person, and not a continuing consciousness. What we don't know, we leave honestly blank.",
+  'ai.body': "Elynear renders them with AI from the photos, voice and stories you provide. Their replies are generated by AI — not the person, and not a continuing consciousness. What we don't know, we leave honestly blank.",
   'ps.talk': 'Talk', 'ps.space': 'Space', 'ps.gear': 'About them',
-  'talk.note': 'Rendered by AI from the memories you provide; replies are not the person.', 'talk.ph': 'Say something', 'talk.hold': 'Hold to talk', 'talk.release': 'Release to send',
+  'talk.note': 'Rendered by AI from the memories you provide; replies are not the person.', 'talk.ph': 'Say something', 'talk.hold': 'Hold to talk', 'talk.release': 'Release to edit',
   'talk.slideCancel': 'Slide up to cancel', 'talk.releaseCancel': 'Release to cancel', 'talk.typing': 'Typing…', 'talk.voiceMode': 'Voice input',
   'talk.keyboardMode': 'Keyboard', 'talk.more': 'More', 'talk.send': 'Send',
   'act.photo': 'Photo', 'act.camera': 'Camera', 'act.voice': 'Voice call', 'act.video': 'Moving photo', 'act.letter': 'Letter', 'act.keep': 'Keep a memory', 'act.gather': 'Gather',
@@ -352,7 +377,7 @@ const EN: Dict = {
   'gear.a11y': 'Assistance', 'gear.privacy': 'Privacy & AI notice', 'gear.privacy.chat': 'Conversations', 'gear.privacy.chat.v': 'Stored only on this device',
   'gear.privacy.material': 'Material', 'gear.privacy.material.v': 'Used only to present them; deletable anytime',
   'gear.delete': 'Delete all of their data', 'gear.saved': 'Saved',
-  'del.title': 'Delete {name}?', 'del.body': 'This removes their place in Elysium, your conversations, letters and memories. It cannot be undone.', 'del.cancel': 'Keep', 'del.confirm': 'Delete',
+  'del.title': 'Delete {name}?', 'del.body': 'This removes their place in Elynear, your conversations, letters and memories. It cannot be undone.', 'del.cancel': 'Keep', 'del.confirm': 'Delete',
   'edit.title': 'Edit profile',
   'media.photos': 'Photos', 'media.voice': 'Voice', 'media.video': 'Video', 'media.chat': 'Chat history',
   'me.worlds': '{n} worlds', 'me.worlds.one': '{n} world', 'me.mems': '{n} memories', 'me.mems.one': '{n} memory', 'me.nick.edit': 'Edit nickname', 'me.nick.ph': 'Nickname',
@@ -364,12 +389,12 @@ const EN: Dict = {
   'me.group.sense': 'Sound & haptics', 'me.haptics': 'Haptics', 'me.haptics.desc': 'A light pulse at key moments', 'me.sound': 'Ritual sounds', 'me.sound.desc': 'Soft tones when searching and connecting',
   'me.group.privacy': 'Privacy & data', 'me.privacy.chat': 'Conversations', 'me.privacy.chat.v': 'Stored only on this device', 'me.privacy.space': 'Spaces', 'me.privacy.space.v': 'Yours alone',
   'me.privacy.material': 'Material', 'me.privacy.material.v': 'Used only to present them; deletable anytime',
-  'me.group.ai': 'About AI presence', 'me.group.about': 'About Elysium',
+  'me.group.ai': 'About AI presence', 'me.group.about': 'About Elynear',
   'me.about': 'Find them · Memories as coordinates lead to the world they are in.\nTalk · Message, call or write to them anytime.\nSpace · Their world keeps your memories and letters.',
   'me.account.manage': 'Manage account', 'me.switch': 'Switch account', 'me.switch.cancel': 'Back to current account',
   'me.switch.body': 'Sign in to another account, or return to your current account.',
   'me.logout': 'Sign out', 'me.logout.title': 'Sign out?', 'me.logout.body': 'Your atlas and memories stay on this device. Sign back in to return.',
-  'me.logout.cancel': 'Not now', 'me.logout.confirm': 'Sign out', 'me.footer': 'ELYSIUM · Prototype',
+  'me.logout.cancel': 'Not now', 'me.logout.confirm': 'Sign out', 'me.footer': 'Elynear · Prototype',
   'rel.grandma': 'Grandma', 'rel.grandpa': 'Grandpa', 'rel.grandmaM': 'Grandma', 'rel.grandpaM': 'Grandpa', 'rel.mother': 'Mother', 'rel.father': 'Father',
   'rel.partner': 'Partner', 'rel.child': 'Child', 'rel.sibling': 'Sibling', 'rel.friend': 'Friend', 'rel.teacher': 'Teacher', 'rel.custom': 'Other',
 }
@@ -417,19 +442,6 @@ export const worldWeather = (l: Lang, w: WorldId): string =>
     ? ({ courtyard: '双日正暖', tide: '潮声很轻', isles: '晨雾未散' }[w])
     : ({ courtyard: 'two suns, warm', tide: 'the tide is soft', isles: 'morning mist lingers' }[w])
 
-type Archetype = { personality: string[] }
-const ARCHETYPE: Record<ContentLang, Record<Age, Archetype>> = {
-  'zh-CN': {
-    child: { personality: ['爱笑、好奇'] }, youth: { personality: ['开朗、嘴硬心软'] },
-    adult: { personality: ['把关心放在行动里'] }, elder: { personality: ['慢性子、爱操心'] },
-  },
-  en: {
-    child: { personality: ['giggly, curious'] }, youth: { personality: ['bright, soft-hearted'] },
-    adult: { personality: ['shows care by doing'] }, elder: { personality: ['unhurried, a gentle worrier'] },
-  },
-}
-export const archetype = (l: Lang, a: Age): Archetype => ARCHETYPE[contentLang(l)][a]
-
 const LETTER_REPLY: Record<ContentLang, Record<Age, string>> = {
   'zh-CN': {
     child: '你的信我听了好多遍！我在这边很乖，你不要哭鼻子哦，要笑笑的。',
@@ -457,41 +469,57 @@ const ECHO: Record<ContentLang, string[]> = {
 export const echoLine = (l: Lang, seed: number) => { const a = ECHO[contentLang(l)]; return a[Math.abs(seed) % a.length] }
 
 /* 关键词回复：返回文本 + 可选「珍藏」 */
-type Rule = { test: RegExp; child: string; other: string; remember?: { title: string; body: string } }
+type Rule = { test: RegExp; child: string; other: string }
 const REPLY_RULES: Record<ContentLang, Rule[]> = {
   'zh-CN': [
     { test: /累|忙|烦|难|压力|加班|工作/, child: '你不要太累啦，要抱抱吗？', other: '别太拼了。累了就歇歇，喝口热的。' },
-    { test: /吃|饭|饿|胃口/, child: '我也饿啦！你要好好吃饭哦。', other: '那也得好好吃饭，别对付。', remember: { title: '好好吃饭', body: '心情不好也要好好吃一顿热的。' } },
     { test: /冷|降温|天气|雨|热/, child: '天变了吧？你要照顾好自己。', other: '天变了吧？照顾好自己，添件衣服。' },
-    { test: /睡|困|晚安|夜/, child: '那你去睡觉觉，我也去数星星啦，晚安～', other: '早点歇。睡前别想太多，灯我替你留着。' },
+    { test: /要睡了|晚安/, child: '晚安呀。', other: '晚安，睡个好觉。' },
     { test: /病|不舒服|医院|疼|难受/, child: '你哪里不舒服？要让大人带你看看。', other: '哪儿不舒服？别硬扛，去看看。我一直惦记着你。' },
     { test: /谢谢|辛苦|爱你/, child: '我也爱你！最爱最爱你！', other: '傻孩子，跟我还客气。你好好的，就是对我最好。' },
     { test: /想你|想念|难过|哭|舍不得/, child: '我也想你呀。我就在这儿，你随时来。', other: '我知道。我就在这儿，随时来说话，不着急。' },
   ],
   en: [
-    { test: /tired|busy|stress|work|overtime|exhaust|worn/i, child: "Don't get too tired, okay? Want a hug?", other: "Don't push so hard. Rest when you're tired, have something warm." },
-    { test: /eat|meal|hungry|food|dinner|lunch/i, child: "I'm hungry too! You have to eat properly, okay?", other: "Then eat properly, don't skimp.", remember: { title: 'Eat well', body: 'Even in low spirits, have one warm, proper meal.' } },
-    { test: /cold|weather|rain|hot|chill/i, child: 'Weather changed? You look after yourself, okay?', other: 'Weather turned? Take care of yourself, wear something warm.' },
-    { test: /sleep|goodnight|night|bed/i, child: 'Then off to sleep — I’ll go count stars. Goodnight~', other: "Turn in early. Don't overthink before bed — I'll keep a light on for you." },
-    { test: /sick|ill|hospital|hurt|pain|unwell/i, child: 'Where does it hurt? Have a grown-up take you to check.', other: "Where does it hurt? Don't tough it out, go get it looked at." },
+    { test: /\b(?:tired|busy|stressed|overtime|exhausted|worn out)\b/i, child: "Want to take a break?", other: "That sounds tiring. Take your time." },
+    { test: /\b(?:cold weather|rainy|raining|chilly)\b/i, child: 'Take care out there.', other: 'Take care out there.' },
+    { test: /\b(?:good ?night|going to (?:bed|sleep))\b/i, child: 'Night night!', other: 'Goodnight. Sleep well.' },
+    { test: /\b(?:sick|ill|unwell)\b/i, child: 'Sorry you feel unwell.', other: "I'm sorry you feel unwell." },
     { test: /thank|love you|grateful/i, child: 'I love you too! Most most most!', other: 'Silly, no need to be polite with me. You being well is the best thing for me.' },
     { test: /miss you|miss|sad|cry|can't let go|cant let go/i, child: 'I miss you too. I’m right here, come anytime.', other: "I know. I'm right here. Come talk anytime, no rush." },
   ],
 }
-export function buildReply(l: Lang, person: { age: Age; weather: string; catchphrase: string; memories: { title: string }[] }, text: string): { text: string; remember?: { title: string; body: string } } {
+export function buildReply(l: Lang, person: { age: Age; weather: string; conversationTone?: Tone | null }, text: string): { text: string; remember?: { title: string; body: string } } {
   const cl = contentLang(l)
   const child = person.age === 'child'
+  const zh = cl === 'zh-CN'
+  const quiet = person.conversationTone === 'quiet'
+  const remember = /^(?:请(?:帮我)?记住|帮我记住|please remember|remember this)\s*[:：]\s*(.+)$/isu.exec(text.trim())
+  if (remember) {
+    const body = remember[1].trim()
+    if (body) return {text: zh ? '这句可以收进珍藏。' : 'You can keep those words as a memory.', remember:{title:[...body].slice(0,18).join(''),body}}
+  }
+  // This is the local preview, so use explicit cues from the user's last clause.
+  const clauses = text.trim().split(/[，,。.!！；;\n]+|(?:但是|不过|然而|\bbut\b)\s*/iu).map(part=>part.trim()).filter(Boolean)
+  const current = clauses[clauses.length - 1] ?? text.trim()
+  const statement = current.replace(/没想到|没料到/gu,'').replace(/[’‘]/gu,"'")
+  if (!/[“”「」『』"]|如果|假如|也许|希望|要是|万一|听说|据说|\b(?:if|wish|hope|maybe|suppose|said)\b/iu.test(statement)) {
+    if (/^(?:(?:那|我们|咱们|先|还是|我想|我想要|我现在想|想|要不|let's|can we|please)\s*)*(?:换个?话题|聊(?:点|点儿)?别的|不(?:想|要)聊(?:这个|这件事)?了?|别(?:再)?(?:说|聊|提)(?:这个|这件事)了?|change the (?:subject|topic)|talk about something else|drop it)(?:吧|了|please)?[？?]?$/iu.test(statement))
+      return {text: zh ? '好，那我们聊点别的。' : "Sure. Let's talk about something else."}
+    if (/^(?:我|我今天|请你?|我现在|我今天就是|please\s+|can you\s+|I want you to\s+)?(?:先别劝我|别给我建议|只想(?:让你)?(?:听我说|说说)|只想有人听|just listen|no advice(?: today)?|don't (?:give me advice|try to fix it))[？?]?$/iu.test(statement))
+      return {text: zh ? '嗯，你说。我听着。' : "I'm listening. Go on."}
+    if (/^(?:(?:我|现在|还是|其实|请你)\s*)*(?:想听听?你的建议|帮我想想办法)[？?]?$/u.test(statement) || /^(?:I (?:could use|would like) your advice|can we work it out together)[?]?$/iu.test(statement))
+      return {text: zh ? '好。你最想先理清哪件事？' : 'Okay. Which part would you like to work through first?'}
+    if (/^(?:(?:我|今天|现在|真的|特别|非常|好|很|太)\s*)+(?:开心|高兴)(?:了|呀|啊)?$/u.test(statement) || /^I(?:'m| am) (?:so |really |very )?(?:happy|excited)(?: today)?$/iu.test(statement))
+      return {text: zh ? '听你这么说，我也高兴。' : "I'm glad to hear that."}
+    const success = /^(?:(?:我(?:们)?|今天|终于|真的|结果|其实|这次|后来|还是|竟然)\s*)*(?:被?选上了|被录取了|考上了|升职了|拿到(?:了)?\s*(?:录取通知|offer|工作机会)|面试(?:通过|过)了)|^(?:today\s+)?I (?:just |actually |finally )?(?:got (?:the job|promoted|accepted)|passed (?:the|my) (?:exam|interview)|won)\b|^I got in$/iu
+    if (success.test(statement) && !/[没未不？?]|差点|以为|才怪|\b(?:not|never|almost|thought)\b|n't\b/iu.test(statement))
+      return {text: zh ? (quiet ? '成了。真替你高兴。' : '太好了！真替你高兴。') : (quiet ? "You did it. I'm glad for you." : "That's wonderful! I'm really happy for you.")}
+  }
   for (const r of REPLY_RULES[cl]) {
-    if (r.test.test(text)) return { text: child ? r.child : r.other, remember: r.remember }
+    if (r.test.test(current)) return { text: child ? r.child : r.other }
   }
-  if (cl === 'zh-CN' ? /那边|你好吗|怎么样/.test(text) : /over there|how are you|how's it|hows it/i.test(text))
+  if (cl === 'zh-CN' ? /你那边|你好吗|你怎么样/.test(current) : /over there|how are you|how's it|hows it/i.test(current))
     return { text: cl === 'zh-CN' ? `这边挺好，${person.weather}。你别惦记我，说说你自己。` : `All's well here, ${person.weather}. Don't worry about me — tell me about you.` }
-  if (person.memories.length && Math.random() > 0.55) {
-    const m = person.memories[Math.floor(Math.random() * person.memories.length)]
-    return { text: cl === 'zh-CN' ? `说着说着我又想起「${m.title}」了。你还记得吧？` : `Talking with you, I thought of “${m.title}” again. You remember, don't you?` }
-  }
-  if (person.catchphrase && Math.random() > 0.6)
-    return { text: cl === 'zh-CN' ? `${person.catchphrase.replace(/[“”"]/g, '')} 你能来，我就高兴。` : `${person.catchphrase.replace(/[“”"]/g, '')} Just you coming makes me glad.` }
   return { text: child ? (cl === 'zh-CN' ? '嗯嗯！我在听呀，你说～' : "Mm-hm! I'm listening, go on~") : (cl === 'zh-CN' ? '嗯，我在听着呢。你慢慢说。' : "Mm, I'm here, listening. Take your time.") }
 }
 
@@ -568,8 +596,8 @@ const PROMPTS: Record<ContentLang, { cp: string; life: string[] }> = {
   'zh-CN': { cp: '口头禅', life: ['拿手菜', '常去的地方', '爱听的歌'] },
   en: { cp: 'Catchphrase', life: ['Signature dish', 'Favorite place', 'Favorite song'] },
 }
-export function parseStory(text: string): { catchphrase: string; life: string[]; memories: { title: string; body: string }[] } {
-  let catchphrase = ''
+export function parseStory(text: string): { personality: string[]; catchphrase: string; life: string[]; memories: { title: string; body: string }[] } {
+  const clues = profileClues(text)
   const life: string[] = []
   const memories: { title: string; body: string }[] = []
   const prefixes = [PROMPTS['zh-CN'], PROMPTS.en]
@@ -578,7 +606,7 @@ export function parseStory(text: string): { catchphrase: string; life: string[];
     const m = /^([^：:]{1,16})[：:]\s*(.+)$/.exec(line)
     if (m) {
       const label = m[1].trim(); const value = m[2].trim()
-      if (prefixes.some((p) => p.cp.toLowerCase() === label.toLowerCase())) { catchphrase = value; continue }
+      if (prefixes.some((p) => p.cp.toLowerCase() === label.toLowerCase())) continue
       if (prefixes.some((p) => p.life.some((x) => x.toLowerCase() === label.toLowerCase()))) { life.push(`${label}：${value}`); continue }
     }
     if (memories.length < 3) {
@@ -586,7 +614,7 @@ export function parseStory(text: string): { catchphrase: string; life: string[];
       memories.push({ title, body: line })
     }
   }
-  return { catchphrase, life, memories }
+  return { personality:clues.personality, catchphrase:clues.catchphrase ?? '', life, memories }
 }
 
 /* 相认时 TA 的第一句话：只引用用户提供的内容 */

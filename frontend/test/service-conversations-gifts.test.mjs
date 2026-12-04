@@ -42,6 +42,65 @@ test('lost voice-to-text acceptance preserves the real transcript mode and exact
  let h=await harness(transport,storage);h.render(f.context);await settle();assert.equal(await h.render(f.context).send('真正识别的最终文字','transcribed'),false);h.unmount();h=await harness(transport,storage);h.render(f.context);await settle();let remote=h.render(f.context);assert.equal(remote.pendingText,'真正识别的最终文字');assert.equal(await remote.send('不得替换的键盘文字','typed'),true);assert.deepEqual(calls[0],calls[1]);assert.equal(calls[1].body.inputMode,'transcribed');assert.equal(storage.size,0);remote=h.render(f.context);assert.equal(remote.messages.find(m=>m.serverId===f.text.id).voice,true);h.unmount()
 })
 
+test('a rejected private text opens a scoped choice; agreeing keeps the same send identity until another explicit Send',async()=>{
+ const f=fixture(), calls=[], storage=new Map()
+ let authorized=false, rows=[]
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.includes('/messages?'))return response(rows)
+  if(path.endsWith('/messages')){
+   const body=JSON.parse(init.body);calls.push({key:init.headers.get('Idempotency-Key'),body})
+   if(!authorized)return new Response(JSON.stringify({error:{code:'AI_PERMISSION_REQUIRED'}}),{status:403})
+   const jobId=randomUUID(),message={...f.text,text:body.text,clientMessageId:body.clientMessageId,inputMode:body.inputMode,generationJobId:jobId}
+   rows=[message];return response({message,generationJobId:jobId})
+  }
+  if(path.startsWith('/v1/generation-jobs/'))return response({id:path.split('/').at(-1),state:'succeeded',version:1})
+  throw Error('Unexpected '+path)
+ },storage)
+ h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).send('第一次开口','transcribed'),false)
+ let remote=h.render(f.context)
+ assert.ok(remote.chatPermission);assert.equal(remote.pendingText,'第一次开口')
+ assert.equal(remote.chatPermission.finish(false),true)
+ assert.equal(h.render(f.context).pendingText,undefined)
+ assert.equal(calls.length,1)
+ assert.equal(await h.render(f.context).send('改过的原文','typed'),false)
+ const old=h.render(f.context).chatPermission
+ const other={...f.context,sessionId:randomUUID(),accountId:randomUUID()}
+ h.render(other);await settle()
+ assert.equal(h.render(other).chatPermission,undefined);assert.equal(old.finish(true),false)
+ h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).send('改过的原文'),false)
+ remote=h.render(f.context);authorized=true
+ h.dispatch('xijie:consents-changed')
+ assert.equal(remote.chatPermission.finish(true),true);await settle()
+ remote=h.render(f.context);assert.match(remote.feedback.text,/检查好原文/)
+ assert.equal(remote.pendingText,'改过的原文');assert.equal(calls.length,3)
+ assert.equal(await remote.send('不可替换'),true)
+ assert.deepEqual(calls[1],calls[3]);assert.equal(rows.length,1)
+ h.unmount()
+})
+
+test('a pre-acceptance model shutdown returns an editable private draft and preserves its retry identity until text changes', async()=>{
+ const f=fixture(),attempts=[]
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.includes('/messages?'))return response([])
+  if(path.endsWith('/messages')){attempts.push(JSON.parse(init.body));return new Response(JSON.stringify({error:{code:'MODEL_EXECUTION_UNAVAILABLE'}}),{status:409})}
+  throw Error('Unexpected '+path)
+ })
+ h.render(f.context);await settle()
+ await h.render(f.context).send('保留这个原句')
+ const blocked=h.render(f.context)
+ assert.equal(blocked.chatPermission,undefined);assert.equal(blocked.pendingText,'保留这个原句');assert.match(blocked.feedback.text,/没有发送/)
+ await blocked.send('保留这个原句');assert.deepEqual(attempts[0],attempts[1])
+ h.render(f.context).editRejectedText()
+ assert.equal(h.render(f.context).pendingText,undefined)
+ await h.render(f.context).send('改过的新句')
+ assert.equal(attempts[2].text,'改过的新句');assert.notEqual(attempts[1].clientMessageId,attempts[2].clientMessageId)
+ h.unmount()
+})
+
 test('storyline sends use a distinct transcript and preserve the exact branch after unknown acceptance',async()=>{
  const f=fixture(),branchId=randomUUID(),otherBranch=randomUUID(),storage=new Map(),calls=[],ctx={...f.context,storyBranchId:branchId,storyBranchName:'另一条路'};let posted=0,rows=[]
  const transport=async(path,init={})=>{
@@ -397,6 +456,59 @@ test('an old ready photo rejected before acceptance after regrant retires its in
  phase='new-selection';assert.equal(await h.render(f.context).sendPhoto({...f.file,source:'data:image/jpeg;base64,bmV3IQ=='}),true)
  assert.notEqual(posts[2].key,posts[0].key);assert.notEqual(JSON.parse(posts[2].body).clientMessageId,JSON.parse(posts[0].body).clientMessageId)
  assert.equal(transport.requests.filter(request=>request.path==='/v1/media').length,2);h.unmount()
+})
+
+test('confirmed sends retain visible history while the timeline refresh is delayed', async () => {
+  for (const kind of ['text', 'photo']) {
+    const f = photoFixture()
+    const transport = photoTransport(f)
+    const previous = [f.outgoing, f.incoming, f.text]
+    const refresh = defer()
+    let accepted
+    const h = await harness(async (path, init = {}) => {
+      if (path.includes('/messages?')) {
+        if (accepted) await refresh.promise
+        return response(accepted ? [...previous, accepted] : previous)
+      }
+      if (init.method === 'POST' && path.endsWith('/messages')) {
+        const input = JSON.parse(init.body)
+        accepted = kind === 'photo' ? f.photo : { ...f.text, id: randomUUID(), sequence: '4', text: input.text, generationJobId: f.jobId }
+        accepted.clientMessageId = input.clientMessageId
+        return response({ message: accepted, generationJobId: f.jobId })
+      }
+      if (path.includes('/generation-jobs/')) return response({ ...f.job, state: 'running' })
+      return transport.fetcher(path, init)
+    })
+    h.render(f.context)
+    await settle()
+    const view = h.render(f.context)
+    assert.equal(view.messages.length, 3)
+    assert.equal(await (kind === 'photo' ? view.sendPhoto(f.file) : view.send('hello')), true)
+    assert.deepEqual(Array.from(h.render(f.context).messages, m => m.serverId), [...previous, accepted].map(m => m.id))
+    refresh.resolve()
+    await settle()
+    assert.equal(h.render(f.context).messages.length, 4)
+    h.unmount()
+  }
+})
+
+test('an unavailable job lookup does not show typing when reopening saved replies', async () => {
+  const f = photoFixture()
+  const lookup = defer()
+  const h = await harness(async path => {
+    if (path === '/v1/conversations') return response({ id: f.conversationId, kind: 'direct', personId: f.personId })
+    if (path.includes('/messages?')) return response([f.photo, f.reply])
+    await lookup.promise
+    return error(503, 'DEPENDENCY_UNAVAILABLE')
+  })
+  h.render(f.context)
+  await settle()
+  assert.equal(h.render(f.context).messages.length, 2)
+  assert.equal(h.render(f.context).typing, false)
+  lookup.resolve()
+  await settle()
+  assert.equal(h.render(f.context).typing, false)
+  h.unmount()
 })
 
 test('mixed photo history uses dedicated jobs, private proofs and exact source deletion without memory eligibility',async()=>{

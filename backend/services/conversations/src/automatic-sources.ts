@@ -10,7 +10,7 @@ type ContextRow={id:string;version:number;author_kind:'self'|'persona';text:stri
 // Classification is part of source eligibility, not an eventual cleanup step.
 // New pipeline text remains private to that pipeline until a successful plain
 // chat decision with no event lineage. Failed/unknown decisions are not chat.
-const automaticSourceEligible=`m.source_domain='private_text' AND j.failure_code IS DISTINCT FROM '${SELF_HARM_SUPPORT_REQUIRED}' AND j.world_event_context_refs='[]'::jsonb AND
+const automaticSourceEligible=`NOT j.direct_chat_only AND m.source_domain='private_text' AND j.failure_code IS DISTINCT FROM '${SELF_HARM_SUPPORT_REQUIRED}' AND j.world_event_context_refs='[]'::jsonb AND
  ((j.world_action_authorization_version IS NULL AND j.world_action_decision IS NULL)
   OR(j.world_action_authorization_version>0 AND j.world_action_decision='chat' AND j.state='succeeded'))`
 export function automaticEventQuery(query:Record<string,unknown>){
@@ -66,12 +66,13 @@ export class AutomaticSourceStore{
    await db.query('COMMIT');return {eventId}
   }catch(error){await db.query('ROLLBACK');throw error}finally{db.release()}
  }
- private async access(accountId:string,personId:string,requiresStorage=true){
+ private async access(accountId:string,personId:string,requiresStorage:boolean,sourceAiVersion?:number){
   const [account,person]=await Promise.all([this.dependencies.account(accountId),this.dependencies.person(accountId,personId)])
   if(account.accountId!==accountId||account.status!=='active'||person.accountId!==accountId||person.id!==personId||person.status!=='active')throw notFound()
   if((await this.pool.query('SELECT 1 FROM account_erasure_fences WHERE account_id=$1 AND erased_at IS NOT NULL',[accountId])).rowCount)throw notFound()
   if(requiresStorage&&!account.storyStorage.allowed)throw new ConversationError(403,'FORBIDDEN','Reading this information is not permitted.')
-  return {account,person}
+  if(sourceAiVersion!==undefined && (sourceAiVersion<1 || account.aiTextProcessing.allowed!==true ||
+    account.aiTextProcessing.automaticMemoryAllowed!==true || account.aiTextProcessing.authorizationVersion!==sourceAiVersion))throw notFound()
  }
  async source(accountId:string,id:string){
   const row=(await this.pool.query<Row>(`SELECT m.id,m.account_id,c.person_id,m.conversation_id,m.text,m.version,m.created_at,m.sequence,j.ai_authorization_version
@@ -80,7 +81,7 @@ export class AutomaticSourceStore{
    WHERE m.conversation_kind='direct' AND m.kind='text' AND m.photo_reply_job_id IS NULL AND m.account_id=$1 AND m.id=$2 AND m.author_kind='self' AND m.removed_at IS NULL
     AND ${automaticSourceEligible}`,[accountId,id])).rows[0]
   if(!row)throw notFound()
-  await this.access(accountId,row.person_id)
+  await this.access(accountId,row.person_id,true,row.ai_authorization_version)
   const context=(await this.pool.query<ContextRow>(`SELECT m.id,m.version,m.author_kind,m.text,m.created_at FROM messages m
    JOIN generation_jobs j ON j.account_id=m.account_id AND j.conversation_id=m.conversation_id AND j.id=m.generation_job_id AND
     ((m.author_kind='self' AND j.source_message_id=m.id) OR (m.author_kind='persona' AND j.id=m.generation_job_id))
@@ -90,7 +91,8 @@ export class AutomaticSourceStore{
       AND parent.conversation_id=m.conversation_id AND parent.id=m.reply_to_message_id AND parent.removed_at IS NULL))
    ORDER BY m.sequence DESC LIMIT 6`,[accountId,row.conversation_id,row.sequence,row.ai_authorization_version])).rows.reverse()
   const refs=[{id:row.id,version:row.version},...context.map(item=>({id:item.id,version:item.version}))]
-  const checked=await this.validate(accountId,row.person_id,refs,true)
+  await this.access(accountId,row.person_id,true,row.ai_authorization_version)
+  const checked=await this.visibleReferences(accountId,row.person_id,refs,row.ai_authorization_version)
   if(checked.valid.length!==refs.length)throw notFound()
   return {id:row.id,accountId,personId:row.person_id,conversationId:row.conversation_id,sequence:row.sequence,text:row.text,version:row.version,createdAt:row.created_at.toISOString(),aiAuthorizationVersion:row.ai_authorization_version,
    context:context.map(item=>({id:item.id,version:item.version,authorKind:item.author_kind,text:item.text,createdAt:item.created_at.toISOString()}))}
@@ -99,13 +101,17 @@ export class AutomaticSourceStore{
  // withdrawal propagation and data-rights work after the storage purpose is revoked.
  async validate(accountId:string,personId:string,refs:SourceReference[],requiresStorage=false){
   await this.access(accountId,personId,requiresStorage)
+  return this.visibleReferences(accountId,personId,refs)
+ }
+ private async visibleReferences(accountId:string,personId:string,refs:SourceReference[],sourceAiVersion?:number){
   if(!refs.length)return {personId,valid:[]}
   const rows=(await this.pool.query<{id:string;version:number}>(`SELECT m.id,m.version FROM messages m JOIN conversations c ON c.account_id=m.account_id AND c.id=m.conversation_id
    JOIN generation_jobs j ON j.account_id=m.account_id AND j.conversation_id=m.conversation_id AND j.id=m.generation_job_id
    WHERE m.conversation_kind='direct' AND m.kind='text' AND m.photo_reply_job_id IS NULL AND m.account_id=$1 AND c.person_id=$2 AND m.id=ANY($3::uuid[]) AND m.removed_at IS NULL
     AND ${automaticSourceEligible}
+    AND ($4::integer IS NULL OR j.ai_authorization_version=$4)
     AND (m.author_kind='self' OR EXISTS(SELECT 1 FROM messages parent WHERE parent.account_id=m.account_id
-      AND parent.conversation_id=m.conversation_id AND parent.id=m.reply_to_message_id AND parent.removed_at IS NULL))`,[accountId,personId,refs.map(ref=>ref.id)])).rows
+      AND parent.conversation_id=m.conversation_id AND parent.id=m.reply_to_message_id AND parent.removed_at IS NULL))`,[accountId,personId,refs.map(ref=>ref.id),sourceAiVersion??null])).rows
   const found=new Map(rows.map(row=>[row.id,row.version]))
   return {personId,valid:refs.filter(ref=>found.get(ref.id)===ref.version)}
  }

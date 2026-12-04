@@ -9,7 +9,7 @@ import { fixture, text } from './fixture.mjs'
 const supportFailure={code:SELF_HARM_SUPPORT_REQUIRED,retryable:false}
 
 test('direct imminent text is stored exactly, with a terminal support signal and no model dispatch or later reuse',async t=>{
- const f=await fixture(t),a=f.account(),other=f.account()
+ const f=await fixture(t),a=f.account({automaticMemory:true}),other=f.account()
  Object.assign(f.accounts.get(a.id),{worldActionProcessing:{allowed:true,authorizationVersion:1}})
  const {conversation}=await f.store.ensure(a.id,a.person.id,randomUUID())
  const original=text('我现在就要自杀。'),key=randomUUID()

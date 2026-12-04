@@ -178,3 +178,27 @@ test('received gift provenance and notification target types are validated befor
  const f=fixture(),r=receivedFixture(f),ctx=context(),h=await harness(transport(f,{received:()=>[{...r,origin:{...r.origin,contentOrigin:'template'}}]}));let service=h.render(ctx,[f.person]);await service.refresh();service=h.render(ctx,[f.person]);assert.equal(service.receivedStatus,'error');assert.equal(service.state.received.length,0)
  assert.throws(()=>h.api.validateGiftNotification({...notificationFixture(f,r),target:{kind:'delivery',id:r.id}}));h.unmount()
 })
+
+test('a confirmed parcel shows its receipt while waiting for the updated wallet', async () => {
+  const f = fixture(), ctx = context(), delayedWallet = defer()
+  let sent = false
+  const base = transport(f, {
+    deliveries: () => sent ? [f.delivery] : [],
+    send: () => { sent = true; return json(f.delivery) },
+  })
+  const h = await harness((path, init) => path === '/v1/wallet' && sent ? delayedWallet.promise.then(() => json(wallet(0))) : base(path, init))
+  let service = h.render(ctx, [f.person])
+  await service.refresh()
+  service = h.render(ctx, [f.person])
+  assert.equal(service.status, 'ready')
+  await service.send(input(f))
+  service = h.render(ctx, [f.person])
+  assert.equal(service.state.receipts[0].id, f.delivery.id)
+  assert.equal(service.status, 'loading')
+  delayedWallet.resolve()
+  await service.refresh()
+  service = h.render(ctx, [f.person])
+  assert.equal(service.status, 'ready')
+  assert.equal(service.state.entitlements['return-stamp'], 0)
+  h.unmount()
+})

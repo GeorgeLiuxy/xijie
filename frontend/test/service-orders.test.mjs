@@ -72,6 +72,13 @@ test('original order list separates loading and failure from a real empty result
  assert.match(plain(tree([[],null,false,null,null,false,true])),/暂时无法查看/);assert.doesNotMatch(plain(tree([[],null,false,null,null,false,true])),/还没有订单/)
  const empty=tree([[],null,true,null,null,false,false]);assert.match(plain(empty),/还没有订单/);assert.equal(nodes(empty).find(n=>n.type==='button'&&plain(n)==='购买').props.onClick()??null,null)
  const a=order(),detail=tree([[a],null,true,a.orderId,a,false,false]);assert.match(plain(detail),/当时的商品名称/);assert.match(plain(detail),/收银台支付/);assert.doesNotMatch(plain(detail),/server-channel/);assert.doesNotMatch(plain(detail),/模拟付款|演示邮资|App Store|微信支付/)
+ const other = order()
+ other.productSnapshot.units = 73
+ const history = tree([[a, other], null, true, null, null, false, false])
+ const rows = nodes(history).filter(node => node.type === 'button' && plain(node).includes(a.productSnapshot.name))
+ assert.equal(rows.length, 2)
+ assert.match(plain(rows[0]), /40 邮资/)
+ assert.match(plain(rows[1]), /73 邮资/)
  assert.equal(nodes(detail).filter(n=>n.type==='button'&&plain(n)==='查询订单进度').length,1)
  Object.assign(a,{status:'fulfilled',paymentState:'paid',paidAmount:a.price});const paid=plain(tree([[a],null,true,a.orderId,a,false,false]));assert.match(paid,/付款已确认/);assert.doesNotMatch(paid,/邮资已到账|邮资已发放/)
 })

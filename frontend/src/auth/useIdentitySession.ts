@@ -5,6 +5,15 @@ import {nativeAuth,type NativePending,type NativeCapabilities,type SocialProvide
 import { validPasswordPolicy, validAuthentication, validChallenge, validProgress, authUuid, type AuthPurpose, type PasswordService } from './password'
 import {clearKnownChatCapture} from '../mobile/chatCapture'
 
+async function nativeTermsOperationKey(startKey:string, terms:string) {
+  const input = new TextEncoder().encode(JSON.stringify([startKey, terms]))
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', input)).subarray(0,16)
+  bytes[6] = (bytes[6] & 0x0f) | 0x80 // UUIDv8 with a SHA-256-derived payload.
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2,'0')).join('')
+  return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-')
+}
+
 type Account = { id: string; displayName: string; capabilities?: { privateStoryDrafts?: boolean } }
 type Session = { id: string; accountId: string; expiresAt: string }
 type PendingAttempt = { attemptId: string; expiresAt: string; purpose?: AuthPurpose; previousAccountId?: string;expectedSessionId?:string;native?:boolean }
@@ -74,8 +83,8 @@ function storeAttempt(attempt: PendingAttempt | null) {
   } catch { /* Server state is still authoritative. */ }
 }
 
-export function useIdentitySession() {
-  const [initialEntry] = useState(readEntry)
+export function useIdentitySession(phoneOnly = false) {
+  const [initialEntry] = useState<Entry>(() => phoneOnly ? { callback: null, attempt: null } : readEntry())
   const [view, setView] = useState<View>({ kind: 'checking' })
   const verifiedView=useRef<View>(view);verifiedView.current=view
   const authScope = useRef({ key: identityScope(view) })
@@ -96,7 +105,7 @@ export function useIdentitySession() {
   const activeRead = useRef<AbortController | null>(null)
   const activeAction = useRef<AbortController | null>(null)
   const smsRequest = useRef<{ phone: string; purpose: string; key: string; scope: object } | null>(null)
-  const providerRequest = useRef<{provider:SocialProvider;purpose:AuthPurpose;key:string;scope:object}|null>(null)
+  const providerRequest = useRef<{provider:SocialProvider;purpose:AuthPurpose;acceptedTerms?:string;key:string;scope:object}|null>(null)
   const [providers,setProviders]=useState<Record<SocialProvider,boolean>>({apple:false,wechat:false,google:false})
   const nativeTransports=useRef<Partial<Record<SocialProvider,'browser'|'wechat_sdk'>>>({})
   const nativeOperation=useRef<{startKey:string;attemptId?:string}|null>(null)
@@ -117,6 +126,7 @@ export function useIdentitySession() {
     return()=>window.removeEventListener('xijie:private-drafts-erased',erased)
   },[])
   useEffect(()=>{
+    if (phoneOnly) return
     const controller=new AbortController()
     void readData<{id:string;enabled:boolean;nativeHandoffEnabled?:boolean;nativeSdkEnabled?:boolean}[]>('/v1/auth/providers',controller.signal).then(async items=>{
       if(!Array.isArray(items)||items.some(item=>!item||!['apple','wechat','google'].includes(item.id)||typeof item.enabled!=='boolean'||['nativeHandoffEnabled','nativeSdkEnabled'].some(key=>item[key as keyof typeof item]!==undefined&&typeof item[key as keyof typeof item]!=='boolean'))||new Set(items.map(item=>item.id)).size!==items.length)throw new Error('Invalid provider capabilities')
@@ -139,15 +149,15 @@ export function useIdentitySession() {
       }
     }).catch(()=>{if(!controller.signal.aborted)setProviders({apple:false,wechat:false,google:false})})
     return()=>controller.abort()
-  },[])
+  },[phoneOnly])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (keepForm = false) => {
     activeRead.current?.abort()
     const controller = new AbortController()
     const { signal } = controller
     activeRead.current = controller
     // Keep the original successful OTP animation on screen until the verified account can replace it.
-    setView(previous => previous.kind === 'signed-in' || entry.current?.callback === 'success' ? previous : { kind: 'checking' })
+    setView(previous => keepForm || previous.kind === 'signed-in' || entry.current?.callback === 'success' ? previous : { kind: 'checking' })
     try {
       const session = await readData<Session>('/v1/sessions/current', signal)
       const account = await readData<Account>('/v1/accounts/me', signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
@@ -229,7 +239,7 @@ export function useIdentitySession() {
       activeAction.current?.abort()
       activeAction.current = null
       setAction(null)
-      restore(readEntry())
+      restore(phoneOnly ? { callback: null, attempt: null } : readEntry())
     }
 
     restore(initialEntry)
@@ -239,7 +249,7 @@ export function useIdentitySession() {
       activeAction.current?.abort()
       window.removeEventListener('pageshow', returnFromProvider)
     }
-  }, [initialEntry, refresh])
+  }, [initialEntry, phoneOnly, refresh])
 
   const expiresAt = view.kind === 'signed-in' ? view.session.expiresAt : null
   useEffect(() => {
@@ -250,7 +260,7 @@ export function useIdentitySession() {
     return () => window.clearTimeout(timer)
   }, [expiresAt, refresh])
 
-  async function startProvider(provider:SocialProvider,purpose:AuthPurpose,signal:AbortSignal){
+  async function startProvider(provider:SocialProvider,purpose:AuthPurpose,signal:AbortSignal,acceptedTerms?:string){
     const currentScope=requestScope(signal)
     if(purpose!=='sign_in'&&view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED')
     if(providers[provider]!==true)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
@@ -271,7 +281,11 @@ export function useIdentitySession() {
         await request('/v1/auth/attempts/'+encodeURIComponent(saved.attemptId),signal,{method:'DELETE',headers:saved.expectedSessionId?{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}:{}})
         currentScope();await nativeAuth('clear',{attemptId:saved.attemptId,startKey:saved.startKey});currentScope();saved=await nativeAuth('prepare',intent);currentScope()
       }
-      const result=await readData<{attemptId:string;expiresAt:string;launchUrl?:string}>('/v1/auth/native-attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.startKey,...(saved.expectedSessionId?{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}:{})},body:JSON.stringify({provider,purpose,...(transport==='wechat_sdk'?{transport}:{}),verifierChallenge:saved.verifierChallenge,launchProof:saved.launchProof})})
+      // The installed bridge owns its journal key. Scope the server operation to the submitted
+      // edition so an unknown start result can be retried even on older bridge versions.
+      const requestKey = acceptedTerms ? await nativeTermsOperationKey(saved.startKey, acceptedTerms) : saved.startKey
+      currentScope()
+      const result=await readData<{attemptId:string;expiresAt:string;launchUrl?:string}>('/v1/auth/native-attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey,...(saved.expectedSessionId?{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}:{})},body:JSON.stringify({provider,purpose,acceptedTerms,...(transport==='wechat_sdk'?{transport}:{}),verifierChallenge:saved.verifierChallenge,launchProof:saved.launchProof})})
       currentScope()
       if(!authUuid.test(result.attemptId)||!Number.isFinite(Date.parse(result.expiresAt))||Date.parse(result.expiresAt)<=Date.now()||transport==='browser'&&typeof result.launchUrl!=='string')throw new IdentityRequestError(502,'INVALID_RESPONSE')
       const details:PendingAttempt={attemptId:result.attemptId,expiresAt:result.expiresAt,purpose,previousAccountId:saved.previousAccountId,expectedSessionId:saved.expectedSessionId,native:true};storeAttempt(details);setPending(details)
@@ -279,8 +293,8 @@ export function useIdentitySession() {
       setProviderProgress('waiting')
       await nativeAuth('launch',{...result,...(transport==='wechat_sdk'?{transport}:{}),startKey:saved.startKey,expiresAt:Date.parse(result.expiresAt)});currentScope();return
     }
-    if(!providerRequest.current||providerRequest.current.provider!==provider||providerRequest.current.purpose!==purpose||providerRequest.current.scope!==renderedScope)providerRequest.current={provider,purpose,key:crypto.randomUUID(),scope:renderedScope}
-    const result=await readData<{attemptId:string;expiresAt:string;authorizationUrl:string}>('/v1/auth/attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':providerRequest.current.key,...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{})},body:JSON.stringify({client:'web',purpose,provider,returnRouteKey:'home'})})
+    if(!providerRequest.current||providerRequest.current.provider!==provider||providerRequest.current.purpose!==purpose||providerRequest.current.acceptedTerms!==acceptedTerms||providerRequest.current.scope!==renderedScope)providerRequest.current={provider,purpose,acceptedTerms,key:crypto.randomUUID(),scope:renderedScope}
+    const result=await readData<{attemptId:string;expiresAt:string;authorizationUrl:string}>('/v1/auth/attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':providerRequest.current.key,...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{})},body:JSON.stringify({client:'web',purpose,provider,acceptedTerms,returnRouteKey:'home'})})
     currentScope()
     const target=new URL(result.authorizationUrl)
     if(!/^[0-9a-f-]{36}$/i.test(result.attemptId)||!Number.isFinite(Date.parse(result.expiresAt))||Date.parse(result.expiresAt)<=Date.now()||target.username||target.password||target.hash||target.protocol!=='https:'&&!(target.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(target.hostname)))throw new Error('Invalid provider attempt')
@@ -290,11 +304,11 @@ export function useIdentitySession() {
     location.assign(target.href)
   }
 
-  async function requestCode(purpose: 'sign_in' | 'switch', dial: string, phone: string, signal: AbortSignal): Promise<SmsChallenge> {
+  async function requestCode(purpose: 'sign_in' | 'switch', dial: string, phone: string, signal: AbortSignal, acceptedTerms?: string): Promise<SmsChallenge> {
     const currentScope=requestScope(signal)
     if(purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{})
     currentScope()
-    const signature = dial + phone
+    const signature = [dial,phone,acceptedTerms].join(':')
     if (!smsRequest.current || smsRequest.current.phone !== signature || smsRequest.current.purpose !== purpose || smsRequest.current.scope !== renderedScope) {
       smsRequest.current = { phone: signature, purpose, key: crypto.randomUUID(), scope: renderedScope }
     }
@@ -304,7 +318,7 @@ export function useIdentitySession() {
         method: 'POST', headers: {
           'Content-Type': 'application/json', 'Idempotency-Key': current.key,
           ...(view.kind === 'signed-in' ? { [EXPECTED_SESSION_HEADER]: view.session.id } : {}),
-        }, body: JSON.stringify({ dial, phone, purpose }),
+        }, body: JSON.stringify({ dial, phone, purpose, acceptedTerms }),
       })
       currentScope()
       const details: PendingAttempt = {

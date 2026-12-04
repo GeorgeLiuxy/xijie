@@ -32,7 +32,7 @@ function stored(value: unknown): GuestJournal | undefined {
   return journal
 }
 
-function openJournal(): Promise<IDBDatabase> {
+export function openDeviceJournal(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('xijie-device-guest-journey', 1)
     request.onupgradeneeded = () => request.result.createObjectStore(STORE)
@@ -42,7 +42,7 @@ function openJournal(): Promise<IDBDatabase> {
 }
 
 async function journalTransaction(update?: (current: GuestJournal | undefined) => GuestJournal | undefined): Promise<GuestJournal | undefined> {
-  const db = await openJournal()
+  const db = await openDeviceJournal()
   try {
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE, update ? 'readwrite' : 'readonly')
@@ -83,17 +83,33 @@ export function watchGuestJournal(listener: () => void) {
   }
 }
 
-export function saveGuestPerson(name: string, story: string) {
+export function saveGuestPerson(name: string, story: string, expectedId?: string) {
   return change(current => {
-    if (current?.owner || !field(name, 80) || !field(story, 20000)) throw new Error('Guest person cannot be saved')
+    if (current?.guestId !== expectedId || current?.owner || !field(name, 80) || !field(story, 20000)) throw new Error('Guest person cannot be saved')
     return { ...current, guestId: current?.guestId ?? crypto.randomUUID(), name: name.trim(), story: story.trim() }
   })
 }
 
 export function saveGuestOriginal(guestId: string, title: string, body: string) {
   return change(current => {
-    if (current?.guestId !== guestId || current.owner || !field(title, 120) || !field(body, 10000)) throw new Error('Guest original cannot be saved')
-    return { ...current, original: { id: current.original?.id ?? crypto.randomUUID(), title: title.trim(), body: body.trim() } }
+    const displayTitle = title.trim() || guestMemoryTitle(body)
+    if (current?.guestId !== guestId || current.owner || !field(displayTitle, 120) || !field(body, 10000)) throw new Error('Guest original cannot be saved')
+    return { ...current, original: { id: current.original?.id ?? crypto.randomUUID(), title: displayTitle, body: body.trim() } }
+  })
+}
+
+export function guestMemoryTitle(body: string) {
+  const firstLine = body.trim().split(/[\r\n]/, 1)[0]
+  const firstSentence = firstLine.match(/^.*?(?:[。！？!?]+|\.(?=\s|$)|$)/u)?.[0] ?? firstLine
+  return Array.from(firstSentence).slice(0, 120).join('').trim()
+}
+
+export function clearGuestJournal(expected: GuestJournal) {
+  return change(current => {
+    if (!current || current.owner || current.guestId !== expected.guestId || current.name !== expected.name || current.story !== expected.story
+      || current.original?.id !== expected.original?.id || current.original?.title !== expected.original?.title || current.original?.body !== expected.original?.body)
+      throw new Error('Guest material changed')
+    return undefined
   })
 }
 

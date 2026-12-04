@@ -90,7 +90,9 @@ test('accepted source, exact fingerprint, permanent command and all commit event
 test('formal events require exact owner, world phase, quote membership and immutable virtual shape',async()=>{
  await rejects([f=>f.episodes[0].account_id=id(90),f=>f.episodes[0].person_id=id(90),f=>f.episodes[0].job_id=id(90),f=>f.episodes[0].source_version=2,f=>f.episodes[0].version=2,f=>f.episodes[0].world_id=id(90),f=>f.episodes[0].world_version=2,f=>f.episodes[0].branch='other',f=>f.episodes[0].reality='real',f=>f.episodes[0].source_author='persona',f=>f.episodes[0].request_quote_valid=false,f=>f.episodes[0].summary_length=601,f=>f.episodes[0].sequence='2',f=>f.episodes.push({...f.episodes[0]}),f=>f.jobs[0].world_action_provenance.responseId=null,f=>f.jobs[0].world_action_provenance.promptVersion='chat-v1',f=>f.jobs[0].world_context_ref.movementIds=[id(90)]])
  const f=fixture();f.jobs[0].world_action_provenance.responseId='x'.repeat(300);assert.equal((await verify(f)).verified,true)
- f.jobs[0].world_action_provenance.promptRevision='recipient-v2';assert.equal((await verify(f)).verified,true)
+ for(const revision of ['recipient-v2','history-v3','recipient-persona-v4','history-persona-v4']){
+  f.jobs[0].world_action_provenance.promptRevision=revision;assert.equal((await verify(f)).verified,true)
+ }
  f.jobs[0].world_action_provenance.promptRevision='unrecognized';await assert.rejects(verify(f),/differs/)
 })
 

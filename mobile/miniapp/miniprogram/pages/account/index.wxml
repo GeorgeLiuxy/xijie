@@ -1,0 +1,7 @@
+<web-view wx:if="{{src}}" src="{{src}}" binderror="failed" />
+<view wx:elif="{{error}}" class="page">
+  <text class="title">账号空间暂时打不开</text>
+  <text class="hint">可以重试，或返回查看本机手记。</text>
+  <button class="action primary" bindtap="retry">重试打开</button>
+  <button class="action" bindtap="back">返回本机手记</button>
+</view>

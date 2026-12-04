@@ -9,6 +9,135 @@ const nodes=n=>n&&typeof n==='object'?[n,...(n.props?.children??[]).flat(Infinit
 const text=n=>typeof n==='string'?n:n&&typeof n==='object'?(n.props?.children??[]).flat(Infinity).map(text).join(''):''
 const settle=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}}
+
+test('material advice uses only the exact published purpose and falls back for incomplete or ambiguous records',async()=>{
+  const source=await readFile(new URL('../src/auth/MaterialGuidance.tsx',import.meta.url),'utf8')
+  const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React}})
+  const module={exports:{},require:()=>({})}
+  vm.runInNewContext(outputText,module)
+  const advice=module.exports.materialGuidance
+  const story={kind:'private_story_storage',materialScope:'personal_material'}
+  const photo={kind:'private_photo_storage',materialScope:'synthetic_only'}
+  assert.equal(advice('post',[story,photo],true),'请只填写你有权在此保存的文字。动态配图仅限合成测试图。')
+  assert.match(advice('personPhoto',[photo],false),/unconfirmed/)
+  assert.match(advice('story',[story,story],false),/unconfirmed/)
+  assert.match(advice('gift',[{kind:'virtual_gift_storage',materialScope:'future'}],true),/尚未确认/)
+  assert.equal(advice('post',[story,{...photo,materialScope:'personal_material'}],false),'Use text and photos you have permission to store here.')
+})
+test('login documents read both shipped terms verbatim and distinguish a missing file from a service outage', async () => {
+  const source = await functionSource('../src/auth/LoginDocument.tsx', 'readDocument')
+  let respond
+  const read = vm.runInNewContext(compile(source.replace('import.meta.env.BASE_URL', "'/preview/'")) + '\nreadDocument', {
+    fetch: (path, init) => respond(path, init),
+  })
+  const signal = new AbortController().signal
+  for (const locale of ['zh-CN', 'en']) {
+    const body = await readFile(new URL('../public/legal/terms.' + locale + '.txt', import.meta.url), 'utf8')
+    respond = (path, init) => {
+      assert.equal(path, '/preview/legal/terms.' + locale + '.txt')
+      assert.equal(init.credentials, 'omit')
+      return new Response(body, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+    }
+    assert.equal(await read('terms', locale, signal), body)
+  }
+  respond = () => new Response(null, { status: 404 })
+  assert.equal(await read('terms', 'en', signal), null)
+  respond = () => new Response(null, { status: 503 })
+  await assert.rejects(read('terms', 'en', signal))
+})
+
+test('editing a long story keeps its final paragraphs in both person editors', async () => {
+  const context = vm.createContext({
+    React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
+    useI18n: () => ({ lang: 'zh-CN', t: key => key }),
+    useState: value => [value, () => {}], useRef: () => ({}), useEffect() {},
+    I: { Mic: 'Mic', MicOff: 'MicOff' }, Chip: 'Chip', MaterialGuidance:'MaterialGuidance', field: '', personStoryLimit: 20_000,
+  })
+  vm.runInContext(compile(await functionSource('../src/seek.tsx', 'NodeEditor') + '\nglobalThis.editor = NodeEditor'), context)
+  for (const mode of ['preview', 'service']) {
+    const original = '摆渡口的老船。\n\n' + '🎐小巷'.repeat(400) + '\n最后一页。'
+    let draft = { story: original }
+    const service = mode === 'service' ? { setField: (key, value) => { draft = { ...draft, [key]: value } } } : undefined
+    const render = () => context.editor({ k: 'story', d: draft, setD: update => { draft = update(draft) }, service, storyExcess: 0 })
+    const edit = nodes(render()).find(node => node.type === 'textarea')
+    const corrected = original.replace('老船', '木船')
+    edit.props.onChange({ target: { value: corrected } })
+    assert.equal(nodes(render()).find(node => node.type === 'textarea').props.value, corrected, mode)
+  }
+})
+
+test('returning to a character puts the right material scope before each editable service field', async () => {
+  const componentSource = await Promise.all(['GearSheet','EditProfile','AddInline'].map(name =>
+    functionSource('../src/PersonSettings.tsx', name).then(source => source.replace(/^export\s+/, ''))))
+  let states = [], cursor = 0
+  const context = vm.createContext({
+    React: { Fragment: 'Fragment', createElement: (type, props, ...children) => ({type, props:{...props,children}}) },
+    useI18n: () => ({lang:'en',t:key=>key}), isZh:()=>false,
+    useState(value) { const i=cursor++; if (!(i in states)) states[i]=value; return [states[i], v=>{states[i]=v}] },
+    useRef: value=>({current:value}), useEffect() {}, clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
+    MaterialGuidance:'MaterialGuidance', Sheet:'Sheet', Lens:'Lens', ArcRing:'ArcRing',
+    GearGroup:'GearGroup', Row:'Row', I:{}, Switch:'Switch',
+  })
+  vm.runInContext(compile(componentSource.join('\n') + '\nglobalThis.components = {GearSheet,EditProfile,AddInline}'), context)
+  const {GearSheet, EditProfile, AddInline} = context.components
+  const person = {name:'Character', relation:'Friend', catchphrase:'', world:'courtyard', personality:[], life:[], unknowns:[]}
+  function assertScope(parts, inputs, field, serviceMode) {
+    const scope = parts.find(node=>node.type==='MaterialGuidance')
+    assert.ok(inputs.length)
+    assert.equal(scope?.props.field, serviceMode ? field : undefined)
+    for (const input of inputs) {
+      assert.equal(input.props['aria-describedby'], scope?.props.id)
+      if (serviceMode) assert.ok(scope.props.id && parts.indexOf(scope)<parts.indexOf(input))
+    }
+  }
+  for (const serviceMode of [true,false]) {
+    states=[]
+    const managed = serviceMode ? {} : undefined
+    function settings() { cursor=0; return nodes(GearSheet({person, people:[], managed, serviceAccount:serviceMode})) }
+    const gear=settings()
+    assertScope(gear, gear.filter(node=>node.type==='input' && node.props.type==='file'), 'personPhoto', serviceMode)
+    for (const title of ['gear.tone','gear.life','gear.unknown']) {
+      settings().find(node=>node.type==='GearGroup' && node.props.title===title).props.action.props.onClick()
+      const detail=settings().find(node=>node.type===AddInline)
+      const parts=nodes(AddInline(detail.props))
+      assertScope(parts,parts.filter(node=>node.type==='input'),'story',serviceMode)
+    }
+    settings().find(node=>node.type==='GearGroup' && node.props.title==='gear.profile').props.action.props.onClick()
+    const editor=settings().find(node=>node.type===EditProfile)
+    states=[]; cursor=0
+    const parts=nodes(EditProfile(editor.props))
+    assertScope(parts,parts.filter(node=>node.type==='input'),'story',serviceMode)
+  }
+})
+test('a saved habit can be corrected, retried after a failed save, and removed without changing its neighbors', async () => {
+  const states=[]; let cursor=0, fail=true
+  const context=vm.createContext({
+    React:{Fragment:'Fragment',createElement:(type,props,...children)=>({type,props:{...props,children}})},
+    useI18n:()=>({lang:'en',t:key=>key}),isZh:()=>false,
+    useState(initial){const i=cursor++;if(!(i in states))states[i]=initial;return[states[i],value=>{states[i]=value}]},
+    useRef:value=>({current:value}),useEffect(){},clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
+    Sheet:'Sheet',Lens:'Lens',ArcRing:'ArcRing',GearGroup:'GearGroup',Row:'Row',I:{},Switch:'Switch',
+    Toast:'Toast',AddInline:'AddInline',MaterialGuidance:'MaterialGuidance',window:{setTimeout(){}},managementFailure:()=>({kind:'other',text:'Retry this edit'})
+  })
+  vm.runInContext(compile((await functionSource('../src/PersonSettings.tsx','GearSheet')).replace(/^export\s+/,''))+'\nglobalThis.gear=GearSheet',context)
+  const person={name:'Kai',relation:'Friend',world:'courtyard',personality:['Quiet','Likes to listen'],life:[],unknowns:[]}
+  const patches=[]
+  const managed={async save(patch){patches.push(Array.from(patch.personality));if(fail)throw Error('offline');person.personality=Array.from(patch.personality)}}
+  const view=()=>{cursor=0;return nodes(context.gear({person,managed,people:[],serviceAccount:true}))}
+  const button=label=>view().find(n=>n.props?.['aria-label']===label)
+  const edit=()=>view().find(n=>n.type==='AddInline')
+  button('Edit habit, Quiet').props.onClick()
+  edit().props.setValue('Quiet around strangers')
+  edit().props.onDone();await settle()
+  assert.equal(edit().props.value,'Quiet around strangers')
+  assert.ok(view().some(n=>n.props?.role==='alert'))
+  fail=false;edit().props.onDone();await settle()
+  assert.deepEqual(person.personality,['Quiet around strangers','Likes to listen'])
+  button('Edit habit, Quiet around strangers').props.onClick()
+  view().find(n=>n.type==='button'&&text(n)==='Remove this habit').props.onClick();await settle()
+  assert.deepEqual(patches,[['Quiet around strangers','Likes to listen'],['Quiet around strangers','Likes to listen'],['Likes to listen']])
+})
+
 async function reminderHarness(initial){
  let si=0,ri=0,ei=0,props=initial;const states=[],refs=[],effects=[],queued=[]
  const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props:{...props,children}})},Switch:'Switch',useI18n:()=>({lang:'zh-CN',t:k=>k}),useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return[states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))queued.push(()=>{old?.cleanup?.();effects[i]={deps:[...deps],cleanup:fn()}})}})

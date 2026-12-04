@@ -1,0 +1,7 @@
+App/Generated/
+App/Generated-stage-*/
+App/.prepare-lock/
+xcuserdata/
+DerivedData/
+*.xcarchive/
+*.ipa

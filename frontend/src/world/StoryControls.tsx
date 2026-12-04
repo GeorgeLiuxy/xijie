@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
+import {EncounterControls,EncounterReview} from './encounter-review'
 import {isZh,useI18n} from '../i18n'
 import {AiTextPermission,TextStoragePermission,WorldActionPermission,StoryBranchesPermission,OfflineLifePermission} from '../auth/AiTextPermission'
 import {storyClient,StoryError,type StoryBranch,type StoryContext,type OfflineLife,type StoryEvent} from '../serviceStoryControls'
@@ -41,6 +42,7 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
    {offline&&<button className={secondary} disabled={busy||!!pending} onClick={()=>void act(api=>saveOffline(api,!offline.enabled))}>{offline.enabled?(zh?'暂停离线生活':'Pause offline life'):(zh?'开启离线生活':'Enable offline life')}</button>}
    {offline?.enabled&&<p className="text-xs opacity-60">{zh?'已开启，按开启时的当地时间安排，可随时暂停。':'Enabled, using the local time zone from when you turned it on. Pause at any time.'}</p>}
   </section>
+  <EncounterControls key={context.accountId+context.sessionId+context.personId} context={context}/>
   {notice&&<p role="status" className="gg-error text-sm">{notice}</p>}
   <details open={permissionsOpen} onToggle={event=>setPermissionsOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer py-2 text-sm">{zh?'查看或调整使用设置':'Review usage settings'}</summary>{permissionsOpen&&<div className="space-y-4 pt-4"><TextStoragePermission {...permission}/><AiTextPermission {...permission}/><StoryBranchesPermission {...permission}/><WorldActionPermission {...permission}/><OfflineLifePermission {...permission}/></div>}</details>
  </div>
@@ -54,8 +56,9 @@ export function StoryReview({context,branchId,branchName}:{context:StoryContext;
   const load=async()=>{if(reading||document.hidden)return;reading=true;try{const items:StoryEvent[]=[];let cursor:string|undefined;for(let i=0;i<pageCount.current;i++){const page=await client.current!.events(branchId,cursor);items.push(...page.items);cursor=page.next??undefined;if(!cursor)break};if(!controller.signal.aborted){setItems(items);setNext(cursor??null);setFailed(false)}}catch{if(!controller.signal.aborted){setItems([]);setNext(null);setFailed(true)}}finally{reading=false}}
   void load();const timer=window.setInterval(load,10000);return()=>{controller.abort();window.clearInterval(timer)}
  },[context.accountId,context.sessionId,context.personId,branchId,revision])
- if(!branchId&&!items.length&&!failed)return null
- return <details open={open} onToggle={event=>setOpen(event.currentTarget.open)} className="mx-4 rounded-xl bg-paper/80 px-4 py-2 text-ink text-sm">
+ const encounterReview=!branchId&&<div className="mx-4"><EncounterReview key={context.accountId+context.sessionId+context.personId} context={context}/></div>
+ if(!branchId&&!items.length&&!failed)return encounterReview
+ return <>{encounterReview}<details open={open} onToggle={event=>setOpen(event.currentTarget.open)} className="mx-4 rounded-xl bg-paper/80 px-4 py-2 text-ink text-sm">
   <summary>{branchId?(branchName|| (zh?'平行故事线':'Parallel storyline')):(zh?'TA 不在时的近况':'While you were away')}</summary>
   <div className="max-h-60 overflow-auto py-2 space-y-3">{branchId&&<p className="text-xs opacity-65">{zh?'这条线保留分开前的共同经历，后来的故事不会与主线合并。':'This line retains the shared past. Later stories do not merge into the main story.'}</p>}
    {items.map(item=><article key={item.id}><small className="opacity-60">{item.origin==='inherited_main'?(zh?'分开前的共同经历':'Before the fork'):new Date(item.occurredAt).toLocaleString(lang)}</small><p>{item.summary}</p></article>)}
@@ -63,5 +66,5 @@ export function StoryReview({context,branchId,branchName}:{context:StoryContext;
    {failed&&<button onClick={()=>setRevision(v=>v+1)}>{zh?'暂时无法读取，点此重试':'Unable to load. Try again.'}</button>}
    {next&&<button onClick={()=>{pageCount.current++;setRevision(v=>v+1)}}>{zh?'更早的经历':'Earlier experiences'}</button>}
   </div>
- </details>
+ </details></>
 }

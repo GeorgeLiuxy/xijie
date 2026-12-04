@@ -1,24 +1,24 @@
-import { socialPhotoDataUrl } from './serviceMedia'
+import { MemorySheet, type MemoryConfirmation } from './MemorySheet'
 import {useContentReports} from './ContentReports'
 import {browserRecognition,startVoiceInput,VoiceInputError} from './voiceInput'
-import {MemoryImport} from './MemoryImport'
-import {PersonVoiceInput} from './PersonVoiceInput'
-import type {MemoryImportService} from './serviceMemoryImports'
 import { PrivatePhoto, type ReadPrivatePhoto } from './PrivatePhoto'
 import type { PhotoChoice } from './servicePersonPhotos'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { Gift } from '@phosphor-icons/react'
 import {
   useI18n, STORY_IMG, lg, fmtTime, fmtDate, fmtDuration, speechLang, quickReplies, buildReply, photoReply, callLines,
-  letterReply, extract, worldWeather, FACE_ALBUM, WORLD_IDS, isZh, type Lang, type WorldId,
+  isZh, type Lang, type WorldId,
 } from './i18n'
-import { nid, clarity, fileToDataUrl, nextMorning, isTomorrow, type Letter, type Memory, type Msg, type Person } from './model'
+import { nid, fileToDataUrl, nextMorning, isTomorrow, type Letter, type Memory, type Msg, type Person } from './model'
 import { useConversationDraft, useConversationHistory } from './conversationHistory'
+import { pendingPreviewReply } from './previewReplies'
 import { useServiceConversation, type ServiceConversation } from './serviceConversations'
 import {useVoiceCall,useVoiceCallRecords,type VoiceCallContext} from './voiceCalls'
 import {VoiceCallsPermission} from './auth/AiTextPermission'
+import { PrivacyStatement } from './auth/PrivacyStatement'
 import {StoryReview} from './world/StoryControls'
+import {EncounterChatTurn, useEncounterChat} from './world/EncounterChat'
 import { useThreadScroll } from './useThreadScroll'
 import { letterMessage, letterView, type LetterDraft, type LetterService } from './serviceLetters'
 import { WORLDS, WorldScene, HorizonSignal, Arrival, LetterGlyph } from './worlds'
@@ -35,6 +35,8 @@ import { MemoryCandidateError, type MemoryCandidateBinding, type MemoryService, 
 import './chat-theme.css'
 import './gather-theme.css'
 
+export { MemorySheet }
+
 /* ------------------------------------------------------------------ *
  * 人物页：说话 / 空间 是同一个世界的两种镜头距离
  * ------------------------------------------------------------------ */
@@ -48,18 +50,20 @@ export function speak(text: string, lang: Lang, pitch = 1) {
   } catch { /* 原型环境可能不支持 */ }
 }
 
-export function PersonSpace({ person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService }: {
+export function PersonSpace({ person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService, managed }: {
   person: Person; people: Person[]; chat?: Msg[]; draftOwner: string; origin?: Rect; landed?: boolean; startLetter?: boolean; startCall?: 'voice' | 'video'; focusMessageId?: number; readAloud: boolean
   memoryContext?: Memory; onDismissMemoryContext?: () => void; serviceAccount?: boolean; serviceConversation?: ServiceConversation; memoryService?: MemoryService; letterService?: LetterService
+  managed?: PersonManagement
   captureOperationId?: string; captureRequestId?: string; onCaptureConsumed?: (requestId: string) => void
   onBack: () => void; onUpdate: (p: Partial<Person>) => void; onPersistChat: (m: Msg[]) => void
   onGather: () => void; onGift: (options?: GiftOpenOptions) => void; onReceivedGift: (id: string) => void; onProfile: () => void; onEcho: (m: Memory) => void
 }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const night = useContext(NightCtx)
   useStatusTone(night ? 'light' : 'dark')
   const w = WORLDS[person.world]
   const [letter, setLetter] = useState<boolean | Memory>(!!startLetter)
+  const [storyOpen, setStoryOpen] = useState(false)
   const self = useRef<HTMLDivElement>(null)
   const neighbors = people.filter((p) => p.world === person.world && p.id !== person.id)
 
@@ -84,7 +88,7 @@ export function PersonSpace({ person, people, chat, draftOwner, origin, landed, 
         <div className="chat-scene-shade absolute inset-x-0 bottom-0" />
       </div>
 
-      <header inert={!!letter} className={`chat-header relative z-30 pt-[var(--app-status-height)] px-3 ${enter}`} style={{ animationDelay: '0.22s' }}>
+      <header inert={!!letter || storyOpen} className={`chat-header relative z-30 pt-[var(--app-status-height)] px-3 ${enter}`} style={{ animationDelay: '0.22s' }}>
         <div className="chat-topbar flex items-center gap-1 rounded-[22px] px-1.5 py-1.5">
           <button onClick={back} aria-label={t('common.back')} className="chat-header-action h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft"><I.Back className="h-[22px] w-[22px]" /></button>
           <button onClick={onProfile} aria-label={t('profile.view')} className="chat-profile-link flex min-w-0 min-h-11 flex-1 items-center gap-1.5 rounded-2xl pr-2 text-left">
@@ -94,15 +98,17 @@ export function PersonSpace({ person, people, chat, draftOwner, origin, landed, 
               <span className="chat-world-label block text-ink-soft truncate">{t(`world.${person.world}`)} · {w.code}</span>
             </span>
           </button>
+          {(serviceAccount || person.sourceStory?.trim()) && <button type="button" onClick={() => setStoryOpen(true)} aria-label={isZh(lang) ? '查看你写的人物故事原文' : 'Read your original story'} className="chat-header-action min-h-11 shrink-0 rounded-full px-2 text-[13px] text-ink-soft">{isZh(lang) ? '故事原文' : 'Original story'}</button>}
           <button onClick={onProfile} aria-label={t('profile.view')} className="chat-header-action h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft"><I.More className="h-[22px] w-[22px]" /></button>
         </div>
       </header>
 
-      <div inert={!!letter} className="absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)]">
+      <div inert={!!letter || storyOpen} className="absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)]">
         <TalkTab serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
           memoryContext={memoryContext} onDismissMemoryContext={onDismissMemoryContext} captureOperationId={captureOperationId} captureRequestId={captureRequestId} onCaptureConsumed={onCaptureConsumed}
           onLetter={memory => setLetter(memory ?? true)} onGather={onGather} onGift={onGift} onReceivedGift={onReceivedGift} onProfile={onProfile} onEcho={onEcho} startCall={startCall} enter={enter} />
       </div>
+      {storyOpen && <PersonStoryReader person={person} managed={managed} serviceAccount={serviceAccount} onClose={() => setStoryOpen(false)} />}
       {letter && <LetterComposer serviceAccount={serviceAccount} service={letterService} person={person} draftOwner={draftOwner} memory={typeof letter === 'object' ? letter : undefined} onClose={() => setLetter(false)} onSent={(l) => onUpdate({ letters: [l, ...(person.letters ?? [])] })} />}
     </div>
   )
@@ -131,6 +137,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const remote = useServiceConversation(serviceConversation, message => {
     if (readAloud && message.kind === 'him') speak(message.text, lang)
   })
+  const encounterChat = useEncounterChat(serviceConversation, person.serverId, person.world)
   const consumedCaptures = useRef(new Set<string>())
   useEffect(() => {
     if (!captureOperationId || !captureRequestId || !serviceConversation?.chatCapture || serviceConversation.storyBranchId || !remote.conversationId || remote.loading || remote.sending || consumedCaptures.current.has(captureRequestId)) return
@@ -142,20 +149,51 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const [note] = useState<Msg>(() => ({ id: nid(), kind: 'note', text: t('talk.note') }))
   const remoteEnabled = !!serviceConversation
   const thread = useMemo(() => remoteEnabled ? [note, ...[...remote.messages,...callRecords].sort((a,b)=>(a.at??0)-(b.at??0))] : demoThread, [remoteEnabled, note, remote.messages,callRecords, demoThread])
-  const [draft, storeDraft] = useConversationDraft(draftOwner, serviceConversation?.storyBranchId?'story:'+serviceConversation.storyBranchId:serviceAccount ? person.serverId ?? person.id : person.id, serviceAccount)
+  const [draft, storeDraft, dictatedDraft] = useConversationDraft(draftOwner, serviceConversation?.storyBranchId?'story:'+serviceConversation.storyBranchId:serviceAccount ? person.serverId ?? person.id : person.id, serviceAccount)
   const displayedDraft = serviceConversation ? remote.pendingText ?? draft : draft
   useEffect(() => { if (serviceConversation && remote.pendingText !== undefined && remote.pendingInputMode!=='transcribed' && remote.pendingText !== draft) storeDraft(remote.pendingText) }, [remote.pendingText,remote.pendingInputMode, draftOwner, person.serverId])
   const draftRevision = useRef(0)
-  const setDraft = (value: string) => { draftRevision.current++; storeDraft(value) }
+  const setDraft = (value: string, dictated = false) => {
+    draftRevision.current++
+    storeDraft(value, dictated)
+  }
   const [demoTyping, setTyping] = useState(false)
-  const typing = serviceConversation ? remote.typing : demoTyping
+  const expectedReplies = useRef(new Set<number>())
+  const nextTyping = useMemo(() => {
+    if (serviceAccount) return Infinity
+    return demoThread.reduce((first, message) => {
+      const reply = pendingPreviewReply(message)
+      return reply ? Math.min(first, reply.at - 1150) : first
+    }, Infinity)
+  }, [demoThread, serviceAccount])
+  useEffect(() => {
+    setTyping(false)
+    if (!Number.isFinite(nextTyping)) return
+    const timer = window.setTimeout(() => setTyping(true), Math.max(0, nextTyping - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [nextTyping])
+  useEffect(() => {
+    if (serviceAccount) return
+    const pendingIds = new Set<number>()
+    for (const message of demoThread) {
+      const pending = pendingPreviewReply(message)
+      if (message.kind === 'me' && pending) pendingIds.add(pending.id)
+      if (message.kind === 'him' && expectedReplies.current.has(message.id)) {
+        haptic(6)
+        if (readAloud) speak(message.text, lang)
+      }
+    }
+    expectedReplies.current = pendingIds
+  }, [demoThread, serviceAccount, readAloud, lang])
+  const typing = serviceConversation ? remote.typing : Number.isFinite(nextTyping) && demoTyping
   const [selected, setSelected] = useState<number | null>(null)
   const [panel, setPanel] = useState(false)
   const [voiceMode, setVoiceMode] = useState(false)
   const [speechNotice,setSpeechNotice]=useState(false),[speechAllowed,setSpeechAllowed]=useState(false),[voiceFinishing,setVoiceFinishing]=useState(false)
   const serviceVoice=useRef<ReturnType<typeof startVoiceInput>|null>(null),holdCanceled=useRef(false),holdStartY=useRef(0)
-  const [hold, setHold] = useState<null | { y: number; cancel: boolean; text: string }>(null)
-  const holdSession = useRef<object | null>(null)
+  type DictationInput = 'pointer' | 'keyboard' | 'toggle'
+  const [hold, setHold] = useState<null | { input: DictationInput; cancel: boolean; text: string }>(null)
+  const holdSession = useRef<{ input: DictationInput; pointerId?: number; finishing?: boolean } | null>(null)
   const canOpenCall = !serviceAccount || !!serviceConversation && !serviceConversation.storyBranchId
   const [call, setCall] = useState<null | 'voice' | 'video'>(canOpenCall ? startCall ?? null : null)
   const [previewCallPhoto, setPreviewCallPhoto] = useState(false)
@@ -169,6 +207,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const [readingSaved, setReadingSaved] = useState(false)
   const savedMemory = person.memories.find(memory => memory.id === savedMemoryId)
   const savedMemoryOpener = useRef<HTMLButtonElement>(null)
+  const originalSaves = useRef(new Set<number>())
   const [readingContext, setReadingContext] = useState(false)
   useEffect(() => setReadingContext(false), [memoryContext?.id])
   const [toast, setToast] = useState<string | null>(null)
@@ -178,9 +217,8 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const [arrivals, setArrivals] = useState<Fx[]>([])
   const timers = useRef<number[]>([])
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
-  const recog = useRef<{ stop?: () => void } | null>(null)
   const area = useRef<HTMLDivElement>(null)
-  const { scroller, highlighted } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId)
+  const { scroller, highlighted } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId, serviceConversation ? remote.markRepliesRead : undefined)
   const paging = useRef(false)
   useEffect(() => {
     const list = scroller.current
@@ -199,38 +237,60 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const photoInput = useRef<HTMLInputElement>(null)
   const camInput = useRef<HTMLInputElement>(null)
   const entryInput = useRef<HTMLTextAreaElement>(null)
+  const insertDraft = (text: string, dictated = false) => {
+    if (!text.trim() || remote.sending || remote.pendingText !== undefined) return
+    setComposerStatus(null)
+    const prefix = draft && !/\s$/.test(draft) ? '\n' : ''
+    setDraft(draft + prefix + text, dictated)
+    setVoiceMode(false)
+    requestAnimationFrame(() => {
+      const input = entryInput.current
+      if (!input || !input.isConnected) return
+      input.focus({ preventScroll: true })
+      input.setSelectionRange(input.value.length, input.value.length)
+    })
+  }
   const resizeEntry = () => {
     const input = entryInput.current
-    if (!input) return
+    // A new empty one-row editor already has its final height from CSS.
+    if (!input || (!input.value && !input.style.height)) return
     const list = scroller.current
     const follow = !!list && list.scrollHeight - list.scrollTop - list.clientHeight < 90
-    input.style.height = 'auto'
-    const height = Math.min(112, Math.max(44, input.scrollHeight))
-    input.style.height = `${height}px`
-    input.style.overflowY = input.scrollHeight > height ? 'auto' : 'hidden'
+    input.style.overflowY = 'hidden'
+    if (input.value) {
+      input.style.height = 'auto'
+      const contentHeight = input.scrollHeight
+      const height = Math.min(112, Math.max(44, contentHeight))
+      input.style.height = `${height}px`
+      if (contentHeight > height) input.style.overflowY = 'auto'
+    } else {
+      input.style.height = ''
+      input.style.overflowY = ''
+    }
     if (follow) list.scrollTop = list.scrollHeight
   }
-  useLayoutEffect(resizeEntry, [draft])
+  useLayoutEffect(resizeEntry, [displayedDraft, voiceMode])
   useLayoutEffect(() => {
     const input = entryInput.current
     if (!input) return
-    resizeEntry()
-    let width = input.clientWidth
-    const observer = new ResizeObserver(() => {
-      if (input.clientWidth === width) return
-      width = input.clientWidth; resizeEntry()
+    let width: number | undefined
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === width) return
+      width = entry.contentRect.width
+      resizeEntry()
     })
     observer.observe(input)
     return () => observer.disconnect()
   }, [voiceMode])
   const nativeBackRoot = useRef<HTMLDivElement>(null)
   useNativeBack(() => {
-    if (selected !== null) setSelected(null)
+    if (holdSession.current) cancelHold()
+    else if (selected !== null) setSelected(null)
     else if (panel) setPanel(false)
     else return false
     return true
-  }, selected !== null || panel, 10, nativeBackRoot)
-  useEffect(() => () => { holdSession.current = null; serviceVoice.current?.cancel(); timers.current.forEach(clearTimeout); window.speechSynthesis?.cancel(); try { recog.current?.stop?.() } catch { /* noop */ } }, [])
+  }, !!hold || selected !== null || panel, 10, nativeBackRoot)
+  useEffect(() => () => { holdSession.current = null; serviceVoice.current?.cancel(); timers.current.forEach(clearTimeout); window.speechSynthesis?.cancel() }, [])
 
   const flash = (m: string) => { setToast(m); after(2200, () => setToast(null)) }
   const unavailable = () => flash(isZh(lang) ? '这项功能暂时无法使用，输入内容已保留，请稍后再试。' : 'This feature is unavailable right now. Your input is kept; please try again later.')
@@ -262,48 +322,60 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     after(600, () => { setStreaks((s) => s.filter((f) => f.id !== id)); setArrivals((a) => [...a, { id, x, h }]) })
     after(1500, () => setArrivals((a) => a.filter((f) => f.id !== id)))
   }
-  const reply = (text: string) => {
-    if (serviceAccount) { unavailable(); return }
-    const res = buildReply(lang, person, text)
-    setTyping(false)
-    push({ kind: 'him', time: nowT(), text: res.text, canRemember: res.remember ? { id: 0, ...res.remember } : undefined } as Msg)
-    haptic(6)
-    if (readAloud) speak(res.text, lang)
+  const previewReply = (text: string, delay: number, canRemember?: Memory) => {
+    const at = Date.now() + delay
+    return { id: nid(), at, time: fmtTime(lang, new Date(at)), text, canRemember }
   }
-  const send = (text: string, voice?: boolean) => {
+  const send = (text: string) => {
     const tx = text.trim(); if (!tx) return
     if (serviceConversation) {
       if (remote.sending) return
       setComposerStatus(null)
-      const transcribed=voice||remote.pendingInputMode==='transcribed'
+      const inputMode = remote.pendingInputMode ?? (dictatedDraft ? 'transcribed' : 'typed')
+      const submittedFromDraft = text === draft
       const submittedRevision = draftRevision.current
       setPanel(false)
-      if(voice)setVoiceMode(false)
-      void remote.send(text,transcribed?'transcribed':'typed').then(accepted => {
+      if (remote.pendingText === undefined) {
+        const recall = encounterChat.ask(tx)
+        if (recall !== 'pass') {
+          if (recall === 'accepted') {
+            if (submittedFromDraft) setDraft('')
+            haptic(6)
+          }
+          return
+        }
+      }
+      encounterChat.close()
+      void remote.send(text,inputMode).then(accepted => {
         if (!accepted) return
-        if (!transcribed&&draftRevision.current === submittedRevision) setDraft('')
+        if (submittedFromDraft && draftRevision.current === submittedRevision) setDraft('')
         beam(); haptic(6)
       })
       return
     }
     if (serviceAccount) { unavailable(); return }
+    const voice = dictatedDraft
     setDraft(''); setPanel(false)
-    push({ kind: 'me', time: nowT(), text: tx, voice } as Msg)
+    const res = buildReply(lang, person, tx)
+    push({ kind: 'me', time: nowT(), text: tx, voice,
+      pendingPreviewReply: previewReply(res.text, 1900, res.remember ? { id: 0, ...res.remember } : undefined) } as Msg)
     beam(); haptic(6)
-    after(750, () => setTyping(true)); after(1900, () => reply(tx))
   }
   const sendPhoto = async (files: FileList | null) => {
     const file = files?.[0]
     if (!file) return
     setPanel(false)
-    if (serviceConversation) { if (await remote.sendPhoto(file)) beam(); return }
+    if (serviceConversation) { encounterChat.close(); if (await remote.sendPhoto(file)) beam(); return }
     if (serviceAccount) { unavailable(); return }
     let src: string
     try { src = await fileToDataUrl(file, 720) }
     catch { flash(isZh(lang) ? '这张照片没能打开，请重新选择' : "Couldn't open photo. Try again."); return }
-    push({ kind: 'photo', time: nowT(), src } as Msg); beam()
-    after(700, () => setTyping(true))
-    after(1800, () => { setTyping(false); push({ kind: 'him', time: nowT(), text: photoReply(lang) } as Msg) })
+    push({ kind: 'photo', time: nowT(), src, pendingPreviewReply: previewReply(photoReply(lang), 1800) } as Msg); beam()
+  }
+  const cancelChatPermission = () => {
+    if (remote.chatPermission?.finish(false) && remote.pendingText !== undefined) {
+      setDraft(remote.pendingText, remote.pendingInputMode === 'transcribed')
+    }
   }
   const confirmMemory = async (m: Memory, selection?: MemoryConfirmation) => {
     if (serviceAccount) {
@@ -322,47 +394,118 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     requestAnimationFrame(() => savedMemoryOpener.current?.focus({ preventScroll: true }))
   }
 
+  async function keepOriginal(message: Msg) {
+    if (message.kind !== 'me' || message.sourceDomain || message.generationKind || originalSaves.current.has(message.id)) return
+    const existing = person.memories.find(memory => message.serverId
+      ? memory.source?.kind === 'message' && memory.source.messageId === message.serverId
+      : memory.source?.kind === 'local_message' && memory.source.messageId === message.id)
+    if (existing) { setSelected(null); setSavedMemoryId(existing.id); return }
+    const text = message.text.trim()
+    if (!text) return
+    const title = Array.from(text.split(/\r?\n/, 1)[0]).slice(0, 32).join('')
+    const original: Memory = { id: 0, title, body: text }
+    originalSaves.current.add(message.id)
+    try {
+      let kept: Memory | undefined
+      if (serviceAccount) {
+        if (!memoryService || !person.serverId || !message.serverId || !message.serverVersion || !serviceConversation || serviceConversation.storyBranchId) { unavailable(); return }
+        kept = await memoryService.save(person.serverId, original, { sourceMessageId: message.serverId, sourceMessageVersion: message.serverVersion })
+      } else {
+        kept = { ...original, id: nid(), origin: 'manual', confirmedAt: new Date().toISOString(), source: {kind: 'local_message', messageId: message.id, createdAt: message.at ? new Date(message.at).toISOString() : undefined} }
+        onUpdate({ memories: [kept, ...person.memories] })
+        onEcho(kept)
+      }
+      if (kept) {
+        setSelected(current => current === message.id ? null : current)
+        setSavedMemoryId(kept.id)
+        haptic(6)
+      }
+    } catch (error) {
+      if (!(error instanceof MemoryCandidateError)) unavailable()
+    } finally { originalSaves.current.delete(message.id) }
+  }
+
   /* 按住说话：同心信号环 + 实时转文字，上滑取消 */
-  const speechFailure=(error:unknown)=>{const code=error instanceof VoiceInputError?error.code:String(error);flash(code==='MICROPHONE_DENIED'?(isZh(lang)?'还没有麦克风使用权限。请在手机或浏览器设置中允许后重试，也可以直接打字。':'Allow microphone and voice input access, then try again. Nothing has been sent.'):code==='RECOGNITION_UNAVAILABLE'?(isZh(lang)?'这台设备暂时不能把语音转成文字，请先打字发送。':'Voice typing is unavailable right now. You can type instead.'):code==='RECOGNITION_NETWORK_ERROR'?(isZh(lang)?'语音识别服务暂时连不上，这次没有发送。可以稍后再试，或直接打字。':'The speech recognition service could not be reached. Nothing was sent. Try again later, or type your message.'):code==='NO_SPEECH'?(isZh(lang)?'没听清你刚才说的话，请再说一次，或直接打字。':'We could not make out your words. Please try again. Nothing has been sent.'):(isZh(lang)?'刚才的话没能转成文字，还没有发送，请重试或直接打字。':'Voice typing did not finish. Please try again. Nothing has been sent.'))}
-  const toggleVoice=()=>{if(voiceFinishing)cancelHold();if(serviceAccount&&!voiceMode&&!speechAllowed){if(!browserRecognition()){speechFailure(new VoiceInputError('RECOGNITION_UNAVAILABLE'));return};setSpeechNotice(true);return};setVoiceMode(v=>!v);setPanel(false)}
-  const startHold = (e: React.PointerEvent) => {
-    if(serviceAccount){
-      if(!serviceConversation){unavailable();return};if(!speechAllowed){setSpeechNotice(true);return};if(holdSession.current||remote.sending||remote.pendingText){flash(isZh(lang)?'请先完成上一次发送。':'Finish the previous send first.');return}
-      e.currentTarget.setPointerCapture?.(e.pointerId);const session={};holdSession.current=session;holdCanceled.current=false;holdStartY.current=e.clientY;setHold({y:e.clientY,cancel:false,text:''});haptic(10)
-      try{serviceVoice.current=startVoiceInput({Recognition:browserRecognition(),language:speechLang(lang),onInterim:text=>{if(holdSession.current===session)setHold(h=>h?{...h,text}:h)},onError:code=>{if(holdSession.current!==session)return;holdSession.current=null;serviceVoice.current=null;setHold(null);setVoiceFinishing(false);speechFailure(new VoiceInputError(code))}})}catch(error){holdSession.current=null;serviceVoice.current=null;setHold(null);speechFailure(error)}
+  const speechFailure=(error:unknown)=>{const code=error instanceof VoiceInputError?error.code:String(error);setComposerStatus(code==='MICROPHONE_DENIED'?(isZh(lang)?'还没有麦克风使用权限。请在手机或浏览器设置中允许后重试，也可以直接打字。':'Allow microphone and voice input access, then try again. Nothing has been sent.'):code==='RECOGNITION_UNAVAILABLE'?(isZh(lang)?'这台设备暂时不能把语音转成文字，请先打字发送。':'Voice typing is unavailable right now. You can type instead.'):code==='RECOGNITION_NETWORK_ERROR'?(isZh(lang)?'语音识别服务暂时连不上，这次没有发送。可以稍后再试，或直接打字。':'The speech recognition service could not be reached. Nothing was sent. Try again later, or type your message.'):code==='NO_SPEECH'?(isZh(lang)?'没听清你刚才说的话，请再说一次，或直接打字。':'We could not make out your words. Please try again. Nothing has been sent.'):(isZh(lang)?'刚才的话没能转成文字，还没有发送，请重试或直接打字。':'Voice typing did not finish. Please try again. Nothing has been sent.'))}
+  const toggleVoice = () => {
+    if (holdSession.current) cancelHold()
+    setComposerStatus(null)
+    if (voiceMode) {
+      // Focus during the user's tap so the mobile keyboard can open immediately.
+      flushSync(() => { setVoiceMode(false); setPanel(false) })
+      const input = entryInput.current
+      if (input && !input.readOnly) {
+        input.focus({ preventScroll: true })
+        input.setSelectionRange(input.value.length, input.value.length)
+      }
       return
     }
-    (e.target as HTMLElement).setPointerCapture?.(e.pointerId)
-    const session = {}; holdSession.current = session
-    holdStartY.current=e.clientY
-    setHold({ y: e.clientY, cancel: false, text: '' }); haptic(10)
-    const W = window as unknown as { SpeechRecognition?: new () => Rec; webkitSpeechRecognition?: new () => Rec }
-    const SR = W.SpeechRecognition || W.webkitSpeechRecognition
-    if (SR) {
-      try {
-        const r = new SR(); r.lang = speechLang(lang); r.interimResults = true; recog.current = r
-        r.onresult = (ev: RecEvt) => { if (holdSession.current !== session) return; let s = ''; for (let j = 0; j < ev.results.length; j++) s += ev.results[j][0].transcript; setHold((h) => (h ? { ...h, text: s } : h)) }
-        r.start(); return
-      } catch { /* 回退到模拟 */ }
+    if (!speechAllowed) {
+      if (!browserRecognition()) { speechFailure(new VoiceInputError('RECOGNITION_UNAVAILABLE')); return }
+      setSpeechNotice(true); return
     }
-    const sample = quickReplies(lang)[1]; let i = 0
-    const tick = () => { if (holdSession.current !== session) return; i++; setHold((h) => (h ? { ...h, text: sample.slice(0, i) } : h)); if (i < sample.length) after(70, tick) }
-    after(450, tick)
+    setVoiceMode(true); setPanel(false)
   }
-  const moveHold = (e: React.PointerEvent) => {if(!holdSession.current)return;holdCanceled.current=holdStartY.current-e.clientY>70;setHold(h=>h?{...h,cancel:holdCanceled.current}:h)}
+  const startHold = (input: DictationInput, event?: React.PointerEvent) => {
+    if (serviceAccount && !serviceConversation) { unavailable(); return }
+    if (!speechAllowed) { setSpeechNotice(true); return }
+    if (holdSession.current || remote.sending || remote.pendingText !== undefined) return
+    event?.currentTarget.setPointerCapture?.(event.pointerId)
+    const session = { input, pointerId: event?.pointerId }
+    setComposerStatus(null)
+    holdSession.current = session; holdCanceled.current = false; holdStartY.current = event?.clientY ?? 0
+    setHold({ input, cancel: false, text: '' }); haptic(10)
+    const failed = (error: unknown) => {
+      if (holdSession.current !== session) return
+      holdSession.current = null; serviceVoice.current = null; setHold(null); setVoiceFinishing(false)
+      speechFailure(error)
+    }
+    try {
+      serviceVoice.current = startVoiceInput({
+        Recognition: browserRecognition(), language: speechLang(lang),
+        onInterim: text => { if (holdSession.current === session) setHold(h => h ? { ...h, text } : h) },
+        onError: code => failed(new VoiceInputError(code)),
+      })
+    } catch (error) { failed(error) }
+  }
+  const moveHold = (e: React.PointerEvent) => {
+    if (holdSession.current?.pointerId !== e.pointerId) return
+    holdCanceled.current = holdStartY.current - e.clientY > 70
+    setHold(h => h ? { ...h, cancel: holdCanceled.current } : h)
+  }
   const cancelHold = () => {
     holdSession.current = null
-    serviceVoice.current?.cancel();serviceVoice.current=null;setVoiceFinishing(false)
-    try { recog.current?.stop?.() } catch { /* noop */ } recog.current = null
-    setHold(null)
+    serviceVoice.current?.cancel(); serviceVoice.current = null
+    setVoiceFinishing(false); setHold(null)
   }
   const endHold = () => {
-    if(serviceAccount){const session=holdSession.current,recognition=serviceVoice.current;if(!session||!recognition)return;if(holdCanceled.current){cancelHold();return};setHold(null);setVoiceFinishing(true);void recognition.finish().then(text=>{if(holdSession.current!==session)return;holdSession.current=null;serviceVoice.current=null;setVoiceFinishing(false);send(text,true)}).catch(error=>{if(holdSession.current!==session)return;holdSession.current=null;serviceVoice.current=null;setVoiceFinishing(false);speechFailure(error)});return}
-    if (!holdSession.current) return
-    const h = hold; cancelHold()
-    if (!h || h.cancel) return
-    send(h.text || quickReplies(lang)[1], true)
+    const session = holdSession.current, recognition = serviceVoice.current
+    if (!session || session.finishing || !recognition) return
+    if (holdCanceled.current) { cancelHold(); return }
+    session.finishing = true
+    setHold(null); setVoiceFinishing(true)
+    void recognition.finish().then(text => {
+      if (holdSession.current !== session) return
+      holdSession.current = null; serviceVoice.current = null; setVoiceFinishing(false)
+      insertDraft(text, true)
+    }).catch(error => {
+      if (holdSession.current !== session) return
+      holdSession.current = null; serviceVoice.current = null; setVoiceFinishing(false)
+      speechFailure(error)
+    })
   }
+
+  useEffect(() => {
+    if (!voiceMode) return
+    const interrupt = () => { if (holdSession.current) cancelHold() }
+    const onVisibility = () => { if (document.hidden) interrupt() }
+    window.addEventListener('blur', interrupt)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('blur', interrupt)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [voiceMode])
 
   const giftLabel = isZh(lang) ? '送礼物' : 'Send a gift'
   const openCall = (mode: 'voice' | 'video') => {
@@ -383,18 +526,15 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   ]
   const shortThread = thread.filter((m) => m.kind === 'me').length < 2
   const callOverlay = call && canOpenCall && (serviceAccount && serviceConversation
-    ? previewCallPhoto
+    ? previewCallPhoto && !!person.avatar
       ? <CallOverlay person={person} mode="video" serviceAccount onSwitchVoice={() => { setPreviewCallPhoto(false); setCall('voice') }} onClose={() => setPreviewCallPhoto(false)} onEnd={() => {}} />
       : <CallInterestSheet kind={call} context={serviceConversation} onClose={() => setCall(null)}
-          onPhotoPreview={call === 'video' ? () => setPreviewCallPhoto(true) : undefined} />
+          onPhotoPreview={call === 'video' && !!person.avatar ? () => setPreviewCallPhoto(true) : undefined} />
     : <CallOverlay person={person} mode={call} onSwitchVoice={() => setCall('voice')} onClose={() => setCall(null)}
         onEnd={(secs) => { const mode = call; setCall(null); push({ kind: 'call', time: nowT(), mode, secs } as Msg); after(500, () => push({ kind: 'him', time: nowT(), text: callLines(lang).end } as Msg)) }} />)
   const writeFromMemory = serviceConversation && !serviceConversation.storyBranchId ? onLetter : undefined
-  const memoryContextOverlay = readingContext && memoryContext && (memoryService && person.serverId
-    ? <MemoryReader memory={memoryContext} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => setReadingContext(false)} onWriteLetter={writeFromMemory} />
-    : <Sheet title={memoryContext.title} onClose={() => setReadingContext(false)}>
-    <p className="chat-memory-original">{memoryContext.body}</p>
-  </Sheet>)
+  const memoryContextOverlay = readingContext && memoryContext && <MemoryReader memory={memoryContext} personName={person.name}
+    personId={person.serverId} service={memoryService} onClose={() => setReadingContext(false)} onWriteLetter={writeFromMemory} />
   const savedMemoryOverlay = readingSaved && savedMemory && <MemoryReader memory={savedMemory} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => setReadingSaved(false)} onWriteLetter={writeFromMemory} />
 
   return (
@@ -420,6 +560,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
                 onSelect={() => setSelected((s) => (s === m.id ? null : m.id))}
                 onSpeak={(tx) => { setSelected(null); speak(tx, lang) }}
                 onCopy={copy}
+                onKeepOriginal={serviceConversation?.storyBranchId ? undefined : keepOriginal}
                 onRemember={(mem) => {
                   memorySource.current = m.serverId && m.serverVersion ? { sourceMessageId: m.serverId, sourceMessageVersion: m.serverVersion } : undefined
                   memoryOpening.current++
@@ -440,6 +581,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
                   sessionId={serviceConversation.sessionId} onUnauthorized={serviceConversation.onUnauthorized} />}
             </MessageRow>
           ))}
+          <EncounterChatTurn chat={encounterChat}/>
         </div>
         {savedMemory && <div className="chat-save-feedback">
           <span role="status">{isZh(lang) ? '已珍藏' : 'Memory kept'}</span>
@@ -459,14 +601,14 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
               {[0, 1, 2].map((i) => <span key={i} className={`absolute inset-0 rounded-full border fx ring-out ${hold.cancel ? 'border-coral/70' : 'border-sky/60'}`} style={{ animationDelay: `${i * 0.6}s`, animationDuration: '1.8s' }} />)}
               <span className={`relative h-16 w-16 rounded-full flex items-center justify-center text-pearl ${hold.cancel ? 'bg-coral' : 'bg-sky'}`}><I.Mic className="h-7 w-7" /></span>
             </div>
-            <p className={`mt-4 text-[12.5px] ${hold.cancel ? 'text-coral' : 'text-ink-soft'}`}>{hold.cancel ? t('talk.releaseCancel') : t('talk.slideCancel')}</p>
+            <p className={`mt-4 text-[12.5px] ${hold.cancel ? 'text-coral' : 'text-ink-soft'}`}>{hold.input === 'toggle' ? (isZh(lang) ? '点「结束」后检查文字' : 'Select Finish to review your words') : hold.input === 'keyboard' ? (isZh(lang) ? '松开按键后检查文字' : 'Release the key to review your words') : hold.cancel ? t('talk.releaseCancel') : t('talk.slideCancel')}</p>
           </div>
         )}
       </div>
 
-      {!panel && !voiceMode && shortThread && !draft && (
+      {!panel && !voiceMode && shortThread && !displayedDraft && !remote.sending && (
         <div className="px-3 pb-2 flex gap-2 overflow-x-auto scroll-quiet">
-          {quickReplies(lang).map((q) => <button key={q} onClick={() => send(q)} className="shrink-0 rounded-full glass-light text-ink-soft text-[13.5px] px-3.5 py-2 active:scale-95 transition-transform">{q}</button>)}
+          {quickReplies(lang).map((q) => <button key={q} onClick={() => insertDraft(q)} className="shrink-0 rounded-full glass-light text-ink-soft text-[13.5px] px-3.5 py-2 active:scale-95 transition-transform">{q}</button>)}
         </div>
       )}
 
@@ -478,11 +620,32 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
           </button>
           <div className="chat-entry flex min-w-0 flex-1 items-end rounded-[22px] bg-paper/80 ring-1 ring-line focus-within:ring-sky/60">
           {voiceMode ? (
-            <button disabled={voiceFinishing||remote.sending} aria-busy={voiceFinishing} onPointerDown={startHold} onPointerMove={moveHold} onPointerUp={endHold} onPointerCancel={cancelHold}
-              className={`min-w-0 flex-1 h-11 rounded-[22px] text-[15.5px] font-medium select-none touch-none transition-colors ${hold ? 'bg-sky/15 text-sky-deep' : 'text-ink'}`}>{voiceFinishing ? isZh(lang)?'正在识别…':'Recognizing…' : hold ? t('talk.release') : t('talk.hold')}</button>
+            <>
+              <button type="button" disabled={voiceFinishing || remote.sending || hold?.input === 'toggle'} aria-busy={voiceFinishing}
+                onPointerDown={event => { if (event.button === 0) startHold('pointer', event) }} onPointerMove={moveHold}
+                onPointerUp={event => { if (holdSession.current?.pointerId === event.pointerId) endHold() }}
+                onPointerCancel={event => { if (holdSession.current?.pointerId === event.pointerId) cancelHold() }}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') { cancelHold(); return }
+                  if (event.key !== ' ' && event.key !== 'Enter') return
+                  event.preventDefault()
+                  if (!event.repeat) startHold('keyboard')
+                }}
+                onKeyUp={event => { if ((event.key === ' ' || event.key === 'Enter') && holdSession.current?.input === 'keyboard') { event.preventDefault(); endHold() } }}
+                onBlur={() => { if (holdSession.current?.input === 'keyboard' && !holdSession.current.finishing) cancelHold() }}
+                className={`min-w-0 flex-1 min-h-11 rounded-[22px] text-sm font-medium select-none touch-none ${hold && hold.input !== 'toggle' ? 'bg-sky/15 text-sky-deep' : 'text-ink'}`}>
+                {voiceFinishing ? (isZh(lang) ? '识别中…' : 'Transcribing…') : hold && hold.input !== 'toggle' ? t('talk.release') : t('talk.hold')}
+              </button>
+              <button type="button" disabled={voiceFinishing || remote.sending || !!hold && hold.input !== 'toggle'}
+                aria-pressed={hold?.input === 'toggle'}
+                onBlur={() => { if (holdSession.current?.input === 'toggle' && !holdSession.current.finishing) cancelHold() }}
+                onClick={() => { if (holdSession.current?.input === 'toggle') endHold(); else startHold('toggle') }}
+                onKeyDown={event => { if (event.key === 'Escape') cancelHold() }}
+                className="min-w-0 flex-1 min-h-11 border-l border-line text-sm text-sky-deep">{hold?.input === 'toggle' ? (isZh(lang) ? '结束' : 'Finish') : (isZh(lang) ? '点按说话' : 'Tap to speak')}</button>
+            </>
           ) : (
-            <textarea ref={entryInput} value={displayedDraft} readOnly={!!serviceConversation && remote.pendingText !== undefined} onChange={(e) => { setComposerStatus(null); setDraft(e.target.value) }} rows={1} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'chat-composer-status' : undefined} onFocus={() => { setPanel(false); setSavedMemoryId(null) }}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(displayedDraft) } }}
+            <textarea ref={entryInput} value={displayedDraft} readOnly={!!serviceConversation && remote.pendingText !== undefined && !remote.editRejectedText} onChange={(e) => { remote.editRejectedText?.(); setComposerStatus(null); setDraft(e.target.value) }} rows={1} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'chat-composer-status' : undefined} onFocus={() => { setPanel(false); setSavedMemoryId(null) }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send(displayedDraft) } }}
               placeholder={t('talk.ph')} className="chat-entry-input min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-transparent pl-3.5 pr-2 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted" />
           )}
           <button onClick={() => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onGift() }} aria-label={giftLabel} title={giftLabel}
@@ -492,7 +655,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
           </div>
           {displayedDraft.trim() && !voiceMode
             ? <button onClick={() => send(displayedDraft)} disabled={!!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={t('talk.send')} className="chat-send h-11 w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform pop-in"><I.Send className="h-5 w-5" /></button>
-            : <button onClick={() => { setPanel((v) => !v); haptic(6) }} aria-label={t('talk.more')} aria-expanded={panel} aria-controls={panel ? 'chat-actions' : undefined} className={`h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 transition-all duration-300 active:scale-90 ${panel ? 'btn-dark ring-ink rotate-45' : 'bg-paper/70 ring-line text-ink-soft'}`}><I.Plus className="h-6 w-6" /></button>}
+            : <button onClick={() => { if (holdSession.current) cancelHold(); setPanel((v) => !v); haptic(6) }} aria-label={t('talk.more')} aria-expanded={panel} aria-controls={panel ? 'chat-actions' : undefined} className={`h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 transition-all duration-300 active:scale-90 ${panel ? 'btn-dark ring-ink rotate-45' : 'bg-paper/70 ring-line text-ink-soft'}`}><I.Plus className="h-6 w-6" /></button>}
         </div>
         {panel && (
           <div id="chat-actions" className="chat-action-grid relative mt-4 mb-1 grid grid-cols-4 gap-x-1 gap-y-3 animate-rise">
@@ -500,7 +663,8 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
               <button key={a.key} onClick={a.run} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in" style={{ animationDelay: `${i * 0.024}s` }}>
                 <span className="w-full max-w-[60px] aspect-square flex items-center justify-center rounded-[20px] bg-paper/80 ring-1 ring-paper text-ink shadow-[0_10px_24px_-16px_rgba(41,69,66,0.6)]"><a.icon className="h-[25px] w-[25px]" /></span>
                 <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'gift' ? giftLabel
-                  : a.key === 'video' && serviceAccount ? (isZh(lang) ? '视频通话' : 'Video call')
+                  : serviceAccount && a.key === 'video' ? t(person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder')
+                  : serviceAccount && a.key === 'voice' ? t('act.voiceReminder')
                   : t(`act.${a.key}`)}</span>
               </button>
             ))}
@@ -517,7 +681,15 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
         <input ref={camInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { sendPhoto(e.target.files); e.target.value = '' }} />
       </div>
 
-      {speechNotice&&<Sheet title={isZh(lang)?'语音转文字':'Voice to text'} onClose={()=>setSpeechNotice(false)} footer={<button onClick={()=>{setSpeechAllowed(true);setSpeechNotice(false);setVoiceMode(true);setPanel(false)}} className="w-full rounded-full btn-dark py-3 text-paper">{isZh(lang)?'允许语音识别':'Allow speech recognition'}</button>}><p className="text-sm leading-relaxed text-ink-soft">{isZh(lang)?'浏览器可能把麦克风音频发送给其语音识别服务。西界只接收松手确认后的最终文字，不保存这次录音。允许后请再次按住说话；上滑取消不会发送文字。':'Your browser may send microphone audio to its speech recognition service. Xijie receives only the final text confirmed when you release and does not save this recording. Hold to speak after allowing; slide up to cancel without sending.'}</p></Sheet>}
+      {speechNotice&&<Sheet title={isZh(lang)?'语音转文字':'Voice to text'} onClose={()=>setSpeechNotice(false)} footer={<button onClick={()=>{setSpeechAllowed(true);setSpeechNotice(false);setVoiceMode(true);setPanel(false)}} className="w-full rounded-full btn-dark py-3 text-paper">{isZh(lang)?'允许语音识别':'Allow speech recognition'}</button>}><p className="text-sm leading-relaxed text-ink-soft">{isZh(lang)?'浏览器可能把麦克风音频发送给其语音识别服务。结束录入后，请检查文字再点发送。按住说话时可以上滑取消。西界不保存这次录音。':'Your browser may send microphone audio to its speech recognition service. Finish dictating to review the text, then select Send. When holding to speak, slide up to cancel. Elynear does not save this recording.'}</p></Sheet>}
+      {remote.chatPermission && serviceConversation && <Sheet key={remote.chatPermission.id} tall
+        title={isZh(lang) ? '开始文字对话' : 'Start a text conversation'} onClose={cancelChatPermission}
+        footer={<button type="button" onClick={cancelChatPermission} className="min-h-11 w-full text-[14px] text-ink-soft">
+          {isZh(lang) ? '暂不继续，返回编辑' : 'Not now, return to editing'}
+        </button>}>
+        <PrivacyStatement scope="directChat" sessionId={serviceConversation.sessionId} onUnauthorized={serviceConversation.onUnauthorized}
+          onOpenSettings={serviceConversation.onOpenSettings} onAgreed={() => { remote.chatPermission?.finish(true) }} />
+      </Sheet>}
       {remote.safetySupport && <Sheet title={isZh(lang) ? '先照顾好你自己' : 'Put your safety first'} onClose={remote.dismissSafetySupport}
         footer={<button type="button" onClick={remote.dismissSafetySupport} className="min-h-12 w-full rounded-full btn-dark px-4 text-[15px]">
           {isZh(lang) ? '返回聊天' : 'Return to chat'}
@@ -537,16 +709,23 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
     </div>
   )
 }
-type RecEvt = { results: ArrayLike<ArrayLike<{ transcript: string }>> }
-type Rec = { lang: string; interimResults: boolean; start: () => void; stop: () => void; onresult: (e: RecEvt) => void }
 
 /* ------------------------------- 气泡 ------------------------------- */
-export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember, onDelete, speaker, onAvatar, readPhoto }: {
+export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember, onKeepOriginal, onDelete, speaker, onAvatar, readPhoto }: {
   m: Msg; who?: Person; selected: boolean; onSelect: () => void; onSpeak: (t: string) => void; onCopy: (t: string) => void
-  onRemember?: (mem: Memory) => void; onDelete: (id: number) => void; speaker?: Pick<Person, 'name' | 'world' | 'avatar'>; onAvatar?: () => void; readPhoto?: ReadPrivatePhoto
+  onRemember?: (mem: Memory) => void; onKeepOriginal?: (message: Msg) => void; onDelete: (id: number) => void; speaker?: Pick<Person, 'name' | 'world' | 'avatar'>; onAvatar?: () => void; readPhoto?: ReadPrivatePhoto
 }) {
   const { t, lang } = useI18n()
   const reports=useContentReports()
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
+  useEffect(() => { if (!selected) setConfirmingDelete(false) }, [selected])
+  const deleteAction = <Act icon={I.Trash} label={t('talk.delete')} onClick={() => setConfirmingDelete(true)} danger />
+  const deletePrompt = isZh(lang) ? '删除这条消息？' : 'Delete this message?'
+  const confirmation = selected && confirmingDelete && <div role="group" aria-label={deletePrompt} className="mt-1 flex flex-wrap items-center gap-1 text-[13px]" onClick={e => e.stopPropagation()}>
+    <span>{deletePrompt}</span>
+    <button type="button" autoFocus onClick={() => setConfirmingDelete(false)} className="min-h-11 rounded-full px-3">{t('common.cancel')}</button>
+    <button type="button" onClick={() => { setConfirmingDelete(false); onDelete(m.id) }} className="min-h-11 rounded-full px-3 text-coral">{t('talk.delete')}</button>
+  </div>
   if (m.kind === 'note') return <p className="chat-system-note mx-auto max-w-[17rem] py-1 text-center text-[12px] leading-relaxed text-ink-soft/80 animate-fade">{m.text}</p>
   if (m.kind === 'call') return (
     <div className="flex justify-center animate-fade"><span className="inline-flex items-center gap-1.5 rounded-full glass-light px-3 py-1.5 text-[12px] text-ink-soft">{m.mode === 'voice' ? <I.Phone className="h-3.5 w-3.5" /> : <I.Video className="h-3.5 w-3.5" />}{t(m.mode === 'voice' ? 'talk.call.voice' : 'talk.call.video', { d: fmtDuration(m.secs) })}</span></div>
@@ -558,7 +737,8 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
         className="rounded-[20px] rounded-br-md overflow-hidden ring-1 ring-white shadow-[0_12px_30px_-18px_rgba(41,69,66,0.6)] h-44 w-48" />
         : <button onClick={(e) => { e.stopPropagation(); onSelect() }} className="rounded-[20px] rounded-br-md overflow-hidden ring-1 ring-white shadow-[0_12px_30px_-18px_rgba(41,69,66,0.6)] h-44 w-48 bg-cloud"><img src={m.src ?? STORY_IMG} alt={t('talk.photo')} className="h-full w-full object-cover" /></button>}
       <span className="mt-1 pr-1 text-[10.5px] text-muted">{m.time}</span>
-      {selected && <div className="mt-1.5 flex gap-1.5 animate-rise"><Act icon={I.Trash} label={t('talk.delete')} onClick={() => onDelete(m.id)} danger />{reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!})}/>}</div>}
+      {selected && !confirmingDelete && <div className="mt-1.5 flex gap-1.5 animate-rise">{deleteAction}{reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!})}/>}</div>}
+      {confirmation}
     </div>
   )
   const mine = m.kind === 'me'
@@ -576,16 +756,18 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
           {mine && m.voice && <span className="mr-1.5 inline-flex align-[-2px] opacity-60"><I.Mic className="h-3.5 w-3.5" /></span>}
           {m.text}
         </button>
-        {selected && (
+        {selected && !confirmingDelete && (
           <div className={`chat-message-actions mt-1.5 flex flex-wrap gap-1.5 animate-rise ${mine ? 'justify-end' : ''}`}>
             {!mine && <Act icon={I.Speaker} label={t('talk.speak')} onClick={() => onSpeak(m.text)} />}
             <Act icon={I.Copy} label={t('talk.copy')} onClick={() => onCopy(m.text)} />
+            {mine && !m.sourceDomain && !m.generationKind && onKeepOriginal && <Act icon={I.Keep} label={isZh(lang) ? '珍藏原话' : 'Keep my words'} onClick={() => onKeepOriginal(m)} />}
             {!mine && m.kind === 'him' && m.generationKind !== 'photo_reply' && m.sourceDomain === undefined && onRemember && <Act icon={I.Keep} label={t('talk.remember')} onClick={() => onRemember(m.canRemember ?? { id: 0, title: t('talk.mentioned'), body: m.text })} />}
-            <Act icon={I.Trash} label={t('talk.delete')} onClick={() => onDelete(m.id)} danger />
+            {deleteAction}
             {reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!})}/>}
           </div>
         )}
         <span className={`chat-message-time mt-1 text-[10.5px] text-muted ${mine ? 'pr-1' : 'pl-1'}`}>{m.time}{mine && m.voice ? ` · ${t('talk.voiceMsg')}` : ''}</span>
+        {confirmation}
       </div>
     </div>
   )
@@ -629,93 +811,6 @@ export function Row({ k, v }: { k: string; v: string }) {
   return <div className="flex items-baseline justify-between gap-4 px-4 py-3.5"><span className="max-w-1/2 text-[14px] text-ink-soft [overflow-wrap:anywhere]">{k}</span><span className="min-w-0 text-[14.5px] text-ink text-right [overflow-wrap:anywhere]">{v}</span></div>
 }
 
-/* ============================== 珍藏记忆 ============================== */
-type MemoryConfirmation = MemoryCandidateBinding | { kind: 'manual'; intentId: string }
-type MemoryPreparation = { service: MemoryService; personId: string; source: MemorySource }
-export function MemorySheet({ title, note, draft, editing: startEditing, preparation, onConfirm, onClose }: {
-  title: string; note?: string; draft: Memory; editing?: boolean; preparation?: MemoryPreparation
-  onConfirm: (m: Memory, selection?: MemoryConfirmation) => void | boolean | Promise<void | boolean>; onClose: () => void
-}) {
-  const { t, lang } = useI18n(), zh = isZh(lang)
-  const [m, setM] = useState(draft)
-  const [editing, setEditing] = useState(!!startEditing)
-  const [saving, setSaving] = useState(false)
-  const [preparing, setPreparing] = useState(!!preparation)
-  const [candidateInvalid, setCandidateInvalid] = useState(false)
-  const revision = useRef(0), mounted = useRef(true)
-  const interacted = useRef(!!startEditing), savingNow = useRef(false)
-  const selectedCandidate = useRef<MemoryConfirmation | undefined>(undefined)
-  const preparationNow = useRef(preparation); preparationNow.current = preparation
-  const preparingRequest = useRef<AbortController | null>(null)
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  useEffect(() => {
-    if (!preparation) { setPreparing(false); return }
-    const controller = new AbortController()
-    preparingRequest.current = controller
-    setPreparing(true)
-    const live = () => mounted.current && !controller.signal.aborted
-      && preparationNow.current?.service === preparation.service && preparationNow.current?.personId === preparation.personId
-      && preparationNow.current?.source.sourceMessageId === preparation.source.sourceMessageId
-      && preparationNow.current?.source.sourceMessageVersion === preparation.source.sourceMessageVersion
-    void preparation.service.prepareCandidate(preparation.personId, preparation.source, controller.signal).then(candidate => {
-      if (!live() || !candidate || interacted.current || savingNow.current || revision.current !== 0) return
-      selectedCandidate.current = { candidateId: candidate.id, candidateVersion: candidate.version }
-      setM({ ...draft, title: candidate.title!, body: candidate.body! })
-    }).catch(() => {
-      if (live()) preparation.service.report(zh ? '暂时没能整理，仍可修改并珍藏原文。' : 'The suggestion is unavailable. You can still edit and keep the original text.')
-    }).finally(() => { if (live()) setPreparing(false) })
-    return () => { controller.abort(); if (preparingRequest.current === controller) preparingRequest.current = null }
-  }, [preparation?.service, preparation?.personId, preparation?.source.sourceMessageId, preparation?.source.sourceMessageVersion])
-  const freezeSuggestion = () => {
-    interacted.current = true
-    preparingRequest.current?.abort()
-    setPreparing(false)
-  }
-  const change = (next: Memory) => { freezeSuggestion(); revision.current++; setM(next) }
-  const confirm = async (manual = false) => {
-    if (savingNow.current) return
-    freezeSuggestion()
-    preparingRequest.current?.abort(); setPreparing(false)
-    if (manual) {
-      selectedCandidate.current = { kind: 'manual', intentId: crypto.randomUUID() }
-      setCandidateInvalid(false)
-      preparation?.service.report(zh ? '按当前文字手动珍藏。' : 'Keeping your current text as a handwritten memory.')
-    }
-    const sentRevision = revision.current
-    const selection = selectedCandidate.current
-    savingNow.current = true
-    setSaving(true)
-    try {
-      const result = await onConfirm({ ...m, title: m.title.trim() || Array.from(m.body.trim()).slice(0, 10).join('') }, selection)
-      if (mounted.current && result === true && revision.current === sentRevision) onClose()
-    } catch (error) {
-      if (mounted.current && error instanceof MemoryCandidateError) setCandidateInvalid(true)
-      else if (mounted.current) preparation?.service.report(zh ? '还没能确认是否保存成功，内容已保留，请重试。' : 'We could not confirm whether it was saved. Your input is kept; please retry.')
-    } finally { savingNow.current = false; if (mounted.current) setSaving(false) }
-  }
-  const canSave = Boolean(m.title.trim() || m.body.trim())
-  return (
-    <Sheet onClose={onClose} title={title}
-      footer={<div className="flex flex-wrap items-center gap-2">
-        <button onClick={onClose} className="min-h-11 rounded-full px-3.5 py-2.5 text-[15px] text-ink-soft">{t('mem.discard')}</button>
-        {!startEditing && <button onClick={() => { freezeSuggestion(); setEditing((v) => !v) }} className="min-h-11 rounded-full ring-1 ring-line px-3.5 py-2.5 text-[15px] text-ink-soft">{editing ? t('mem.editDone') : t('mem.edit')}</button>}
-        {candidateInvalid && <button disabled={!canSave || saving} onClick={() => { void confirm(true) }} className="min-h-11 rounded-full ring-1 ring-line px-3.5 py-2.5 text-[15px] text-ink-soft disabled:opacity-50">{zh ? '按手写保存' : 'Keep as handwritten'}</button>}
-        <button disabled={!canSave || saving || candidateInvalid} aria-busy={saving} onClick={() => { void confirm() }} className="min-h-11 grow rounded-full btn-dark px-3.5 py-2.5 text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-50">{t('mem.confirm')}</button>
-      </div>}>
-      <div className="rounded-2xl glass-light p-4">
-        {editing ? (
-          <>
-            <input autoFocus value={m.title} onFocus={freezeSuggestion} onChange={(e) => change({ ...m, title: e.target.value })} aria-label={t('keep.t.ph')} placeholder={t('keep.t.ph')} className="w-full bg-transparent font-serif text-[20px] text-ink border-b border-line pb-2 placeholder:text-muted focus-visible:outline-2 focus-visible:outline-sky-deep" />
-            <textarea value={m.body} onFocus={freezeSuggestion} onChange={(e) => change({ ...m, body: e.target.value })} rows={4} aria-label={t('keep.b.ph')} placeholder={t('keep.b.ph')} className="mt-3 w-full resize-none bg-transparent text-[15.5px] leading-relaxed text-ink placeholder:text-muted focus-visible:outline-2 focus-visible:outline-sky-deep" />
-          </>
-        ) : (<><h3 className="font-serif text-[21px] text-ink">{m.title}</h3><p className="mt-2 text-[15.5px] leading-relaxed text-ink-soft">{m.body}</p></>)}
-      </div>
-      {note && <p className="mt-3 text-[12.5px] text-muted">{note}</p>}
-      {preparing && <p role="status" className="mt-3 text-[12.5px] text-muted">{zh ? '正在整理…' : 'Preparing…'}</p>}
-    </Sheet>
-  )
-}
-
 /* ================================ 写信 ================================ */
 type LetterDraftRecord = { value: LetterDraft; version: object }
 type LetterComposerProps = { person: Person; draftOwner: string; onClose: () => void; onSent: (l: Letter) => void; serviceAccount?: boolean; service?: LetterService; memory?: Memory }
@@ -732,9 +827,18 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
   const { t, lang } = useI18n()
   const night = useContext(NightCtx)
   useStatusTone(night ? 'light' : 'dark')
-  const [draft, setDraft] = useState<LetterDraftRecord>(() => service ? { value: service.draft(), version: {} } : letterDrafts.get(draftKey) ?? { value: { text: '', wantReply: true, when: 'morning' }, version: {} })
+  const [draft, setDraft] = useState<LetterDraftRecord>(() => service ? { value: service.draft(), version: {} } : letterDrafts.get(draftKey)
+    ?? { value: { text: '', wantReply: person.letters?.[0]?.wantReply ?? true, when: 'morning' }, version: {} })
   const currentDraft = useRef(draft)
   currentDraft.current = draft
+  const initialVersion = useRef(draft.version)
+  const historyReady = service?.snapshot?.status === 'ready'
+  useEffect(() => {
+    const current = currentDraft.current
+    if (!historyReady || !service || current.version !== initialVersion.current || current.value.text || current.value.sourceMemory || service.pending()) return
+    const restored = service.draft()
+    if (restored.wantReply !== current.value.wantReply) setDraft({ value: restored, version: current.version })
+  }, [historyReady, service])
   const { text, wantReply, when } = draft.value
   const memoryCharacters = memory ? [...memory.body.trim()] : []
   const excerpt = memoryCharacters.slice(0, 600).join('')
@@ -879,7 +983,7 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
   const lines = callLines(lang)
   const video = mode === 'video'
   const preview=serviceAccount&&video,realVoice=serviceAccount&&!video&&!!voiceService,voice=useVoiceCall(realVoice?voiceService:undefined),zh=isZh(lang)
-  const [prototypeState, setSt] = useState<CallState>('primer')
+  const [prototypeState, setSt] = useState<CallState>(preview ? 'listening' : 'primer')
   const st:CallState=realVoice?voice.phase:prototypeState
   const [prototypeCaption,setCap]=useState('')
   const cap=realVoice?voice.caption:preview&&st!=='primer'?(zh?'资料照片的动态预览，不是实时视频。':'An animated profile photo preview, not live video.'):prototypeCaption
@@ -947,7 +1051,7 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
           {st === 'listening' && !muted && [0, 1].map((i) => <span key={i} className={`absolute ${video ? 'rounded-[110px]' : 'rounded-full'} border border-lake/60 fx ring-out`} style={{ inset: 30, animationDelay: `${i * 0.9}s`, animationDuration: '2.6s' }} />)}
           {video && person.avatar ? (
             <span className="relative block h-[86%] w-[190px] max-w-[90%] rounded-[100px] overflow-hidden" style={{ boxShadow: '0 0 0 1px rgba(235,201,149,0.7), 0 30px 60px -30px rgba(0,0,0,0.9)' }}>
-              <img src={lg(person.avatar)} alt="" className={`absolute inset-0 h-full w-full object-cover ${live ? 'fx livecam' : ''}`} />
+              <img src={lg(person.avatar)} alt="" className={`absolute inset-0 h-full w-full object-cover ${live || preview ? 'fx livecam' : ''}`} />
               <span className="absolute inset-0" style={{ background: 'radial-gradient(circle at 30% 18%, rgba(255,255,255,0.35), transparent 40%)' }} />
             </span>
           ) : <Lens world={person.world} avatar={person.avatar} name={person.name} size={168} dark={night} glow={speaking} />}
@@ -1002,6 +1106,7 @@ function CallBtn({ icon: Icon, label, on, onClick,disabled=false }: { disabled?:
 /* ============================== 关于 TA =============================== */
 export type PersonManagement = {
   voiceContext?:import('./model').PersonVoiceContext
+  readStory: (signal: AbortSignal) => Promise<string>
   save: (patch: Partial<Person>) => Promise<void>
   replacePhotos: (selection: PhotoChoice[]) => Promise<void>
   move: (world: WorldId) => Promise<void>
@@ -1009,410 +1114,62 @@ export type PersonManagement = {
   reload: () => Promise<void>
 }
 
-type ManagementFailure = { kind: 'conflict' | 'missing' | 'other'; text: string }
-function managementFailure(error: unknown, zh: boolean, editing = true): ManagementFailure {
-  const problem = error && typeof error === 'object' ? error as { code?: unknown; status?: unknown } : {}
-  if (problem.code === 'VERSION_CONFLICT' || problem.status === 412) return {
-    kind: 'conflict', text: editing
-      ? zh ? '资料已在另一处修改。你刚填写的内容还在；点击「查看最新资料」会用最新资料替换当前未保存的内容。' : 'This profile changed elsewhere. Your edits are kept. View latest profile will replace these unsaved edits with the latest saved information.'
-      : zh ? '资料已在另一处修改，请先查看最新资料，再决定是否移除。' : 'This profile changed elsewhere. View the latest profile before deciding whether to remove it.',
-  }
-  if (problem.code === 'NOT_FOUND' || problem.status === 404) return {
-    kind: 'missing', text: zh ? '这位人物已被移除，或暂时无法访问。' : 'This person was removed or is no longer available.',
-  }
-  if (problem.code === 'UNAUTHENTICATED' || problem.status === 401) return {
-    kind: 'other', text: zh ? '登录已失效，请重新登录后再试。' : 'Your session has expired. Sign in again to continue.',
-  }
-  if (problem.code === 'FORBIDDEN' || problem.status === 403) return {
-    kind: 'other', text: editing
-      ? zh ? '请先到「我」的「隐私与 AI 说明」同意资料使用说明，再回来保存。' : 'Open Me → Privacy & AI, agree to the statement, then return to save.'
-      : zh ? '当前没有权限移除这位人物，请重新登录后再试。' : 'You cannot remove this person right now. Sign in again and retry.',
-  }
-  if (problem.code === 'INVALID_ARGUMENT' || problem.status === 400) return {
-    kind: 'other', text: zh ? '请检查填写的内容，生日请使用有效的月-日格式。' : 'Check the profile fields and use a valid MM-DD birthday.',
-  }
-  if (problem.code === 'REQUEST_IN_PROGRESS') return {
-    kind: 'other', text: zh ? '上次操作仍在处理，请稍后重试。' : 'The previous request is still processing. Try again shortly.',
-  }
-  return { kind: 'other', text: editing
-    ? zh ? '还没能确认是否保存成功，填写内容已保留。请检查网络后重试。' : 'We could not confirm whether it was saved. Your input is kept. Check your connection and retry.'
-    : zh ? '还没能确认是否移除成功，请检查网络后重试。' : 'We could not confirm whether it was removed. Check your connection and retry.' }
-}
-
-export function GearSheet({ person, people, large, readAloud, managed, serviceAccount = false, onClose, onUpdate, onDelete, onToggleLarge, onToggleRead,memoryImports }: {
-  person: Person; people: Person[]; large: boolean; readAloud: boolean; onClose: () => void; onUpdate: (p: Partial<Person>) => void
-  managed?: PersonManagement; serviceAccount?: boolean
-  memoryImports?:MemoryImportService
-  onDelete: () => void; onToggleLarge: () => void; onToggleRead: () => void
+export function PersonStoryReader({ person, managed, serviceAccount, onClose }: {
+  person: Person; managed?: PersonManagement; serviceAccount: boolean; onClose: () => void
 }) {
-  const { t, lang } = useI18n()
-  const [edit, setEdit] = useState(false)
-  const [importOpen,setImportOpen]=useState(false),importLayer=useRef<HTMLDivElement>(null)
-  const [selectedPhoto, setSelectedPhoto] = useState<number | null>(null)
-  const [photoBusy, setPhotoBusy] = useState(false)
-  const [photoFailure, setPhotoFailure] = useState<ManagementFailure | null>(null)
-  const photoPending = useRef<PhotoChoice[] | null>(null)
-  const photoActive = useRef(false)
-  const [confirmDel, setConfirmDel] = useState(false)
-  const [adding, setAdding] = useState<null | 'personality' | 'life' | 'unknowns'>(null)
-  const [val, setVal] = useState('')
-  const [sample, setSample] = useState<{ kind: 'photos' | 'voice' | 'video' | 'chat'; data: ReturnType<typeof extract> } | null>(null)
-  const pendingSample = useRef<typeof sample>(null)
-  const [msg, setMsg] = useState<string | null>(null)
-  const [removing, setRemoving] = useState<'remove' | 'reload' | null>(null)
-  const [removeError, setRemoveError] = useState<ManagementFailure | null>(null)
-  const removalActive = useRef(false)
-  const editorBusy = useRef(false)
-  const voiceBusy=useRef(false)
-  const [moving, setMoving] = useState<WorldId | 'reload' | null>(null)
-  const [moveError, setMoveError] = useState<ManagementFailure | null>(null)
-  const movementActive = useRef(false)
-  const mounted = useRef(true)
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+  const { lang } = useI18n()
   const zh = isZh(lang)
-  const lit = clarity(person)
-  const say = (m: string) => { setMsg(m); window.setTimeout(() => setMsg(null), 2200) }
-  const serviceMode = serviceAccount || !!managed
-  const unavailable = () => say(zh ? '这项功能暂时无法使用，资料未作修改。' : 'This feature is not connected yet. Your information has not changed.')
-  const closeSample = () => { pendingSample.current = null; setSample(null) }
-  const feed = (k: 'photos' | 'voice' | 'video' | 'chat') => {
-    const next = { kind: k, data: extract(lang, k) }
-    pendingSample.current = next; setSample(next)
-  }
-  const confirmSample = () => {
-    if (serviceMode) { unavailable(); return }
-    const current = pendingSample.current
-    if (!current) return
-    closeSample()
-    const e = current.data; const patch: Partial<Person> = {}; let added = 0
-    if (e.personality) { const f = e.personality.filter((x) => !person.personality.includes(x)); if (f.length) { patch.personality = [...person.personality, ...f]; added += f.length } }
-    if (e.life) { const f = e.life.filter((x) => !person.life.includes(x)); if (f.length) { patch.life = [...person.life, ...f]; added += f.length } }
-    if (e.memory && !person.memories.some((m) => m.title === e.memory!.title)) { patch.memories = [{ ...e.memory, id: nid() }, ...person.memories]; added++ }
-    if (e.voice && !person.hasVoice) { patch.hasVoice = true; added++ }
-    if (!added) { say(isZh(lang) ? '这份示例已在资料中' : 'This sample is already in their profile.'); return }
-    onUpdate(patch); say(isZh(lang) ? '已添加这份示例' : 'Sample added'); haptic([8, 30, 8])
-  }
-  const [profileBusy,setProfileBusy]=useState(false)
-  const addTo = async (key: 'personality' | 'life' | 'unknowns') => {
-    if(profileBusy)return
-    const v = val.trim(); if(!v)return
-    if(person[key].includes(v)){setAdding(null);setVal('');return}
-    const patch={ [key]: [...person[key], v] } as Partial<Person>
-    if(serviceMode){if(!managed){unavailable();return};setProfileBusy(true);try{await managed.save(patch);if(mounted.current){setAdding(null);setVal('');say(t('gear.saved'))}}catch(error){if(mounted.current)say(managementFailure(error,zh).text)}finally{if(mounted.current)setProfileBusy(false)};return}
-    onUpdate(patch);setAdding(null);setVal('');say(t('gear.saved'))
-  }
-  async function move(w: WorldId) {
-    if (movementActive.current) return
-    if (!managed) {
-      if (serviceMode) { unavailable(); return }
-      onUpdate({ world: w, weather: worldWeather(lang, w) }); haptic([10, 40, 10]); say(t('gear.world.moved', { world: t(`world.${w}`) })); return
+  const [attempt, setAttempt] = useState(0)
+  const [result, setResult] = useState<{ kind: 'loading' | 'unavailable' | 'denied' | 'expired' } | { kind: 'ready'; story?: string }>({ kind: 'loading' })
+  const readingArea = useRef<HTMLElement>(null)
+  const read = useRef(managed?.readStory)
+  read.current = managed?.readStory
+  const canRead = !!managed?.readStory
+  useEffect(() => {
+    if (!serviceAccount) return
+    let controller: AbortController | undefined
+    function refresh() {
+      controller?.abort()
+      setResult({ kind: 'loading' })
+      if (document.hidden) return
+      if (!read.current) { setResult({ kind: 'unavailable' }); return }
+      const request = new AbortController()
+      controller = request
+      const timeout = window.setTimeout(() => {
+        request.abort()
+        setResult({ kind: 'unavailable' })
+      }, 15_000)
+      request.signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
+      void read.current(request.signal).then(story => {
+        if (!request.signal.aborted) setResult({ kind: 'ready', story })
+      }).catch((error: { status?: number }) => {
+        if (!request.signal.aborted) setResult({ kind: error?.status === 401 ? 'expired' : error?.status === 403 || error?.status === 404 ? 'denied' : 'unavailable' })
+      }).finally(() => clearTimeout(timeout))
     }
-    movementActive.current = true; setMoving(w); setMoveError(null)
-    try {
-      await managed.move(w)
-      if (mounted.current) { haptic([10, 40, 10]); say(t('gear.world.moved', { world: t(`world.${w}`) })) }
-    } catch (error) {
-      if (!mounted.current || error instanceof DOMException && error.name === 'AbortError') return
-      const problem = error && typeof error === 'object' ? error as { code?: unknown; status?: unknown } : {}
-      const failure = problem.code === 'WORLD_CHANGED' ? { kind: 'conflict' as const, text: managementFailure({ status: 412 }, zh).text }
-        : problem.code === 'WORLD_UNAVAILABLE' || problem.code === 'INVALID_ARGUMENT' || problem.status === 400 ? { kind: 'other' as const, text: zh ? '这个世界暂时无法迁入，请重新选择。' : 'This world is not available to move into. Choose another.' }
-          : managementFailure(error, zh)
-      setMoveError(failure); say(failure.text)
-    } finally { movementActive.current = false; if (mounted.current) setMoving(null) }
-  }
-  async function reloadForMove() {
-    if (!managed || movementActive.current) return
-    movementActive.current = true; setMoving('reload')
-    try { await managed.reload(); if (mounted.current) setMoveError(null) }
-    catch (error) { if (mounted.current && !(error instanceof DOMException && error.name === 'AbortError')) { const failure = managementFailure(error, zh); setMoveError(failure); say(failure.text) } }
-    finally { movementActive.current = false; if (mounted.current) setMoving(null) }
-  }
-  async function savePhotos(selection: PhotoChoice[]) {
-    if (!managed || photoActive.current) return
-    photoActive.current = true; setPhotoBusy(true); setPhotoFailure(null); photoPending.current = selection
-    try {
-      await managed.replacePhotos(selection)
-      if (mounted.current) { photoPending.current = null; setSelectedPhoto(null); say(t('gear.saved')) }
-    } catch (error) {
-      if (mounted.current && !(error instanceof DOMException && error.name === 'AbortError')) setPhotoFailure(managementFailure(error, zh))
-    } finally { photoActive.current = false; if (mounted.current) setPhotoBusy(false) }
-  }
-  const addPhotos = async (files: FileList | null) => {
-    if (serviceMode) {
-      if (!managed || !files || photoActive.current) return
-      const selected = Array.from(files)
-      if ((person.photoMedia?.length ?? 0) + selected.length > 6) { say(zh ? '最多保存六张人物照片。' : 'Save up to six character photos.'); return }
-      photoActive.current = true; setPhotoBusy(true)
-      try {
-        const urls = await Promise.all(selected.map(socialPhotoDataUrl))
-        photoActive.current = false
-        if (mounted.current) await savePhotos([...(person.photoMedia ?? []), ...urls])
-      } catch { if (mounted.current) say(zh ? '请选择 JPEG、PNG 或 WebP 照片，每张不超过 10 MiB。' : 'Choose JPEG, PNG or WebP photos, each up to 10 MiB.') }
-      finally { photoActive.current = false; if (mounted.current) setPhotoBusy(false) }
-      return
-    }
-    if (!files) return
-    const urls: string[] = []
-    for (const f of Array.from(files).slice(0, 4)) { try { urls.push(await fileToDataUrl(f)) } catch { /* 跳过 */ } }
-    if (urls.length) onUpdate({ photos: [...(person.photos ?? []), ...urls], avatar: person.avatar || urls[0] })
-  }
-  const photos = [...new Set([...(person.photos ?? []), person.avatar].filter(Boolean))]
-  const closeGear = () => { if (!removalActive.current && !editorBusy.current && !voiceBusy.current && !movementActive.current && !photoActive.current && !photoPending.current && !profileBusy) onClose() }
-  const closeDelete = () => { if (!removalActive.current) { setConfirmDel(false); setRemoveError(null) } }
-  async function remove() {
-    if (removalActive.current) return
-    if (!managed) { if (serviceMode) unavailable(); else onDelete(); return }
-    removalActive.current = true
-    setRemoving('remove')
-    setRemoveError(null)
-    try { await managed.remove(); setConfirmDel(false); onClose() }
-    catch (error) { setRemoveError(managementFailure(error, zh, false)) }
-    finally { removalActive.current = false; setRemoving(null) }
-  }
-  async function reloadForDelete() {
-    if (!managed || removalActive.current) return
-    removalActive.current = true
-    setRemoving('reload')
-    try { await managed.reload(); setConfirmDel(false); setRemoveError(null) }
-    catch (error) { setRemoveError(managementFailure(error, zh, false)) }
-    finally { removalActive.current = false; setRemoving(null) }
-  }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    return () => { controller?.abort(); document.removeEventListener('visibilitychange', refresh) }
+  }, [serviceAccount, canRead, person.serverId, attempt])
 
-  return (
-    <Sheet tall onClose={closeGear} title={<div className="flex items-center gap-3"><Lens world={person.world} avatar={person.avatar} name={person.name} size={46} arcs={lit} /><div className="ml-1"><div>{t('gear.title', { name: person.name })}</div><div className="font-sans text-[12.5px] text-ink-soft">{person.relation} · {t(`world.${person.world}`)}</div></div></div>}>
-      <div inert={edit || confirmDel || !!sample || selectedPhoto !== null||importOpen}>
-      <GearGroup title={t('gear.profile')} action={<button disabled={!!moving || photoBusy || !!photoPending.current} onClick={() => serviceMode && !managed ? unavailable() : setEdit(true)} className="text-[13px] text-sky-deep disabled:opacity-50">{t('common.edit')}</button>}>
-        <Row k={t('gear.called')} v={person.name} />
-        <Row k={t('gear.realName')} v={person.realName ?? t('gear.unset')} />
-        <Row k={t('gear.relation')} v={person.relation} />
-        <Row k={t('gear.calledMe')} v={person.calledMe ?? t('gear.unset')} />
-        <Row k={t('gear.birthday')} v={person.birthday ?? t('gear.unset')} />
-        <Row k={t('gear.years')} v={person.years ?? t('gear.unset')} />
-      </GearGroup>
-
-      <GearGroup title={t('gear.material')} action={<span className="text-[12px] text-muted">{isZh(lang) ? '预览示例' : 'Preview samples'}</span>}>
-        <div className="px-4 py-3.5 flex items-center gap-4">
-          <div className="relative h-14 w-14 shrink-0"><ArcRing size={56} lit={lit} track="rgba(41,69,66,0.14)" stroke={2} /><span className="absolute inset-0 flex items-center justify-center font-mono text-[12px] text-ink">{lit.filter(Boolean).length}/6</span></div>
-          <div><div className="text-[15px] text-ink">{t('gear.clarity')}</div><div className="text-[12.5px] text-muted mt-0.5">{t('gear.clarity.note')}</div></div>
-        </div>
-        <div className="px-3 pb-3 grid grid-cols-4 gap-2">
-          {(['photos', 'voice', 'video', 'chat'] as const).map((k) => {
-            const Icon = { photos: I.Photo, voice: I.Voice, video: I.Video, chat: I.Story }[k]
-            return (
-              <button key={k} onClick={() => feed(k)} className="flex flex-col items-center gap-1.5 rounded-2xl bg-black/[0.03] py-3 active:scale-95 transition-transform">
-                <span className="h-10 w-10 flex items-center justify-center rounded-full bg-paper text-sky-deep"><Icon className="h-5 w-5" /></span>
-                <span className="text-[11.5px] text-ink-soft">{t(`media.${k}`)}</span>
-              </button>
-            )
-          })}
-        </div>
-        {serviceMode&&memoryImports&&person.serverId&&person.serverVersion&&<MemoryImport personId={person.serverId} personVersion={person.serverVersion} personName={person.name} service={memoryImports} layer={importLayer} onOpen={setImportOpen} onBusy={busy=>{editorBusy.current=busy}} onChanged={say} reload={managed?.reload}/>}
-      </GearGroup>
-
-      <GearGroup title={t('gear.face')}>
-        <div className="px-4 py-3.5">
-          <div className="flex gap-3 overflow-x-auto scroll-quiet pb-1">
-            {(serviceMode ? (person.photoMedia ?? []).map((_, index) => person.photos?.[index] ?? '') : photos).map((src, index) => <button disabled={photoBusy || !!photoPending.current} key={serviceMode ? person.photoMedia?.[index].id : src.slice(-30)} onClick={() => serviceMode ? setSelectedPhoto(index) : onUpdate({ avatar: src })} aria-label={isZh(lang) ? `选择第${index + 1}张照片` : `Choose photo ${index + 1}`} aria-pressed={serviceMode ? index === 0 : person.avatar === src} className={`h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 transition-all ${(serviceMode ? index === 0 : person.avatar === src) ? 'ring-sun scale-105' : 'ring-line'}`}>{src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <I.Photo className="mx-auto h-5 w-5" />}</button>)}
-            {FACE_ALBUM.filter((a) => !photos.includes(a.src)).slice(0, 3).map((a, index) => <button key={a.src} onClick={() => serviceMode ? unavailable() : onUpdate({ avatar: a.src, photos: [...(person.photos ?? []), a.src] })} aria-label={isZh(lang) ? `选择第${photos.length + index + 1}张照片` : `Choose photo ${photos.length + index + 1}`} aria-pressed={person.avatar === a.src} className="h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 ring-line opacity-60"><img src={a.src} alt="" className="h-full w-full object-cover" /></button>)}
-            <label className="h-14 w-14 shrink-0 rounded-full border border-dashed border-line flex items-center justify-center text-muted cursor-pointer"><I.Plus className="h-5 w-5" /><input type="file" aria-label={zh ? '添加人物照片' : 'Add character photos'} accept={serviceMode ? 'image/jpeg,image/png,image/webp' : 'image/*'} multiple disabled={photoBusy || !!photoPending.current} className="hidden" onChange={(e) => { void addPhotos(e.target.files); e.target.value = '' }} /></label>
-          </div>
-          <p className="mt-2 text-[12px] text-muted">{t('gear.face.note')}</p>
-          {photoBusy && <p role="status" className="mt-2 text-[13px] text-ink-soft">{zh ? '正在保存照片…' : 'Saving photos…'}</p>}
-          {photoFailure && <div role="alert" className="mt-2 text-[13px] text-ink-soft"><p>{photoFailure.text}</p>
-            <button disabled={photoBusy} className="min-h-11 text-sky-deep" onClick={() => { if (photoPending.current) void savePhotos(photoPending.current) }}>{zh ? '重试保存照片' : 'Retry photo save'}</button>
-            <button disabled={photoBusy} className="ml-4 min-h-11 text-sky-deep" onClick={() => { void managed?.reload().then(() => { photoPending.current = null; setPhotoFailure(null) }).catch(error => setPhotoFailure(managementFailure(error, zh))) }}>{zh ? '查看最新资料' : 'View latest profile'}</button>
-          </div>}
-        </div>
-        <Row k={t('gear.voice')} v={serviceMode ? person.hasVoice ? (zh ? '原声已保存 · 可在此聆听' : 'Original sample saved · listen here') : (zh ? '暂无保存的原声' : 'No original sample saved') : person.hasVoice ? t('gear.voice.on') : t('gear.voice.off')} />
-        {serviceMode&&managed?.voiceContext&&<details className="px-4 pb-4"><summary onClick={event=>{if(voiceBusy.current)event.preventDefault()}} className="cursor-pointer min-h-11 py-3 text-[13px] text-sky-deep">{zh?'保存或管理原声':'Save or manage original voice'}</summary><PersonVoiceInput context={managed.voiceContext} targetId={managed.voiceContext.draftId} readyVoice={person.readyVoice} ensureTarget={async()=>managed.voiceContext!} onBind={async id=>{await managed.save({voiceId:id})}} onBusy={busy=>{voiceBusy.current=busy}}/></details>}
-      </GearGroup>
-
-      <GearGroup title={t('gear.tone')} action={<button disabled={profileBusy} onClick={() => { setAdding('personality'); setVal('') }} className="text-[13px] text-sky-deep">{t('gear.add')}</button>}>
-        <div className="px-4 py-3.5">
-          <div className="flex flex-wrap gap-2">{person.personality.map((x, i) => <span key={i} className="rounded-full bg-black/[0.04] px-3 py-1.5 text-[13.5px] text-ink-soft">{x}</span>)}</div>
-          {person.catchphrase && <p className="mt-2.5 text-[14px] text-ink-soft">“{person.catchphrase}”</p>}
-          {adding === 'personality' && <AddInline busy={profileBusy} value={val} setValue={setVal} onDone={() => void addTo('personality')} placeholder={t('gear.tone.ph')} />}
-        </div>
-      </GearGroup>
-
-      <GearGroup title={t('gear.life')} action={<button disabled={profileBusy} onClick={() => { setAdding('life'); setVal('') }} className="text-[13px] text-sky-deep">{t('gear.add')}</button>}>
-        <div className="px-4 py-3.5">
-          {person.sourceStory&&<p className="mb-3 whitespace-pre-wrap text-[14.5px] text-ink-soft">{person.sourceStory}</p>}
-          <ul className="space-y-1.5">{person.life.map((l, i) => <li key={i} className="flex gap-2 text-[14.5px] text-ink-soft"><span className="text-sun-deep">·</span>{l}</li>)}</ul>
-          {adding === 'life' && <AddInline busy={profileBusy} value={val} setValue={setVal} onDone={() => void addTo('life')} placeholder={t('gear.life.ph')} />}
-        </div>
-      </GearGroup>
-
-      <GearGroup title={t('gear.unknown')} action={<button disabled={profileBusy} onClick={() => { setAdding('unknowns'); setVal('') }} className="text-[13px] text-sky-deep">{t('gear.add')}</button>}>
-        <div className="px-4 py-3.5">
-          <p className="text-[12.5px] text-muted">{t('gear.unknown.note')}</p>
-          <ul className="mt-1.5 space-y-1">{person.unknowns.map((l, i) => <li key={i} className="flex gap-2 text-[14px] text-muted"><span>·</span>{l}</li>)}</ul>
-          {adding === 'unknowns' && <AddInline busy={profileBusy} value={val} setValue={setVal} onDone={() => void addTo('unknowns')} placeholder={t('gear.unknown.ph')} />}
-        </div>
-      </GearGroup>
-
-      <GearGroup title={t('gear.world')} action={managed && (moveError?.kind === 'conflict' || moveError?.kind === 'missing') ? <button disabled={!!moving || photoBusy || !!photoPending.current} onClick={() => { void reloadForMove() }} className="min-h-11 text-[13px] text-sky-deep disabled:opacity-50">{moving === 'reload' ? zh ? '正在读取…' : 'Loading…' : zh ? '查看最新资料' : 'View latest profile'}</button> : undefined}>
-        {WORLD_IDS.map((w) => {
-          const here = person.world === w
-          const others = people.filter((p) => p.world === w && p.id !== person.id)
-          return (
-            <div key={w} className="flex items-center gap-3 px-4 py-3">
-              <Lens world={w} size={42} name=" " />
-              <div className="flex-1 min-w-0">
-                <div className="font-serif text-[17px] text-ink">{t(`world.${w}`)}</div>
-                <div className="text-[12px] text-muted truncate">{others.length ? t('gear.world.with', { names: others.map((p) => p.name).join('、') }) : t(`world.${w}.law`)}</div>
-              </div>
-              {here ? <span className="font-mono text-[10px] tracking-[0.16em] text-sun-deep">{t('gear.world.here')}</span> : <button disabled={!!moving || photoBusy || !!photoPending.current || moveError?.kind === 'conflict' || moveError?.kind === 'missing'} aria-busy={moving === w} onClick={() => { void move(w) }} className="rounded-full ring-1 ring-line px-3.5 py-1.5 text-[13px] text-ink-soft active:bg-black/[0.04] disabled:opacity-50">{t('gear.world.move')}</button>}
-            </div>
-          )
-        })}
-      </GearGroup>
-
-
-      <GearGroup title={t('gear.a11y')}>
-        <Switch on={large} onToggle={onToggleLarge} label={t('me.large')} desc={t('me.large.desc')} />
-        <Switch on={readAloud} onToggle={onToggleRead} label={t('me.read')} desc={t('me.read.desc')} />
-      </GearGroup>
-
-      <GearGroup title={t('gear.privacy')}>
-        <Row k={t('gear.privacy.chat')} v={serviceMode ? zh ? '保存在当前账号，仅自己可见' : 'Saved in your current account, visible only to you' : t('gear.privacy.chat.v')} />
-        <Row k={t('gear.privacy.material')} v={t('gear.privacy.material.v')} />
-        <p className="px-4 py-3.5 text-[13px] leading-relaxed text-ink-soft">{t('ai.body')}</p>
-      </GearGroup>
-
-      <button disabled={!!moving || photoBusy || !!photoPending.current} onClick={() => { setRemoveError(null); setConfirmDel(true) }} className="mt-2 w-full rounded-2xl ring-1 ring-line py-3.5 text-[14px] text-muted active:bg-black/[0.03] disabled:opacity-50">{t('gear.delete')}</button>
-      </div>
-
-      <div ref={importLayer}/>
-
-      {selectedPhoto !== null && managed && <Sheet onClose={() => { if (!photoBusy) setSelectedPhoto(null) }} title={zh ? '人物照片' : 'Character photo'}>
-        <div className="space-y-3">
-          {person.photos?.[selectedPhoto] && <img src={person.photos[selectedPhoto]} alt="" className="mx-auto max-h-64 max-w-full rounded-2xl object-contain" />}
-          <button disabled={photoBusy || !!photoPending.current} className="w-full rounded-full btn-dark py-3.5 text-[15px]" onClick={() => { const items = person.photoMedia ?? []; void savePhotos([items[selectedPhoto], ...items.filter((_, index) => index !== selectedPhoto)]) }}>{zh ? '用作头像' : 'Use as portrait'}</button>
-          <button disabled={photoBusy || !!photoPending.current} className="w-full rounded-full ring-1 ring-line py-3.5 text-[15px]" onClick={() => { void savePhotos((person.photoMedia ?? []).filter((_, index) => index !== selectedPhoto)) }}>{zh ? '移除照片' : 'Remove photo'}</button>
-          {photoFailure && <p role="alert" className="text-[13px] text-ink-soft">{photoFailure.text}</p>}
-          {photoFailure && <button disabled={photoBusy} className="w-full py-3 text-sky-deep" onClick={() => { if (photoPending.current) void savePhotos(photoPending.current) }}>{zh ? '重试保存照片' : 'Retry photo save'}</button>}
-        </div>
-      </Sheet>}
-      {edit && <EditProfile person={person} managed={managed} onBusyChange={busy => { editorBusy.current = busy }} onClose={() => setEdit(false)} onSave={(p) => { onUpdate(p); setEdit(false); say(t('gear.saved')) }} onSaved={() => { setEdit(false); say(t('gear.saved')) }} />}
-      {sample && (
-        <Sheet onClose={closeSample} title={`${t(`media.${sample.kind}`)} · ${isZh(lang) ? '本地示例' : 'Local sample'}`}
-          footer={<div className="flex gap-2.5"><button onClick={closeSample} className="rounded-full px-6 py-3 text-[15px] text-ink-soft">{t('common.cancel')}</button><button onClick={confirmSample} className="flex-1 rounded-full btn-dark py-3 text-[16px] font-semibold">{isZh(lang) ? '添加这份示例' : 'Add this sample'}</button></div>}>
-          <p className="text-[13px] leading-relaxed text-muted">{isZh(lang) ? '仅用于体验，不来自你上传的资料。' : 'For trying the app, not taken from your uploaded material.'}</p>
-          <div className="mt-4 space-y-4 text-[15px] leading-relaxed text-ink-soft">
-            {sample.data.personality && <section><h3 className="mb-1 text-[12px] text-muted">{t('gear.tone')}</h3><p>{sample.data.personality.join(isZh(lang) ? '、' : ', ')}</p></section>}
-            {sample.data.life && <section><h3 className="mb-1 text-[12px] text-muted">{t('gear.life')}</h3>{sample.data.life.map((item) => <p key={item}>{item}</p>)}</section>}
-            {sample.data.memory && <section><h3 className="mb-1 font-serif text-[18px] text-ink">{sample.data.memory.title}</h3><p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{sample.data.memory.body}</p></section>}
-            {sample.data.voice && <section><h3 className="mb-1 text-[12px] text-muted">{t('gear.voice')}</h3><p>{isZh(lang) ? '启用示例声音' : 'Enable the sample voice'}</p></section>}
-          </div>
-        </Sheet>
-      )}
-      {confirmDel && (
-        <Sheet onClose={closeDelete} title={t('del.title', { name: person.name })}
-          footer={<div className="flex gap-2.5"><button disabled={!!removing} onClick={closeDelete} className="flex-1 rounded-full ring-1 ring-line py-3 text-[16px] text-ink disabled:opacity-50">{t('del.cancel')}</button><button disabled={!!removing || removeError?.kind === 'conflict' || removeError?.kind === 'missing'} aria-busy={removing === 'remove'} onClick={() => { void remove() }} className="rounded-full bg-coral text-white px-7 py-3 text-[15px] font-semibold disabled:opacity-50">{removing === 'remove' ? zh ? '正在删除…' : 'Deleting…' : t('del.confirm')}</button></div>}>
-          <div aria-busy={!!removing}>
-            <p className="text-[14.5px] leading-relaxed text-ink-soft">{t('del.body')}</p>
-            {removeError && <p role="alert" className="mt-3 text-[13px] leading-relaxed text-coral">{removeError.text}</p>}
-            {managed && (removeError?.kind === 'conflict' || removeError?.kind === 'missing') && <button disabled={!!removing} onClick={() => { void reloadForDelete() }} className="mt-2 min-h-11 text-[14px] text-sky-deep disabled:opacity-50">{removing === 'reload' ? zh ? '正在读取…' : 'Loading…' : zh ? '查看最新资料' : 'View latest profile'}</button>}
-          </div>
-        </Sheet>
-      )}
-      {msg && <Toast text={msg} />}
-    </Sheet>
-  )
-}
-function GearGroup({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <section className="mb-5">
-      <div className="mb-2 px-1 flex items-center justify-between"><h3 className="text-[12.5px] tracking-[0.14em] text-muted">{title}</h3>{action}</div>
-      <div className="rounded-2xl glass-light divide-y divide-line overflow-hidden">{children}</div>
+  const visible = serviceAccount ? result : { kind: 'ready' as const, story: person.sourceStory }
+  const author = zh ? `你为「${person.name}」写下的原文` : `Your original words about ${person.name}`
+  return <Sheet tall title={zh ? '人物故事原文' : 'Original story'} onClose={onClose}>
+    <section ref={readingArea} tabIndex={0} aria-label={author} className="rounded-xl focus-visible:outline-2 focus-visible:outline-sky-deep">
+    {visible.kind === 'ready' ? visible.story?.trim()
+      ? <article>
+        <p className="py-2 text-[13px] text-ink-soft">{author}</p>
+        <p dir="auto" className="whitespace-pre-wrap [overflow-wrap:anywhere] text-[16px] leading-relaxed text-ink">{visible.story}</p>
+      </article>
+      : <p role="status" className="py-3 text-sm text-ink-soft">{zh ? '这位人物还没有保存过故事原文。' : 'No original story has been saved for this person.'}</p>
+      : <div role="status" className="py-3 text-sm text-ink-soft">
+        {visible.kind === 'loading' ? zh ? '正在读取原文…' : 'Loading the original story…'
+          : visible.kind === 'expired' ? zh ? '登录已失效，请重新登录后查看。' : 'Sign in again to read this story.'
+          : visible.kind === 'denied' ? zh ? '这位人物已被移除，或当前账号无法查看。' : 'This person was removed or is unavailable to this account.'
+          : zh ? '暂时无法读取原文。' : 'The original story could not be loaded.'}
+        {visible.kind === 'unavailable' && <button type="button" className="ml-2 min-h-11 underline text-sky-deep" onClick={() => { readingArea.current?.focus(); setAttempt(n => n + 1) }}>{zh ? '重试' : 'Retry'}</button>}
+      </div>}
     </section>
-  )
-}
-function AddInline({ value, setValue, onDone, placeholder,busy=false }: { value: string; setValue: (v: string) => void; onDone: () => void; placeholder: string;busy?:boolean }) {
-  const {t}=useI18n()
-  return (
-    <div className="mt-3 flex items-center gap-2 animate-rise">
-      <input autoFocus disabled={busy} value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); onDone() } }} placeholder={placeholder} className="flex-1 rounded-xl bg-paper ring-1 ring-sky/40 px-3.5 py-2.5 text-[15px] text-ink outline-none" />
-      <button disabled={busy} onClick={onDone} aria-label={t('common.save')} className="h-10 w-10 rounded-xl btn-dark flex items-center justify-center"><I.Check className="h-4 w-4" /></button>
-    </div>
-  )
-}
-function EditProfile({ person, managed, onSave, onSaved, onBusyChange, onClose }: {
-  person: Person; managed?: PersonManagement; onSave: (p: Partial<Person>) => void; onSaved: () => void
-  onBusyChange: (busy: boolean) => void; onClose: () => void
-}) {
-  const { t, lang } = useI18n()
-  const zh = isZh(lang)
-  const [f, setF] = useState({ name: person.name, realName: person.realName ?? '', relation: person.relation, calledMe: person.calledMe ?? '', birthday: person.birthday ?? '', years: person.years ?? '', place: person.place ?? '',catchphrase:person.catchphrase })
-  const [pending, setPending] = useState<'save' | 'reload' | null>(null)
-  const [failure, setFailure] = useState<ManagementFailure | null>(null)
-  const active = useRef(false)
-  const close = () => { if (!active.current) onClose() }
-  async function save() {
-    if (active.current || failure?.kind === 'conflict' || failure?.kind === 'missing') return
-    const values = Object.fromEntries(Object.entries(f).map(([key, value]) => [key, value.trim()])) as typeof f
-    if (managed) {
-      const limits = { name: 80, relation: 40, realName: 80, calledMe: 80, birthday: 5, years: 120, place: 200,catchphrase:500 }
-      if (!values.name || !values.relation || (Object.keys(limits) as (keyof typeof f)[]).some(key => [...values[key]].length > limits[key])) {
-        setFailure({ kind: 'other', text: zh ? '请填写称呼与关系，并检查各项内容是否过长。' : 'Enter a name and relationship, and check that the fields are not too long.' })
-        return
-      }
-      if (values.birthday) {
-        const match = /^(\d{2})-(\d{2})$/.exec(values.birthday)
-        const month = Number(match?.[1]), day = Number(match?.[2])
-        const days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-        if (!match || month < 1 || month > 12 || day < 1 || day > days[month - 1]) {
-          setFailure({ kind: 'other', text: zh ? '生日请填写有效的月-日，例如 03-15。' : 'Enter a valid MM-DD birthday, for example 03-15.' })
-          return
-        }
-      }
-    }
-    const patch: Partial<Person> = {
-      name: values.name || person.name, relation: values.relation || person.relation,
-      realName: values.realName || undefined, calledMe: values.calledMe || undefined,
-      birthday: values.birthday || undefined, years: values.years || undefined, place: values.place || undefined,
-      catchphrase:values.catchphrase,
-    }
-    if (!managed) { onSave(patch); return }
-    active.current = true
-    onBusyChange(true)
-    setPending('save')
-    setFailure(null)
-    try { await managed.save(patch); onSaved() }
-    catch (error) { setFailure(managementFailure(error, zh)) }
-    finally { active.current = false; onBusyChange(false); setPending(null) }
-  }
-  async function reload() {
-    if (!managed || active.current) return
-    active.current = true
-    onBusyChange(true)
-    setPending('reload')
-    try { await managed.reload(); onClose() }
-    catch (error) { setFailure(managementFailure(error, zh)) }
-    finally { active.current = false; onBusyChange(false); setPending(null) }
-  }
-  const field = (k: keyof typeof f, label: string, ph?: string) => (
-    <label className="block"><span className="text-[12px] text-muted">{label}</span>
-      <input disabled={!!pending} value={f[k]} onChange={(e) => { setF({ ...f, [k]: e.target.value }); if (failure?.kind === 'other') setFailure(null) }} placeholder={ph} className="mt-1.5 w-full rounded-2xl bg-paper ring-1 ring-line px-4 py-3 text-[15.5px] text-ink outline-none focus:ring-sky/50 placeholder:text-muted disabled:opacity-60" /></label>
-  )
-  return (
-    <Sheet tall onClose={close} title={t('edit.title')}
-      footer={<div className="flex gap-2.5"><button disabled={!!pending} onClick={close} className="rounded-full px-6 py-3 text-[15px] text-ink-soft disabled:opacity-50">{t('common.cancel')}</button><button disabled={!!pending || failure?.kind === 'conflict' || failure?.kind === 'missing'} aria-busy={pending === 'save'} onClick={() => { void save() }} className="flex-1 rounded-full btn-dark py-3 text-[16px] font-semibold disabled:opacity-50">{pending === 'save' ? zh ? '正在保存…' : 'Saving…' : t('common.save')}</button></div>}>
-      <div className="space-y-4" aria-busy={!!pending}>
-        {field('name', t('gear.called'))}
-        {field('realName', t('gear.realName'))}
-        {field('relation', t('gear.relation'))}
-        {field('calledMe', t('gear.calledMe'))}
-        {field('birthday', t('gear.birthday'), t('seek.time.birthday.ph'))}
-        {field('catchphrase', zh?'口头禅':'Catchphrase')}
-        {field('years', t('gear.years'), t('seek.time.years.ph'))}
-        {field('place', t('gear.place'), t('seek.place.ph'))}
-        {failure && <p role="alert" className="text-[13px] leading-relaxed text-coral">{failure.text}</p>}
-        {managed && (failure?.kind === 'conflict' || failure?.kind === 'missing') && <button disabled={!!pending} onClick={() => { void reload() }} className="min-h-11 text-[14px] text-sky-deep disabled:opacity-50">{pending === 'reload' ? zh ? '正在读取…' : 'Loading…' : zh ? '查看最新资料' : 'View latest profile'}</button>}
-      </div>
-    </Sheet>
-  )
+  </Sheet>
 }
 
 /* ================================ 围坐 ================================ */
@@ -1443,7 +1200,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
   }, [remote.feedback, remote.clearFeedback])
   const [selected, setSelected] = useState<number | null>(null)
   const timers = useRef<number[]>([])
-  const { scroller, highlighted } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId)
+  const { scroller, highlighted } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId, serviceConversation ? remote.markRepliesRead : undefined)
   const paging = useRef(false)
   useEffect(() => {
     const list = scroller.current
@@ -1523,7 +1280,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
       <div className="app-composer relative z-10 shrink-0 border-t border-line bg-canvas rounded-t-[26px] px-3 pt-2.5 pb-[30px]">
         {composerStatus && <p id="gather-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
         <div className="flex items-end gap-2">
-          <textarea value={displayedDraft} readOnly={!!serviceConversation && (remote.sending || remote.pendingText !== undefined)} onChange={(e) => { setComposerStatus(null); setDraft(e.target.value) }} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send() } }} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'gather-composer-status' : undefined} placeholder={t('talk.ph')} className="min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-paper ring-1 ring-line px-4 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
+          <textarea value={displayedDraft} readOnly={!!serviceConversation && (remote.sending || remote.pendingText !== undefined)} onChange={(e) => { setComposerStatus(null); setDraft(e.target.value) }} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send() } }} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'gather-composer-status' : undefined} placeholder={t('talk.ph')} className="min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-paper ring-1 ring-line px-4 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
           <button onClick={send} disabled={!displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={t('talk.send')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform"><I.Send className="h-5 w-5" /></button>
         </div>
       </div>

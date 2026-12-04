@@ -20,7 +20,6 @@ export function isNativeRuntime(): boolean {
 }
 
 function dispatch(): boolean {
-  if (!isNativeRuntime()) return false
   const stack = [...entries].sort((a, b) => b.priority - a.priority || b.order - a.order)
   for (const entry of stack) {
     if (!entries.has(entry)) continue
@@ -40,12 +39,66 @@ function dispatch(): boolean {
   return false
 }
 
-/** Native host back only; browser keyboard and history navigation are untouched. */
+// Opted-in editors share one same-document history entry, including nested sheets.
+// No draft, phone number or other application data is written to browser history.
+const stepKey = '__xijieEditStep'
+const browserSteps = new Set<symbol>()
+let stepArmed = false
+let removingStep = false
+let listening = false
+
+function syncBrowserStep() {
+  if (removingStep) return
+  if (browserSteps.size) {
+    if (!listening) {
+      window.addEventListener('popstate', onBrowserBack)
+      listening = true
+    }
+    if (!history.state?.[stepKey]) {
+      history.pushState({ ...history.state, [stepKey]: true }, '')
+    }
+    stepArmed = true
+  } else if (stepArmed && history.state?.[stepKey]) {
+    // The user closed the editor with its on-screen control.
+    removingStep = true
+    history.back()
+  } else if (listening) {
+    window.removeEventListener('popstate', onBrowserBack)
+    listening = false
+    stepArmed = false
+  }
+}
+
+function onBrowserBack(event: PopStateEvent) {
+  if (event.state?.[stepKey]) return
+  const handleBack = stepArmed && !removingStep && browserSteps.size > 0
+  stepArmed = false
+  removingStep = false
+  if (handleBack) dispatch()
+  // Let React apply the close/step change before deciding whether another
+  // Back press belongs to this editor or to the preceding website.
+  window.setTimeout(syncBrowserStep, 0)
+}
+
+export function useBrowserBackStep(enabled: boolean) {
+  useEffect(() => {
+    if (!enabled || isNativeRuntime()) return
+    const step = Symbol()
+    browserSteps.add(step)
+    queueMicrotask(syncBrowserStep)
+    return () => {
+      browserSteps.delete(step)
+      queueMicrotask(syncBrowserStep)
+    }
+  }, [enabled])
+}
+
+/** Active editors on the web and the native host both use the frontmost handler. */
 export function useNativeBack(handler: BackHandler, enabled = true, priority = 0, elementRef?: RefObject<HTMLElement | null>) {
   const latest = useRef({ handler, elementRef })
   latest.current = { handler, elementRef }
   useEffect(() => {
-    if (!enabled || !isNativeRuntime()) return
+    if (!enabled) return
     const entry: Entry = {
       order: ++order,
       priority,
@@ -53,7 +106,7 @@ export function useNativeBack(handler: BackHandler, enabled = true, priority = 0
     }
     entries.add(entry)
     const host = window as NativeWindow
-    host.__xijieNativeBack = dispatch
+    if (isNativeRuntime()) host.__xijieNativeBack = dispatch
     return () => {
       entries.delete(entry)
       if (!entries.size && host.__xijieNativeBack === dispatch) delete host.__xijieNativeBack

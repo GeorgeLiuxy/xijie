@@ -32,6 +32,7 @@ let letterEngine:LetterEngine|undefined
 let gatherEngine:GatherEngine|undefined
 let photoEngine:PhotoEngine|undefined
 let storyEngine:StoryEngine|undefined
+let encounterTimer:NodeJS.Timeout|undefined, encounterWork:Promise<void>|undefined
 let recoveryTimer:NodeJS.Timeout|undefined
 let speechTimer: NodeJS.Timeout | undefined, speechWork: Promise<void> | undefined
 const speechLifetime = new AbortController()
@@ -39,9 +40,11 @@ async function stop() {
   if (stopping) return
   stopping = true
   clearInterval(recoveryTimer)
+  clearTimeout(encounterTimer)
   clearInterval(speechTimer)
   speechLifetime.abort()
   await speechWork
+  await encounterWork
   engine?.stop()
   letterEngine?.stop()
   gatherEngine?.stop()
@@ -59,6 +62,20 @@ try {
   await pool.query('SELECT m.photo_reply_job_id,p.media_version FROM messages m LEFT JOIN message_media p ON p.message_id=m.id LIMIT 0')
   await queue.start()
   const store=new ConversationStore(pool, new Dependencies(config), queue)
+  await pool.query('SELECT interest FROM encounter_plans LIMIT 0')
+  await pool.query('SELECT scene_version,opening,outcome,resumed_from,pursuit,initiative,exchange,social_source,practice_step FROM encounter_events LIMIT 0')
+  const scheduleEncounters=(delay:number)=>{
+    encounterTimer=setTimeout(()=>{
+      if(stopping)return
+      let nextDelay=60000
+      encounterWork=store.encounters.runCycle().then(result=>{if(result.full)nextDelay=1000})
+        .catch(()=>console.error('World encounter scheduling was interrupted.')).finally(()=>{
+          encounterWork=undefined
+          if(!stopping)scheduleEncounters(nextDelay)
+        })
+    },delay).unref()
+  }
+  scheduleEncounters(1000)
   const speechSettings = replySpeechConfig()
   if (speechSettings.enabled && speechSettings.model) {
     await pool.query('SELECT id FROM chat_reply_speech LIMIT 0')

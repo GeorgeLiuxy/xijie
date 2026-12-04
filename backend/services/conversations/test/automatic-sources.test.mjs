@@ -17,7 +17,7 @@ test('automatic source request boundaries reject broad scans, duplicate IDs and 
 })
 
 test('automatic chat sources deliver exact committed events and validate original provenance without treasured memories',{timeout:60000},async t=>{
- const f=await fixture(t),sources=new AutomaticSourceStore(f.pool,f.dependencies),a=f.account(),b=f.account()
+ const f=await fixture(t),sources=new AutomaticSourceStore(f.pool,f.dependencies),a=f.account({automaticMemory:true}),b=f.account()
  const ca=(await f.store.ensure(a.id,a.person.id,randomUUID())).conversation
  const cb=(await f.store.ensure(b.id,b.person.id,randomUUID())).conversation
  const send=(account,conversation,value)=>f.store.send(account.id,conversation.id,randomUUID(),text(value),randomUUID())
@@ -51,7 +51,7 @@ test('automatic chat sources deliver exact committed events and validate origina
   assert.equal(raw.sequence,'9007199254740993');assert.equal(raw.aiAuthorizationVersion,1)
   assert.equal(raw.accountId,a.id);assert.equal(raw.personId,a.person.id);assert.deepEqual(raw.context,[])
   await f.pool.query('UPDATE generation_jobs SET ai_authorization_version=0 WHERE id=$1',[first.generationJobId])
-  assert.equal((await sources.source(a.id,first.message.id)).aiAuthorizationVersion,0)
+  await assert.rejects(sources.source(a.id,first.message.id),{status:404})
   await assert.rejects(sources.source(b.id,first.message.id),{status:404})
   await f.pool.query('UPDATE generation_jobs SET ai_authorization_version=1 WHERE id=$1',[first.generationJobId])
   const running=await f.store.claim(first.generationJobId)
@@ -74,6 +74,8 @@ test('automatic chat sources deliver exact committed events and validate origina
   assert.equal(raw.context.some(message=>message.id===first.message.id),false)
   assert.equal(raw.context.some(message=>message.authorKind==='persona'),false)
   await f.pool.query('UPDATE generation_jobs SET ai_authorization_version=2 WHERE source_message_id=$1',[anchor.message.id])
+  await assert.rejects(sources.source(a.id,anchor.message.id),{status:404})
+  f.accounts.get(a.id).aiTextProcessing.authorizationVersion=2
   raw=await sources.source(a.id,anchor.message.id)
   assert.deepEqual(raw.context,[])
   const secondPerson={...a.person,id:randomUUID()};f.people.set(secondPerson.id,secondPerson)
@@ -97,6 +99,40 @@ test('automatic chat sources deliver exact committed events and validate origina
    return account
   }
   try{await assert.rejects(sources.source(a.id,anchor.message.id),{status:403})}finally{f.dependencies.account=original}
+ })
+ await t.test('chat-only messages never become automatic sources or context after a later broad grant',async()=>{
+  const actor=f.account(), account=f.accounts.get(actor.id), chat=(await f.store.ensure(actor.id,actor.person.id,randomUUID())).conversation
+  account.aiTextProcessing={allowed:false,authorizationVersion:1}
+  account.directTextProcessing={allowed:true,authorizationVersion:1}
+  const narrow=await send(actor,chat,'Only for the synthetic direct conversation')
+  const refs=[{id:narrow.message.id,version:1}]
+  for(const wide of [false,true]){
+   if(wide){
+    delete account.directTextProcessing
+    account.aiTextProcessing={allowed:true,authorizationVersion:2,automaticMemoryAllowed:true}
+   }
+   assert.equal((await sources.events([actor.id])).length,0)
+   assert.deepEqual((await sources.validate(actor.id,actor.person.id,refs)).valid,[])
+   await assert.rejects(sources.source(actor.id,narrow.message.id),{status:404})
+  }
+  const broad=await send(actor,chat,'Synthetic input covered by the current broad grant')
+  const readable=await sources.source(actor.id,broad.message.id)
+  assert.equal(readable.text,broad.message.text)
+  assert.deepEqual(readable.context,[])
+  for(const permission of [{allowed:false,authorizationVersion:2,automaticMemoryAllowed:true},{allowed:true,authorizationVersion:2},{allowed:true,authorizationVersion:3,automaticMemoryAllowed:true}]){
+   account.aiTextProcessing=permission
+   await assert.rejects(sources.source(actor.id,broad.message.id),{status:404})
+  }
+  account.aiTextProcessing={allowed:true,authorizationVersion:2,automaticMemoryAllowed:true}
+  const read=f.dependencies.account
+  let reads=0
+  f.dependencies.account=async id=>{
+   const value=await read(id)
+   if(id===actor.id && ++reads===2)value.aiTextProcessing.automaticMemoryAllowed=false
+   return value
+  }
+  try{await assert.rejects(sources.source(actor.id,broad.message.id),{status:404});assert.equal(reads,2)}
+  finally{f.dependencies.account=read}
  })
  await t.test('only the dedicated memory service may poll, read or acknowledge source events',async()=>{
   const token=randomBytes(32).toString('hex'),wrong=randomBytes(32).toString('hex')

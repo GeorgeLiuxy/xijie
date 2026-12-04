@@ -86,7 +86,7 @@ async function harness(store = storage()) {
     const policy = policies.get(body.purpose)
     if (!policy || body.policyId !== policy.id || body.version !== policy.version || body.expectedAuthorizationVersion !== (record(id, body.purpose)?.authorizationVersion ?? 0)) return deny(412, 'VERSION_CONFLICT')
     if (body.decision === 'grant' && active(id, 'privacy_notice')?.decision !== 'acknowledge') return deny(403, 'FORBIDDEN')
-    const result = { id: randomUUID(), policyId: body.policyId, version: body.version, purpose: body.purpose, decision: body.decision, authorizationVersion: body.expectedAuthorizationVersion + 1 }
+    const result = { id: randomUUID(), policyId: body.policyId, version: body.version, purpose: body.purpose, decision: body.decision, authorizationVersion: body.expectedAuthorizationVersion + 1, ...(body.grantScope ? { grantScope: body.grantScope } : {}) }
     state(id).set(body.purpose, { ...result, noticeVersion: body.decision === 'grant' ? record(id, 'privacy_notice').authorizationVersion : null })
     receipts.set(id + ':' + call.key, { body: copy(body), result })
     writes.push({ sessionId: id, body: copy(body), key: call.key })
@@ -94,8 +94,8 @@ async function harness(store = storage()) {
     return json(result)
   }
   const context = (id = sessionId) => ({ sessionId: id, onUnauthorized: () => unauthorized.push(id), onChanged: () => changed.push(id) })
-  const client = (id = sessionId, controller = new AbortController()) => ({
-    api: modules.consentBundle.namespace.consentBundle(context(id), controller.signal, 'zh-CN'), controller,
+  const client = (id = sessionId, controller = new AbortController(), scope) => ({
+    api: modules.consentBundle.namespace.consentBundle(context(id), controller.signal, 'zh-CN', scope), controller,
   })
   const seed = (purpose, id = sessionId) => {
     const policy = policies.get(purpose), version = (record(id, purpose)?.authorizationVersion ?? 0) + 1
@@ -330,4 +330,90 @@ test('invalid policy metadata or missing authority cannot trigger any consent mu
     assert.equal(h.calls.filter(call => call.method === 'POST').length, 0)
     assert.equal(h.store.getItem(h.pendingKey(h.sessionId)), null)
   }
+})
+
+test('saving a character requests only the displayed storage purposes, even after an interrupted grant', async () => {
+  const h = await harness()
+  const open = scope => h.client(h.sessionId, new AbortController(), scope).api
+  const story = open('story')
+  const shown = await story.load()
+  assert.deepEqual(Array.from(shown.documents, doc => doc.purpose), ['privacy_notice', 'private_story_storage'])
+  let lost = false
+  h.afterPost = call => {
+    if (!lost && call.body.purpose === 'private_story_storage') { lost = true; throw TypeError('Lost response') }
+  }
+  await assert.rejects(story.grant(shown), /Lost response/)
+  assert.equal(open('all').hasPending, false)
+  assert.equal((await open('story').retry()).complete, true)
+  assert.deepEqual(h.writes.map(write => write.body.purpose), ['privacy_notice', 'private_story_storage'])
+
+  const photos = open('personPhotos')
+  const snapshot = await photos.load()
+  assert.equal(snapshot.complete, false)
+  assert.equal((await photos.grant(snapshot)).complete, true)
+  assert.deepEqual(h.writes.map(write => write.body.purpose), ['privacy_notice', 'private_story_storage', 'private_person_photo_storage'])
+  assert.equal((await open('all').load()).complete, false)
+})
+
+test('private chat grants only direct text, requests production permission only when required and resumes a lost response', async () => {
+  for (const production of [false, true]) {
+    const h = await harness()
+    h.seed('privacy_notice'); h.seed('private_story_storage')
+    let available = false
+    h.metaTransform = meta => {
+      meta.requiresProductionModelConsent = production
+      if (available !== undefined) meta.directChatModelAvailable = available
+      meta.directTextProcessing = { ...meta.aiTextProcessing }
+      if (h.record(h.sessionId, 'ai_text_processing')?.grantScope === 'direct_chat') {
+        meta.aiTextProcessing = { allowed: false, authorizationVersion: meta.directTextProcessing.authorizationVersion }
+      }
+      return meta
+    }
+    const open = () => h.client(h.sessionId, new AbortController(), 'directChat').api
+    const chat = open(), unavailable = await chat.load()
+    assert.equal(unavailable.directChatModelAvailable, false)
+    await assert.rejects(chat.grant(unavailable), error => error.code === 'DIRECT_CHAT_MODEL_UNAVAILABLE')
+    assert.equal(h.writes.length, 0)
+    available = production ? true : undefined
+    const shown = await chat.load()
+    const required = ['ai_text_processing', ...(production ? ['production_model_execution'] : [])]
+    assert.deepEqual(Array.from(shown.documents, doc => doc.purpose), ['privacy_notice', ...required])
+    assert.equal(h.writes.length, 0)
+    h.afterPost = () => { h.afterPost = undefined; throw TypeError('Lost receipt') }
+    await assert.rejects(chat.grant(shown), /Lost receipt/)
+    available = false
+    await assert.rejects(open().retry(), error => error.code === 'DIRECT_CHAT_MODEL_UNAVAILABLE')
+    assert.equal(h.writes.length, 1)
+    available = true
+    assert.equal((await open().retry()).complete, true)
+    assert.deepEqual(h.writes.map(write => write.body.purpose), required)
+    assert.equal(h.writes[0].body.grantScope, 'direct_chat')
+    assert.equal((await h.client().api.load()).complete, false)
+    // An existing wider grant already covers chat. Reading or confirming chat leaves it untouched.
+    h.seed('ai_text_processing')
+    const again = open()
+    assert.equal((await again.grant(await again.load())).complete, true)
+    assert.equal(h.writes.length, required.length)
+  }
+})
+
+test('older servers and revoked text storage cannot receive a broad fallback grant from a chat', async () => {
+  const h = await harness()
+  const chat = h.client(h.sessionId, new AbortController(), 'directChat').api
+  await assert.rejects(chat.load(), error => error.code === 'DIRECT_CHAT_SCOPE_UNSUPPORTED')
+  h.metaTransform = meta => ({...meta, requiresProductionModelConsent: true, directTextProcessing: meta.aiTextProcessing})
+  await assert.rejects(chat.load(), error => error.code === 'DIRECT_CHAT_STORAGE_REQUIRED')
+  assert.equal(h.writes.length, 0)
+})
+
+test('a chat permission sheet opened before withdrawal on another device cannot override that withdrawal', async () => {
+  const h = await harness()
+  h.seed('privacy_notice'); h.seed('private_story_storage'); h.seed('ai_text_processing')
+  h.metaTransform = meta => ({...meta, requiresProductionModelConsent:true, directTextProcessing:meta.aiTextProcessing})
+  const chat = h.client(h.sessionId, new AbortController(), 'directChat').api
+  const shown = await chat.load()
+  h.seed('ai_text_processing')
+  h.record(h.sessionId, 'ai_text_processing').decision = 'revoke'
+  await assert.rejects(chat.grant(shown), error => error.code === 'CONSENT_CHANGED')
+  assert.equal(h.writes.length, 0)
 })

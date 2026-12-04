@@ -18,6 +18,7 @@ export type ServiceConversation = {
   accountId: string
   anchor?: ConversationAnchor
   onUnauthorized: () => void
+  onOpenSettings?: () => void
   onMissing?: () => void
   onMessages?: (messages: Msg[]) => void
 } & ({ personId: string; target?: never } | { target: ConversationTarget; personId?: never })
@@ -26,6 +27,7 @@ const targetKey = (service: ServiceConversation) => { const target = targetOf(se
 const conversationPath=(scope:Scope,id:string)=>scope.service.storyBranchId?'/v1/story-branches/'+scope.service.storyBranchId:'/v1/conversations/'+id
 const gathering = (service: ServiceConversation) => targetOf(service).kind === 'gather'
 export type ConversationSummary = {
+  firstUnreadReplyId?: string
   kind: 'direct' | 'gather'
   conversationId: string | null
   personId: string | null
@@ -40,6 +42,7 @@ export type ConversationSummary = {
 }
 type UnreadLetterReply = { personId: string; letterId: string; createdAt: string }
 type Message = {
+  unreadReply?: true
   inputMode?:'typed'|'transcribed'
   id: string; conversationId: string; sequence: string; kind: 'text' | 'gift' | 'photo'; text: string; photo?: Omit<PostPhoto, 'id'> & { mediaId: string }; gift?: (GiftDeliveryDTO & { deliveryId: string; direction?: 'sent' }) | (ReceivedGiftDTO & { direction: 'received'; receivedGiftId: string }); canSuggestMemory?: boolean
   author: { kind: 'self' } | { kind: 'persona'; personId?: string; displayName: string; aiGenerated: true }
@@ -58,9 +61,10 @@ type Scope = {
   messages: Map<string, Message>; ids: Map<string, number>; removed: Set<string>
   pages: number; older: string | null; after: string | null; readVersion: number; reading?: AbortController
   anchor?: string; olderPages: number; newerPages: number; authorityRevision: number; expanding: boolean
-  jobs: Map<string, { terminal: boolean; notify: boolean; kind?: 'gather_reply' | 'photo_reply' | 'story_reply' }>; sending: boolean
+  jobs: Map<string, { terminal: boolean; active?: boolean; notify: boolean; kind?: 'gather_reply' | 'photo_reply' | 'story_reply' }>; sending: boolean
   deleteKeys: Map<string, string>; deleting: Set<string>; polling: boolean; intent?: Intent; uiMessages?: Msg[]; inaccessible?: boolean
   replyBaseline?: string; noticedReplies: Set<string>
+  editableIntent?: Intent
   canSend?: boolean
   photoUpload?: ChatPhotoUpload; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean
 }
@@ -122,6 +126,7 @@ export async function readConversationSummaries(sessionId: string, signal: Abort
       if (!(item.kind === 'direct' && typeof item.personId === 'string' && uuid.test(item.personId)
         || item.kind === 'gather' && item.personId === null && typeof item.worldId === 'string' && uuid.test(item.worldId) && typeof item.conversationId === 'string') || typeof item.title !== 'string'
         || item.conversationId !== null && !uuid.test(item.conversationId)
+        || item.firstUnreadReplyId !== undefined && (!item.conversationId || !uuid.test(item.firstUnreadReplyId))
         || item.lastActivityAt !== null && !Number.isFinite(Date.parse(item.lastActivityAt))
         || item.lastCall!==undefined&&(item.kind!=='direct'||!uuid.test(item.lastCall.id)||item.lastCall.mode!=='voice'||!Number.isFinite(Date.parse(item.lastCall.endedAt))||!Number.isSafeInteger(item.lastCall.durationSeconds)||item.lastCall.durationSeconds<0)
         || item.lastMessage !== null && (typeof item.lastMessage?.preview !== 'string' || !uuid.test(item.lastMessage.id)
@@ -214,6 +219,7 @@ function readIntent(service: ServiceConversation): Intent | undefined {
   } catch { /* An unavailable browser store does not establish an identity. */ }
 }
 function saveIntent(scope: Scope, intent?: Intent) {
+  if (scope.editableIntent !== intent) scope.editableIntent = undefined
   scope.intent = intent
   try {
     if (intent) sessionStorage.setItem(intentKey(scope.service), JSON.stringify(intent))
@@ -233,6 +239,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   const [view, setView] = useState<View>(() => emptyView(key))
   const [feedback, setFeedback] = useState<{ id: number; text: string; placement: 'toast' | 'composer' } | null>(null)
   const [support, setSupport] = useState<{ scopeKey: string; jobId: string } | null>(null)
+  const [chatPermission, setChatPermission] = useState<{ scope: Scope; intent: Intent } | null>(null)
   const feedbackId = useRef(0)
   const live = (scope: Scope) => current.current === scope && !scope.lifetime.signal.aborted
     && callbacks.current?.accountId === scope.service.accountId && targetKey(callbacks.current) === targetKey(scope.service)
@@ -304,6 +311,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         }
         return {
           id, kind: message.author.kind === 'self' ? 'me' : 'him', text: message.text,
+          ...(message.unreadReply === true && message.author.kind === 'persona' ? {unreadReply: true as const} : {}),
           ...(message.author.kind==='self'&&message.inputMode==='transcribed'?{voice:true}:{}),
           time: fmtTime(lang, new Date(message.createdAt)), at: Date.parse(message.createdAt),
           serverId: message.id, serverVersion: message.version, sequence: message.sequence, generationJobId: message.generationJobId,
@@ -314,13 +322,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const previous = scope.uiMessages
     const same = previous && previous.length === messages.length && previous.every((message, index) =>
       message.serverId === messages[index].serverId && message.serverVersion === messages[index].serverVersion
-      && message.kind === messages[index].kind && message.generationKind === messages[index].generationKind && message.canSuggestMemory === messages[index].canSuggestMemory && message.sourceDomain === messages[index].sourceDomain
+      && message.kind === messages[index].kind && message.unreadReply === messages[index].unreadReply && message.generationKind === messages[index].generationKind && message.canSuggestMemory === messages[index].canSuggestMemory && message.sourceDomain === messages[index].sourceDomain
       && ('text' in message && 'text' in messages[index] && message.text === messages[index].text
         || message.kind === 'photo' && messages[index].kind === 'photo' && JSON.stringify(message.photo) === JSON.stringify(messages[index].photo)) && message.at === messages[index].at
       && (message.kind !== 'him' || messages[index].kind !== 'him' || message.speakerDisplayName === messages[index].speakerDisplayName && message.speakerPersonId === messages[index].speakerPersonId))
     const visible = same ? previous : messages
     scope.uiMessages = visible
-    const typing = [...scope.jobs.values()].some(job => !job.terminal), hasOlder = !!scope.older, hasNewer = !!scope.anchor && !!scope.after
+    const typing = [...scope.jobs.values()].some(job => job.active && !job.terminal), hasOlder = !!scope.older, hasNewer = !!scope.anchor && !!scope.after
     const target = targetOf(scope.service)
     const pendingPhoto = target.kind === 'direct' && !!(scope.photoUpload?.intent ?? readChatPhotoIntent(scope.service.accountId, target.personId))
     setView(previous => previous.key === scope.key && previous.messages === visible && previous.loading === loading
@@ -339,6 +347,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   function hide(scope: Scope) {
     scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.inaccessible = true
+    scope.editableIntent = undefined
+    setChatPermission(previous => previous?.scope === scope ? null : previous)
     publish(scope)
     callbacks.current?.onMissing?.()
   }
@@ -346,6 +356,18 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   function recent(scope: Scope) {
     scope.anchor = undefined; scope.olderPages = 0; scope.newerPages = 0; scope.pages = 1
     scope.older = null; scope.after = null
+  }
+
+  function appendSent(scope: Scope, message: Message) {
+    scope.readVersion++
+    scope.reading?.abort()
+    if (scope.anchor) {
+      // A search result can be pages away from the new message.
+      scope.messages.clear()
+      recent(scope)
+    }
+    scope.replyBaseline = message.sequence
+    scope.messages.set(message.id, message)
   }
 
   type Detail = { id: string; kind?: 'direct' | 'gather'; worldId?: string; personId?: string | null; canSend?: boolean; version?: number }
@@ -490,12 +512,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         try {
           const kind = status.kind ?? (gathering(scope.service) ? 'gather_reply' : undefined)
           const result = await api<Job>(scope, scope.service.storyBranchId?'/v1/story-generation-jobs/'+id:'/v1/generation-jobs/' + id + (kind ? '?kind=' + kind : ''))
-          if (!live(scope) || authority !== scope.authorityRevision) return
+          if (!live(scope) || authority !== scope.authorityRevision || status.terminal) return
           const job = result.data
           if (job.id !== id || !['queued', 'running', 'succeeded', 'failed', 'blocked', 'canceled'].includes(job.state)
             || kind === 'gather_reply' && (job.kind !== 'gather_reply' || !Array.isArray(job.replyIds) || job.replyIds.some(value => !uuid.test(value)))
             || kind === 'photo_reply' && job.kind !== 'photo_reply' || scope.service.storyBranchId&&job.kind!=='story_reply') throw new ConversationError(502, 'INVALID_RESPONSE')
-          if (job.state !== 'queued' && job.state !== 'running') {
+          status.active = job.state === 'queued' || job.state === 'running'
+          if (!status.active) {
             status.terminal = true
             if (job.state === 'succeeded') committed = true
             if (job.state === 'blocked' && job.failure?.code === 'SELF_HARM_SUPPORT_REQUIRED') {
@@ -520,6 +543,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
           }
         } catch (error) {
           if (!live(scope) || authority !== scope.authorityRevision) return
+          status.active = false
           if (error instanceof ConversationError && error.status === 404) status.terminal = true
           else if (error instanceof ConversationError && error.status === 401) fail(scope, error)
         }
@@ -532,7 +556,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   }
 
   useEffect(() => {
-    if (!service) { current.current = null; setView(emptyView()); return }
+    if (!service) { current.current = null; setChatPermission(null); setView(emptyView()); return }
     const scope: Scope = {
       key, service, lifetime: new AbortController(), requests: new Set(), openKey: crypto.randomUUID(),
       messages: new Map(), ids: new Map(), removed: new Set(), pages: 1, older: null, after: null,
@@ -542,6 +566,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       noticedReplies: new Set(),
     }
     current.current = scope
+    setChatPermission(null)
     setFeedback(null)
     setView({ ...emptyView(key), loading: true, pendingText: scope.intent?.text,pendingInputMode:scope.intent?.body.inputMode })
     let timer = 0
@@ -553,6 +578,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const authority = scope.authorityRevision
       try { await history(scope, initial); if (live(scope)) await jobs(scope) }
       catch (error) { if (live(scope) && authority === scope.authorityRevision && !(error instanceof DOMException && error.name === 'AbortError')) {
+        for (const job of scope.jobs.values()) job.active = false
         if (error instanceof ConversationError && (error.status === 404 || error.status === 401)) hide(scope)
         else if (error instanceof ConversationError && error.status === 403) { scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null }
         fail(scope, error); publish(scope)
@@ -712,9 +738,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       if (!validMessage(message, id) || message.kind !== 'photo' || message.clientMessageId !== intent.clientMessageId
         || message.photo?.mediaId !== intent.media.id || message.photo.version !== intent.media.version || !uuid.test(result.data.generationJobId)
         || message.generationJobId !== result.data.generationJobId) throw new ConversationError(502, 'INVALID_RESPONSE')
-      scope.readVersion++; scope.reading?.abort(); recent(scope)
-      scope.replyBaseline = message.sequence
-      scope.messages.clear(); scope.messages.set(message.id, message)
+      appendSent(scope, message)
       scope.jobs.set(result.data.generationJobId, { terminal: false, notify: true, kind: 'photo_reply' })
       await upload.capture?.sent({ messageId: message.id, conversationId: id, clientMessageId: intent.clientMessageId, mediaId: intent.media.id, mediaVersion: intent.media.version })
       await upload.finish()
@@ -760,6 +784,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       return false
     }
     if ([...value].length > 4000) { fail(scope, new ConversationError(400, 'INVALID_ARGUMENT'), true); return false }
+    scope.editableIntent = undefined
     scope.sending = true
     const authority = scope.authorityRevision
     publish(scope)
@@ -790,12 +815,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
           || result.data.message.text !== value)) {
         throw new ConversationError(502, 'INVALID_RESPONSE')
       }
-      scope.readVersion++
-      scope.reading?.abort()
-      recent(scope)
-      scope.replyBaseline = result.data.message.sequence
-      scope.messages.clear()
-      scope.messages.set(result.data.message.id, result.data.message)
+      appendSent(scope, result.data.message)
       scope.jobs.set(result.data.generationJobId, { terminal: false, notify: true })
       saveIntent(scope)
       publish(scope)
@@ -821,7 +841,17 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       }
       if (error instanceof ConversationError && error.code === 'INVALID_ARGUMENT') saveIntent(scope)
       if (error instanceof ConversationError && (error.status === 404 || error.status === 401)) hide(scope)
-      fail(scope, error, true)
+      if (error instanceof ConversationError && error.status === 403 && error.code === 'AI_PERMISSION_REQUIRED'
+          && !gathering(scope.service) && !scope.service.storyBranchId) {
+        setChatPermission({ scope, intent })
+      } else if (error instanceof ConversationError && error.status === 409 && error.code === 'MODEL_EXECUTION_UNAVAILABLE'
+          && !gathering(scope.service) && !scope.service.storyBranchId) {
+        scope.editableIntent = intent
+        notify(scope, zh ? 'AI 回复暂未开放。这条消息没有发送。你可以继续编辑，稍后再试。'
+          : 'AI replies are currently unavailable. Your message has not been sent. You can keep editing and try again later.', 'composer')
+      } else {
+        fail(scope, error, true)
+      }
       return false
     } finally { if (live(scope)) { scope.sending = false; publish(scope) } }
   }
@@ -876,10 +906,53 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     catch (error) { if (scope.anchor) scope.newerPages--; fail(scope, error) }
     finally { scope.expanding = false }
   }
+  const markRepliesRead = useCallback(async (ids: string[]) => {
+    const scope = current.current
+    if (!scope || scope.key !== key || !live(scope) || !scope.conversation || scope.service.storyBranchId) return
+    const messageIds = ids.filter(id => scope.messages.get(id)?.unreadReply === true).slice(0, 50)
+    if (!messageIds.length) return
+    try {
+      const result = await api<{read:boolean}>(scope, '/v1/conversations/' + scope.conversation + '/read-replies', {
+        method: 'POST', headers: { 'Content-Type':'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({messageIds}),
+      })
+      if (!live(scope) || result.data.read !== true) return
+      for (const id of messageIds) {
+        const message = scope.messages.get(id)
+        if (message) delete message.unreadReply
+      }
+      publish(scope)
+    } catch { /* The next visible receipt retries. An unknown outcome never clears the badge locally. */ }
+  }, [key])
   const displayed = view.key === key ? view : emptyView(key)
+  const permission = chatPermission && live(chatPermission.scope) && chatPermission.scope.intent === chatPermission.intent ? chatPermission : null
+  function finishChatPermission(agreed: boolean) {
+    if (!permission || !live(permission.scope) || permission.scope.inaccessible || permission.scope.intent !== permission.intent) return false
+    setChatPermission(null)
+    if (agreed) {
+      permission.scope.editableIntent = permission.intent
+    } else {
+      // An explicit permission refusal precedes acceptance. Release only this rejected command for editing.
+      saveIntent(permission.scope)
+      publish(permission.scope)
+    }
+    notify(permission.scope, agreed
+      ? zh ? '已确认。检查好原文后，点发送即可。' : 'Your choice is saved. Review your message, then select Send.'
+      : zh ? '这条消息没有发送。你可以继续编辑。' : 'Your message has not been sent. You can keep editing.', 'composer')
+    return true
+  }
+  const scope = current.current
+  const editable = scope && live(scope) && !scope.sending && scope.intent && scope.editableIntent === scope.intent ? scope.intent : undefined
+  function editRejectedText() {
+    if (!scope || !editable || !live(scope) || scope.sending || scope.editableIntent !== editable || scope.intent !== editable) return
+    saveIntent(scope)
+    publish(scope)
+  }
   const retryPhoto = displayed.pendingPhoto && (displayed.photoNeedsSelection || displayed.photoCaptureMissing) && current.current?.key === key ? current.current.photoUpload?.intent : undefined
   return { ...displayed, conversationId:current.current?.key===key?current.current.conversation:undefined,feedback, clearFeedback,
+    editRejectedText: editable ? editRejectedText : undefined,
+    chatPermission: permission ? { id: permission.intent.clientMessageId, finish: finishChatPermission } : undefined,
     safetySupport: support?.scopeKey === key ? support.jobId : undefined,
     dismissSafetySupport: () => setSupport(null),
-    send, sendPhoto, takePhoto, resumeCapture, stopPhotoRetry: () => stopPhotoRetry(retryPhoto), readPhoto, remove, loadOlder, loadNewer }
+    send, sendPhoto, takePhoto, resumeCapture, stopPhotoRetry: () => stopPhotoRetry(retryPhoto), readPhoto, remove, loadOlder, loadNewer, markRepliesRead }
 }

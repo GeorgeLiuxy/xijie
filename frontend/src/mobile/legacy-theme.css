@@ -1,6 +1,6 @@
 /* Bounded fallbacks for the native WebView 103 core flows. Modern CSS stays authoritative. */
 @supports not (color: color-mix(in srgb, red, white)) {
-  .app-device-frame { --legacy-ink-rgb: 41, 69, 66; --legacy-sky-rgb: 94, 154, 150; }
+  .app-device-frame { --legacy-ink-rgb: 32, 56, 70; --legacy-sky-rgb: 56, 111, 132; }
   .app-device-frame.night { --legacy-ink-rgb: 238, 241, 236; --legacy-sky-rgb: 143, 192, 187; }
 
   /* Keep ordinary controls on theme-aware surfaces, including after a theme switch. */

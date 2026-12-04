@@ -4,11 +4,12 @@ import type { IdentityConfig } from './config.js'
 import { ATTEMPT_SECONDS } from './config.js'
 import { ExperienceError, ExperienceProvider, type ExperienceState } from './experience.js'
 import type { OidcProvider } from './oidc.js'
-import { IdentityStore, type ClientPurpose } from './store.js'
+import { IdentityStore, StoreError, type ClientPurpose } from './store.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const token = () => randomBytes(32).toString('base64url')
 type Challenge = {
+  accepted_terms_sha256: string | null
   id: string; browser_hash: string; phone_hash: string; purpose: ClientPurpose; phase: string;
   attempt_id: string | null; context_cipher: string | null; result_cipher: string | null;
   operation_key: string | null; code_hash: string | null; last_result: 'incorrect' | 'expired' | null;
@@ -60,7 +61,7 @@ export class EmbeddedAuth {
     return { id: row.id, expiresAt: row.expires_at.toISOString(), resendAt: row.resend_at.toISOString() }
   }
 
-  async start(input: { browserHash: string; sessionHash: string | null; key: string; phone: string; purpose: ClientPurpose }) {
+  async start(input: { browserHash: string; sessionHash: string | null; key: string; phone: string; acceptedTerms?: string; purpose: ClientPurpose }) {
     const phoneHash = this.proof('phone:' + input.phone)
     const reserved = await this.transaction(async client => {
       // Lock in deterministic order. Rate limits apply across attempts, browser sessions and provider errors.
@@ -68,12 +69,13 @@ export class EmbeddedAuth {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['xijie/sms/' + name])
       }
       const prior = (await client.query<Challenge>(
-        'SELECT * FROM auth_sms_challenges WHERE browser_hash=$1 AND idempotency_key=$2', [input.browserHash, input.key],
+        "SELECT c.*, to_jsonb(a)->>'accepted_terms_sha256' AS accepted_terms_sha256 FROM auth_sms_challenges c LEFT JOIN auth_attempts a ON a.id=c.attempt_id WHERE c.browser_hash=$1 AND c.idempotency_key=$2", [input.browserHash, input.key],
       )).rows[0]
       if (prior) {
         if (prior.phone_hash !== phoneHash || prior.purpose !== input.purpose) throw new EmbeddedError(409, 'IDEMPOTENCY_CONFLICT')
         if (prior.expires_at <= new Date() || prior.phase === 'failed' || prior.phase === 'expired') throw gone()
         if (prior.phase === 'preparing') throw conflict()
+        if (prior.accepted_terms_sha256 !== (input.acceptedTerms ?? null)) throw new EmbeddedError(409, 'IDEMPOTENCY_CONFLICT')
         return { row: prior, fresh: false }
       }
       const throttle = await client.query<{ seconds: number }>(
@@ -95,7 +97,7 @@ export class EmbeddedAuth {
       const authorizationUrl = await this.oidc.authorize({ state, nonce, verifier, fresh: true })
       const attempt = await this.store.begin({
         id: row.id, browserHash: input.browserHash, sessionHash: input.sessionHash, key: 'sms:' + input.key,
-        purpose: input.purpose, clientRegistrationKey: this.config.clientRegistrationKey,
+        purpose: input.purpose, acceptedTerms:input.acceptedTerms, clientRegistrationKey: this.config.clientRegistrationKey,
         stateHash: hash(state), nonce, verifier, authorizationUrl,
         expiresAt: new Date(Date.now() + ATTEMPT_SECONDS * 1000),
       })
@@ -107,6 +109,11 @@ export class EmbeddedAuth {
       )
       return this.dto(row)
     } catch (error) {
+      if (error instanceof StoreError && error.code === 'TERMS_CHANGED') {
+        // No provider send occurred. A corrected request can use the new edition immediately.
+        await this.pool.query("DELETE FROM auth_sms_challenges WHERE id=$1 AND phase='preparing' AND attempt_id IS NULL", [row.id])
+        throw error
+      }
       await this.pool.query("UPDATE auth_sms_challenges SET phase='failed', context_cipher=NULL,updated_at=clock_timestamp() WHERE id=$1", [row.id])
       if (error instanceof ExperienceError) throw this.providerError(error)
       throw error

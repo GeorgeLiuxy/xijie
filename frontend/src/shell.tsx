@@ -1,7 +1,7 @@
-import { useContext, useEffect, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import {ReportHistoryButton} from './ContentReports'
 import { AppleLogo, ArrowsLeftRight, GoogleLogo, MoonStars, Password as PasswordIcon, ShieldCheck, SignOut, Wallet, UserPlus, WechatLogo } from '@phosphor-icons/react'
-import { useI18n, fmtClock, LANGS, COUNTRIES, isZh, type WorldId } from './i18n'
+import { useI18n, fmtClock, LANGS, COUNTRIES, initialAuthCountry, rememberAuthCountry, isZh, type WorldId } from './i18n'
 import type { Theme, User } from './model'
 import { WORLDS } from './worlds'
 import { DeepField, Veil } from './fx'
@@ -12,12 +12,14 @@ import { authorizeDemoProvider, DEMO_SMS_CODE, requestDemoSms, verifyDemoSms, ty
 import { IdentityRequestError, type IdentityNotice } from './auth/useIdentitySession'
 import { AiTextPermission, TextStoragePermission, PersonVoiceStoragePermission, PhotoStoragePermission, PersonPhotoStoragePermission, GiftStoragePermission, GiftReturnsPermission, GiftPhotoStoragePermission, LetterStoragePermission, LetterRepliesPermission, GatherRepliesPermission, ChatPhotoStoragePermission, ChatImageRepliesPermission, WorldActionPermission, StoryBranchesPermission, OfflineLifePermission } from './auth/AiTextPermission'
 import { PrivacyStatement } from './auth/PrivacyStatement'
+import { LoginDocument, loginDocumentTitle, TermsDisclosure, useLoginDocumentText, type LoginDocumentKind } from './auth/LoginDocument'
 import { DataRights } from './auth/DataRights'
 import type { RightsContext } from './auth/dataRightsClient'
 import type { SocialProvider } from './auth/nativeAuth'
 import type { AccountAuthenticationControls, PasswordService } from './auth/password'
 import { socialFailure } from './auth/password'
 import { PasswordLogin, PasswordSetup } from './auth/PasswordSetup'
+import { nationalPhoneInput, phoneInputError } from './auth/phoneNumber'
 import './auth-theme.css'
 import './me.css'
 
@@ -67,11 +69,12 @@ export function ReturnSplash({ worlds }: { worlds: WorldId[] }) {
 /* ============================== 登录 ============================== */
 /* 界启动画与登录是同一个连续画面：光点 → 地平线 → 两道分离 → 界膜 → 西界 */
 export type EmbeddedAuthControls = {
+  phoneOnly?: boolean
   state: 'ready' | 'unavailable'
   providers:Record<SocialProvider,boolean>
-  startProvider:(provider:SocialProvider,signal:AbortSignal)=>Promise<void>
+  startProvider:(provider:SocialProvider,signal:AbortSignal,acceptedTerms?:string)=>Promise<void>
   cancelProvider?:()=>Promise<void>
-  requestCode: (dial: string, phone: string, signal: AbortSignal) => Promise<SmsChallenge>
+  requestCode: (dial: string, phone: string, signal: AbortSignal, acceptedTerms?:string) => Promise<SmsChallenge>
   verifyCode: (challenge: SmsChallenge, code: string, signal: AbortSignal) => Promise<{ status: 'verified' | 'incorrect' | 'expired' }>
   onComplete: () => void
   onRetry: () => void
@@ -99,16 +102,29 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   useStatusTone(night ? 'light' : 'dark')
   const [playing, setPlaying] = useState(intro && !fxPrefs.calm)
   const [step, setStep] = useState<'phone' | 'code'>('phone')
-  const [country, setCountry] = useState(() => COUNTRIES.find(c => c.iso === (lang === 'en' ? 'US' : 'CN')) ?? COUNTRIES[0])
+  const [country, setCountry] = useState(initialAuthCountry)
   const { dial } = country
   const [phone, setPhone] = useState('')
-  const [agree, setAgree] = useState(false)
+  const [acceptedDocument, setAcceptedDocument] = useState<string>()
   const [code, setCode] = useState('')
-  const [challenge, setChallenge] = useState<SmsChallenge | null>(null)
+  const [challenge, setChallenge] = useState<(SmsChallenge & {acceptedTerms?:string}) | null>(null)
   const [now, setNow] = useState(Date.now)
   const [retryAt, setRetryAt] = useState(0)
   const [focus, setFocus] = useState(false)
   const [sheet, setSheet] = useState<null | 'region' | 'lang' | 'methods'>(null)
+  const [loginDocument, setLoginDocument] = useState<LoginDocumentKind | null>(null)
+  const terms = useLoginDocumentText('terms', isZh(lang) ? 'zh-CN' : 'en')
+  const displayedDocument = embedded ? (terms.result.status === 'ready' ? terms.result.sha256 : undefined) : 'preview'
+  const agree = !!acceptedDocument && acceptedDocument === displayedDocument
+  const acceptedTerms = agree && embedded ? acceptedDocument : undefined
+  const documentOpener = useRef<HTMLButtonElement>(null)
+  const openGuestAfterDocument = useRef(false)
+  useLayoutEffect(() => {
+    if (loginDocument || !openGuestAfterDocument.current) return
+    openGuestAfterDocument.current = false
+    documentOpener.current?.focus({ preventScroll: true })
+    onGuest?.()
+  }, [loginDocument, onGuest])
   const [provider, setProvider] = useState<SocialProvider | null>(null)
   const [success, setSuccess] = useState(false)
   const [notice, setNotice] = useState<'agreement' | 'unavailable' | 'incorrect' | 'expired' | 'canceled' | 'rate-limited' | 'invalid-phone' | null>(null)
@@ -126,7 +142,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   const agreementInput = useRef<HTMLButtonElement>(null)
   const providerConfirm = useRef<HTMLButtonElement>(null)
   const feedbackId = useId()
-  const matchingChallenge = challenge?.dial === dial && challenge.phone === phone ? challenge : null
+  const matchingChallenge = challenge?.dial === dial && challenge.phone === phone && challenge.acceptedTerms === acceptedTerms ? challenge : null
   const resendIn = matchingChallenge ? Math.max(0, Math.ceil((matchingChallenge.resendAt - now) / 1000)) : 0
   const retryIn = Math.max(0, Math.ceil((retryAt - now) / 1000))
   const expired = step === 'code' && (!matchingChallenge || now >= matchingChallenge.expiresAt)
@@ -183,7 +199,11 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
       if (!controller.signal.aborted) complete(value)
     } catch (error) {
       if (!controller.signal.aborted) {
-        if (action === 'provider') setProviderError(socialFailure(error,isZh(lang)))
+        if (error instanceof IdentityRequestError && error.code === 'TERMS_CHANGED') {
+          reloadChangedTerms()
+          if (action === 'provider') setProviderError(socialFailure(error,isZh(lang)))
+        }
+        else if (action === 'provider') setProviderError(socialFailure(error,isZh(lang)))
         else if (error instanceof IdentityRequestError && (error.code === 'AUTH_RATE_LIMITED' || error.status === 429)) {
           const seconds = Number.isFinite(error.retryAfter) ? Math.max(1, Math.ceil(error.retryAfter!)) : 60
           const timestamp = Date.now()
@@ -226,7 +246,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   }
   useNativeBack(() => { backFromAuth(); return true }, !!onCancel || method === 'password' || step === 'code' && !success, 20, authRoot)
 
-  const phoneOk = phone.length >= 6
+  const phoneIssue = phoneInputError(dial, phone, isZh(lang))
   function canProceed() {
     if (agree) return true
     setNotice('agreement')
@@ -236,15 +256,20 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   }
 
   function getCode() {
-    if (verifyingAccount || !phoneOk || embedded?.state === 'unavailable' || Date.now() < retryAt || !canProceed()) return
+    if (verifyingAccount || embedded?.state === 'unavailable' || Date.now() < retryAt) return
+    if (phoneIssue) {
+      setNotice('invalid-phone')
+      return
+    }
+    if (!canProceed()) return
     if (step === 'phone' && matchingChallenge && Date.now() < matchingChallenge.expiresAt) {
       setStep('code')
       setNotice(null)
       return
     }
     if (matchingChallenge && Date.now() < matchingChallenge.resendAt) return
-    void runRequest('sms', (signal) => embedded ? embedded.requestCode(dial, phone, signal) : requestDemoSms(dial, phone, signal), (value) => {
-      setChallenge(value)
+    void runRequest('sms', (signal) => embedded ? embedded.requestCode(dial, phone, signal, acceptedTerms) : requestDemoSms(dial, phone, signal), (value) => {
+      setChallenge({ ...value, acceptedTerms })
       setNow(Date.now())
       setCode('')
       setStep('code')
@@ -295,11 +320,11 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
     if (next.length === 6) verify(next)
   }
 
-  function openMethods() {
+  function openMethods(selected: SocialProvider | null = null) {
     if (finishing.current || verifyingAccount) return
     cancelRequest()
     codeInput.current?.blur()
-    setProvider(null)
+    setProvider(selected)
     setProviderError(false)
     setNotice(null)
     setSheet('methods')
@@ -318,7 +343,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   function confirmProvider() {
     if (embedded) {
       if(!provider||!embedded.providers[provider]||embedded.providerPending||!canProceed())return
-      void runRequest('provider',signal=>embedded.startProvider(provider,signal),()=>{})
+      void runRequest('provider',signal=>embedded.startProvider(provider,signal,acceptedTerms),()=>{})
       return
     }
     if (!provider || provider === 'google' || !canProceed()) return
@@ -330,12 +355,13 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
 
   const zh = isZh(lang)
   const unavailable = embedded?.state === 'unavailable'
+  const showGoogle = embedded?.purpose === 'sign_in' && !unavailable && embedded.providers.google && step === 'phone' && method === 'sms'
   const noticeText = unavailable || embedded && notice === 'unavailable'
     ? zh ? '账号服务暂时不可用，请稍后重试。' : 'The account service is unavailable. Please try again.'
     : notice === 'rate-limited'
       ? retryIn > 0 ? zh ? `操作太频繁，请 ${retryIn} 秒后重试。` : `Too many attempts. Try again in ${retryIn} seconds.` : zh ? '现在可以重新尝试。' : 'You can try again now.'
     : notice === 'unavailable' || notice === 'canceled' ? t(`auth.feedback.${notice}`) : ''
-  const phoneError = notice === 'invalid-phone' ? zh ? '手机号格式不正确，请检查号码和国家或地区代码。' : 'Check your phone number and country or region code.' : ''
+  const phoneError = notice === 'invalid-phone' ? phoneIssue?.text ?? (zh ? '手机号格式不正确，请检查号码和国家或地区代码。' : 'Check your phone number and country or region code.') : ''
   const codeError = notice === 'expired' || expired ? t('auth.feedback.expired') : notice === 'incorrect' ? t('auth.feedback.incorrect') : ''
   const phoneErrorId = `${feedbackId}-phone`
   const codeErrorId = `${feedbackId}-code`
@@ -345,20 +371,41 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
     <p className={isAlert ? 'auth-feedback auth-feedback--error' : 'auth-feedback'} role={isAlert ? 'alert' : 'status'}>{noticeText}</p>
     {embedded && (unavailable || notice === 'unavailable') && <button type="button" disabled={verifyingAccount} onClick={() => { if (verifyingAccount) return; cancelRequest(); setNotice(null); embedded.onRetry() }} className="auth-accent auth-method-link">{zh ? '重试' : 'Try again'}</button>}
   </>
-  const methodButton = <button onClick={openMethods} disabled={success || verifyingAccount} aria-haspopup="dialog" aria-expanded={sheet === 'methods'} className="auth-accent auth-method-link">
+  const methodButton = embedded?.phoneOnly ? <button type="button" disabled={success || verifyingAccount || !!pending} className="auth-accent auth-method-link" onClick={() => {
+    cancelRequest(); setStep('phone'); setNotice(null); onMethodChange?.('password')
+  }}>{zh ? '密码登录' : 'Sign in with password'}</button> : <button onClick={() => openMethods()} disabled={success || verifyingAccount} aria-haspopup="dialog" aria-expanded={sheet === 'methods'} className="auth-accent auth-method-link">
     {t('auth.methods.other')} <I.Chevron className="h-3.5 w-3.5" />
   </button>
+  function reloadChangedTerms() {
+    setAcceptedDocument(undefined)
+    setChallenge(null)
+    setCode('')
+    setStep('phone')
+    terms.retry()
+    setNotice('agreement')
+  }
+
   function agreementControl(inProvider = false) {
     const active = inProvider === Boolean(provider)
     const invalid = active && notice === 'agreement'
     const errorId = `${feedbackId}-agreement`
+    const termsNotice = terms.result.status === 'missing'
+      ? zh ? '当前版本未提供服务条款正文。' : 'Terms of Service text is unavailable in this version.'
+      : terms.result.status === 'retryable' ? zh ? '服务条款暂时无法读取，可点开重试。' : 'The terms could not be loaded. Open them to try again.' : embedded && terms.result.status === 'loading' ? zh ? '正在读取服务条款…' : 'Loading the terms…' : ''
+    const termsNoticeId = `${feedbackId}-terms-${inProvider ? 'provider' : 'form'}`
     return <div>
-      <button type="button" ref={active ? agreementInput : undefined} onClick={() => { setAgree((value) => !value); if (notice === 'agreement') setNotice(null) }}
-        disabled={success} aria-pressed={agree} aria-describedby={invalid ? errorId : undefined} data-invalid={invalid}
-        className="auth-agreement auth-secondary mx-auto flex min-h-11 items-center gap-2 text-left">
-        <span className="auth-agree-mark h-4 w-4 shrink-0 rounded-full flex items-center justify-center transition-colors" aria-hidden>{agree && <I.Check className="h-3 w-3" />}</span>
-        <span className="text-[12px] leading-relaxed">{t('auth.agree')}</span>
-      </button>
+      <div className="auth-secondary flex flex-wrap items-center justify-center gap-x-1.5 text-[12px]">
+        <button type="button" role="checkbox" ref={active ? agreementInput : undefined} onClick={() => { setAcceptedDocument(agree ? undefined : displayedDocument); if (notice === 'agreement') setNotice(null) }}
+          disabled={success || !!pending || verifyingAccount || !displayedDocument} aria-checked={agree} aria-label={embedded?.phoneOnly ? (zh ? '同意《服务条款》《隐私政策》' : 'I agree to the Terms and Privacy Policy') : t('auth.agree')} aria-describedby={[invalid && errorId, termsNotice && termsNoticeId].filter(Boolean).join(' ') || undefined} data-invalid={invalid}
+          className="auth-agreement flex min-h-11 items-center gap-2">
+          <span className="auth-agree-mark h-4 w-4 shrink-0 rounded-full flex items-center justify-center transition-colors" aria-hidden>{agree && <I.Check className="h-3 w-3" />}</span>
+          {zh ? '同意' : 'I agree to'}
+        </button>
+        {(['terms', 'privacy', 'ai'] as const).filter(kind => !embedded?.phoneOnly || kind !== 'ai').map(kind =>
+          <button type="button" key={kind} aria-haspopup="dialog" disabled={success || verifyingAccount} className="auth-accent min-h-11 underline underline-offset-2"
+            onClick={event => { documentOpener.current = event.currentTarget; setLoginDocument(kind) }}>{loginDocumentTitle(kind, zh)}</button>)}
+      </div>
+      {termsNotice && <p id={termsNoticeId} className="auth-secondary text-center text-[12px]" role="status">{termsNotice}</p>}
       {invalid && <p id={errorId} className="auth-inline-error text-center" role="alert">{t('auth.feedback.agreement')}</p>}
     </div>
   }
@@ -368,7 +415,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
   return (
     <div ref={authRoot} className="auth-root absolute inset-0 overflow-hidden" data-tone={night ? 'night' : 'day'} onClick={() => playing && setPlaying(false)}
       onKeyDown={event => {
-        if (onCancel && !sheet && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+        if (onCancel && !sheet && !loginDocument && event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.preventDefault()
           backFromAuth()
         }
@@ -378,7 +425,9 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
       {/* 界膜：两道地平线之间 */}
       <div className="absolute inset-x-0 top-[34%] pointer-events-none" aria-hidden>
         <div className="absolute inset-x-0 -top-[118px] h-[236px] origin-center" style={anim('bootVeil', 0.8, 0.7)}>
-          <Veil tone={night ? 'deep' : 'light'} className="inset-0" style={{ maskImage: 'linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent)', WebkitMaskImage: 'linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent)' }} />
+          {night
+            ? <Veil tone="deep" className="inset-0" style={{ maskImage: 'linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent)', WebkitMaskImage: 'linear-gradient(to bottom, transparent, #000 22%, #000 78%, transparent)' }} />
+            : <div className="auth-day-horizon absolute inset-0" />}
         </div>
         {[-118, 118].map((s) => (
           <div key={s} className="absolute inset-x-0" style={playing ? { ['--split' as string]: `${s}px`, animation: 'bootSplit 0.7s cubic-bezier(0.65,0,0.35,1) 0.8s both' } as React.CSSProperties : { transform: `translateY(${s}px)`, opacity: 0.45 }}>
@@ -388,7 +437,7 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
         {playing && <span className="absolute left-1/2 -ml-1 -mt-1 h-2 w-2 rounded-full" style={{ background: '#fff7e6', boxShadow: '0 0 20px 6px rgba(235,201,149,0.85)', animation: 'bootPoint 0.9s ease-out both' }} />}
       </div>
 
-      <div inert={!!sheet} className="contents">
+      <div inert={!!sheet || !!loginDocument} aria-hidden={sheet || loginDocument ? true : undefined} className="contents">
         <button onClick={() => setSheet('lang')} aria-label={`${t('lang.title')} · ${langShort}`} aria-haspopup="dialog" aria-expanded={sheet === 'lang'} className="auth-surface absolute z-10 right-5 top-[calc(var(--app-status-height)+8px)] min-h-11 rounded-full px-3.5 inline-flex items-center gap-1.5 text-[13px]" style={anim('fade', 2.1, 0.6)}><I.Globe className="h-4 w-4" />{langShort}</button>
 
         {!success && (step === 'code' || onCancel) && (
@@ -417,13 +466,13 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
           {/* 门 */}
           <div className="auth-form relative mt-auto shrink-0 px-6 pt-4 pb-8" style={anim('riseIn', 2.15, 0.7)}>
             {externalMessage && <p className="auth-feedback" role="status">{externalMessage}</p>}
-            {method === 'password' && embedded ? <PasswordLogin key={embedded.password.scopeKey} service={embedded.password} purpose={embedded.purpose} dial={dial} phone={phone} onPhone={setPhone} onDial={value => setCountry(previous => ({ ...previous, dial: value }))} agreement={agreementControl()} canProceed={canProceed} onSuccess={() => finish(embedded.onPasswordComplete)} onBusyChange={value=>{passwordBusyRef.current=value;setPasswordBusy(value)}} registerBack={value=>{passwordBack.current=value}} onBack={() => { setStep('phone'); setNotice(null); onMethodChange?.('sms') }} /> : step === 'phone' ? (
+            {method === 'password' && embedded ? <PasswordLogin key={embedded.password.scopeKey} service={embedded.password} acceptedTerms={acceptedTerms} onTermsChanged={reloadChangedTerms} purpose={embedded.purpose} dial={dial} phone={phone} onPhone={setPhone} onDial={value => setCountry(previous => ({ ...previous, dial: value }))} agreement={agreementControl()} canProceed={canProceed} onSuccess={() => finish(embedded.onPasswordComplete)} onBusyChange={value=>{passwordBusyRef.current=value;setPasswordBusy(value)}} registerBack={value=>{passwordBack.current=value}} onBack={() => { setStep('phone'); setNotice(null); onMethodChange?.('sms') }} /> : step === 'phone' ? (
               <div className="animate-fade">
                 <div className="auth-phone-row relative flex items-center gap-3 h-14" data-invalid={!!phoneError}>
-                  <button onClick={() => { if (!verifyingAccount) setSheet('region') }} disabled={pending === 'sms' || success || verifyingAccount} aria-label={`${t('auth.region.title')} · ${dial}`} aria-haspopup="dialog" aria-expanded={sheet === 'region'} className="flex min-h-11 shrink-0 items-center gap-1 text-[17px] active:opacity-60">{dial}<I.Chevron className="auth-secondary h-3.5 w-3.5 rotate-90" /></button>
+                  <button onClick={() => { if (!verifyingAccount) setSheet('region') }} disabled={pending === 'sms' || success || verifyingAccount} aria-label={[t('auth.region.title'), dial].filter(Boolean).join(' · ')} aria-haspopup="dialog" aria-expanded={sheet === 'region'} className="flex min-h-11 shrink-0 items-center gap-1 text-[17px] active:opacity-60">{dial || (zh ? '选区号' : 'Dial code')}<I.Chevron className="auth-secondary h-3.5 w-3.5 rotate-90" /></button>
                   <span className="auth-divider h-5 w-px" aria-hidden />
-                  <input ref={phoneInput} value={phone} onChange={(e) => { setPhone(e.target.value.replace(/\D/g, '').slice(0, 14)); setNotice(null) }}
-                    onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}
+                  <input ref={phoneInput} value={phone} onChange={(e) => { setPhone(nationalPhoneInput(dial, e.target.value)); setNotice(null) }}
+                    onFocus={() => setFocus(true)} onBlur={() => { setFocus(false); if (phone && phoneIssue) setNotice('invalid-phone') }}
                     onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) getCode() }}
                     readOnly={pending === 'sms' || success || verifyingAccount} inputMode="numeric" type="tel" autoComplete="tel-national"
                     aria-label={t('auth.phone.ph')} aria-invalid={!!phoneError} aria-describedby={phoneError ? phoneErrorId : undefined}
@@ -432,14 +481,18 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
                   <span className="auth-field-active absolute inset-x-0 bottom-0 h-px origin-left transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]" aria-hidden style={{ transform: `scaleX(${focus || phone || phoneError ? 1 : 0})` }} />
                 </div>
                 {phoneError && <p id={phoneErrorId} className="auth-inline-error mt-1.5" role="alert">{phoneError}</p>}
-                <button onClick={getCode} disabled={!phoneOk || !!pending || success || unavailable || retryIn > 0} aria-busy={pending === 'sms'}
+                <button onClick={getCode} disabled={!phone || !!pending || success || unavailable || retryIn > 0} aria-busy={pending === 'sms'}
                   className="auth-primary mt-4 w-full min-h-14 rounded-full px-4 py-2 text-[17px] font-semibold transition-all active:scale-[0.98]">
                   {t(success ? 'auth.feedback.success' : pending === 'sms' ? 'auth.feedback.sending' : matchingChallenge && Date.now() < matchingChallenge.expiresAt ? 'auth.code.continue' : 'auth.getCode')}
                 </button>
+                {showGoogle && <button type="button" onClick={() => openMethods('google')} disabled={!!pending || success || verifyingAccount || embedded.providerPending}
+                  aria-haspopup="dialog" className="auth-surface mt-2 flex min-h-11 w-full items-center justify-center gap-2 rounded-full px-4 text-[15px] font-medium">
+                  <GoogleLogo size={19} aria-hidden />{t('auth.methods.provider', { provider: t('auth.google') })}
+                </button>}
                 {onGuest && embedded?.purpose === 'sign_in'
                   ? <div className="auth-switch-row">
                     {methodButton}
-                    <button type="button" disabled={!!pending || success || verifyingAccount} onClick={onGuest} className="auth-accent auth-method-link">{zh ? '本机体验' : 'Try on this device'}</button>
+                    <button type="button" disabled={!!pending || success || verifyingAccount} onClick={onGuest} className="auth-accent auth-method-link">{zh ? '先在本机写一段回忆' : 'Write a memory on this device'}</button>
                   </div>
                   : methodButton}
                 {agreementControl()}
@@ -490,12 +543,13 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
       </div>
 
       {sheet === 'methods' && (
+        <div inert={!!loginDocument} aria-hidden={loginDocument ? true : undefined} className="contents">
         <Sheet dark={night} onClose={closeMethods} title={t(provider ? 'auth.methods.provider' : 'auth.methods.choose', { provider: provider ? t(`auth.${provider}`) : '' })}>
           {!provider ? <>
             {!embedded && <p className="auth-secondary auth-provider-note">{t('auth.methods.hint')}</p>}
             <div className="auth-provider-list">
               {embedded && <button type="button" className="auth-provider-row" onClick={() => { cancelRequest(); setSheet(null); setProvider(null); onMethodChange?.('password') }}><PasswordIcon size={23} aria-hidden="true" /><span>{zh ? '密码登录' : 'Sign in with password'}</span><I.Chevron className="auth-secondary h-4 w-4" /></button>}
-              {(embedded ? ['apple', 'google', 'wechat'] as const : ['apple', 'wechat'] as const).map((method) => {
+              {(embedded && !showGoogle ? ['apple', 'google', 'wechat'] as const : ['apple', 'wechat'] as const).map((method) => {
                 const ProviderIcon = method === 'apple' ? AppleLogo : method === 'google' ? GoogleLogo : WechatLogo
                 const disabled = !!embedded && !embedded.providers[method]
                 return <button key={method} type="button" className="auth-provider-row" disabled={disabled} onClick={() => { setProvider(method); setNotice(null) }}>
@@ -506,8 +560,8 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
               })}
             </div>
           </> : <div className="auth-provider-confirm">
-            <p className="auth-secondary auth-provider-note">{embedded ? embedded.providers[provider] ? zh ? `确认后前往 ${t(`auth.${provider}`)} 授权，完成后返回西界。` : `Continue to ${t(`auth.${provider}`)} to authorize, then return to Xijie.` : zh ? `${t(`auth.${provider}`)} 登录暂未开通，请使用手机号登录。` : `${t(`auth.${provider}`)} sign-in is not available yet. Please use your phone number.` : t('auth.methods.preview', { provider: t(`auth.${provider}`) })}</p>
-            {(!embedded||embedded.providers[provider]) && !agree && agreementControl(true)}
+            <p className="auth-secondary auth-provider-note">{embedded ? embedded.providers[provider] ? zh ? `确认后前往 ${t(`auth.${provider}`)} 授权，完成后返回西界。` : `Continue to ${t(`auth.${provider}`)} to authorize, then return to Elynear.` : zh ? `${t(`auth.${provider}`)} 登录暂未开通，请使用手机号登录。` : `${t(`auth.${provider}`)} sign-in is not available yet. Please use your phone number.` : t('auth.methods.preview', { provider: t(`auth.${provider}`) })}</p>
+            {(!embedded||embedded.providers[provider]) && agreementControl(true)}
             {providerError && <p className="auth-feedback auth-feedback--error" role="alert">{providerError}</p>}
             {embedded?.providerPending&&<p role="status" className="auth-secondary auth-provider-note">{embedded.providerProgress==='unconfirmed'?zh?'授权结果尚未确认，会继续检查这一次授权，请稍后回来查看。':'Authorization is not confirmed yet. This same attempt will be checked again; return shortly.':zh?'请在原授权页面完成验证，返回后会自动继续。':'Finish verification in the original authorization screen. It will continue automatically when you return.'}</p>}
             <button ref={providerConfirm} onClick={confirmProvider} disabled={!!pending || embedded?.providerPending || !!embedded&&!embedded.providers[provider]} aria-busy={pending === 'provider'||embedded?.providerPending} className="auth-primary w-full min-h-[50px] rounded-full px-4 py-2 text-[16px] font-semibold">
@@ -516,14 +570,23 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
             <button onClick={closeMethods} className="auth-accent auth-method-link">{t('common.cancel')}</button>
           </div>}
         </Sheet>
+        </div>
       )}
       {sheet === 'region' && (
         <Sheet dark={night} onClose={() => setSheet(null)} title={t('auth.region.title')}>
           <div className="auth-options divide-y">
             {COUNTRIES.map((c) => (
-              <button key={c.iso} disabled={verifyingAccount} onClick={() => { if (verifyingAccount) return; setCountry(c); if (notice === 'invalid-phone') setNotice(null); setSheet(null) }} aria-pressed={country.iso === c.iso} className="w-full flex items-center gap-3 py-3.5 text-left">
+              <button key={c.iso} disabled={verifyingAccount} onClick={() => {
+                if (verifyingAccount) return
+                const nextPhone = nationalPhoneInput(c.dial, phone)
+                setCountry(c)
+                setPhone(nextPhone)
+                rememberAuthCountry(c.iso)
+                setNotice(nextPhone && phoneInputError(c.dial, nextPhone, zh) ? 'invalid-phone' : null)
+                setSheet(null)
+              }} aria-pressed={country.iso === c.iso} className="w-full flex items-center gap-3 py-3.5 text-left">
                 <span className="auth-secondary w-9 shrink-0 font-mono text-[11px] tracking-[0.1em]">{c.iso}</span>
-                <span className="min-w-0 flex-1 text-[15.5px]">{c.name}</span>
+                <span className="min-w-0 flex-1 text-[15.5px]">{zh ? c.nameZh : c.name}</span>
                 <span className="auth-secondary font-mono text-[13px]">{c.dial}</span>
                 <span className="auth-accent h-4 w-4 shrink-0" aria-hidden>{country.iso === c.iso && <I.Check className="h-full w-full" />}</span>
               </button>
@@ -532,6 +595,9 @@ export function AuthFlow({ intro, onDone, onCancel, onGuest, embedded, method = 
         </Sheet>
       )}
       {sheet === 'lang' && <LangSheet dark={night} onClose={() => setSheet(null)} />}
+      {loginDocument && <LoginDocument key={loginDocument} kind={loginDocument} terms={terms} dark={night} onClose={() => setLoginDocument(null)}
+        onGuest={onGuest && embedded?.purpose === 'sign_in' && !pending && !success && !verifyingAccount && !embedded.providerPending
+          ? () => { openGuestAfterDocument.current = true; setLoginDocument(null) } : undefined} />}
     </div>
   )
 }
@@ -571,7 +637,7 @@ export function BottomNav({ active, onGo, dark }: { active: NavKey; onGo: (s: Na
   const idx = items.findIndex((i) => i.s === active)
   return (
     <nav className={`app-bottom-nav absolute left-4 right-4 bottom-[22px] z-[60] h-[62px] rounded-[26px] flex transition-colors duration-500 ${dark ? 'glass-deep' : 'glass-light'}`}>
-      <span className="absolute bottom-[7px] h-1 w-1 rounded-full bg-sun transition-[left] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]" style={{ left: `calc(${((idx + 0.5) * 100) / items.length}% - 2px)`, boxShadow: '0 0 8px rgba(235,201,149,0.95)' }} />
+      <span aria-hidden="true" className="app-bottom-nav__indicator absolute bottom-[7px] h-1 w-1 rounded-full bg-sun transition-[left] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]" style={{ left: `calc(${((idx + 0.5) * 100) / items.length}% - 2px)`, '--nav-slot': `${100 / items.length}%` } as React.CSSProperties} />
       {items.map((it) => {
         const on = active === it.s
         const Icon = it.icon as (p: { className?: string; weight?: 'fill' | 'duotone' }) => React.ReactElement
@@ -780,6 +846,7 @@ export function MePage({ user, postage, vouchers, onNick, onLogout, onSwitchAcco
             </section>
           </div>}
           {panel === 'privacy' && <div className="me-reading">
+            <TermsDisclosure key={aiPermission?.sessionId ?? 'local'} sessionId={serviceAccount ? aiPermission?.sessionId : undefined} />
             {serviceAccount && aiPermission ? <>
               <PrivacyStatement key={aiPermission.sessionId} {...aiPermission}>
                 <TextStoragePermission {...aiPermission} />
@@ -824,7 +891,7 @@ export function MePage({ user, postage, vouchers, onNick, onLogout, onSwitchAcco
             {aiPermission && <WorldActionPermission key={aiPermission.sessionId + ':world-actions'} {...aiPermission} />}
             </>}
             {dataRights && <details ref={exportDetails} open={exportOpen} onToggle={event=>setExportOpen(event.currentTarget.open)} className="me-rights-disclosure"><summary>{zh ? '下载我的资料' : 'Download my data'}</summary><DataRights key={dataRights.sessionId + ':export'} context={dataRights} mode="export" authentication={authentication} /></details>}
-            <small>{serviceAccount ? '西界 · ELYSIUM' : t('me.footer')}</small>
+            <small>{serviceAccount ? '西界 · Elynear' : t('me.footer')}</small>
           </div>}
         </div>
       </ContextSheet>}

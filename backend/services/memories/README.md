@@ -42,7 +42,7 @@ node --env-file=.env.local dist/main.js
 
 | 方法 | 接口与行为 |
 | --- | --- |
-| POST | `/v1/persons/:personId/memories`：用户手写或直接摘录，`clientMemoryId,title,body`；可选成对 `sourceMessageId,sourceMessageVersion`。返回 201 正式原文 |
+| POST | `/v1/persons/:personId/memories`：用户手写或直接摘录，`clientMemoryId,title,body`；可选成对 `sourceMessageId,sourceMessageVersion`。摘录本人私聊消息时校验账号、人物、消息版本与原文，保留可见来源的 `authorKind=self`。返回 201 正式原文 |
 | POST | `/v1/persons/:personId/memory-candidates`：`{sourceMessageId}`，202 返回 `generationJobId`，任务与真实入队同事务 |
 | GET | `.../memory-candidates/:id`：只有当前可读 ready 候选返回建议标题、正文；其他状态只返回元数据，消费后可含 `consumedByMemoryId` |
 | GET/POST | `/v1/generation-jobs/:id?kind=memory_suggestion`、`.../cancel?kind=memory_suggestion`、`.../retry?kind=memory_suggestion`：当前账号任务的查询、取消、显式重试 |
@@ -57,6 +57,8 @@ node --env-file=.env.local dist/main.js
 ## 数据与一致性
 
 `memory_account_cursors` 为本库确认序号权威。取锁顺序为账号cursor、命令记录、原文；同账号所有写操作串行。原文、永久客户端请求指纹、确认序号、结果引用和 Outbox 同事务。`memory_commands` 只保存资源 ID、版本，7天过期；永久 `(account_id,person_id,client_memory_id)` 和指纹仍阻止旧请求复活。Outbox 不保存私人正文；珍藏等事实的通用跨服务投递仍待后续接入，自动记忆只消费专门的 People／Conversations 来源事件并逐条确认。
+
+珍藏本人私聊原话时，服务复核当前账号、人物、消息版本及正文。同一条消息在两台设备同时珍藏，只写一篇原文并发布一次确认事件。合并的客户端创建标识保留结果引用和请求摘要，随账号清除。删除后重试原请求不能恢复已删除内容，用户重新发起的珍藏仍可新建。
 
 已确认原文以 `confirmed_at` 成立、`removed_at` 移除，没有生成中的状态。创建、修改、移除时间由数据库产生，version条件写保护并发。`origin=manual` 表示用户直接编辑确认；从候选确认时传 `candidateId,candidateVersion`，与直接消息来源字段互斥，`origin=ai_candidate`。同账号同人物候选外键及唯一索引保证一份候选只能消费一次。用户最终编辑的标题、正文才成为正式原文，确认序号、候选消费、原文、普通命令引用与事件同事务。旧客户端键回读现存原文，已删除记录不返回旧正文。
 

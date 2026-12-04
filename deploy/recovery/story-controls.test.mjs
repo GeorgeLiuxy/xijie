@@ -16,3 +16,13 @@ test('branch and life recovery accepts immutable metadata and reports only count
 test('scope, grants, fork point, task provenance, late references and automatic leakage fail closed',()=>{for(const change of [f=>f.branches[0].fork_sequence='1',f=>f.branches[0].scene.world.id=id(99),f=>f.branches[0].person_id=id(99),f=>f.consents.find(c=>c.purpose==='person_story_branches').decision='withdraw',f=>f.commands=[],f=>f.messages[0].expected_hash='b'.repeat(64),f=>f.messages[1].branch_id=id(99),f=>f.jobs[0].message_refs=[],f=>f.jobs[0].provider_provenance.promptVersion='fake',f=>f.jobs[0].attempt_count=4,f=>f.jobs[0].memory_refs=[{id:id(99),version:1}],f=>f.jobs[0].event_refs=[{id:id(99),version:1}],f=>f.automatic.push({source_id:S})]){const f=fixture();change(f);assert.throws(()=>validateStoryMetadata(f),/differs/,change.toString())}})
 test('offline captures exact historical plan and day budget; no-progress cannot claim an event',()=>{for(const change of [f=>f.runs.push({...f.runs[0],id:id(99)}),f=>f.runs[0].plan_snapshot.permission_version=2,f=>f.runs[0].plan_snapshot.time_zone='Asia/Shanghai',f=>f.runs[0].day_key='2026-11-14',f=>f.runs[0].scheduled_at='2026-11-16T08:00:00.000Z',f=>f.runs[0].decision='event',f=>f.runs[0].provider_provenance.responseId='',f=>f.runs[0].world_context_ref.worldId=id(99)]){const f=fixture();life(f);change(f);assert.throws(()=>validateStoryMetadata(f),/differs/,change.toString())}})
 test('legacy absence is explicit and partial schema cannot silently skip the new domain',async()=>{const targets=[{domain:'conversations'}];assert.equal((await validateStoryControls({query:async()=>[]},targets)).applicable,false);await assert.rejects(validateStoryControls({query:async()=>[{table_name:STORY_TABLES[0]}]},targets),/incomplete/)})
+
+test('continuity prompt revision is scoped to offline life and legacy records still restore', () => {
+  const f = fixture()
+  life(f)
+  assert.equal(validateStoryMetadata(f).verified, true)
+  f.runs[0].provider_provenance.promptRevision = 'continuity-v2'
+  assert.equal(validateStoryMetadata(f).verified, true)
+  f.jobs[0].provider_provenance.promptRevision = 'continuity-v2'
+  assert.throws(() => validateStoryMetadata(f), /differs/)
+})

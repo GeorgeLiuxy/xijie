@@ -13,8 +13,9 @@ const quote=p=>({quoteId:randomUUID(),productSnapshot:p,quantity:1,channel:p.cha
 const order=(p=product())=>({orderId:randomUUID(),productSnapshot:p,pricingSource:'server_quote',price:p.price,paidAmount:null,channel:p.channel,status:'awaiting_payment',paymentState:'awaiting_payment',fulfillmentStatus:'not_eligible',refundStatus:'none',attemptSummary:null,refund:null,createdAt:'2026-11-15T00:00:00.000Z',updatedAt:'2026-11-15T00:00:00.000Z',version:1})
 const deferred=()=>{let resolve;return{promise:new Promise(r=>resolve=r),resolve:v=>resolve(v)}}
 function storage(map=new Map()){return{map,getItem:key=>map.get(key)??null,setItem:(key,value)=>map.set(key,value)}}
-async function harness(fetch,store=storage(),production=false,navigator){
- const sandbox=vm.createContext({fetch,crypto:globalThis.crypto,structuredClone,URL,URLSearchParams,AbortController,DOMException,localStorage:store,navigator}),modules={}
+async function harness(fetch,store=storage(),production=false,navigator,platform){
+ const sandbox=vm.createContext({fetch,crypto:globalThis.crypto,structuredClone,URL,URLSearchParams,AbortController,DOMException,localStorage:store,navigator,
+   window: platform ? { Capacitor: { getPlatform: () => platform } } : undefined }),modules={}
  for(const [name,code]of Object.entries(sources))modules[name]=new vm.SourceTextModule(code,{context:sandbox,initializeImportMeta(meta){meta.env={PROD:production}}})
  await modules.serviceCheckout.link(name=>{assert.equal(name,'./serviceOrders');return modules.serviceOrders});await modules.serviceCheckout.evaluate()
  return{api:modules.serviceCheckout.namespace,orders:modules.serviceOrders.namespace,store}
@@ -24,6 +25,32 @@ test('catalogue uses only configured server items and handles disabled purchasin
  assert.equal((await client.products()).data[0].channel,'paypal');assert.equal(calls[0].path,'/v1/products');assert.equal(calls[0].init.method,'GET');assert.equal(calls[0].init.headers['X-Xijie-Expected-Session'],ctx.sessionId)
  const empty=await harness(async()=>envelope([],{purchasingEnabled:false}));assert.equal((await empty.api.createCheckoutClient(ctx).products()).data.length,0)
  const bad=await harness(async()=>envelope([p],{purchasingEnabled:false}));await assert.rejects(bad.api.createCheckoutClient(ctx).products(),e=>e.code==='INVALID_RESPONSE')
+})
+test('iOS can read orders without advertising, opening or replaying hosted purchases', async () => {
+  const ctx = context(), p = product(), previous = order(p), store = storage(), requests = []
+  const key = 'xijie.checkout.v1.' + ctx.accountId
+  const journal = JSON.stringify({ version: 1, accountId: ctx.accountId,
+    purchase: { product: p, orderId: previous.orderId },
+    command: { kind: 'attempt', key: randomUUID(), orderId: previous.orderId, body: {} } })
+  store.setItem(key, journal)
+  const fetcher = async (path, init) => {
+    requests.push([path, init.method])
+    assert.equal(path, '/v1/orders/' + previous.orderId)
+    return envelope(previous)
+  }
+  const ios = (await harness(fetcher, store, true, undefined, 'ios')).api.createCheckoutClient(ctx)
+  assert.equal(ios.hostedCheckoutAvailable, false)
+  assert.equal((await ios.products()).purchasingEnabled, false)
+  assert.equal(ios.purchase, undefined)
+  assert.equal(ios.pendingOrderId, undefined)
+  await assert.rejects(ios.buy(p), error => error.code === 'PURCHASE_UNAVAILABLE')
+  await assert.rejects(ios.startPayment(previous.orderId), error => error.code === 'PURCHASE_UNAVAILABLE')
+  assert.equal((await ios.read(previous.orderId)).orderId, previous.orderId)
+  assert.deepEqual(requests, [['/v1/orders/' + previous.orderId, 'GET']])
+  assert.equal(store.getItem(key), journal)
+  const android = (await harness(fetcher, store, true, undefined, 'android')).api.createCheckoutClient(ctx)
+  assert.equal(android.hostedCheckoutAvailable, true)
+  assert.equal(android.pendingOrderId, previous.orderId)
 })
 test('lost order response resumes exact quote and key after remount and reauthentication',async()=>{
  const p=product(),q=quote(p),o=order(p),ctx=context(),store=storage(),calls=[];let orders=0
@@ -113,7 +140,7 @@ const plain=node=>typeof node==='string'||typeof node==='number'?String(node):no
 test('the original purchase layout distinguishes unavailable/loading and opens only an explicitly clicked payment URL',async()=>{
  const src=await readFile(new URL('../src/commerce/ServiceCheckoutSheet.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('checkout.tsx',src,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='ServiceCheckout').getText(ast).replace('export ','')
  const compiled=ts.transpileModule(fn,{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText
- let state=[],index=0;const opened=[],h=await harness(async()=>envelope(order())),scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[index<state.length?state[index++]:((index++),v),()=>{}],createCheckoutClient:()=>({}),OrderServiceError:h.orders.OrderServiceError,validateCheckoutLaunch:h.orders.validateCheckoutLaunch,ContextSheet:'ContextSheet',ServiceOrderHistory:'ServiceOrderHistory',Check:'Check',Clock:'Clock',Stamp:'Stamp',Wallet:'Wallet',WarningCircle:'WarningCircle',X:'X',window:{open:(...args)=>opened.push(args)}}
+ let state=[],index=0,hostedCheckoutAvailable=true;const opened=[],h=await harness(async()=>envelope(order())),scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[index<state.length?state[index++]:((index++),v),()=>{}],createCheckoutClient:()=>({hostedCheckoutAvailable}),OrderServiceError:h.orders.OrderServiceError,validateCheckoutLaunch:h.orders.validateCheckoutLaunch,ContextSheet:'ContextSheet',ServiceOrderHistory:'ServiceOrderHistory',Check:'Check',Clock:'Clock',Stamp:'Stamp',Wallet:'Wallet',WarningCircle:'WarningCircle',X:'X',window:{open:(...args)=>opened.push(args)}}
  const render=vm.runInNewContext(compiled+'\nServiceCheckout',scope),props={context:context(),initialView:'purchase',onClose(){}}
  const tree=values=>{index=0;state=values;return render(props)}
  const loading=tree([{kind:'purchase'},[],'',false,false,null,true,'']);assert.match(plain(loading),/正在查询/);assert.doesNotMatch(plain(loading),/购买暂未开放|120|模拟付款/)
@@ -123,6 +150,15 @@ test('the original purchase layout distinguishes unavailable/loading and opens o
  const detail=tree([{kind:'detail',id:o.orderId},[],'',true,true,o,false,'']);assert.equal(opened.length,0);const button=nodes(detail).find(n=>n.type==='button'&&plain(n)==='继续付款');assert(button);button.props.onClick();assert.deepEqual(opened,[['https://cashier.example/pay?token=private','_blank','noopener,noreferrer']]);assert.doesNotMatch(plain(detail),/邮资已到账|付款已确认/)
  o.attemptSummary.launch.url='javascript:alert(1)';button.props.onClick();assert.equal(opened.length,1)
  o.attemptSummary.launch=undefined;const unknown=tree([{kind:'detail',id:o.orderId},[],'',true,true,o,false,'',undefined,'attempt']);assert.equal(nodes(unknown).filter(n=>n.type==='button'&&plain(n)==='查询支付结果').length,1);assert.equal(nodes(unknown).filter(n=>n.type==='button'&&plain(n)==='继续上次付款').length,1)
+ hostedCheckoutAvailable=false
+ o.attemptSummary.launch={type:'redirect',url:'https://cashier.example/pay',expiresAt:'2099-11-15T09:00:00.000Z'}
+ const ios=tree([{kind:'detail',id:o.orderId},[],'',false,true,o,false,'',undefined,'attempt'])
+ assert.doesNotMatch(plain(ios),/继续付款|继续上次付款/)
+ assert.match(plain(ios),/查询支付结果/)
+ const unpaid=tree([{kind:'detail',id:o.orderId},[],'',false,true,order(p),false,''])
+ assert.doesNotMatch(plain(unpaid),/前往收银台/)
+ assert.match(plain(unpaid),/购买暂未开放/)
+
 })
 
 test('documented payment return parameters are removed while unrelated query and hash remain',async()=>{

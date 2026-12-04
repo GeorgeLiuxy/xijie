@@ -37,6 +37,7 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
       if (specifier === 'react') return react
       if (specifier.endsWith('/i18n')) return synthetic({ useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true, fmtTime: () => '' })
       if (imports[specifier]) return synthetic(imports[specifier])
+      if (specifier === './encounter-review') return synthetic({ EncounterControls() {}, EncounterReview() {} })
       if (specifier.endsWith('serviceStoryControls')) return load('serviceStoryControls.ts')
       if (specifier.endsWith('serviceReports')) return load('serviceReports.ts')
       if (specifier.endsWith('/model')) return synthetic({ nid: () => 1 })

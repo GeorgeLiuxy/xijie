@@ -1,7 +1,7 @@
 import { ConversationError } from "./contracts.js"
 import type { ConversationStore } from "./store.js"
 import { GenerationError, type GenerationProvider } from "./provider.js"
-import type {MemoryUse} from './dependencies.js'
+import {directTextPermission,type MemoryUse} from './dependencies.js'
 import {sameVirtualWorldUse,virtualWorldUse} from './virtual-world.js'
 import type {WorldActionResult,WorldEventRef} from './world-action-contracts.js'
 import {needsCurrentSelfHarmSupport,SELF_HARM_SUPPORT_REQUIRED} from './conversation-safety.js'
@@ -53,13 +53,14 @@ export class GenerationEngine {
         )
         return
       }
-      const world=await this.store.dependencies.virtualWorld?.(current.account_id,current.person_id)
+      const chatOnly = !before.account.aiTextProcessing.allowed
+      const world=chatOnly ? undefined : await this.store.dependencies.virtualWorld?.(current.account_id,current.person_id)
       if(world&&(world.personVersion!==current.person_version||world.currentWorld.id!==before.person.worldId||before.person.worldVersion!==undefined&&world.worldVersion!==before.person.worldVersion)){
         await this.store.fail(current,'WORLD_CONTEXT_CHANGED',false,'blocked');return
       }
       const worldUse=world?virtualWorldUse(world):undefined
       const historyAllowed=Boolean(current.world_action_authorization_version&&before.account.worldActionProcessing?.historicalWorldEventsAllowed===true)
-      const messages = await this.store.context(current,world,historyAllowed)
+      const messages = await this.store.context(current,world,historyAllowed,chatOnly)
       const source = messages.find(value=>value.id===current.source_message_id)
       const query = source?.text ?? ''
       if(source?.author.kind==='self'&&needsCurrentSelfHarmSupport(query)){
@@ -70,8 +71,9 @@ export class GenerationEngine {
       const eventRefs=new Map<string,WorldEventRef>()
       for(const value of messages)for(const ref of value.worldEventContextRefs??[])eventRefs.set(ref.id,ref)
       const actionContext=current.world_action_authorization_version?await this.store.worldActions.context(current,world!,query,[...eventRefs.values()],historyAllowed):undefined
-      const memories = await this.store.dependencies.memories?.(current.account_id,current.person_id,query) ?? []
-      const retrievedAutomatic=await this.store.dependencies.automaticMemories?.(current.account_id,current.person_id,query)??[]
+      const readMemories = async () => chatOnly ? [] : await this.store.dependencies.memories?.(current.account_id,current.person_id,query) ?? []
+      const memories = await readMemories()
+      const retrievedAutomatic=chatOnly ? [] : await this.store.dependencies.automaticMemories?.(current.account_id,current.person_id,query)??[]
       const automaticMemories=historyAllowed?retrievedAutomatic.filter(memory=>memory.sourceKind==='message'):retrievedAutomatic
       const references=new Map<string,MemoryUse>()
       const inherited=messages.flatMap(value=>(value as typeof value&{memoryContextRefs?:MemoryUse[]}).memoryContextRefs??[])
@@ -100,7 +102,7 @@ export class GenerationEngine {
         jobId: id,
         attemptId: current.attempt_id!,
         accountId: current.account_id,
-        aiTextProcessing: beforeModel.account.aiTextProcessing,
+        aiTextProcessing: directTextPermission(beforeModel.account),
         person: beforeModel.person,
         messages,
         memories,
@@ -125,7 +127,7 @@ export class GenerationEngine {
         )
         return
       }
-      const latestMemories = await this.store.dependencies.memories?.(current.account_id,current.person_id,query) ?? []
+      const latestMemories = await readMemories()
       const memoryVersions = (values:typeof memories) => JSON.stringify(values.map(value=>[value.id,value.version]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))
       if (memoryVersions(memories)!==memoryVersions(latestMemories)) {
         await this.store.fail(current,'MEMORY_CONTEXT_CHANGED',false,'blocked')

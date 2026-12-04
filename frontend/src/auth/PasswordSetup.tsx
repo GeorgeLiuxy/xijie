@@ -1,6 +1,7 @@
 import { Eye, EyeSlash } from '@phosphor-icons/react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
+import { nationalPhoneInput, phoneInputError } from './phoneNumber'
 import { passwordFailure, passwordRules, type AuthenticationMethods, type PasswordChallenge, type PasswordPolicy, type PasswordService } from './password'
 
 type Field = 'dial' | 'phone' | 'code' | 'password' | 'confirmation'
@@ -31,12 +32,6 @@ function useFieldFeedback() {
       return <p id={`${id}-${field}-error`} role="alert" className="text-left text-xs leading-relaxed text-[var(--auth-danger,#913d38)] [.night_&]:text-[var(--auth-danger,#ffb2a9)]">{error.text}</p>
     },
   }
-}
-
-function phoneError(dial: string, phone: string, zh: boolean): { field: 'dial' | 'phone'; text: string } | undefined {
-  if (!/^\+[1-9]\d{0,3}$/.test(dial)) return { field: 'dial', text: zh ? '请输入有效的国家或地区代码。' : 'Enter a valid country calling code.' }
-  if (!phone) return { field: 'phone', text: zh ? '请输入手机号。' : 'Enter your phone number.' }
-  if (!/^\d{6,14}$/.test(phone) || dial.length + phone.length > 16) return { field: 'phone', text: zh ? '请检查手机号位数。' : 'Check the number of digits in your phone number.' }
 }
 
 function operationFailure(error: unknown, zh: boolean) {
@@ -108,7 +103,7 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
   const ready = !!policy && policy.resetEnabled && (mode !== 'manage' || !!account?.password.canManage)
   async function sendCode() {
     if (!ready || challenge && now < Date.parse(challenge.resendAt)) return
-    const issue = mode === 'reset' ? phoneError(dial, phone, zh) : undefined
+    const issue = mode === 'reset' ? phoneInputError(dial, phone, zh) : undefined
     if (issue) { setMessage(''); feedback.fail(issue.field, issue.text); return }
     await run(async signal => {
       sendKey.current ??= crypto.randomUUID()
@@ -193,7 +188,7 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
           </div>
           <div className={field}>
             <label htmlFor={phoneField.id}>{zh ? '手机号' : 'Phone number'}</label>
-            <input {...phoneField} className={inputClass('phone')} value={phone} onChange={e => { setPhone(e.currentTarget.value.replace(/\D/g, '').slice(0, 14)); feedback.clear('phone'); sendKey.current = undefined }} autoComplete="tel-national" inputMode="tel" readOnly={busy} />
+            <input {...phoneField} className={inputClass('phone')} value={phone} onChange={e => { setPhone(nationalPhoneInput(dial, e.currentTarget.value)); feedback.clear('phone'); sendKey.current = undefined }} autoComplete="tel-national" inputMode="tel" readOnly={busy} />
             {feedback.message('phone')}
           </div>
         </> : step === 'code' ? <>
@@ -226,13 +221,13 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
   </section>
 }
 
-export function PasswordLogin({ service, purpose, dial, phone, onPhone, onDial, agreement, canProceed, onSuccess, onBack, onBusyChange, registerBack }: { service: PasswordService; purpose: 'sign_in' | 'switch'; dial: string; phone: string; onPhone: (value: string) => void; onDial: (value: string) => void; agreement: React.ReactNode; canProceed: () => boolean; onSuccess: () => void; onBack: () => void;onBusyChange?:(busy:boolean)=>void;registerBack?:(back:(()=>void)|undefined)=>void }) {
+export function PasswordLogin({ service, acceptedTerms, onTermsChanged, purpose, dial, phone, onPhone, onDial, agreement, canProceed, onSuccess, onBack, onBusyChange, registerBack }: { service: PasswordService; acceptedTerms?:string; onTermsChanged?:()=>void; purpose: 'sign_in' | 'switch'; dial: string; phone: string; onPhone: (value: string) => void; onDial: (value: string) => void; agreement: React.ReactNode; canProceed: () => boolean; onSuccess: () => void; onBack: () => void;onBusyChange?:(busy:boolean)=>void;registerBack?:(back:(()=>void)|undefined)=>void }) {
   const { lang } = useI18n(), zh = isZh(lang)
   const feedback = useFieldFeedback()
   const [policy, setPolicy] = useState<PasswordPolicy>(), [loading, setLoading] = useState(true), [retry, setRetry] = useState(0), [password, setPassword] = useState(''), [visible, setVisible] = useState(false), [busy, setBusy] = useState(false), [message, setMessage] = useState(''), [reset, setReset] = useState(false)
   const current = useRef({ service, dial, phone,onBack,onBusyChange,registerBack }); current.current = { service, dial, phone,onBack,onBusyChange,registerBack }
   const resetCurrent=useRef(reset);resetCurrent.current=reset;const resetBack=useRef<(()=>void)|undefined>(undefined)
-  const operation = useRef<{ password: string; dial: string; phone: string; key: string } | undefined>(undefined), active = useRef<AbortController | null>(null), lifetime = useRef<AbortController | null>(null)
+  const operation = useRef<{ password: string; dial: string; phone: string; key: string; acceptedTerms?:string } | undefined>(undefined), active = useRef<AbortController | null>(null), lifetime = useRef<AbortController | null>(null)
   useEffect(()=>{active.current?.abort();active.current=null;setBusy(false);setMessage('');feedback.clear();setPassword('');setVisible(false);setReset(false);operation.current=undefined},[service.scopeKey])
   function back(){if(active.current)return;if(resetCurrent.current){resetBack.current?.();return};setPassword('');operation.current=undefined;current.current.onBack()}
   useEffect(()=>{current.current.registerBack?.(back);return()=>{current.current.registerBack?.(undefined);current.current.onBusyChange?.(false)}},[service.scopeKey])
@@ -240,17 +235,21 @@ export function PasswordLogin({ service, purpose, dial, phone, onPhone, onDial, 
   async function signIn() {
     if (active.current || loading || !policy?.enabled) return
     setMessage('')
-    const issue = phoneError(dial, phone, zh)
+    const issue = phoneInputError(dial, phone, zh)
     if (issue) { feedback.fail(issue.field, issue.text); return }
     if (!password) { feedback.fail('password', zh ? '请输入密码。' : 'Enter your password.'); return }
     if (!canProceed()) return
     feedback.clear()
     const controller = new AbortController(); active.current = controller; current.current.onBusyChange?.(true);setBusy(true); setVisible(false)
-    if (!operation.current || operation.current.password !== password || operation.current.dial !== dial || operation.current.phone !== phone) operation.current = { password, dial, phone, key: crypto.randomUUID() }
-    try { await service.signIn({ password, dial, phone, purpose }, operation.current.key, controller.signal); if (!controller.signal.aborted && lifetime.current && !lifetime.current.signal.aborted && current.current.service.scopeKey === service.scopeKey) { setPassword(''); operation.current = undefined; onSuccess() } }
+    if (!operation.current || operation.current.password !== password || operation.current.dial !== dial || operation.current.phone !== phone || operation.current.acceptedTerms !== acceptedTerms) operation.current = { password, dial, phone, acceptedTerms, key: crypto.randomUUID() }
+    try { await service.signIn({ password, dial, phone, purpose, ...(acceptedTerms ? {acceptedTerms} : {}) }, operation.current.key, controller.signal); if (!controller.signal.aborted && lifetime.current && !lifetime.current.signal.aborted && current.current.service.scopeKey === service.scopeKey) { setPassword(''); operation.current = undefined; onSuccess() } }
     catch (error) {
       if (!controller.signal.aborted && current.current.service.scopeKey === service.scopeKey) {
-        if ((error as { code?: string } | undefined)?.code === 'AUTH_INVALID_CREDENTIALS') {
+        if ((error as { code?: string } | undefined)?.code === 'TERMS_CHANGED') {
+          operation.current = undefined
+          onTermsChanged?.()
+          setMessage(passwordFailure(error, zh))
+        } else if ((error as { code?: string } | undefined)?.code === 'AUTH_INVALID_CREDENTIALS') {
           operation.current = undefined
           feedback.fail('password', passwordFailure(error, zh))
         } else setMessage(operationFailure(error, zh))
@@ -269,7 +268,7 @@ export function PasswordLogin({ service, purpose, dial, phone, onPhone, onDial, 
           <label className="sr-only" htmlFor={dialField.id}>{zh ? '国家或地区代码' : 'Country calling code'}</label>
           <input {...dialField} className="auth-phone min-h-12 w-16 bg-transparent outline-none" value={dial} onChange={e => { onDial(e.currentTarget.value); feedback.clear('dial', 'password'); operation.current = undefined }} inputMode="tel" autoComplete="tel-country-code" readOnly={busy} />
           <label className="sr-only" htmlFor={phoneField.id}>{zh ? '手机号' : 'Phone number'}</label>
-          <input {...phoneField} className="auth-phone min-h-12 min-w-0 flex-1 bg-transparent text-lg outline-none" value={phone} onChange={e => { onPhone(e.currentTarget.value.replace(/\D/g, '').slice(0, 14)); feedback.clear('phone', 'password'); operation.current = undefined }} placeholder={zh ? '手机号' : 'Phone number'} type="tel" autoComplete="username" readOnly={busy} />
+          <input {...phoneField} className="auth-phone min-h-12 min-w-0 flex-1 bg-transparent text-lg outline-none" value={phone} onChange={e => { onPhone(nationalPhoneInput(dial, e.currentTarget.value)); feedback.clear('phone', 'password'); operation.current = undefined }} placeholder={zh ? '手机号' : 'Phone number'} type="tel" autoComplete="username" readOnly={busy} />
         </div>
         {feedback.message('dial')}
         {feedback.message('phone')}

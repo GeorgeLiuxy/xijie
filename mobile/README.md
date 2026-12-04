@@ -1,5 +1,17 @@
 # 西界 · Figma Android USB 调试壳
 
+## Android 和 iOS 如何同步功能
+
+两个客户端共用仓库根目录的 `frontend/` 和 `backend/`。Android 宿主在 `mobile/android/`，iPhone 宿主在 `mobile/ios/`。两台电脑上的功能开发分支汇入同一个主分支。发版时从同一个提交或标签构建两端，部署该提交的服务模式网页和对应后端，并给两个安装包配置同一正式 HTTPS 域名。可以用 `git rev-parse HEAD` 对照提交号，用 `git status --short` 查看有没有只存在于本机的改动。未提交或只提交在另一分支里的代码不会随主分支同步。
+
+构建后可以把 Android APK 带到 Mac，与 Xcode 产出的 App 一起核对。以下命令比较两个包内的服务地址，并逐文件比较共同网页资源的 SHA-256，发现缺失或差异时返回失败。Windows 上可先以 `mobile/ios/App/Generated` 替代最后一个参数，核对 iOS 准备阶段的资源。两个宿主有各自的离线提示页。
+
+```sh
+python3 mobile/verify-shared-ui.py /path/to/android-release.apk /path/to/App.app
+```
+
+安装包通常从配置域名加载网页，因此还应确认线上部署记录对应同一提交。登录回跳、系统返回、相机、键盘和购买依赖平台实现，需在两端分别验收。比如当前 iOS 支持查看订单，购买仍显示暂未开放。跨设备数据用正式服务的同一测试账号验证：一端发一条消息，另一端重新打开同一对话，核对消息内容与条数。本机演示账号、草稿与演示回复只用于本机体验。
+
 本目录承载仓库内的 [共享 React/Vite 前端](../frontend/)，用于 Android USB 联调。
 
 - 包名：`app.elysium.figma.dev`；名称：`西界·Figma调试`。

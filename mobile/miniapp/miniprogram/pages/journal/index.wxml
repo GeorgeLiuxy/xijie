@@ -1,0 +1,19 @@
+<view class="page">
+    <text class="title">本机手记</text>
+    <text class="hint">保存在这台设备的小程序里。清理小程序数据后无法找回。</text>
+    <button class="action primary" bindtap="write">{{draft ? '继续写上次的手记' : '写一段手记'}}</button>
+    <block wx:if="{{accountAvailable}}">
+      <button class="action" bindtap="openAccount">进入西界账号空间</button>
+      <text class="hint">想在其他设备查看，请在账号空间里写。本机手记只在这里保存。</text>
+    </block>
+    <text class="section">我的本机手记</text>
+    <input class="card field" aria-label="搜索手记" placeholder="搜索手记里的文字" value="{{query}}" bindinput="search" />
+    <view wx:if="{{error}}" class="error">{{error}}<button class="action" bindtap="reload">重试读取</button></view>
+    <text wx:elif="{{!records.length}}" class="hint">{{query ? '没有找到含有这些文字的手记。' : '写下的第一篇手记会显示在这里。'}}</text>
+    <block wx:if="{{!error}}">
+    <button wx:for="{{records}}" wx:key="id" class="card record" data-id="{{item.id}}" bindtap="inspect">
+      <text class="date">{{item.date}}</text><text class="body">{{item.text}}</text>
+    </button>
+    <button wx:if="{{hasMore}}" class="action" bindtap="more">查看更多手记</button>
+    </block>
+</view>

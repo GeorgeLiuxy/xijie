@@ -91,7 +91,13 @@
 
 .seek-root[data-tone="day"] .seek-arrival-dust { filter: brightness(.66) saturate(.85); }
 .seek-connect-thread { filter: drop-shadow(0 0 4px rgba(var(--beacon-glow), .55)); }
-.seek-bond { box-shadow: 0 -4px 20px rgba(10, 23, 25, .1); }
+.seek-bond {
+  max-height: calc(100% - var(--app-status-height) - 52px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  box-shadow: 0 -4px 20px rgba(10, 23, 25, .1);
+}
+.seek-bond .seek-chip { min-height: 44px; min-width: 44px; }
 .seek-bond-name { display: none; }
 
 @container (max-height: 700px) {

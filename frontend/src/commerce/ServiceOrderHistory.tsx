@@ -61,7 +61,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
     </header>
     <div ref={scroll} className="checkout-scroll scroll-quiet" aria-busy={busy} onScroll={loadMore}>
       {!id && !!orders.length && <ul className="checkout-order-list">{orders.map(item => <li key={item.orderId}><button type="button" onClick={() => onSelect ? onSelect(item) : setId(item.orderId)}>
-        <div><strong>{item.productSnapshot.name}</strong><small>{new Date(item.createdAt).toLocaleDateString(lang)}</small></div>
+        <div><strong>{item.productSnapshot.name}</strong><small>{copy(`${item.productSnapshot.units} 邮资`, `${item.productSnapshot.units} postage units`)} · {new Date(item.createdAt).toLocaleDateString(lang)}</small></div>
         <div className="checkout-order-end"><strong>{amount(item.price)}</strong><small>{label(item)}</small></div><CaretRight size={16} aria-hidden />
       </button></li>)}</ul>}
       {!id && ready && !busy && !error && !orders.length && <div className="checkout-empty"><span className="checkout-symbol"><Receipt weight="duotone" size={28} aria-hidden /></span>
@@ -76,6 +76,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
         </section>
         <dl className="checkout-receipt">
           <div><dt>{copy('商品', 'Item')}</dt><dd>{order.productSnapshot.name}</dd></div>
+          <div><dt>{copy('商品所含邮资', 'Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div>
           <div><dt>{copy('付款方式', 'Payment method')}</dt><dd>{copy('收银台支付', 'Online checkout')}</dd></div>
           <div><dt>{copy('订单金额', 'Order total')}</dt><dd>{amount(order.price)}</dd></div>
           {order.paidAmount && <div><dt>{copy('实付金额', 'Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}

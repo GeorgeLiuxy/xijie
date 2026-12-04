@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
+import {EncounterStore} from './encounter-store.js'
 import type { Pool, PoolClient } from "pg"
+import {directTextPermission} from './dependencies.js'
 import {
   ConversationError,
   notFound,
@@ -51,6 +53,7 @@ type ConversationRow = {
   world_id:string|null
 }
 export type MessageRow = {
+  reply_seen?: boolean
   input_mode?:'typed'|'transcribed'|null
   source_domain?:'private_text'|'world_action_pending'|'virtual_action'|'virtual_context'
   conversation_kind:'direct'|'gather'
@@ -77,6 +80,7 @@ export type MessageRow = {
   removed_at: Date | null
 }
 export type JobRow = {
+  direct_chat_only: boolean
   world_action_authorization_version?:number|null
   world_action_decision?:'pending'|'chat'|'clarify'|'execute'|null
   world_event_context_refs?:WorldEventRef[]
@@ -169,6 +173,7 @@ const conversation = (row: ConversationRow): Conversation => ({
   canSend: true,
 })
 export class ConversationStore {
+  readonly encounters:EncounterStore
   readonly stories:StoryStore
   readonly worldActions:WorldActions
   readonly gather:GatherStore
@@ -178,7 +183,7 @@ export class ConversationStore {
     readonly pool: Pool,
     readonly dependencies: ContextProvider,
     private readonly queue: QueueSender,
-  ) {this.letters=new LetterStore(pool,dependencies,queue);this.gather=new GatherStore(pool,dependencies,queue);this.photos=new PhotoStore(pool,dependencies,queue);this.worldActions=new WorldActions(pool,dependencies);this.stories=new StoryStore(pool,dependencies,queue,this.worldActions)}
+  ) {this.encounters=new EncounterStore(pool,dependencies);this.letters=new LetterStore(pool,dependencies,queue);this.gather=new GatherStore(pool,dependencies,queue);this.photos=new PhotoStore(pool,dependencies,queue);this.worldActions=new WorldActions(pool,dependencies);this.stories=new StoryStore(pool,dependencies,queue,this.worldActions)}
   private async tx<T,>(work: (db: PoolClient) => Promise<T>) {
     const db = await this.pool.connect()
     try {
@@ -337,6 +342,9 @@ export class ConversationStore {
   async summaries(accountId: string): Promise<Summary[]> {
     return new ConversationHistory(this.pool,this.dependencies,message,(a,id)=>this.photos.readMessage(a,id)).summaries(accountId)
   }
+  async markRepliesRead(accountId: string, conversationId: string, ids: string[]) {
+    return new ConversationHistory(this.pool, this.dependencies, message).markRepliesRead(accountId, conversationId, ids)
+  }
   async messages(accountId:string,id:string,direction:'older'|'newer',boundary:string|undefined,limit:number){
     return new ConversationHistory(this.pool,this.dependencies,message,(a,id)=>this.photos.readMessage(a,id)).messages(accountId,id,direction,boundary,limit)
   }
@@ -401,10 +409,10 @@ export class ConversationStore {
               generationJobId: prior.generation_job_id!,
             }
           }
-          this.requireAi(snapshot.account)
           const supportRequired=needsCurrentSelfHarmSupport(input.text)
+          this.requireAi(snapshot.account, !supportRequired)
           const actionPermission=snapshot.account.worldActionProcessing
-          const actionVersion=!supportRequired&&actionPermission?.allowed===true?actionPermission.authorizationVersion:null
+          const actionVersion=!supportRequired&&snapshot.account.aiTextProcessing.allowed&&actionPermission?.allowed===true?actionPermission.authorizationVersion:null
           const sequence = (
             await db.query<{ last_sequence: string }>(
               "UPDATE conversations SET last_sequence=last_sequence+1,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3)) WHERE account_id=$1 AND id=$2 RETURNING last_sequence",
@@ -429,7 +437,7 @@ export class ConversationStore {
             )
           ).rows[0]
           await db.query(
-            `INSERT INTO generation_jobs(id,account_id,conversation_id,person_id,source_message_id,person_version,person_access_version,account_access_version,authorization_version,ai_authorization_version,world_action_authorization_version,world_action_decision,state,failure_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+            `INSERT INTO generation_jobs(id,account_id,conversation_id,person_id,source_message_id,person_version,person_access_version,account_access_version,authorization_version,ai_authorization_version,world_action_authorization_version,world_action_decision,state,failure_code,direct_chat_only) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
             [
               jobId,
               accountId,
@@ -440,9 +448,10 @@ export class ConversationStore {
               snapshot.person.accessVersion,
               snapshot.account.accessVersion,
               snapshot.account.storyStorage.authorizationVersion,
-              snapshot.account.aiTextProcessing.authorizationVersion,
+              directTextPermission(snapshot.account).authorizationVersion,
               actionVersion,actionVersion?'pending':null,
               supportRequired?'blocked':'queued',supportRequired?SELF_HARM_SUPPORT_REQUIRED:null,
+              !snapshot.account.aiTextProcessing.allowed,
             ],
           )
           if(supportRequired)await this.event(db,'GenerationChanged.v1',accountId,jobId,1,{jobId,kind:'chat_reply',targetId:id,state:'blocked'},requestId)
@@ -575,17 +584,20 @@ export class ConversationStore {
         )
         if (!source.rowCount) throw notFound()
         this.requireAi(snapshot.account)
+        if (current.direct_chat_only && !this.validAiSnapshot(current,snapshot))
+          throw new ConversationError(409,'GENERATION_NOT_RETRYABLE','The chat-only permission for this message changed. Send a new message to continue.')
         if(current.world_action_authorization_version&&!this.validSnapshot(current,snapshot))throw new ConversationError(403,'WORLD_ACTION_PERMISSION_REQUIRED','This previously accepted virtual action can no longer be processed.')
         const queued = (
           await db.query<JobRow>(
-            `UPDATE generation_jobs SET state='queued',version=version+1,attempt_id=NULL,lease_until=NULL,failure_code=NULL,retryable=false,person_version=$2,person_access_version=$3,account_access_version=$4,authorization_version=$5,ai_authorization_version=$6,updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3)) WHERE id=$1 RETURNING *`,
+            `UPDATE generation_jobs SET state='queued',version=version+1,attempt_id=NULL,lease_until=NULL,failure_code=NULL,retryable=false,person_version=$2,person_access_version=$3,account_access_version=$4,authorization_version=$5,ai_authorization_version=$6,direct_chat_only=direct_chat_only OR $7,updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3)) WHERE id=$1 RETURNING *`,
             [
               id,
               snapshot.person.version,
               snapshot.person.accessVersion,
               snapshot.account.accessVersion,
               snapshot.account.storyStorage.authorizationVersion,
-              snapshot.account.aiTextProcessing.authorizationVersion,
+              directTextPermission(snapshot.account).authorizationVersion,
+              !snapshot.account.aiTextProcessing.allowed,
             ],
           )
         ).rows[0]
@@ -781,20 +793,25 @@ export class ConversationStore {
       return running
     })
   }
-  requireAi(account: AccountContext) {
-    const permission = account.aiTextProcessing
-    if (permission?.allowed !== true || !Number.isSafeInteger(permission.authorizationVersion) || permission.authorizationVersion < 1)
+  requireAi(account: AccountContext, needsModel = true) {
+    const permission = directTextPermission(account)
+    if (permission?.allowed !== true || !Number.isSafeInteger(permission.authorizationVersion) || permission.authorizationVersion < 1 ||
+        (process.env.NODE_ENV === 'production' && !account.productionModelExecution?.allowed))
       throw new ConversationError(403, 'AI_PERMISSION_REQUIRED', 'Permission for AI text processing is required.')
+    if (needsModel && !account.aiTextProcessing.allowed && account.directChatModelAvailable === false)
+      throw new ConversationError(409, 'MODEL_EXECUTION_UNAVAILABLE', 'Direct chat replies are currently unavailable.')
   }
   validAiSnapshot(current: JobRow, snapshot: Snapshot) {
-    const permission = snapshot.account.aiTextProcessing
+    const permission = directTextPermission(snapshot.account)
     return permission?.allowed === true && Number.isSafeInteger(permission.authorizationVersion) && permission.authorizationVersion > 0 &&
+      (process.env.NODE_ENV !== 'production' || snapshot.account.productionModelExecution?.allowed === true) &&
+      (!current.direct_chat_only || !snapshot.account.aiTextProcessing.allowed) &&
       permission.authorizationVersion === current.ai_authorization_version
   }
   validSnapshot(current: JobRow, snapshot: Snapshot) {
     return (
       this.validAiSnapshot(current, snapshot) &&
-      (!current.world_action_authorization_version||snapshot.account.worldActionProcessing?.allowed===true&&snapshot.account.worldActionProcessing.authorizationVersion===current.world_action_authorization_version)&&
+      (!current.world_action_authorization_version||snapshot.account.aiTextProcessing.allowed&&snapshot.account.worldActionProcessing?.allowed===true&&snapshot.account.worldActionProcessing.authorizationVersion===current.world_action_authorization_version)&&
       snapshot.account.storyStorage.allowed &&
       snapshot.account.storyStorage.authorizationVersion ===
         current.authorization_version &&
@@ -809,17 +826,19 @@ export class ConversationStore {
     if(current.world_action_authorization_version&&(!grant?.allowed||grant.authorizationVersion!==current.world_action_authorization_version))return 'WORLD_ACTION_PERMISSION_REQUIRED'
     return 'AUTHORIZATION_CHANGED'
   }
-  async context(current: JobRow,world?:VirtualWorldContext,historyAllowed=false) {
+  async context(current: JobRow,world?:VirtualWorldContext,historyAllowed=false,chatOnly=false) {
     const result = await this.pool.query<MessageRow & {memory_context_refs:unknown;world_context_ref:unknown;world_event_context_refs:WorldEventRef[];context_job_state:string;event_id:string|null;event_world_id:string|null;event_world_version:number|null}>(
       `SELECT m.*,j.memory_context_refs,j.world_context_ref,j.world_event_context_refs,j.state AS context_job_state,e.id AS event_id,e.world_id AS event_world_id,e.world_version AS event_world_version FROM messages m
        LEFT JOIN generation_jobs j ON j.account_id=m.account_id AND j.conversation_id=m.conversation_id AND j.id=m.generation_job_id
        LEFT JOIN person_world_events e ON e.account_id=m.account_id AND e.job_id=j.id
        WHERE m.account_id=$1 AND m.conversation_id=$2 AND m.removed_at IS NULL AND m.kind='text' AND m.photo_reply_job_id IS NULL
         AND j.failure_code IS DISTINCT FROM $4
+        AND (NOT COALESCE(j.direct_chat_only,false) OR $5::boolean)
+        AND (NOT $5::boolean OR (j.direct_chat_only AND j.ai_authorization_version=$6 AND m.source_domain='private_text'))
         AND m.sequence<=(SELECT anchor.sequence FROM messages anchor WHERE anchor.account_id=$1 AND anchor.conversation_id=$2 AND anchor.id=$3 AND anchor.removed_at IS NULL)
         AND (m.author_kind='self' OR EXISTS(SELECT 1 FROM messages parent WHERE parent.account_id=m.account_id AND parent.conversation_id=m.conversation_id AND parent.id=m.reply_to_message_id AND parent.author_kind='self' AND parent.removed_at IS NULL))
        ORDER BY m.sequence DESC LIMIT 20`,
-      [current.account_id, current.conversation_id, current.source_message_id, SELF_HARM_SUPPORT_REQUIRED],
+      [current.account_id, current.conversation_id, current.source_message_id, SELF_HARM_SUPPORT_REQUIRED, chatOnly, current.ai_authorization_version],
     )
     if (!result.rows.some((row) => row.id === current.source_message_id))
       throw notFound()
@@ -827,6 +846,7 @@ export class ConversationStore {
     const worldLineage=new Map<string,WorldEventRef[]>(),inheritedEvents=new Set<string>(),verifiedEvents=new Map<string,boolean>()
     const validate=this.dependencies.validateAutomaticMemories?.bind(this.dependencies)
     for(const row of result.rows){
+      if(chatOnly && row.author_kind==='persona' && (!Array.isArray(row.memory_context_refs) || row.memory_context_refs.length || row.world_context_ref || row.world_event_context_refs?.length))continue
       if(historyAllowed&&row.author_kind==='persona'&&Array.isArray(row.memory_context_refs)&&row.memory_context_refs.some(value=>value?.kind==='automatic'&&value.sourceKind!=='message'))continue
       if(row.id!==current.source_message_id&&(row.source_domain!=='private_text'||row.world_event_context_refs?.length)){
         if(!current.world_action_authorization_version||!world||row.context_job_state!=='succeeded')continue
@@ -935,7 +955,8 @@ export class ConversationStore {
     const historyAllowed=worldAction?.context.historyAllowed===true
     if(historyAllowed&&(latest.account.worldActionProcessing?.historicalWorldEventsAllowed!==true||memoryUses.some(use=>use.kind==='automatic'&&use.sourceKind!=='message')))throw new ConversationError(409,'CONTEXT_REVOKED','The historical event processing scope changed.')
     if(worldAction&&(!worldUse||!await this.worldActions.valid(current,worldUse,worldAction.context.refs,historyAllowed)))throw new ConversationError(409,'WORLD_EVENT_CONTEXT_CHANGED','The virtual experience changed.')
-    if(this.dependencies.virtualWorld&&!worldUse)throw new ConversationError(409,'CONTEXT_REVOKED','The virtual scene reference is missing.')
+    if(latest.account.aiTextProcessing.allowed && this.dependencies.virtualWorld&&!worldUse)throw new ConversationError(409,'CONTEXT_REVOKED','The virtual scene reference is missing.')
+    if(!latest.account.aiTextProcessing.allowed && (memoryUses.length || worldUse || worldAction))throw new ConversationError(409,'CONTEXT_REVOKED','Permission is limited to direct chat text.')
     const automaticRefs=memoryUses.filter(value=>value.kind==='automatic').map(value=>({id:value.id,version:value.version}))
     if(automaticRefs.length&&(!this.dependencies.validateAutomaticMemories||!await this.dependencies.validateAutomaticMemories(current.account_id,current.person_id,automaticRefs)))
       throw new ConversationError(409,'CONTEXT_REVOKED','A memory used for this response was removed or changed.')

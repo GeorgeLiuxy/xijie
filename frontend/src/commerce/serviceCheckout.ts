@@ -23,7 +23,12 @@ function validQuote(v: CheckoutQuote) {
 function quote(v: CheckoutQuote, product: CheckoutProduct) { validQuote(v); if (!sameProduct(v.productSnapshot, product)) throw invalid(); return v }
 export function createCheckoutClient(context: OrderServiceContext, storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage) {
   if (!uuid.test(context.accountId) || !uuid.test(context.sessionId)) throw new OrderServiceError(400, 'INVALID_ARGUMENT')
-  const key = 'xijie.checkout.v1.' + context.accountId, orders = createOrdersClient(context), controllers = new Set<AbortController>()
+  // The hosted cashier is a web/Android integration. The iOS host has no StoreKit purchase channel yet.
+  const capacitor = typeof window === 'undefined' ? undefined : (window as Window & { Capacitor?: { getPlatform?: () => string } }).Capacitor
+  const hostedCheckoutAvailable = capacitor?.getPlatform?.() !== 'ios'
+  // Keep iOS order-management retries independent of unfinished hosted purchases.
+  const key = (hostedCheckoutAvailable ? 'xijie.checkout.v1.' : 'xijie.checkout.ios.v1.') + context.accountId
+  const orders = createOrdersClient(context), controllers = new Set<AbortController>()
   let active = true, epoch = 0, busy = false
   function load(): Journal {
     try {
@@ -74,6 +79,7 @@ export function createCheckoutClient(context: OrderServiceContext, storage: Pick
   }
   const assertOrder = (v: OrderView, id?: string, product?: CheckoutProduct) => { validateOrder(v); if (id && v.orderId !== id || product && !sameProduct(v.productSnapshot, product)) throw invalid(); return v }
   const action = (kind: 'attempt' | 'close' | 'refund', id: string) => locked(async () => {
+    if (kind === 'attempt' && !hostedCheckoutAvailable) throw new OrderServiceError(503, 'PURCHASE_UNAVAILABLE')
     if (!uuid.test(id)) throw new OrderServiceError(400, 'INVALID_ARGUMENT')
     let j = load()
     if (!j.command) {
@@ -111,12 +117,14 @@ export function createCheckoutClient(context: OrderServiceContext, storage: Pick
     }
   })
   return {
+    hostedCheckoutAvailable,
     activate() { active = true; orders.activate() },
     dispose() { active = false; epoch++; controllers.forEach(c => c.abort()); controllers.clear(); orders.dispose() },
     get pending() { return load().command?.kind },
     get pendingOrderId() { return load().command?.orderId },
     get purchase() { return load().purchase },
     async products() {
+      if (!hostedCheckoutAvailable) return { data: [] as CheckoutProduct[], purchasingEnabled: false }
       const v = await request('/v1/products')
       if (!Array.isArray(v.data) || v.data.length > 100 || typeof v.meta?.purchasingEnabled !== 'boolean' || !v.meta.purchasingEnabled && v.data.length) throw invalid()
       const data = v.data.map(validateProduct) as CheckoutProduct[]
@@ -124,6 +132,7 @@ export function createCheckoutClient(context: OrderServiceContext, storage: Pick
       return { data, purchasingEnabled: v.meta.purchasingEnabled as boolean }
     },
     buy(product: CheckoutProduct) { return locked(async () => {
+      if (!hostedCheckoutAvailable) throw new OrderServiceError(503, 'PURCHASE_UNAVAILABLE')
       validateProduct(product); let j = load()
       if (j.purchase && !sameProduct(j.purchase.product, product)) throw new OrderServiceError(409, 'CHECKOUT_PENDING')
       if (!j.purchase) { j = { ...j, purchase: { product: structuredClone(product) } }; save(j) }

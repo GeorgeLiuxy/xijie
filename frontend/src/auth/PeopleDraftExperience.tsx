@@ -45,7 +45,8 @@ type Feedback = { kind: 'error' | 'status'; text: string }
 
 const fields = ['displayName', 'relationship', 'story', 'realName', 'calledMe', 'birthMonthDay', 'yearsText', 'place'] as const
 const emptyFields: Fields = { displayName: '', relationship: '', story: '', realName: '', calledMe: '', birthMonthDay: '', yearsText: '', place: '' }
-const limits: Record<Field, number> = { displayName: 80, relationship: 40, story: 20_000, realName: 80, calledMe: 80, birthMonthDay: 5, yearsText: 120, place: 200 }
+export const personStoryLimit = 20_000
+const limits: Record<Field, number> = { displayName: 80, relationship: 40, story: personStoryLimit, realName: 80, calledMe: 80, birthMonthDay: 5, yearsText: 120, place: 200 }
 
 class DraftRequestError extends Error {
   constructor(readonly status: number) {
@@ -701,7 +702,7 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
   const zh = isZh(lang)
   const secondary = 'seek-panel-control min-h-11 rounded-full px-4 py-2.5 text-[14px] disabled:opacity-50'
   const primary = 'btn-dark min-h-11 rounded-full px-4 py-2.5 text-[14px] font-semibold disabled:opacity-50'
-  if (draft.photoPermission && draft.agreementContext) return <Sheet dark={night} onClose={draft.closePhotoPermission} title={zh ? '隐私与 AI 使用声明' : 'Privacy and AI statement'}><PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} onAgreed={draft.confirmPhotoAgreement} /><DraftFeedback feedback={draft.feedback} /></Sheet>
+  if (draft.photoPermission && draft.agreementContext) return <Sheet dark={night} onClose={draft.closePhotoPermission} title={zh ? '人物照片保存授权' : 'Character photo storage'}><PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="personPhotos" onAgreed={draft.confirmPhotoAgreement} /><DraftFeedback feedback={draft.feedback} /></Sheet>
   if (draft.discard) return (
     <Sheet key="discard" dark={night} onClose={draft.keepEditing} title={zh ? '放弃未保存的修改？' : 'Discard unsaved changes?'}
       footer={<div className="flex gap-3">
@@ -715,8 +716,8 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
   if (draft.permission) {
     const { consent, policies, mode } = draft.permission
     const askStorage = consent.currentDecisions.private_story_storage !== 'grant'
-    if (mode !== 'manage') return <Sheet key="permission" dark={night} onClose={draft.dismissPermission} title={zh ? '隐私与 AI 使用声明' : 'Privacy and AI statement'}>
-      {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} onAgreed={draft.confirmAgreement} />}
+    if (mode !== 'manage') return <Sheet key="permission" dark={night} onClose={draft.dismissPermission} title={zh ? '私人文字保存授权' : 'Private text storage'}>
+      {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="story" onAgreed={draft.confirmAgreement} />}
       <DraftFeedback feedback={draft.feedback} />
     </Sheet>
     return (

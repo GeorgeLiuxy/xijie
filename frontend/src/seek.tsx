@@ -1,15 +1,16 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { MaterialGuidance } from './auth/MaterialGuidance'
 import {
   useI18n, FACE_ALBUM, resonate, parseStory, firstLine, relKeys, relKeyOf, AGE_OF_REL, REL_PAIRS, calledDefault,
-  seekSamples, worldWeather, archetype, speechLang, TONES, WORLD_IDS,
+  seekSamples, worldWeather, speechLang, TONES, WORLD_IDS,
   type Age, type RelKey, type Tone, type WorldId,
 } from './i18n'
-import { nid, fileToDataUrl, HEADER_AVATAR, type Person } from './model'
+import { accountOwner, loadUser, nid, fileToDataUrl, HEADER_AVATAR, type Person } from './model'
 import { WORLDS, WorldScene } from './worlds'
 import { DeepField, Veil, Lens, ArcRing, Dust, Beacon } from './fx'
 import { I, Sheet, haptic, chime, fxPrefs, useStatusTone, NightCtx, AiBadge, type IP } from './ui'
-import { DraftFeedback, PeopleDraftSheets, usePeopleDraft, type ServiceDraft } from './auth/PeopleDraftExperience'
-import { useNativeBack } from './mobile/back'
+import { DraftFeedback, PeopleDraftSheets, personStoryLimit, usePeopleDraft, type ServiceDraft } from './auth/PeopleDraftExperience'
+import { isNativeRuntime, useBrowserBackStep, useNativeBack } from './mobile/back'
 import {PersonVoiceInput} from './PersonVoiceInput'
 import type {PersonVoiceContext} from './model'
 import './seek-theme.css'
@@ -26,6 +27,7 @@ import './seek-journey-theme.css'
 
 type NodeKey = 'name' | 'face' | 'voice' | 'story' | 'time' | 'place'
 const ORDER: NodeKey[] = ['name', 'face', 'voice', 'story', 'time', 'place']   // 与六段光弧同序
+const SERVICE_LIST_ORDER: NodeKey[] = ['name', 'story', 'face', 'voice', 'time', 'place']
 const NODES: { key: NodeKey; a: number; icon: (p: IP) => React.ReactElement }[] = [
   { key: 'name', a: -90, icon: I.Name }, { key: 'face', a: -30, icon: I.Face }, { key: 'voice', a: 30, icon: I.Voice },
   { key: 'place', a: 90, icon: I.Place }, { key: 'story', a: 150, icon: I.Story }, { key: 'time', a: 210, icon: I.Time },
@@ -38,16 +40,31 @@ const EMPTY: Draft = { called: '', realName: '', faces: [], voice: 0, story: '',
 type Phase = 'console' | 'search' | 'reveal' | 'bond' | 'connect'
 type SeekDraft = {
   d: Draft; tone: Tone; timbre: 'warm' | 'bright' | 'deep'; mainFace: number
-  relKey: RelKey | null; custom: string; calledMe: string; world: WorldId; exclude: WorldId[]; sampleIdx: number
+  relKey: RelKey | null; custom: string; calledMe: string; calledMeEdited?: boolean; world: WorldId; exclude: WorldId[]; sampleIdx: number
 }
 type SeekSample = ReturnType<typeof seekSamples>[number]
 // Session-only, matching conversation drafts. Account identities never share a key with the nickname fallback.
 const seekDrafts = new Map<string, { session: object; value: SeekDraft }>()
+let openPreviewDraft: string | undefined
+function warnBeforeLosingPreviewDraft(event: BeforeUnloadEvent) {
+  const user = loadUser()
+  const key = openPreviewDraft ?? (user ? JSON.stringify(['owner', accountOwner(user)]) : undefined)
+  if (!key || !seekDrafts.has(key)) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+function updatePreviewUnloadGuard() {
+  if (isNativeRuntime()) return
+  if (seekDrafts.size) window.addEventListener('beforeunload', warnBeforeLosingPreviewDraft)
+  else window.removeEventListener('beforeunload', warnBeforeLosingPreviewDraft)
+}
+if (import.meta.hot) import.meta.hot.dispose(() => window.removeEventListener('beforeunload', warnBeforeLosingPreviewDraft))
 const hasSeekInput = ({ d, tone, timbre, relKey, custom, calledMe }: SeekDraft) =>
   [d.called, d.realName, d.story, d.birthday, d.years, d.place, custom, calledMe].some(value => !!value.trim())
   || d.faces.length > 0 || d.voice > 0 || tone !== 'gentle' || timbre !== 'warm' || relKey !== null
 type SeekProps = {
   people: Person[]; nick: string; draftOwner?: string; large: boolean; initialName?: string; initialStory?: string; onClose: () => void; onDone?: (p: Person) => void; serviceDraft?: ServiceDraft
+  onConnecting?: () => void
 }
 
 export function Seek(props: SeekProps) {
@@ -57,7 +74,7 @@ export function Seek(props: SeekProps) {
   return <SeekFlow key={draftKey} {...props} draftKey={draftKey} />
 }
 
-function SeekFlow({ people, nick, large, initialName = '', initialStory = '', onClose, onDone, draftKey, serviceDraft }: SeekProps & { draftKey: string }) {
+function SeekFlow({ people, nick, large, initialName = '', initialStory = '', onClose, onDone, onConnecting, draftKey, serviceDraft }: SeekProps & { draftKey: string }) {
   const { t, lang } = useI18n()
   const night = useContext(NightCtx)
   const zh = lang.startsWith('zh')
@@ -100,6 +117,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const [relKey, setRelKey] = useState<RelKey | null>(restored?.relKey ?? null)
   const [custom, setCustom] = useState(restored?.custom ?? '')
   const [calledMe, setCalledMe] = useState(restored?.calledMe ?? '')
+  const [calledMeEdited, setCalledMeEdited] = useState(restored?.calledMeEdited ?? false)
   const [pulse, setPulse] = useState<NodeKey[]>([])
   const [launch, setLaunch] = useState<{ x: number; y: number; dx: number; dy: number } | null>(null)
   const [thread, setThread] = useState<{ x: number; y: number } | null>(null)
@@ -114,11 +132,17 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const sampleButton = useRef<HTMLButtonElement>(null)
 
   useLayoutEffect(() => {
+    if (serviceDraft) return
+    openPreviewDraft = draftKey
+    return () => { if (openPreviewDraft === draftKey) openPreviewDraft = undefined }
+  }, [serviceDraft, draftKey])
+  useLayoutEffect(() => {
     if (serviceDraft || completed.current) return
-    const value: SeekDraft = { d: prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, world, exclude, sampleIdx }
+    const value: SeekDraft = { d: prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx }
     if (hasSeekInput(value)) seekDrafts.set(draftKey, { session: draftSession.current, value })
     else seekDrafts.delete(draftKey)
-  }, [serviceDraft, draftKey, prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, world, exclude, sampleIdx])
+    updatePreviewUnloadGuard()
+  }, [serviceDraft, draftKey, prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx])
 
   const timers = useRef<number[]>([])
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
@@ -126,13 +150,16 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   useEffect(() => () => { clearTimers(); window.speechSynthesis?.cancel() }, [])
 
   const rootRef = useRef<HTMLDivElement>(null)
-  useNativeBack(() => {
+  const previousStep = () => {
     if (draft.busy || voiceActive.current || phase === 'connect') return true
     if (phase === 'bond') setPhase('reveal')
     else if (phase !== 'console' || launch) returnToDraft()
-    else draft.close()
+    else if (serviceDraft) draft.close()
+    else onClose()
     return true
-  }, !!serviceDraft, 20, rootRef)
+  }
+  useNativeBack(previousStep, true, 20, rootRef)
+  useBrowserBackStep(true)
   const orbitRef = useRef<HTMLDivElement>(null)
   const beginRef = useRef<HTMLButtonElement>(null)
   const lensRef = useRef<HTMLSpanElement>(null)
@@ -147,7 +174,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     clearTimers()
     setD({ ...EMPTY, faces: [], story: pendingClue })
     setTone('gentle'); setTimbre('warm'); setMainFace(0)
-    setRelKey(null); setCustom(''); setCalledMe('')
+    setRelKey(null); setCustom(''); setCalledMe(''); setCalledMeEdited(false)
     setWorld('courtyard'); setExclude([]); setSampleIdx(0)
     setPhase('console'); setSub(0); setKeywords([]); setLine(''); setTyped(0); setFocusKey(0)
     setPulse([]); setLaunch(null); setThread(null); setNeedHint(false)
@@ -161,7 +188,9 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   }
   const lit = ORDER.map((k) => filled[k])
   const filledCount = lit.filter(Boolean).length
+  const storyExcess = useMemo(() => Math.max(0, [...d.story.trim()].length - personStoryLimit), [d.story])
   const canBegin = serviceDraft ? draft.canPreview : filled.name && (filled.face || filled.story)
+  const clarity = serviceDraft ? (Number(filled.name) + Number(filled.story)) / 2 : filledCount / 6
   const serviceBusy = !!serviceDraft && (draft.busy || voiceBusy || !!launch)
   const withPeople = useMemo(() => people.filter((p) => p.world === world), [people, world])
   const liveKeys = useMemo(() => resonate(`${d.story}\n${d.place}`).keywords.slice(0, 3), [d.story, d.place])
@@ -194,7 +223,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     setPendingSample(null)
     setSampleIdx((i) => i + 1)
     setD({ called: s.called, realName: s.realName, faces: s.faces, faceAge: s.faceAge, voice: s.voice, story: s.story, birthday: s.birthday, years: s.years, place: s.place })
-    setTone(s.tone); setRelKey(s.rel); setMainFace(0); setExclude([]); setCalledMe(''); setCustom(''); setTimbre('warm')
+    setTone(s.tone); setRelKey(s.rel); setMainFace(0); setExclude([]); setCalledMe(''); setCalledMeEdited(false); setCustom(''); setTimbre('warm')
     setWorld('courtyard'); setKeywords([]); setLine('')
     setPulse(ORDER.filter((k) => k !== 'voice' || s.voice > 0)); haptic([8, 40, 8]); after(1500, () => setPulse([]))
     requestAnimationFrame(() => sampleButton.current?.focus({ preventScroll: true }))
@@ -253,6 +282,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     }
   }
   const begin = () => {
+    if (storyExcess) { openSheet('story'); return }
     if (!canBegin) {
       if (serviceDraft) openSheet(filled.name ? 'story' : 'name')
       else { setNeedHint(true); haptic(24); after(1200, () => setNeedHint(false)) }
@@ -270,7 +300,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     servicePreviewAction.current = 'begin'
     if (action === 'refocus') { setFocusKey(key => key + 1); haptic(8) }
     else if (action === 'elsewhere') runSearch(2)
-    else if (action === 'bond') { setPhase('bond'); if (!calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick)); haptic(8) }
+    else if (action === 'bond') { setPhase('bond'); if (!calledMeEdited && !calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick)); haptic(8) }
     else runSearch(0)
   }
   function returnToDraft() {
@@ -325,9 +355,10 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     } catch { /* 原型环境可能不支持 */ }
   }
   const like = () => {
+    if (storyExcess) { openSheet('story'); return }
     if (serviceDraft && draft.dirty) { servicePreviewAction.current = 'bond'; void draft.saveDraft('preview', world); return }
     setPhase('bond'); haptic(8)
-    if (!calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick))
+    if (!calledMeEdited && !calledMe) setCalledMe(calledDefault(lang, relKey ?? relKeyOf(d.called), nick))
   }
 
   /* ------------------------------ 建立连接 ------------------------------ */
@@ -339,8 +370,8 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     return {
       id: nid(), name: d.called.trim(), realName: d.realName.trim() || undefined, relation, calledMe: calledMe.trim() || undefined,
       age, avatar: face ?? '', photos: d.faces, accent: 'sun', hasVoice: d.voice > 0,
-      greeting: line, personality: [t(`tone.${tone}`), ...archetype(lang, age).personality], catchphrase: parsed.catchphrase,
-      life: parsed.life, memories: parsed.memories.map((m) => ({ ...m, id: nid() })), unknowns: [], stories: [], lastLine: line,
+      greeting: line, personality: parsed.personality, catchphrase: parsed.catchphrase, conversationTone: tone,
+      sourceStory: d.story, life: parsed.life, memories: parsed.memories.map((m) => ({ ...m, id: nid() })), unknowns: [], stories: [], lastLine: line,
       weather: worldWeather(lang, world), birthday: d.birthday.trim() || undefined, years: d.years.trim() || undefined,
       place: d.place.trim() || undefined, letters: [], world, keywords, foundAt: Date.now(),
     }
@@ -357,10 +388,12 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     animateConnection(() => {
       completed.current = true
       if (seekDrafts.get(draftKey)?.session === draftSession.current) seekDrafts.delete(draftKey)
+      updatePreviewUnloadGuard()
       onDone?.(person)
     })
   }
   function animateConnection(done: () => void) {
+    onConnecting?.()
     setPhase('connect'); haptic([10, 40, 20]); chime('connect')
     const el = lensRef.current; const root = rootRef.current
     if (el && root && !fxPrefs.calm) {
@@ -398,7 +431,6 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
               {serviceDraft ? <>
                 <button type="button" onClick={() => draft.openPicker()} disabled={serviceBusy} aria-haspopup="dialog"
                   className="seek-console-control min-h-11 rounded-full px-4 text-[13px] active:scale-95 transition-transform">{zh ? '草稿' : 'Drafts'}</button>
-                <span className="seek-console-muted px-2 text-[12px]">{zh ? '示例仅供演示' : 'Samples are preview-only'}</span>
               </> : <button ref={sampleButton} onClick={requestSample} className="seek-console-control h-9 rounded-full px-4 text-[13px] active:scale-95 transition-transform">{t('seek.sample')}</button>}
             </div>
           </div>
@@ -407,13 +439,13 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
             <p className="seek-console-muted mt-1 text-[12.5px] tracking-[0.34em] pl-[0.34em]">{t('seek.sub')}</p>
           </div>
 
-          <div className="seek-console-center flex-1 min-h-0 flex items-center justify-center">
+          <div data-orbit={!large || phase !== 'console'} className="seek-console-center flex-1 min-h-0 flex items-center justify-center">
             {large && phase === 'console' ? (
               <div className="w-full px-6 space-y-2.5 overflow-y-auto scroll-quiet max-h-full py-2">
-                {ORDER.map((k) => {
+                {(serviceDraft ? SERVICE_LIST_ORDER : ORDER).map((k) => {
                   const n = NODES.find((x) => x.key === k)!
                   return (
-                    <button key={k} onClick={() => openSheet(k)} disabled={!canEditNode(k) || serviceBusy} data-filled={filled[k]} className="seek-console-control w-full flex items-center gap-3.5 rounded-2xl px-4 py-4 text-left disabled:opacity-50">
+                    <button key={k} onClick={() => openSheet(k)} disabled={!canEditNode(k) || serviceBusy} data-essential={!!serviceDraft && (k === 'name' || k === 'story')} data-filled={filled[k]} className="seek-console-control w-full flex items-center gap-3.5 rounded-2xl px-4 py-4 text-left disabled:opacity-50">
                       <n.icon className="h-6 w-6" />
                       <span className="flex-1 text-[18px]">{t(`seek.node.${k}`)}</span>
                       {filled[k] ? <I.Check className="h-5 w-5" /> : <I.Chevron className="seek-console-muted h-5 w-5" />}
@@ -438,8 +470,8 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
 
                 {/* 中心信标 */}
                 <div className="seek-console-beacon absolute" style={{ left: C - 66, top: C - 66 }}>
-                  <Beacon size={132} clarity={filledCount / 6} contract={phase === 'search'}>
-                    {face && <img src={face} alt="" className="seek-beacon-face h-full w-full object-cover" style={{ filter: 'grayscale(1) sepia(0.35) hue-rotate(130deg) saturate(1.5) brightness(1.15) contrast(0.9)', opacity: 0.16 + (filledCount / 6) * 0.5, transition: 'opacity .8s' }} />}
+                  <Beacon size={132} clarity={clarity} contract={phase === 'search'}>
+                    {face && <img src={face} alt="" className="seek-beacon-face h-full w-full object-cover" style={{ filter: 'grayscale(1) sepia(0.35) hue-rotate(130deg) saturate(1.5) brightness(1.15) contrast(0.9)', opacity: 0.16 + clarity * 0.5, transition: 'opacity .8s' }} />}
                     {face && <span className="absolute inset-0" style={{ background: 'repeating-linear-gradient(0deg, rgba(255,255,255,0.09) 0 1px, transparent 1px 3px)' }} />}
                   </Beacon>
                 </div>
@@ -489,7 +521,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
                       disabled={!canEditNode(n.key) || serviceBusy}
                       data-filled={on} className={`seek-orbit-node absolute flex flex-col items-center transition-opacity duration-500 disabled:opacity-50 ${phase === 'search' ? (sub === 0 ? 'opacity-70' : 'opacity-0') : ''}`}
                       style={{ left: p.x - 29, top: p.y - 29, width: 58 }}>
-                      <span data-filled={on} className={`seek-console-control relative h-[58px] w-[58px] rounded-full flex items-center justify-center transition-all duration-500 ${fresh ? 'pop-in' : ''}`}>
+                      <span data-filled={on} data-essential={!!serviceDraft && phase === 'console' && (n.key === 'name' || n.key === 'story')} className={`seek-console-control relative h-[58px] w-[58px] rounded-full flex items-center justify-center transition-all duration-500 ${fresh ? 'pop-in' : ''}`}>
                         <n.icon className="h-[22px] w-[22px]" />
                         {fresh && (
                           <svg className="absolute -inset-1.5" viewBox="0 0 70 70" aria-hidden><circle cx="35" cy="35" r="33" fill="none" stroke="var(--seek-orbit-accent)" strokeWidth="1.2" pathLength={1} strokeDasharray="1" style={{ strokeDashoffset: 1, animation: 'draw 0.5s cubic-bezier(0.16,1,0.3,1) forwards', transform: 'rotate(-90deg)', transformOrigin: 'center' }} /></svg>
@@ -508,9 +540,11 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
             <p className="seek-console-muted text-center text-[12.5px]">
               {t('seek.ai')} · <button onClick={() => setSheet('ai')} className="seek-console-link underline underline-offset-2">{t('common.learn')}</button>
             </p>
-            <button ref={beginRef} onClick={begin} disabled={serviceBusy || !!serviceDraft && draft.conflict} data-ready={canBegin} className="seek-console-start mt-4 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.08em] transition-[background-color,color,box-shadow,transform] active:scale-[0.98]">{draft.busy ? (zh ? '正在寻找…' : 'Searching…') : t('seek.begin')}</button>
+            <button ref={beginRef} onClick={begin} disabled={serviceBusy || !!serviceDraft && draft.conflict} data-ready={canBegin} className="seek-console-start mt-4 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.08em] transition-[background-color,color,box-shadow,transform] active:scale-[0.98]">{draft.busy ? (zh ? '正在寻找…' : 'Searching…') : t(serviceDraft && canBegin ? 'seek.meet' : 'seek.begin')}</button>
             <div className={`seek-console-muted mt-2.5 min-h-4 text-center text-[12.5px] ${needHint ? 'glow-hint' : ''}`}>
-              {serviceDraft && draft.feedback && !draft.hasLayer ? <DraftFeedback feedback={draft.feedback} /> : canBegin ? '' : t(serviceDraft ? 'seek.needStory' : 'seek.need')}
+              {serviceDraft && draft.feedback && !draft.hasLayer ? <DraftFeedback feedback={draft.feedback} /> : serviceDraft
+                ? t(canBegin ? 'seek.optionalLater' : 'seek.needStory')
+                : canBegin ? '' : t('seek.need')}
             </div>
           </div>
         </div>
@@ -573,7 +607,8 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
 
             <div className={`w-full flex flex-col items-center transition-opacity duration-300 ${phase === 'reveal' ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
                 <div className="mt-3 text-[13.5px] tracking-[0.18em] text-ink-soft">{keywords.join(' · ')}</div>
-                <p className="mt-5 px-10 min-h-[58px] text-center font-serif italic text-[19px] leading-relaxed">
+                {serviceDraft && <p className="mt-5 text-center text-[13px] text-ink-soft">{zh ? '你写下的回忆（摘录）' : 'Excerpt from the memory you wrote'}</p>}
+                <p className={`${serviceDraft ? 'mt-1' : 'mt-5'} px-10 min-h-[58px] text-center font-serif italic text-[19px] leading-relaxed`}>
                   “{line.slice(0, phase === 'reveal' ? typed : line.length)}{phase === 'reveal' && typed < line.length && <span className="caret ml-0.5 inline-block h-[1em] w-px bg-ink align-middle" />}”
                 </p>
 
@@ -588,7 +623,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
               )}
               {d.voice > 0 && (
                 <button onClick={speakLine} className="seek-chip mt-2 inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12.5px] active:scale-95 transition-transform">
-                  <I.Play className="h-3 w-3 text-sky-deep" />{t('seek.listen')}<span className="text-ink-soft">· {t('seek.synth')}</span>
+                  <I.Play className="h-3 w-3 text-sky-deep" />{serviceDraft ? (zh ? '朗读这段回忆' : 'Read this excerpt aloud') : t('seek.listen')}<span className="text-ink-soft">· {t('seek.synth')}</span>
                 </button>
               )}
             </div>
@@ -605,6 +640,12 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
           </div>
 
           {/* 第四幕：确认关系 */}
+          {(phase === 'reveal' || phase === 'bond') && (
+            <button type="button" onClick={previousStep} disabled={draft.busy} aria-label={zh ? '上一步' : 'Previous step'}
+              className="seek-console-control absolute left-4 top-[calc(var(--app-status-height)+4px)] z-30 grid h-11 w-11 place-items-center rounded-full">
+              <I.Back className="h-5 w-5" />
+            </button>
+          )}
           {phase === 'bond' && (
             <div className="seek-bond absolute inset-x-0 bottom-0 z-20 rounded-t-[30px] bg-canvas px-6 pt-6 pb-9 animate-sheet">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -613,14 +654,14 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
                 {relKeys(lang).map((k) => (
-                  <button key={k} disabled={serviceBusy || !!serviceDraft && draft.confirmationAttempted} onClick={() => { setRelKey(k); setCalledMe(calledDefault(lang, k, nick)); haptic(6) }} aria-pressed={relKey === k}
+                  <button key={k} disabled={serviceBusy || !!serviceDraft && draft.confirmationAttempted} onClick={() => { setRelKey(k); if (!calledMeEdited) setCalledMe(calledDefault(lang, k, nick)); haptic(6) }} aria-pressed={relKey === k}
                     className="seek-chip rounded-full px-3.5 py-2 text-[14.5px] transition-colors">{t(`rel.${k}`)}</button>
                 ))}
               </div>
               {relKey === 'custom' && <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={custom} onChange={(e) => setCustom(e.target.value.slice(0, 10))} placeholder={t('bond.custom.ph')} className={`mt-3 ${field}`} />}
               <label className="mt-5 block">
                 <span className="text-[12.5px] tracking-[0.16em] text-ink-soft">{t('bond.called')}</span>
-                <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={calledMe} onChange={(e) => setCalledMe(e.target.value.slice(0, 12))} className={`mt-2.5 ${field}`} />
+                <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={calledMe} onChange={(e) => { setCalledMeEdited(true); setCalledMe(e.target.value.slice(0, 12)) }} className={`mt-2.5 ${field}`} />
               </label>
               {serviceDraft && <DraftFeedback feedback={draft.feedback} />}
               <button onClick={connect} disabled={!relKey || serviceBusy} className="seek-journey-action mt-6 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.1em] active:scale-[0.98] transition-all">{t('bond.add')}</button>
@@ -671,8 +712,8 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
       )}
       {sheet && sheet !== 'ai' && sheet !== 'refine' && (
         <Sheet dark={night} onClose={closeSheet} title={t(`seek.node.${sheet}`)}
-          footer={<button onClick={()=>void completeNode()} disabled={serviceBusy} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-50">{t('common.done')}</button>}>
-          <NodeEditor k={sheet} d={d} setD={setD} mainFace={mainFace} setMainFace={setMainFace} service={serviceDraft ? draft : undefined} voiceOwner={serviceDraft} voiceSubmit={voiceSubmit} onVoiceBusy={value=>{voiceActive.current=value;setVoiceBusy(value)}} />
+          footer={<button onClick={()=>void completeNode()} disabled={serviceBusy || sheet === 'story' && storyExcess > 0} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-50">{t('common.done')}</button>}>
+          <NodeEditor k={sheet} d={d} setD={setD} storyExcess={storyExcess} mainFace={mainFace} setMainFace={setMainFace} service={serviceDraft ? draft : undefined} voiceOwner={serviceDraft} voiceSubmit={voiceSubmit} onVoiceBusy={value=>{voiceActive.current=value;setVoiceBusy(value)}} />
         </Sheet>
       )}
       {sheet === 'refine' && (
@@ -748,8 +789,8 @@ function Tunnel({ world, t, night }: { world: WorldId; t: (k: string, p?: Record
 
 /* ----------------------------- 坐标编辑器 ----------------------------- */
 const field = 'seek-field w-full rounded-2xl px-4 py-3.5 text-[16.5px] outline-none transition-shadow'
-function NodeEditor({ k, d, setD, mainFace, setMainFace, service,voiceOwner,voiceSubmit,onVoiceBusy }: {
-  k: NodeKey; d: Draft; setD: React.Dispatch<React.SetStateAction<Draft>>; mainFace: number; setMainFace: (i: number) => void
+function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,voiceOwner,voiceSubmit,onVoiceBusy }: {
+  k: NodeKey; d: Draft; setD: React.Dispatch<React.SetStateAction<Draft>>; storyExcess: number; mainFace: number; setMainFace: (i: number) => void
   service?: Pick<ReturnType<typeof usePeopleDraft>, 'fields' | 'setField' | 'photos' | 'photoSources' | 'addPhotos' | 'removePhoto' | 'mainPhoto' | 'feedback' | 'busy'|'voiceContext'|'readyVoice'|'ensureVoiceTarget'|'bindVoice'>
   voiceOwner?:Omit<PersonVoiceContext,'draftId'>;voiceSubmit?:React.MutableRefObject<(()=>Promise<boolean>)|null>;onVoiceBusy?:(busy:boolean)=>void
 }) {
@@ -765,6 +806,7 @@ function NodeEditor({ k, d, setD, mainFace, setMainFace, service,voiceOwner,voic
 
   if (k === 'name') return (
     <div className="space-y-4">
+      {service && <MaterialGuidance field="story" zh={zh} />}
       <label className="block"><span className="text-[12.5px] tracking-[0.12em] text-ink-soft">{t('seek.name.called')}</span>
         <input autoFocus value={d.called} onChange={(e) => service ? service.setField('displayName', e.target.value.slice(0, 10)) : set({ called: e.target.value.slice(0, 10) })} placeholder={t('seek.name.called.ph')} className={`mt-2 ${field}`} /></label>
       <label className="block"><span className="text-[12.5px] tracking-[0.12em] text-ink-soft">{t('seek.name.real')}</span>
@@ -788,10 +830,11 @@ function NodeEditor({ k, d, setD, mainFace, setMainFace, service,voiceOwner,voic
     return (
       <div>
         <p className="text-[13px] text-ink-soft">{t('seek.face.sub')}</p>
+        {service && <MaterialGuidance field="personPhoto" zh={zh} id="seek-photo-scope" />}
         <div className="mt-4 grid grid-cols-4 gap-3">
-          <label className="seek-panel-control aspect-square rounded-2xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 transition-transform">
+          <label className="seek-panel-control aspect-square rounded-2xl flex flex-col items-center justify-center gap-1 cursor-pointer active:scale-95 transition-transform focus-within:ring-2 focus-within:ring-sky-deep">
             <I.Photo className="h-6 w-6" /><span className="text-[10.5px]">{t('seek.face.album')}</span>
-            <input type="file" accept={service ? "image/jpeg,image/png,image/webp" : "image/*"} multiple disabled={service?.busy} className="hidden" onChange={(e) => { void upload(e.target.files); e.target.value = '' }} />
+            <input type="file" aria-describedby={service ? 'seek-photo-scope' : undefined} accept={service ? "image/jpeg,image/png,image/webp" : "image/*"} multiple disabled={service?.busy} className="sr-only" onChange={(e) => { void upload(e.target.files); e.target.value = '' }} />
           </label>
           {service ? service.photos.map((photo, index) => <button type="button" key={typeof photo === 'string' ? photo.slice(-24) + index : photo.id} disabled={service.busy} aria-label={zh ? `移除第${index + 1}张照片` : `Remove photo ${index + 1}`} onClick={() => service.removePhoto(index)} data-selected="true" className="seek-face-option relative aspect-square rounded-2xl overflow-hidden">{d.faces[index] ? <img src={d.faces[index]} alt="" className="h-full w-full object-cover" /> : <I.Photo className="mx-auto h-6 w-6" />}<span className="absolute right-1 top-1 rounded-full bg-paper px-1 text-xs">×</span></button>) : d.faces.filter((f) => !FACE_ALBUM.some((a) => a.src === f)).map((f) => (
             <button key={f.slice(-24)} onClick={() => toggle(f)} data-selected="true" className="seek-face-option relative aspect-square rounded-2xl overflow-hidden">{f ? <img src={f} alt="" className="h-full w-full object-cover" /> : <I.Photo className="mx-auto h-5 w-5" />}</button>
@@ -813,7 +856,7 @@ function NodeEditor({ k, d, setD, mainFace, setMainFace, service,voiceOwner,voic
             <div className="mt-2 flex gap-2.5">{d.faces.map((f, i) => <button key={f.slice(-24) + i} aria-label={zh ? `使用第${i + 1}张作为头像` : `Use photo ${i + 1} as portrait`} onClick={() => service ? service.mainPhoto(i) : setMainFace(i)} data-selected={i === (service ? 0 : mainFace)} className="seek-face-option h-12 w-12 rounded-full overflow-hidden">{f ? <img src={f} alt="" className="h-full w-full object-cover" /> : <I.Photo className="mx-auto h-5 w-5" />}</button>)}</div>
           </div>
         )}
-        <p className="mt-4 text-[11.5px] text-ink-soft">{service ? zh ? '示例照片仅供预览。可从相册添加自己的照片。' : 'Sample photos are for preview. Add your own from your album.' : t('seek.face.samples')}</p>
+        <p className="mt-4 text-[11.5px] text-ink-soft">{service ? zh ? '示例照片仅供预览。' : 'Sample photos are for preview.' : t('seek.face.samples')}</p>
         {service && <DraftFeedback feedback={service.feedback} />}
       </div>
     )
@@ -879,8 +922,13 @@ function NodeEditor({ k, d, setD, mainFace, setMainFace, service,voiceOwner,voic
           const label = t(`seek.story.${key}`)
           return <Chip key={key} onClick={() => insert(label)}>{label}</Chip>
         })}</div>}
-        <textarea autoFocus value={d.story} onChange={(e) => service ? service.setField('story', e.target.value.slice(0, 600)) : set({ story: e.target.value.slice(0, 600) })}
-          aria-label={service ? t('seek.node.story') : undefined} rows={service ? 4 : 7} placeholder={t(service ? 'seek.shortStory' : 'seek.story.ph')} className={`resize-none leading-relaxed ${field}`} />
+        {service && <MaterialGuidance field="story" zh={zh} id="seek-story-scope" />}
+        <textarea autoFocus value={d.story} onChange={e => set({ story: e.target.value })}
+          aria-label={t('seek.node.story')} aria-invalid={storyExcess > 0} aria-describedby={[service && 'seek-story-scope', storyExcess > 0 && 'seek-story-limit'].filter(Boolean).join(' ') || undefined}
+          rows={service ? 4 : 7} placeholder={t(service ? 'seek.shortStory' : 'seek.story.ph')} className={`resize-none leading-relaxed ${field}`} />
+        {storyExcess > 0 && <p id="seek-story-limit" role="status" className="mt-2 text-[13px] text-coral">
+          {zh ? `故事最多可写 ${personStoryLimit.toLocaleString(lang)} 个字，请减少 ${storyExcess} 个字后继续。` : `Stories can have up to ${personStoryLimit.toLocaleString(lang)} characters. Shorten yours by ${storyExcess} to continue.`}
+        </p>}
         {service ? <p className="mt-3 flex items-center gap-2 text-[12px] text-ink-soft">
           <I.MicOff className="h-4 w-4 shrink-0" />{zh ? '口述暂未开放，可以直接输入。' : 'Dictation is unavailable. You can type your story.'}
         </p> : <button onClick={dictate} aria-pressed={listening} className="seek-chip mt-3 inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13.5px] transition-colors">

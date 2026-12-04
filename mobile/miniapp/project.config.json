@@ -1,0 +1,7 @@
+{
+  "appid": "touristappid",
+  "projectname": "xijie-journal",
+  "compileType": "miniprogram",
+  "miniprogramRoot": "miniprogram/",
+  "setting": { "es6": true, "urlCheck": true }
+}

@@ -7,6 +7,23 @@ import pg from 'pg'
 import {PeopleStore} from '../dist/store.js'
 import {personFields} from '../dist/contracts.js'
 import {exportPeople,erasePeople} from '../dist/data-rights.js'
+import {profileClues} from '../dist/profile-clues.js'
+
+test('explicit recurring interactions preserve the original scope and never generalize a single scene', () => {
+ const habits = [
+   '他总是先听我说完，再问我要不要一起想办法',
+   '她平时不爱直接劝我',
+   'They usually listen first when I am upset',
+   'She rarely jokes when someone is worried',
+ ]
+ for (const story of habits) assert.deepEqual(profileClues(story).personality, [story])
+ for (const story of [
+   '我失业那天，他没安慰我，第二天一早却拎着早餐来，坐在门口陪我。',
+   '她平时开玩笑吗', '他总是先听我说完？', '我猜他总是先听我说完。',
+   '她说：“他总是先听我说完。”', '她说：“有件事。他总是先听我说完。”', 'They usually listen first?',
+   '她平时也许会先听我说完。', 'He listened all night yesterday.',
+ ]) assert.deepEqual(profileClues(story).personality, [])
+})
 test('structured user profile fields have independent bounds, authority, versioning and rights',async t=>{
  const connectionString=process.env.XIJIE_TEST_DATABASE_URL;assert(connectionString)
  const schema='people_profile_'+randomUUID().replaceAll('-',''),admin=new pg.Pool({connectionString}),pool=new pg.Pool({connectionString,options:'-c search_path='+schema})

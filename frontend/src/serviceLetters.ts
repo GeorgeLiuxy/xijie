@@ -50,15 +50,16 @@ export function validateLetter(value: LetterDTO, personId: string): LetterDTO {
     || value.unread && !value.reply || value.replyJobState === 'succeeded' && !value.reply) throw invalid()
   return value
 }
-const defaultDraft = (): LetterDraft => ({ text: '', wantReply: true, when: 'morning' })
+const defaultDraft = (wantReply: boolean): LetterDraft => ({ text: '', wantReply, when: 'morning' })
 const validDraft = (value: LetterDraft) => value && typeof value.text === 'string' && typeof value.wantReply === 'boolean' && ['morning','now'].includes(value.when) && validRef(value.sourceMemory)
 const fromIntent = (value: LetterIntent): LetterDraft => ({ text: value.body.body, wantReply: value.body.replyMode !== 'none', when: value.body.replyMode === 'now' ? 'now' : 'morning', ...(value.body.sourceMemory ? { sourceMemory: { ...value.body.sourceMemory } } : {}) })
 const code = (error: unknown) => error instanceof LetterError ? error.code : 'LETTER_REQUEST_FAILED'
 
-/** One verified account/session/person owns all requests; browser records only retain retry identity and drafts. */
+/** Requests are session-fenced; drafts and the last confirmed reply choice are scoped to the account and person. */
 export function createLetterService(context: LetterContext, onSnapshot: (value: LetterSnapshot) => void, isCurrent: () => boolean = () => true): LetterService {
   let active = true, authority = 0, reading = 0, readRunning: Promise<void> | undefined, sending = false, acknowledging = false
-  let snapshot: LetterSnapshot = { status: 'loading', records: [] }, intent: LetterIntent | undefined, draft = defaultDraft()
+  let snapshot: LetterSnapshot = { status: 'loading', records: [] }, intent: LetterIntent | undefined, draft: LetterDraft | undefined
+  let lastSentWantsReply = true
   let readIntent: { key: string; throughReplyId: string } | undefined
   const requests = new Set<AbortController>(), root = '/v1/persons/' + context.personId + '/letters'
   const prefix = 'xijie.letter.' + context.accountId + '.' + context.personId
@@ -66,6 +67,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   const check = (revision = authority) => { if (!live() || revision !== authority) throw new DOMException('Letter scope changed', 'AbortError') }
   const remember = (suffix: string, value?: unknown) => { try { if (value === undefined) sessionStorage.removeItem(prefix + suffix); else sessionStorage.setItem(prefix + suffix, JSON.stringify(value)) } catch { /* This live scope still retains its original operation. */ } }
   try {
+    lastSentWantsReply = sessionStorage.getItem(prefix + '.wantReply') !== 'false'
     const stored = JSON.parse(sessionStorage.getItem(prefix + '.draft') ?? 'null') as LetterDraft
     if (validDraft(stored)) draft = stored
     const pending = JSON.parse(sessionStorage.getItem(prefix + '.intent') ?? 'null') as LetterIntent
@@ -132,7 +134,10 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
       emit({ ...snapshot, status: 'loading', error: undefined })
       try {
         const records = await completeList(revision, controller); check(revision)
-        if (version === reading) emit({ status: 'ready', records })
+        if (version === reading) {
+          if (records[0]) lastSentWantsReply = records[0].replyMode !== 'none'
+          emit({ status: 'ready', records })
+        }
       } catch (error) {
         if (live() && revision === authority && version === reading) emit({ status: 'error', records: [], error: code(error) })
       } finally { if (version === reading) readRunning = undefined }
@@ -141,8 +146,13 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   }
   const service: LetterService = {
     get snapshot() { return snapshot },
-    draft: () => intent ? fromIntent(intent) : draft,
-    saveDraft(value) { check(); if (intent || sending || !validDraft(value)) return; draft = { ...value, ...(value.sourceMemory ? { sourceMemory: { ...value.sourceMemory } } : {}) }; remember('.draft', value.text ? draft : undefined) },
+    draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(lastSentWantsReply),
+    saveDraft(value) {
+      check()
+      if (intent || sending || !validDraft(value)) return
+      draft = value.text || value.sourceMemory ? { ...value, ...(value.sourceMemory ? { sourceMemory: { ...value.sourceMemory } } : {}) } : undefined
+      remember('.draft', value.text ? draft : undefined)
+    },
     pending: () => intent,
     async send(value) {
       check(); if (sending) throw new LetterError(409, 'REQUEST_IN_PROGRESS')
@@ -160,8 +170,10 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
         const saved = validateLetter((await request<LetterDTO>(root, revision, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submitted.key }, body: JSON.stringify(submitted.body) })).data, context.personId)
         check(revision)
         if (saved.clientLetterId !== submitted.body.clientLetterId || saved.body !== submitted.body.body || saved.replyMode !== submitted.body.replyMode || !sameRef(saved.sourceMemory, submitted.body.sourceMemory) || canonicalZone(saved.timeZone) !== canonicalZone(submitted.body.timeZone)) throw invalid()
+        lastSentWantsReply = saved.replyMode !== 'none'
+        remember('.wantReply', lastSentWantsReply)
         intent = undefined; remember('.intent')
-        if (draft.text.trim() === submitted.body.body && sameRef(draft.sourceMemory, submitted.body.sourceMemory) && draft.wantReply === (submitted.body.replyMode !== 'none') && (!draft.wantReply || draft.when === (submitted.body.replyMode === 'now' ? 'now' : 'morning'))) { draft = defaultDraft(); remember('.draft') }
+        if (draft && draft.text.trim() === submitted.body.body && sameRef(draft.sourceMemory, submitted.body.sourceMemory) && draft.wantReply === lastSentWantsReply && (!draft.wantReply || draft.when === (submitted.body.replyMode === 'now' ? 'now' : 'morning'))) { draft = undefined; remember('.draft') }
         void refresh(true)
         return saved
       } catch (error) {

@@ -4,6 +4,7 @@ import type { IdentityStore } from './store.js'
 
 export type Purpose = 'privacy_notice' | 'private_story_storage' | 'ai_text_processing' | 'private_photo_storage' | 'private_person_photo_storage' | 'virtual_gift_storage' | 'person_gift_returns' | 'gift_delivery_photo_storage' | 'private_letter_storage' | 'person_letter_replies' | 'person_gather_replies' | 'private_chat_photo_storage' | 'person_chat_image_replies' | 'person_world_actions' | 'person_story_branches' | 'person_offline_life' | 'production_model_execution' | 'person_voice_calls' | 'private_person_voice_storage' | 'private_chat_reply_speech'
 export type Decision = 'acknowledge' | 'grant' | 'revoke'
+type StoredDecision = Decision | 'grant_direct_chat'
 export type PolicyLocale = 'zh-CN' | 'en'
 export type ConsentInput = {
   policyId: string
@@ -11,6 +12,7 @@ export type ConsentInput = {
   purpose: Purpose
   decision: Decision
   expectedAuthorizationVersion: number
+  grantScope?: 'direct_chat'
 }
 
 export class ConsentError extends Error {
@@ -24,11 +26,12 @@ export class ConsentError extends Error {
 
 type EventRow = {
   id: string; policy_id: string; policy_version: number; purpose: Purpose
-  decision: Decision; recorded_at: Date; authorization_version: number
+  decision: StoredDecision; recorded_at: Date; authorization_version: number
 }
 type PolicyRow = { id: string; kind: Purpose; version: number }
 type PolicyStateRow = PolicyRow & {
-  authorization_version: number | null; decision: Decision | null
+  authorization_version: number | null; decision: StoredDecision | null
+  supports_direct_chat: boolean
   notice_authorization_version: number | null
   ai_automatic_memory_enabled: boolean
   private_feed_enabled: boolean
@@ -59,6 +62,7 @@ function authorizations(rows: PolicyStateRow[]) {
   const production = rows.find(row => row.kind === 'production_model_execution')
   const acknowledged = notice?.decision === 'acknowledge'
   const aiAllowed=acknowledged&&ai?.decision==='grant'&&ai.notice_authorization_version===notice?.authorization_version
+  const chatOnly = acknowledged && ai?.decision === 'grant_direct_chat' && ai.notice_authorization_version === notice?.authorization_version
   const storageAllowed=acknowledged&&storage?.decision==='grant'&&(!storage.private_feed_enabled||storage.notice_authorization_version===notice?.authorization_version)
   const worldActionsAllowed=acknowledged&&worldActions?.decision==='grant'&&worldActions.notice_authorization_version===notice?.authorization_version
   return {
@@ -77,6 +81,7 @@ function authorizations(rows: PolicyStateRow[]) {
       ...(aiAllowed&&ai?.ai_automatic_memory_enabled===true?{automaticMemoryAllowed:true}:{}),
       ...(aiAllowed&&ai?.private_feed_processing_enabled===true?{privateFeedProcessingAllowed:true}:{}),
     },
+    ...(chatOnly ? {directTextProcessing: {allowed: true, authorizationVersion: ai.authorization_version ?? 0}} : {}),
     ...(photo ? {photoStorage:{allowed:acknowledged&&photo.decision==='grant'&&photo.notice_authorization_version===notice?.authorization_version,authorizationVersion:photo.authorization_version??0}} : {}),
     ...(gift ? {giftStorage:{allowed:acknowledged&&gift.decision==='grant'&&gift.notice_authorization_version===notice?.authorization_version,authorizationVersion:gift.authorization_version??0}} : {}),
     ...(returns ? {giftReturns:{allowed:acknowledged&&returns.decision==='grant'&&returns.notice_authorization_version===notice?.authorization_version,authorizationVersion:returns.authorization_version??0}} : {}),
@@ -96,18 +101,21 @@ function authorizations(rows: PolicyStateRow[]) {
 }
 
 const events = 'id, policy_id, policy_version, purpose, decision, recorded_at, authorization_version'
-const currentPolicies = `SELECT DISTINCT ON (kind) id, kind, version,
+const currentPolicies = (publicDetails = false) => `SELECT DISTINCT ON (kind) id, kind, version,
   COALESCE((to_jsonb(policy_versions)->>'ai_automatic_memory_enabled')::boolean,false) AS ai_automatic_memory_enabled,
   COALESCE((to_jsonb(policy_versions)->>'private_feed_enabled')::boolean,false) AS private_feed_enabled,
   COALESCE((to_jsonb(policy_versions)->>'private_feed_processing_enabled')::boolean,false) AS private_feed_processing_enabled,
-  COALESCE((to_jsonb(policy_versions)->>'world_event_history_enabled')::boolean,false) AS world_event_history_enabled FROM policy_versions
+  COALESCE((to_jsonb(policy_versions)->>'world_event_history_enabled')::boolean,false) AS world_event_history_enabled
+  ${publicDetails ? ", to_jsonb(policy_versions)->>'public_contact' AS public_contact, COALESCE((to_jsonb(policy_versions)->>'allows_personal_material')::boolean,false) AS allows_personal_material" : ''}
+  FROM policy_versions
   WHERE effective_at <= statement_timestamp() AND (retired_at IS NULL OR retired_at > statement_timestamp())
   ORDER BY kind, version DESC`
 
 function dto(row: EventRow) {
   return {
     id: row.id, policyId: row.policy_id, version: row.policy_version, purpose: row.purpose,
-    decision: row.decision, recordedAt: row.recorded_at.toISOString(), authorizationVersion: row.authorization_version,
+    ...(row.decision === 'grant_direct_chat' ? {decision: 'grant' as const, grantScope: 'direct_chat' as const} : {decision: row.decision}),
+    recordedAt: row.recorded_at.toISOString(), authorizationVersion: row.authorization_version,
   }
 }
 
@@ -115,10 +123,14 @@ export class ConsentStore {
   constructor(private readonly pool: Pool, private readonly identity: IdentityStore) {}
 
   async policies(locale: PolicyLocale) {
-    const result = await this.pool.query<PolicyRow&{private_feed_processing_enabled:boolean}>(currentPolicies)
+    const result = await this.pool.query<PolicyRow & {private_feed_processing_enabled:boolean; public_contact:string|null; allows_personal_material:boolean}>(currentPolicies(true))
+    const noticeHasContact = !!result.rows.find(row => row.kind === 'privacy_notice')?.public_contact
     return result.rows.map(row => ({
       id: row.id, kind: row.kind, version: row.version, locale, decisionRequired: true,
       documentUrl: '/v1/policies/' + row.id + '/' + row.version + '?locale=' + locale,
+      ...(row.kind === 'privacy_notice' && row.public_contact ? {publicContact:row.public_contact} : {}),
+      ...(['private_story_storage','private_person_photo_storage','private_photo_storage','virtual_gift_storage'].includes(row.kind)
+        ? {materialScope:noticeHasContact && row.allows_personal_material ? 'personal_material' : 'synthetic_only'} : {}),
       ...(row.private_feed_processing_enabled===true?{privateFeedProcessingEnabled:true}:{}),
     }))
   }
@@ -134,8 +146,9 @@ export class ConsentStore {
 
   private async current(accountId: string, db: Pool | PoolClient = this.pool) {
     const result = await db.query<PolicyStateRow>(
-      `WITH policies AS (${currentPolicies})
+      `WITH policies AS (${currentPolicies()})
        SELECT p.id, p.kind, p.version, p.ai_automatic_memory_enabled, p.private_feed_enabled, p.private_feed_processing_enabled, p.world_event_history_enabled, c.authorization_version, e.notice_authorization_version,
+          EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='consent_events'::regclass AND conname='consent_events_direct_chat_decision') AS supports_direct_chat,
           CASE WHEN (e.policy_id, e.policy_version) = (p.id, p.version) THEN e.decision END AS decision
        FROM policies p
        LEFT JOIN current_consents c ON c.account_id = $1 AND c.purpose = p.kind
@@ -167,36 +180,42 @@ export class ConsentStore {
     const current = await this.current(accountId)
     for (const row of current) {
       currentAuthorizationVersions[row.kind] = row.authorization_version ?? 0
-      if (row.decision) currentDecisions[row.kind] = row.decision
+      if (row.decision) currentDecisions[row.kind] = row.decision === 'grant_direct_chat' ? 'grant' : row.decision
     }
     const data = result.rows.slice(0, limit).map(dto)
+    const permissions = authorizations(current)
     return {
       data, nextId: result.rows.length > limit ? data[data.length - 1].id : null,
       currentAuthorizationVersions, currentDecisions,
-      aiTextProcessing: authorizations(current).aiTextProcessing,
-      storyStorage: authorizations(current).storyStorage,
-      ...(authorizations(current).photoStorage ? {photoStorage:authorizations(current).photoStorage} : {}),
-      ...(authorizations(current).giftStorage ? {giftStorage:authorizations(current).giftStorage} : {}),
-      ...(authorizations(current).giftReturns ? {giftReturns:authorizations(current).giftReturns} : {}),
-      ...(authorizations(current).personPhotoStorage ? {personPhotoStorage:authorizations(current).personPhotoStorage} : {}),
-      ...(authorizations(current).giftPhotoStorage ? {giftPhotoStorage:authorizations(current).giftPhotoStorage} : {}),
-      ...(authorizations(current).letterStorage ? {letterStorage:authorizations(current).letterStorage} : {}),
-      ...(authorizations(current).letterReplies ? {letterReplies:authorizations(current).letterReplies} : {}),
-      ...(authorizations(current).gatherReplies ? {gatherReplies:authorizations(current).gatherReplies} : {}),
-      ...(authorizations(current).chatPhotoStorage ? {chatPhotoStorage:authorizations(current).chatPhotoStorage} : {}),
-      ...(authorizations(current).storyBranches ? {storyBranches:authorizations(current).storyBranches} : {}),
-      ...(authorizations(current).voiceCalls?{voiceCalls:authorizations(current).voiceCalls}:{}),
-      ...(authorizations(current).personVoiceStorage?{personVoiceStorage:authorizations(current).personVoiceStorage}:{}),
-      ...(authorizations(current).productionModelExecution ? {productionModelExecution:authorizations(current).productionModelExecution} : {}),
-      ...(authorizations(current).offlineLife ? {offlineLife:authorizations(current).offlineLife} : {}),
-      ...(authorizations(current).worldActionProcessing ? {worldActionProcessing:authorizations(current).worldActionProcessing} : {}),
-      ...(authorizations(current).chatImageReplies ? {chatImageReplies:authorizations(current).chatImageReplies} : {}),
+      ...(current.some(row => row.supports_direct_chat) ? {directTextProcessing: {
+        allowed: permissions.directTextProcessing?.allowed ?? permissions.aiTextProcessing.allowed,
+        authorizationVersion: permissions.aiTextProcessing.authorizationVersion,
+      }} : {}),
+      aiTextProcessing: permissions.aiTextProcessing,
+      storyStorage: permissions.storyStorage,
+      ...(permissions.photoStorage ? {photoStorage:permissions.photoStorage} : {}),
+      ...(permissions.giftStorage ? {giftStorage:permissions.giftStorage} : {}),
+      ...(permissions.giftReturns ? {giftReturns:permissions.giftReturns} : {}),
+      ...(permissions.personPhotoStorage ? {personPhotoStorage:permissions.personPhotoStorage} : {}),
+      ...(permissions.giftPhotoStorage ? {giftPhotoStorage:permissions.giftPhotoStorage} : {}),
+      ...(permissions.letterStorage ? {letterStorage:permissions.letterStorage} : {}),
+      ...(permissions.letterReplies ? {letterReplies:permissions.letterReplies} : {}),
+      ...(permissions.gatherReplies ? {gatherReplies:permissions.gatherReplies} : {}),
+      ...(permissions.chatPhotoStorage ? {chatPhotoStorage:permissions.chatPhotoStorage} : {}),
+      ...(permissions.storyBranches ? {storyBranches:permissions.storyBranches} : {}),
+      ...(permissions.voiceCalls?{voiceCalls:permissions.voiceCalls}:{}),
+      ...(permissions.personVoiceStorage?{personVoiceStorage:permissions.personVoiceStorage}:{}),
+      ...(permissions.productionModelExecution ? {productionModelExecution:permissions.productionModelExecution} : {}),
+      ...(permissions.offlineLife ? {offlineLife:permissions.offlineLife} : {}),
+      ...(permissions.worldActionProcessing ? {worldActionProcessing:permissions.worldActionProcessing} : {}),
+      ...(permissions.chatImageReplies ? {chatImageReplies:permissions.chatImageReplies} : {}),
     }
   }
 
   async record(sessionHash: string, expectedSessionId: string | undefined, key: string, requestId: string, input: ConsentInput) {
     const fingerprint = createHash('sha256').update(JSON.stringify([
       input.policyId, input.version, input.purpose, input.decision, input.expectedAuthorizationVersion,
+      ...(input.grantScope ? [input.grantScope] : []),
     ])).digest('hex')
     return this.identity.withLockedSession(sessionHash, expectedSessionId, async (db, session) => {
       const accountId = session.accountId
@@ -223,12 +242,15 @@ export class ConsentStore {
       if (input.decision === 'grant' && !rows.some(row => row.kind === 'privacy_notice' && row.decision === 'acknowledge')) {
         throw new ConsentError(403, 'FORBIDDEN', 'Acknowledge the current privacy notice before granting this permission.')
       }
+      if (input.grantScope && (!policy.supports_direct_chat || authorizations(rows).aiTextProcessing.allowed)) {
+        throw new ConsentError(412, 'VERSION_CONFLICT', 'Review the current text permission before changing its scope.')
+      }
 
       const result = await db.query<EventRow>(
         `INSERT INTO consent_events
            (account_id, purpose, policy_id, policy_version, decision, authorization_version, idempotency_key, request_fingerprint, notice_authorization_version)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${events}`,
-        [accountId, input.purpose, policy.id, policy.version, input.decision, currentVersion + 1, key, fingerprint,
+        [accountId, input.purpose, policy.id, policy.version, input.grantScope ? 'grant_direct_chat' : input.decision, currentVersion + 1, key, fingerprint,
           (input.purpose === 'private_chat_reply_speech' || input.purpose === 'private_person_voice_storage' || input.purpose === 'person_voice_calls' || input.purpose === 'production_model_execution' || input.purpose === 'ai_text_processing' || input.purpose === 'private_photo_storage' || input.purpose === 'private_person_photo_storage' || input.purpose === 'virtual_gift_storage' || input.purpose === 'person_gift_returns' || input.purpose === 'gift_delivery_photo_storage' || input.purpose === 'private_letter_storage' || input.purpose === 'person_letter_replies' || input.purpose === 'person_gather_replies' || input.purpose === 'private_chat_photo_storage' || input.purpose === 'person_chat_image_replies' || input.purpose === 'person_world_actions' || input.purpose === 'person_story_branches' || input.purpose === 'person_offline_life' || input.purpose==='private_story_storage' && policy.private_feed_enabled===true) && input.decision === 'grant'
             ? rows.find(row => row.kind === 'privacy_notice')!.authorization_version : null],
       )

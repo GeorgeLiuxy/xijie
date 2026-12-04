@@ -9,6 +9,7 @@ import { ATTEMPT_SECONDS, SESSION_SECONDS, type IdentityConfig } from './config.
 import { ConsentError, ConsentStore, type ConsentInput, type PolicyLocale } from './consent-store.js'
 import { EmbeddedAuth, EmbeddedError } from './embedded.js'
 import type { OidcProvider } from './oidc.js'
+import { termsReceipts } from './service-terms.js'
 import { IdentityStore, StoreError } from './store.js'
 import { RightsError, RightsStore, type CreateRequest } from './rights.js'
 import { RightsDependencies } from './rights-provider.js'
@@ -18,11 +19,12 @@ import {ReferralError,ReferralsStore} from './referrals.js'
 import {ContentReportsModule} from './content-reports-http.js'
 import {ReportError} from './content-reports.js'
 import {AccountProfileStore,AccountProfileError,accountProfileInput} from './account-profile.js'
-import {ModelExecutionStore,ModelExecutionError,modelPurposes,type ModelService} from './model-execution.js'
+import {ModelExecutionStore,ModelExecutionError,modelPurposes,directChatModelAvailable,type ModelService} from './model-execution.js'
 import {isModelAttemptUsage} from '../../../runtime/model-execution.mjs'
 import { CallInterestError, CallInterestStore, callInterestInput } from './call-interests.js'
 import {NativeAuthStore,NativeAuthError} from './native-auth.js'
 import {PasswordAuth} from './password.js'
+import { accountPhoneNumber } from './phone-number.js'
 import {PasswordError} from './password-provider.js'
 import {NativeWechatAuth} from './native-wechat.js'
 
@@ -41,6 +43,11 @@ class ApiError extends Error {
 }
 
 const invalid = () => new ApiError(400, 'INVALID_ARGUMENT', 'The authentication request is invalid.')
+function acceptedTerms(input: Record<string, unknown>): string | undefined {
+  if (input.acceptedTerms === undefined) return undefined
+  if (input.purpose === 'reauthenticate' || typeof input.acceptedTerms !== 'string' || !/^[a-f0-9]{64}$/.test(input.acceptedTerms)) throw invalid()
+  return input.acceptedTerms
+}
 const unauthorized = () => new ApiError(401, 'UNAUTHENTICATED', 'Sign in to continue.')
 
 function cookieName(config: IdentityConfig, kind: 'session' | 'browser' | 'native_browser') {
@@ -82,15 +89,16 @@ function policyLocale(value: unknown): PolicyLocale {
 function consentInput(body: unknown): ConsentInput {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
   const input = body as Record<string, unknown>
-  if (Object.keys(input).some(field => !['policyId', 'version', 'purpose', 'decision', 'expectedAuthorizationVersion'].includes(field))) throw invalid()
+  if (Object.keys(input).some(field => !['policyId', 'version', 'purpose', 'decision', 'expectedAuthorizationVersion', 'grantScope'].includes(field))) throw invalid()
   const { policyId, version, purpose, decision, expectedAuthorizationVersion } = input
+  if ('grantScope' in input && (input.grantScope !== 'direct_chat' || purpose !== 'ai_text_processing' || decision !== 'grant')) throw invalid()
   if (typeof policyId !== 'string' || !UUID.test(policyId) ||
       typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > 2_147_483_647 ||
       typeof expectedAuthorizationVersion !== 'number' || !Number.isInteger(expectedAuthorizationVersion) ||
       expectedAuthorizationVersion < 0 || expectedAuthorizationVersion >= 2_147_483_647) throw invalid()
   if (purpose === 'privacy_notice' && decision === 'acknowledge' ||
       (purpose === 'private_story_storage' || purpose === 'ai_text_processing' || purpose === 'private_photo_storage' || purpose === 'private_person_photo_storage' || purpose === 'virtual_gift_storage' || purpose === 'person_gift_returns' || purpose === 'gift_delivery_photo_storage' || purpose === 'private_letter_storage' || purpose === 'person_letter_replies' || purpose === 'person_gather_replies' || purpose === 'private_chat_photo_storage' || purpose === 'person_chat_image_replies' || purpose === 'person_world_actions' || purpose === 'person_story_branches' || purpose === 'person_offline_life' || purpose === 'production_model_execution' || purpose === 'person_voice_calls' || purpose === 'private_person_voice_storage' || purpose === 'private_chat_reply_speech') && (decision === 'grant' || decision === 'revoke')) {
-    return { policyId: policyId.toLowerCase(), version, purpose, decision, expectedAuthorizationVersion }
+    return { policyId: policyId.toLowerCase(), version, purpose, decision, expectedAuthorizationVersion, ...(input.grantScope === 'direct_chat' ? {grantScope: 'direct_chat'} : {}) }
   }
   throw invalid()
 }
@@ -125,7 +133,8 @@ export class IdentityErrors implements ExceptionFilter {
     else if(error instanceof CallInterestError)problem=new ApiError(error.status,error.code,'The call reminder preference could not be saved.')
     else if (error instanceof StoreError) {
       if(error.code==='AUTH_RATE_LIMITED'){response.setHeader('Retry-After','600');response.status(429).json({error:{code:error.code,message:'Please wait before starting another sign-in.',details:{retryAfter:600}}});return}
-      if (error.code === 'UNAUTHENTICATED') problem = unauthorized()
+      if (error.code === 'TERMS_CHANGED') problem = new ApiError(412, error.code, 'Review the current Terms of Service before signing in.')
+      else if (error.code === 'UNAUTHENTICATED') problem = unauthorized()
       else problem = new ApiError(409, error.code, 'The authentication request no longer matches the current session.')
     } else if (error instanceof HttpException && error.getStatus() < 500) {
       problem = error.getStatus() === 404 ? new ApiError(404, 'NOT_FOUND', 'This endpoint was not found.') : invalid()
@@ -206,10 +215,9 @@ class IdentityController {
     const key = request.get('Idempotency-Key')
     if (!key || !UUID.test(key) || !body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
     const input = body as Record<string, unknown>
-    if (Object.keys(input).some(field => !['dial', 'phone', 'purpose'].includes(field)) ||
-        typeof input.dial !== 'string' || !/^\+[1-9]\d{0,3}$/.test(input.dial) ||
-        typeof input.phone !== 'string' || !/^\d{6,14}$/.test(input.phone) ||
-        !/^\+[1-9]\d{6,14}$/.test(input.dial + input.phone) ||
+    const phone = accountPhoneNumber(input.dial, input.phone)
+    if (Object.keys(input).some(field => !['dial', 'phone', 'purpose', 'acceptedTerms'].includes(field)) ||
+        !phone ||
         !['sign_in','switch','reauthenticate'].includes(String(input.purpose))) throw invalid()
     if (input.purpose==='reauthenticate'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if (request.get('X-Xijie-Expected-Session') !== undefined || input.purpose !== 'sign_in') await activeSession(this.config, this.store, request)
@@ -219,7 +227,7 @@ class IdentityController {
     const session = readCookie(this.config, request, 'session')
     return { data: await this.embedded.start({
       browserHash: digest(browser), sessionHash: session ? digest(session) : null,
-      key, phone: input.dial + input.phone, purpose: input.purpose as 'sign_in'|'switch'|'reauthenticate',
+      key, acceptedTerms: acceptedTerms(input), phone, purpose: input.purpose as 'sign_in'|'switch'|'reauthenticate',
     }) }
   }
 
@@ -246,7 +254,11 @@ class IdentityController {
   private passwordService(){if(!this.passwords)throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE');return this.passwords}
   private passwordScope(request:Request){const browser=readCookie(this.config,request,'browser'),session=readCookie(this.config,request,'session'),expected=request.get('X-Xijie-Expected-Session');if(!browser)throw new PasswordError(404,'NOT_FOUND');if(expected!==undefined&&!UUID.test(expected))throw invalid();return{browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:expected}}
   private passwordInput(body:unknown,fields:string[]){if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!fields.includes(k)))throw invalid();return body as Record<string,unknown>}
-  private passwordPhone(input:Record<string,unknown>){if(typeof input.dial!=='string'||!/^\+[1-9]\d{0,3}$/.test(input.dial)||typeof input.phone!=='string'||!/^\d{6,14}$/.test(input.phone)||!/^\+[1-9]\d{6,14}$/.test(input.dial+input.phone))throw invalid();return input.dial+input.phone}
+  private passwordPhone(input: Record<string, unknown>) {
+    const phone = accountPhoneNumber(input.dial, input.phone)
+    if (!phone) throw invalid()
+    return phone
+  }
   private passwordValue(value:unknown){if(typeof value!=='string'||value.length<1||value.length>4096)throw invalid();return value}
   @Get('auth/password-policy')
   async passwordPolicy(@Req()request:Request){if(Object.keys(request.query).length)throw invalid();return{data:await this.passwordService().policy()}}
@@ -254,12 +266,12 @@ class IdentityController {
   async authenticationMethods(@Req()request:Request){if(Object.keys(request.query).length)throw invalid();const session=readCookie(this.config,request,'session'),expected=request.get('X-Xijie-Expected-Session');if(!session||!expected||!UUID.test(expected))throw unauthorized();return{data:await this.passwordService().authentication(digest(session),expected)}}
   @Post('auth/password-attempts') @HttpCode(200)
   async passwordAttempt(@Req()request:Request,@Res({passthrough:true})response:Response,@Body()body:unknown){
-    this.assertOrigin(request);const input=this.passwordInput(body,['dial','phone','password','purpose']),phone=this.passwordPhone(input),password=this.passwordValue(input.password),key=this.referralKey(request)
+    this.assertOrigin(request);const input=this.passwordInput(body,['dial','phone','password','purpose','acceptedTerms']),phone=this.passwordPhone(input),password=this.passwordValue(input.password),key=this.referralKey(request)
     if(input.purpose!=='sign_in'&&input.purpose!=='switch')throw invalid()
     if(input.purpose==='switch'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if(input.purpose==='switch'||request.get('X-Xijie-Expected-Session')!==undefined)await activeSession(this.config,this.store,request)
     const browser=readCookie(this.config,request,'browser')??token();this.writeCookie(response,'browser',browser,86400)
-    const session=readCookie(this.config,request,'session'),result=await this.passwordService().login({browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:request.get('X-Xijie-Expected-Session'),phone,password,key,purpose:input.purpose,requestId:String(response.getHeader('X-Request-Id'))})
+    const session=readCookie(this.config,request,'session'),result=await this.passwordService().login({browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:request.get('X-Xijie-Expected-Session'),phone,password,key,acceptedTerms:acceptedTerms(input),purpose:input.purpose,requestId:String(response.getHeader('X-Request-Id'))})
     this.writeCookie(response,'session',result,SESSION_SECONDS);return{data:{status:'verified'}}
   }
   @Post('auth/password-challenges')
@@ -285,7 +297,7 @@ class IdentityController {
     this.assertOrigin(request);if(!this.native||this.config.nativeHandoffEnabled!==true)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE')
     if(!body||typeof body!=='object'||Array.isArray(body))throw invalid()
     const v=body as Record<string,unknown>,key=request.get('Idempotency-Key'),expected=request.get('X-Xijie-Expected-Session')
-    if(Object.keys(v).some(k=>!['provider','purpose','verifierChallenge','launchProof','transport'].includes(k))||Object.keys(v).length<4||!key||!UUID.test(key)||!['apple','google','wechat'].includes(String(v.provider))||!['sign_in','switch','reauthenticate'].includes(String(v.purpose))||typeof v.verifierChallenge!=='string'||!/^[a-f0-9]{64}$/.test(v.verifierChallenge)||typeof v.launchProof!=='string'||!PROOF.test(v.launchProof)||v.transport!==undefined&&!['browser','wechat_sdk'].includes(String(v.transport)))throw invalid()
+    if(Object.keys(v).some(k=>!['provider','purpose','verifierChallenge','launchProof','transport','acceptedTerms'].includes(k))||Object.keys(v).length<4||!key||!UUID.test(key)||!['apple','google','wechat'].includes(String(v.provider))||!['sign_in','switch','reauthenticate'].includes(String(v.purpose))||typeof v.verifierChallenge!=='string'||!/^[a-f0-9]{64}$/.test(v.verifierChallenge)||typeof v.launchProof!=='string'||!PROOF.test(v.launchProof)||v.transport!==undefined&&!['browser','wechat_sdk'].includes(String(v.transport)))throw invalid()
     const provider=v.provider as 'apple'|'google'|'wechat',purpose=v.purpose as 'sign_in'|'switch'|'reauthenticate'
     const transport=(v.transport??'browser') as 'browser'|'wechat_sdk'
     if(transport==='wechat_sdk'&&provider!=='wechat')throw invalid()
@@ -294,7 +306,7 @@ class IdentityController {
     if(purpose!=='sign_in'&&!expected)throw unauthorized()
     if(expected!==undefined||purpose!=='sign_in')await activeSession(this.config,this.store,request)
     const browser=readCookie(this.config,request,'browser')??token(),session=readCookie(this.config,request,'session'),state=token(),nonce=token(),verifier=token()
-    const draft={id:randomUUID(),browserHash:digest(browser),sessionHash:session?digest(session):null,clientRegistrationKey:this.config.clientRegistrationKey,key,purpose,provider,stateHash:digest(state),nonce,verifier,authorizationUrl:await this.oidc.authorize({state,nonce,verifier,fresh:true,...(transport==='browser'?{provider}:{})}),expiresAt:new Date(Date.now()+ATTEMPT_SECONDS*1000)},extra={expectedSessionId:expected,verifierChallenge:v.verifierChallenge,launchProof:v.launchProof,transport}
+    const draft={id:randomUUID(),acceptedTerms:acceptedTerms(v),browserHash:digest(browser),sessionHash:session?digest(session):null,clientRegistrationKey:this.config.clientRegistrationKey,key,purpose,provider,stateHash:digest(state),nonce,verifier,authorizationUrl:await this.oidc.authorize({state,nonce,verifier,fresh:true,...(transport==='browser'?{provider}:{})}),expiresAt:new Date(Date.now()+ATTEMPT_SECONDS*1000)},extra={expectedSessionId:expected,verifierChallenge:v.verifierChallenge,launchProof:v.launchProof,transport}
     const result=transport==='wechat_sdk'?await this.wechat!.start(draft,extra):await this.native.start(draft,extra)
     this.writeCookie(response,'browser',browser,24*60*60);return{data:result}
   }
@@ -327,7 +339,7 @@ class IdentityController {
     if (!key || !UUID.test(key)) throw invalid()
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
     const input = body as Record<string, unknown>
-    if (Object.keys(input).some(field => !['client', 'purpose', 'clientRegistrationKey', 'returnRouteKey','provider'].includes(field))) throw invalid()
+    if (Object.keys(input).some(field => !['client', 'purpose', 'clientRegistrationKey', 'returnRouteKey','provider','acceptedTerms'].includes(field))) throw invalid()
     if (input.client !== 'web' || !['sign_in','switch','reauthenticate'].includes(String(input.purpose))) throw invalid()
     if (input.clientRegistrationKey !== undefined && input.clientRegistrationKey !== this.config.clientRegistrationKey) throw invalid()
     if (input.returnRouteKey !== undefined && input.returnRouteKey !== 'home') throw invalid()
@@ -346,7 +358,7 @@ class IdentityController {
     const expiresAt = new Date(Date.now() + ATTEMPT_SECONDS * 1000)
     const authorizationUrl = await this.oidc.authorize({ state, nonce, verifier, fresh: true,...(input.provider?{provider:input.provider as 'apple'|'google'|'wechat'}:{}) })
     const attempt = await this.store.begin({
-      id, browserHash: digest(browser), sessionHash: session ? digest(session) : null,
+      id, acceptedTerms: acceptedTerms(input), browserHash: digest(browser), sessionHash: session ? digest(session) : null,
       clientRegistrationKey: this.config.clientRegistrationKey,
       key, purpose: input.purpose as 'sign_in'|'switch'|'reauthenticate', stateHash: digest(state), nonce, verifier, authorizationUrl, expiresAt,
       ...(input.provider?{provider:input.provider as 'apple'|'google'|'wechat'}:{}),
@@ -500,13 +512,23 @@ class IdentityController {
     response.set('Content-Language', language).set('X-Content-Type-Options', 'nosniff').type('text/plain').send(document)
   }
 
+  @Get('accounts/me/terms-receipts')
+  async loginTermsHistory(@Req() request: Request) {
+    const session = readCookie(this.config,request,'session'), expected = request.get('X-Xijie-Expected-Session')
+    if (!session || !expected || !UUID.test(expected)) throw unauthorized()
+    return {data: await this.store.withLockedSession(digest(session),expected,(db,active) => termsReceipts(db,active.accountId))}
+  }
+
   @Get('accounts/me/consents')
   async consentHistory(@Req() request: Request, @Query('limit') limit: unknown, @Query('cursor') cursor: unknown) {
     const active = await activeSession(this.config, this.store, request)
     if (limit !== undefined && (typeof limit !== 'string' || !/^[1-9][0-9]{0,2}$/.test(limit) || Number(limit) > 100)) throw invalid()
     const afterId = cursorEvent(this.config.clientSecret, active.accountId, cursor)
     const { data, nextId, ...meta } = await this.consents.history(active.accountId, limit === undefined ? 20 : Number(limit), afterId)
-    return { data, meta: { ...meta, nextCursor: nextId ? consentCursor(this.config.clientSecret, active.accountId, nextId) : null } }
+    return { data, meta: { ...meta, ...(meta.directTextProcessing ? {
+      requiresProductionModelConsent: process.env.NODE_ENV === 'production',
+      directChatModelAvailable: directChatModelAvailable(active.accountId),
+    } : {}), nextCursor: nextId ? consentCursor(this.config.clientSecret, active.accountId, nextId) : null } }
   }
 
   private dataRights(){if(!this.rights)throw new RightsError(503,'DATA_RIGHTS_UNAVAILABLE');return this.rights}
@@ -639,7 +661,10 @@ class InternalIdentityController {
     if (!UUID.test(id)) throw invalid()
     const account = await this.store.accountContext(id.toLowerCase())
     if (!account) throw new ApiError(404, 'NOT_FOUND', 'The requested account was not found.')
-    return { data: { ...account, ...await this.consents.authorizations(account.accountId) } }
+    const grants = await this.consents.authorizations(account.accountId)
+    return { data: { ...account, ...grants, ...(grants.directTextProcessing ? {
+      directChatModelAvailable: directChatModelAvailable(account.accountId),
+    } : {}) } }
   }
 }
 

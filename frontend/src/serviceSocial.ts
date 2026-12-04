@@ -16,20 +16,28 @@ type RemotePost = {
 }
 type CompletePost = { post: RemotePost; comments: RemoteComment[] }
 type Intent = { key: string; clientId: string; storageKey: string; mediaIds?: string[] }
+export type PostRetryIdentity = { fingerprint: string; key: string; clientId: string; mediaIds: string[] }
+export type PostRetryJournal = { previous?: PostRetryIdentity; remember: (intent: PostRetryIdentity) => Promise<boolean> }
+async function fingerprintHash(fingerprint: string) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint))
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
+}
 type Context = { accountId: string; sessionId: string; onUnauthorized: () => void }
 type GenerationStatus = { pending: number; failed: number; retryableJobIds: string[] }
 type GenerationJob = { id: string; kind: 'memory_echo' | 'feed_reaction'; state: 'queued' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'canceled'; version: number; resultId?: string; failure?: { code: string; retryable: boolean }; updatedAt: string }
 type Envelope<T> = { data: T; meta?: { nextCursor?: string | null; generationStatus?: GenerationStatus } }
+export type FeedReadStatus = 'loading' | 'ready' | 'error'
 export type SocialService = {
   refresh: (announceFailures?: boolean) => Promise<void>
   retryFailed: () => Promise<void>
-  post: (text: string, images: string[]) => Promise<boolean>
+  post: (text: string, images: string[], journal?: PostRetryJournal) => Promise<boolean>
   remove: (postId: number, expectedVersion?: number) => Promise<boolean>
   readPhoto: (postId: number, photo: PostPhoto, signal: AbortSignal) => Promise<Blob>
   like: (postId: number) => Promise<boolean>
   comment: (postId: number, text: string, replyToCommentId?: string) => Promise<boolean>
 }
 type Scope = {
+  readStatus: FeedReadStatus
   key: string; context: Context; stopped: boolean; requests: Set<AbortController>; ids: Map<string, number>
   cache: Map<string, CompletePost>; intents: Map<string, Promise<Intent>>; busy: Set<string>; revision: number; refreshId: number; lastReadFailure: string
   retryableJobs: Set<string>; notifiedFailures: string
@@ -97,12 +105,12 @@ function generationJob(value: GenerationJob, id: string) {
   return value
 }
 
-export function useServiceSocial(context: Context | undefined, people: Person[]) {
+export function useServiceSocial(context: Context | undefined, people: Person[], feed: 'all' | 'own-text' = 'all') {
   const { lang } = useI18n(), zh = isZh(lang)
-  const key = context ? JSON.stringify([context.accountId, context.sessionId]) : ''
+  const key = context ? JSON.stringify([context.accountId, context.sessionId, feed]) : ''
   const rendered = useRef(key); rendered.current = key
   const callbacks = useRef({ context, people }); callbacks.current = { context, people }
-  const [state, setState] = useState<{ key: string; posts: Post[] }>({ key: '', posts: [] })
+  const [state, setState] = useState<{ key: string; posts: Post[]; readStatus: FeedReadStatus }>({ key: '', posts: [], readStatus: 'loading' })
   const noticeSequence = useRef(0)
   const [noticeState, setNotice] = useState<{ key: string; id: number; text: string; generation?: boolean } | null>(null)
   const [retryState, setRetryState] = useState<{ key: string; available: boolean; busy: boolean }>({ key: '', available: false, busy: false })
@@ -110,7 +118,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), noticeState?.generation ? 8000 : 3200); return () => clearTimeout(timer) }, [notice, noticeState])
   const scope = useMemo<Scope | undefined>(() => {
     if (!context) return
-    const value = { key, context, stopped: false, requests: new Set<AbortController>(), ids: new Map<string, number>(), cache: new Map<string, CompletePost>(), intents: new Map<string, Promise<Intent>>(), busy: new Set<string>(), revision: 0, refreshId: 0, lastReadFailure: '', retryableJobs: new Set<string>(), notifiedFailures: '', deleteTargets: new Map<number, { id: string; version: number }>() } as Scope
+    const value = { key, context, stopped: false, readStatus: 'loading', requests: new Set<AbortController>(), ids: new Map<string, number>(), cache: new Map<string, CompletePost>(), intents: new Map<string, Promise<Intent>>(), busy: new Set<string>(), revision: 0, refreshId: 0, lastReadFailure: '', retryableJobs: new Set<string>(), notifiedFailures: '', deleteTargets: new Map<number, { id: string; version: number }>() } as Scope
     value.media = new MediaClient({ ...context, live: () => !value.stopped && rendered.current === value.key, onUnauthorized: () => callbacks.current.context?.onUnauthorized() })
     return value
   }, [key])
@@ -154,7 +162,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
             quote: item.sourceMemory!.excerpt, sourceMemoryId: item.sourceMemoryId, sourceMemoryVersion: item.sourceMemoryVersion } : {}) })
       }
       posts.sort((a, b) => b.at - a.at || (b.serverId ?? '').localeCompare(a.serverId ?? ''))
-      setState({ key: scope!.key, posts })
+      setState({ key: scope!.key, posts, readStatus: scope!.readStatus })
     }
     const report = (message: string) => { if (live()) setNotice({ key: scope!.key, id: ++noticeSequence.current, text: message }) }
     function clearGeneration() {
@@ -178,6 +186,17 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
       if (!live() || error instanceof DOMException && error.name === 'AbortError' && scope!.stopped) return
       const known = error instanceof SocialError || error instanceof MediaError
       const code = known ? error.code : 'REQUEST_FAILED'
+      if (code === 'DEVICE_DRAFT_UNCONFIRMED') {
+        report(zh ? '发表已暂停，请在编辑页查看本机草稿。' : 'Posting paused. Check the device draft in the editor.')
+        return
+      }
+      if (feed === 'own-text') {
+        report(known && error.status === 403
+          ? zh ? '请查看本页的文字保存授权，再重试。' : 'Check text storage permission on this page and try again.'
+          : writing ? zh ? '还未确认保存成功，文字仍在编辑框中。' : 'Saving is unconfirmed. Your text is still in the editor.'
+            : zh ? '暂时无法读取账号记录。' : 'Account records could not be loaded.')
+        return
+      }
       if (!writing && scope!.lastReadFailure === code) return
       if (!writing) scope!.lastReadFailure = code
       report(known && error.status === 403 && error.code === 'PHOTO_STORAGE_PERMISSION_REQUIRED'
@@ -185,7 +204,9 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
         : known && error.status === 403 && error.code === 'AI_PERMISSION_REQUIRED'
         ? zh ? '请到「我」的「隐私与 AI 说明」同意说明后重试。' : 'Open Me → Privacy & AI and agree to the statement, then try again.'
         : known && error.status === 403
-        ? zh ? '请到「我」的「隐私与 AI 说明」同意说明，再回来发表。填写内容已保留。' : 'Open Me → Privacy & AI, agree to the statement, then return to post. Your draft is kept.'
+        ? writing
+          ? zh ? '请到「我」的「隐私与 AI 说明」同意说明，再回来发表。填写内容已保留。' : 'Open Me → Privacy & AI, agree to the statement, then return to post. Your draft is kept.'
+          : zh ? '请在「我」的「隐私与 AI 说明」中查看动态的读取权限。' : 'Check your permission to view posts in Me → Privacy & AI.'
         : error instanceof MediaError
           ? zh ? '照片暂未处理完成，文字与照片已保留，请重试。' : 'The photos could not be confirmed. Your text and photos are kept; retry.'
           : error instanceof SocialError && error.code === 'READ_LIMIT_EXCEEDED'
@@ -201,7 +222,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
       const timer = window.setTimeout(() => controller.abort(), 15000)
       try {
         const headers = new Headers(init?.headers); headers.set('X-Xijie-Expected-Session', scope!.context.sessionId)
-        const response = await fetch(path, { ...init, headers, signal: controller.signal, credentials: 'same-origin', cache: 'no-store' })
+        const response = await fetch(path, { ...init, headers, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
         if (!live()) throw new DOMException('Canceled', 'AbortError')
         if (!response.ok) {
           const body = await response.json().catch(() => null)
@@ -219,7 +240,9 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
       for (let page = 0; page < MAX_PAGES; page++) {
         if (budget.current && !budget.current()) throw new DOMException('Canceled', 'AbortError')
         if (++budget.requests > 1000 || Date.now() >= budget.expiresAt) throw new SocialError(413, 'READ_LIMIT_EXCEEDED')
-        const query = new URLSearchParams({ limit: '100' }); if (cursor) query.set('cursor', cursor)
+        const query = new URLSearchParams()
+        if (feed === 'own-text' && path === '/v1/feed') query.set('author', 'self')
+        query.set('limit', '100'); if (cursor) query.set('cursor', cursor)
         const result = await request<T[]>(path + '?' + query)
         if (!page) firstPage?.(result)
         if (!Array.isArray(result.data)) throw invalid()
@@ -238,30 +261,35 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
     }
     const commentsFor = (item: RemotePost, budget?: ReadBudget) => pages<RemoteComment>('/v1/posts/' + item.id + '/comments', value => comment(value, item), budget)
     async function complete(item: RemotePost, budget?: ReadBudget): Promise<CompletePost> {
-      return { post: item, comments: item.commentCount ? await commentsFor(item, budget) : [] }
+      if (feed === 'own-text' && (item.kind !== 'user' || !self(item.author))) throw invalid()
+      return { post: item, comments: item.commentCount && feed === 'all' ? await commentsFor(item, budget) : [] }
     }
     async function refresh(announceFailures = false) {
       const turn = ++scope!.refreshId, revision = scope!.revision
+      if (announceFailures && scope!.readStatus === 'error') {
+        scope!.readStatus = 'loading'
+        publish()
+      }
       try {
         const budget = { ...readBudget(), current: () => live() && turn === scope!.refreshId && revision === scope!.revision }
         let generation: GenerationStatus = { pending: 0, failed: 0, retryableJobIds: [] }
-        const items = await pages<RemotePost>('/v1/feed', post, budget, result => { generation = generationStatus(result.meta?.generationStatus) }), completeItems: CompletePost[] = []
+        const items = await pages<RemotePost>('/v1/feed', post, budget, result => { if (feed === 'all') generation = generationStatus(result.meta?.generationStatus) }), completeItems: CompletePost[] = []
         for (const item of items) {
           if (!budget.current()) return
           completeItems.push(await complete(item, budget))
         }
         if (!live() || turn !== scope!.refreshId || revision !== scope!.revision) return
         if (Date.now() >= budget.expiresAt) throw new SocialError(413, 'READ_LIMIT_EXCEEDED')
-        scope!.cache = new Map(completeItems.map(item => [item.post.id, item])); scope!.lastReadFailure = ''; publish(); showGeneration(generation, announceFailures)
+        scope!.cache = new Map(completeItems.map(item => [item.post.id, item])); scope!.lastReadFailure = ''; scope!.readStatus = 'ready'; publish(); showGeneration(generation, announceFailures)
       } catch (error) {
-        if (live() && turn === scope!.refreshId && revision === scope!.revision) { scope!.cache.clear(); publish(); clearGeneration(); fail(error) }
+        if (live() && turn === scope!.refreshId && revision === scope!.revision) { scope!.cache.clear(); scope!.readStatus = 'error'; publish(); clearGeneration(); fail(error) }
       }
     }
-    async function intent(fingerprint: string): Promise<Intent> {
+    async function intent(fingerprint: string, knownHash?: string): Promise<Intent> {
       let waiting = scope!.intents.get(fingerprint)
       if (!waiting) {
         waiting = (async () => {
-          const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint)))].map(value => value.toString(16).padStart(2, '0')).join('')
+          const hash = knownHash ?? await fingerprintHash(fingerprint)
           const storageKey = 'xijie.social.intent.' + scope!.context.accountId + '.' + hash
           let value: { key: string; clientId: string; mediaIds?: string[] } | undefined
           try { const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null'); if (saved && uuid.test(saved.key) && uuid.test(saved.clientId)
@@ -301,7 +329,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
       if (!live() || scope!.busy.has(lock)) return false
       scope!.busy.add(lock)
       try { await execute(); return live() } catch (error) {
-        if (live() && (error instanceof SocialError || error instanceof MediaError) && [401, 403, 404].includes(error.status) && error.code !== 'PHOTO_STORAGE_PERMISSION_REQUIRED') { scope!.cache.clear(); scope!.revision++; publish(); clearGeneration() }
+        if (live() && (error instanceof SocialError || error instanceof MediaError) && [401, 403, 404].includes(error.status) && error.code !== 'PHOTO_STORAGE_PERMISSION_REQUIRED') { scope!.cache.clear(); scope!.revision++; scope!.readStatus = 'error'; publish(); clearGeneration() }
         fail(error, true); return false
       } finally { scope!.busy.delete(lock) }
     }
@@ -333,12 +361,15 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
           if (live()) { setRetryState({ key: scope!.key, available: scope!.retryableJobs.size > 0, busy: false }); await refresh(true) }
         }
       },
-      post: (body, images) => mutate('post', async () => {
+      post: (body, images, journal) => mutate('post', async () => {
         body = body.trim()
         if ((!body && !images.length) || !text(body, 500)) throw new SocialError(400, 'INVALID_REQUEST')
         const prepared = await preparePhotos(images)
         if (!live()) throw new DOMException('Canceled', 'AbortError')
-        const fingerprint = prepared.length ? JSON.stringify(['post', body, prepared.map(photo => [photo.sha256, photo.mimeType, photo.byteSize])]) : JSON.stringify(['post', body]), operation = await intent(fingerprint)
+        const fingerprint = prepared.length ? JSON.stringify(['post', body, prepared.map(photo => [photo.sha256, photo.mimeType, photo.byteSize])]) : JSON.stringify(['post', body])
+        const digest = journal ? await fingerprintHash(fingerprint) : undefined
+        const recovered = journal?.previous && journal.previous.fingerprint === digest ? journal.previous : undefined
+        const operation = recovered ?? await intent(fingerprint, digest)
         if (!live()) throw new DOMException('Canceled', 'AbortError')
         if (operation.mediaIds !== undefined && operation.mediaIds.length !== prepared.length) throw invalid()
         const mediaIds = operation.mediaIds ?? (prepared.length ? await scope!.media.upload(prepared, operation.clientId) : [])
@@ -346,13 +377,20 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
         // Once submission can have reached Social, its exact attachment list is
         // part of that immutable intent. Retry Social directly even if Media
         // reads have since been revoked; never replace an unknown committed post.
-        if (prepared.length && operation.mediaIds === undefined) {
+        if (journal && digest) {
+          // Hand the exact request to the opted-in device draft before Social can receive it.
+          // Retiring the tab's copy also lets a later deliberate post use a fresh identity.
+          if (!await journal.remember({ fingerprint: digest, key: operation.key, clientId: operation.clientId, mediaIds })) throw new SocialError(409, 'DEVICE_DRAFT_UNCONFIRMED')
+          if (!live()) throw new DOMException('Canceled', 'AbortError')
+          if ('storageKey' in operation) finish(fingerprint, operation)
+        } else if ('storageKey' in operation && prepared.length && operation.mediaIds === undefined) {
           operation.mediaIds = mediaIds
           try { sessionStorage.setItem(operation.storageKey, JSON.stringify({ key: operation.key, clientId: operation.clientId, mediaIds })) } catch { /* The live intent retains the binding. */ }
         }
         const item = post((await request<RemotePost>('/v1/posts', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key }, body: JSON.stringify({ clientPostId: operation.clientId, body, mediaIds }) })).data)
         if (item.kind !== 'user' || item.body !== body || JSON.stringify(item.mediaIds) !== JSON.stringify(mediaIds)) throw invalid()
-        apply(await complete(item)); finish(fingerprint, operation)
+        apply(await complete(item))
+        if (!journal && 'storageKey' in operation) finish(fingerprint, operation)
         scope!.media.finish(operation.clientId)
       }),
       remove: (id, expected) => mutate('remove:' + id, async () => {
@@ -405,5 +443,6 @@ export function useServiceSocial(context: Context | undefined, people: Person[])
   useEffect(() => { implementation?.clearGeneration(); implementation?.publish() }, [implementation, people])
   const noticeAction = noticeState?.key === key && noticeState.generation && retryState.key === key && retryState.available
     ? { label: zh ? '重试' : 'Retry', onClick: () => { void implementation?.service.retryFailed() }, disabled: retryState.busy } : undefined
-  return { service: implementation?.service, posts: state.key === key ? state.posts : [], notice, noticeId: noticeState?.key === key ? noticeState.id : undefined, noticeAction }
+  const readStatus: FeedReadStatus = state.key === key ? state.readStatus : 'loading'
+  return { service: implementation?.service, posts: state.key === key ? state.posts : [], readStatus, notice, noticeId: noticeState?.key === key ? noticeState.id : undefined, noticeAction }
 }

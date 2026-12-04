@@ -12,6 +12,57 @@
 
 ## 预检、迁移、启动
 
+### 发布登录页的隐私政策
+
+登录页的《隐私政策》和账号内的详细告知共用 Identity 的版本记录。仓库自带的第 4 版用于开发联调，要求使用虚构人物与合成资料。启用真实用户前，请用实际运营资料准备两个语言版本。运营者应确认公开联系方式可供未登录者使用，并从相应地区实际测试联系渠道。
+
+将以下字段保存在运营者私有目录的同一个 UTF-8 JSON 文件。预览命令会组合中英文正文，包含资料用途、接收方、处理地点、保存期限、账号内的权利入口及公开联系方式。
+
+| JSON 字段 | 填写内容 |
+| --- | --- |
+| `previousVersion` | 目标环境已有的最后一个 `privacy_notice` 版本号，可从 `GET /v1/policies/current?locale=zh-CN` 核对。工具会在发布事务中再次核对。 |
+| `publicContact` | 已核实、有人处理的公开邮箱地址或 HTTPS 联系页面，两种语言使用同一渠道。 |
+| `zh-CN`、`en` | 两个对象，各自包含下面四个文本字段。 |
+| `operator` | 该环境实际提供服务的个人或机构对外名称。 |
+| `dataUses` | 该环境已开放的服务、实际收集的资料及对应目的。注明哪些处理需要单独选择。 |
+| `recipientsAndRegions` | 实际接收资料的服务方、处理地点及适用条件。按已启用的身份、存储、AI 或支付服务核对。 |
+| `retention` | 该环境各类信息的实际保留期限或确定方式、删除请求与备份副本的处理安排。 |
+
+先从仓库根目录运行离线校验，检查输出的两份完整正文，留存这次校对的 SHA-256。此步不连接数据库，也不向联系地址发请求。联系方式的实际归属、可达性及正文所述运营事实由发布者核实。
+
+```sh
+node backend/services/identity/scripts/privacy-notice.mjs check /private/xijie/privacy-release.json
+```
+
+准备正式启用时，使用目标 Identity 的私有环境文件、同一份发布配置及刚核对的摘要执行一次显式发布。目标数据库需要有读取及追加 `policy_versions` 的权限。命令追加版本后立即生效，服务重启和常规迁移均不会自行发布。
+
+```sh
+node --env-file=/private/xijie/identity.env backend/services/identity/scripts/privacy-notice.mjs publish /private/xijie/privacy-release.json "$REVIEWED_PRIVACY_SHA256"
+```
+
+生效后，登录页会读取新版，历史正文和用户决定仍按旧版本可追溯。当前授权机制要求已确认旧版的用户重新确认新告知，再明确选择绑定该告知的处理用途；发布工具不会代用户确认或授予权限。再次提交相同版本与正文只会核对结果。发布后分别读取 `zh-CN`、`en` 的 `/v1/policies/current` 及对应 `documentUrl` 验证显示名称、联系方式和全文；勘误也应准备下一版。
+
+Identity 迁移 037 用于记录总告知里的公开联系渠道和各用途可接受的资料范围。已有工具发布的双语告知中，两个语言版本按原格式列出同一渠道时，迁移会提取该值供账号恢复页使用。
+
+### 为选定用途开放真实资料
+
+人物故事、人物照片、动态配图和虚拟赠礼记录各有独立授权。内置版本只覆盖虚构或合成资料。准备开放其中一项时，先核实该环境已发布总告知中的运营资料与实际服务相符，再从 `GET /v1/policies/current` 取得总告知和选定用途的当前版本。以下配置示例只选择文字与人物照片。
+
+```json
+{"noticeVersion":5,"purposes":{"private_story_storage":2,"private_person_photo_storage":1}}
+```
+
+将配置存入私有目录，通过以下命令校对两种语言的完整授权正文。在数据用途、处理地点、保留与删除安排都和实际部署相符后，使用校对摘要发布。
+
+```sh
+node backend/services/identity/scripts/material-policies.mjs check /private/xijie/material-release.json
+node --env-file=/private/xijie/identity.env backend/services/identity/scripts/material-policies.mjs publish /private/xijie/material-release.json "$REVIEWED_MATERIAL_SHA256"
+```
+
+同一批次在一个事务中追加。其他用途维持原授权，旧正文继续可查，用户需对新版重新选择。上线时回读选定用途的中英文正文及 `materialScope`，并在对应填写页验证提示。用途索引中的 `personal_material` 表示该版本涵盖获准使用的个人资料；账号是否同意仍以当前回执为准。私人动态文字与配图可能在不同时间开放。
+
+上线“仅允许私聊文字回复”时，先应用 Conversations 的 019 和 Identity 的 036 迁移，更新全部会话服务及回复 worker，再更新 Identity 和登录前端。这个顺序保证新授权产生的第一条消息就带有私聊范围，后台记忆读取也会检查该范围。
+
 登录的短信、密码、Google、Apple、微信（网页和 Android SDK）配置见 [登录渠道配置](../logto-auth/README.md)。自建固定 Logto 版本的手机号读取必须使用独立只读视图角色，不能给 Identity 配置 `all` 管理权限来代替 reader；密码更新仍走提供方原策略。正式短信和第三方应用资质未就绪时保持相应渠道关闭。
 
 以下命令从仓库根目录运行，替换私有配置绝对路径：

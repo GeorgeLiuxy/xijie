@@ -1,0 +1,7 @@
+<view class="page">
+  <text class="title">手记原文</text>
+  <view wx:if="{{record}}" class="card"><text class="body" selectable>{{record.text}}</text></view>
+  <text wx:if="{{error}}" class="error">{{error}}</text>
+  <button class="action primary" bindtap="back">返回手记列表</button>
+  <button wx:if="{{record}}" class="action" bindtap="erase">删除这篇手记</button>
+</view>

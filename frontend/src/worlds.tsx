@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import type { WorldId } from './i18n'
+import { NightCtx } from './ui'
+import tideLanding from './study/assets/tide/landfall.webp'
+import islesLanding from './study/assets/isles/landfall.webp'
 
 /* ------------------------------------------------------------------ *
  * 三个首发世界。每个世界有自己的「物理法则」——平行世界感的来源。
@@ -10,6 +13,13 @@ import type { WorldId } from './i18n'
  * ------------------------------------------------------------------ */
 
 const U = (id: string, w: number, h: number) => `https://images.unsplash.com/photo-${id}?w=${w}&h=${h}&fit=crop&auto=format&q=75`
+
+// The same places shown on arrival, available even without a photo CDN.
+export const DAY_WORLD_SCENES: Record<WorldId, string> = {
+  courtyard: `${import.meta.env.BASE_URL}experience/courtyard-v2.jpg`,
+  tide: tideLanding,
+  isles: islesLanding,
+}
 
 export type WorldDef = {
   id: WorldId
@@ -62,12 +72,13 @@ export function wave(x0: number, x1: number, y: number, amp: number, period: num
 /* ------------------------------ 世界场景 ------------------------------ */
 export function WorldScene({ world, still, className = '' }: { world: WorldId; still?: boolean; className?: string }) {
   const w = WORLDS[world]
+  const img = useContext(NightCtx) ? w.img : DAY_WORLD_SCENES[world]
   return (
     <div className={`absolute inset-0 overflow-hidden ${className}`} aria-hidden>
-      <img src={w.img} alt="" className={`absolute inset-0 h-full w-full object-cover ${still ? '' : 'fx world-breathe'}`} />
+      <img src={img} alt="" className={`absolute inset-0 h-full w-full object-cover ${still ? '' : 'fx world-breathe'}`} />
       <div className="absolute inset-0" style={{ background: w.grade }} />
       {world === 'courtyard' && <CourtyardLaw still={still} />}
-      {world === 'tide' && <TideLaw still={still} img={w.img} />}
+      {world === 'tide' && <TideLaw still={still} img={img} />}
       {world === 'isles' && <IslesLaw still={still} />}
       <div className="absolute inset-0 grain opacity-[0.04]" />
     </div>

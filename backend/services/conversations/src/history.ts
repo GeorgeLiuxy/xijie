@@ -53,6 +53,9 @@ class ReadScope{
    if(row.gift_received_id){this.useStory=true;this.useReturns=true}
    try{value=await giftMessage(this.owner.dependencies,row)}catch(error){if(!(error instanceof ConversationError&&[403,404].includes(error.status)))throw error}
   }
+  if (value?.kind === 'text' && value.author.kind === 'persona' && row.reply_seen === false) {
+   value = { ...value, unreadReply: true }
+  }
   this.observed.set(row.id,{row,value});return value
  }
  async finish(anchor?:string,checkConversations=false){
@@ -151,6 +154,19 @@ export class ConversationHistory{
    const latest=(await this.scan(scope,conversation.id,'older',undefined,1))[0],world=scope.gathers.get(conversation.world_id!)!
    items.push({kind:'gather',conversationId:conversation.id,personId:null,worldId:conversation.world_id!,title:world.world.displayName,lastMessage:latest?{id:latest.id,kind:'text',preview:[...latest.text].slice(0,120).join(''),createdAt:latest.createdAt,author:latest.author}:null,lastActivityAt:latest?.createdAt??null})
   }
+  if (scope.account.storyStorage.allowed && scope.conversations.size) {
+   scope.useStory = true
+   const unread = await this.pool.query<{id:string;conversation_id:string}>(`
+    SELECT DISTINCT ON (conversation_id) id,conversation_id FROM messages
+    WHERE account_id=$1 AND conversation_id=ANY($2::uuid[]) AND author_kind='persona'
+      AND kind='text' AND removed_at IS NULL AND NOT reply_seen
+    ORDER BY conversation_id,sequence`, [accountId,[...scope.conversations.keys()]])
+   const first = new Map(unread.rows.map(row => [row.conversation_id, row.id]))
+   for (const item of items) {
+    const id = item.conversationId && first.get(item.conversationId)
+    if (id) item.firstUnreadReplyId = id
+   }
+  }
   await scope.finish(undefined,true)
   return bounded(items.sort((a,b)=>(b.lastActivityAt??'').localeCompare(a.lastActivityAt??'')||(a.personId??a.conversationId!).localeCompare(b.personId??b.conversationId!)))
  }
@@ -167,6 +183,16 @@ export class ConversationHistory{
   const items=[...before.slice(0,older).reverse(),anchor,...after.slice(0,newer)]
   await scope.finish(anchorId)
   return bounded({anchorMessageId:anchorId,items,before:before.length>older?items[0].sequence:null,after:after.length>newer?items.at(-1)!.sequence:null})
+ }
+ async markRepliesRead(accountId:string, conversationId:string, ids:string[]) {
+  const scope = await this.start(accountId, conversationId)
+  if (!scope.account.storyStorage.allowed) throw denied()
+  scope.useStory = true
+  await scope.finish()
+  await this.pool.query(`
+   UPDATE messages SET reply_seen=true
+   WHERE account_id=$1 AND conversation_id=$2 AND id=ANY($3::uuid[]) AND removed_at IS NULL
+     AND author_kind='persona' AND kind='text' AND NOT reply_seen`, [accountId, conversationId, ids])
  }
  private candidates(accountId:string,ids:string[],needle:string,gifts:boolean,photos:boolean){
   // SQL filters the entire text history before selecting its newest match.

@@ -1,0 +1,9 @@
+{
+  "applinks": {
+    "details": [{
+      "appIDs": ["YOUR_APP_ID_PREFIX.app.elysium.xijie"],
+      "components": [{ "/": "/native-auth/complete" }]
+    }]
+  },
+  "webcredentials": { "apps": ["YOUR_APP_ID_PREFIX.app.elysium.xijie"] }
+}

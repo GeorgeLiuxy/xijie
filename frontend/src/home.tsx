@@ -2,20 +2,21 @@ import { useContext, useMemo, useRef, useState } from 'react'
 import { MagnifyingGlass } from '@phosphor-icons/react'
 import { isZh, useI18n, WORLD_IDS, type WorldId } from './i18n'
 import type { Person } from './model'
-import { WORLDS } from './worlds'
+import { DAY_WORLD_SCENES, WORLDS } from './worlds'
 import { DeepField, Lens, COSMOS } from './fx'
 import { I, NightCtx, haptic, useStatusTone } from './ui'
 import { AtlasSearch } from './atlas/AtlasSearch'
 import type { MemoryService } from './serviceMemories'
-import { AtlasCarousel, type AtlasSlot } from './atlas/AtlasCarousel'
+import { AtlasCarousel, daylightPlanets, type AtlasSlot } from './atlas/AtlasCarousel'
 import './atlas/atlas-theme.css'
 
 export type Rect = { x: number; y: number; r: number }
 
 export type AtlasView = { world?: AtlasSlot; searchOpen?: boolean; query?: string; list?: boolean }
-export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscoverSearch, memoryService }: {
+export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscoverSearch, onCloseSearch, memoryService }: {
   people: Person[]; view: AtlasView; onView: (next: AtlasView) => void; memoryService?: MemoryService
   onWorld: (w: WorldId) => void; onSeek: (clue?: string) => void; onOpen: (id: number) => void
+  onCloseSearch?: () => void
   onDiscoverSearch?: () => void
 }) {
   const { t, lang } = useI18n()
@@ -49,6 +50,7 @@ export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscove
     onWorld(cur)
   }
   const closeDirectory = () => {
+    if (onCloseSearch) { onCloseSearch(); return }
     onView({ ...view, searchOpen: false, list: false })
     requestAnimationFrame(() => searchButton.current?.focus({ preventScroll: true }))
   }
@@ -59,7 +61,7 @@ export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscove
     if (event.key === 'ArrowLeft') { event.preventDefault(); go(idx - 1) }
   }}>
     {night && cur === 'unknown' && <DeepField variant="deep" dim={.75} className="atlas-field" />}
-    <img className="atlas-ambient" src={cur === 'unknown' ? COSMOS.swirl : WORLDS[cur].thumb} alt="" aria-hidden />
+    <img className="atlas-ambient" src={night ? (cur === 'unknown' ? COSMOS.swirl : WORLDS[cur].thumb) : daylightPlanets[cur]} alt="" aria-hidden />
     <div className="atlas-sky-shade" aria-hidden />
     <div className="atlas-layout absolute inset-0 flex flex-col overflow-y-auto overflow-x-hidden scroll-quiet" inert={directoryOpen}>
       <header className="atlas-head relative z-20 shrink-0 pt-[calc(var(--app-status-height)+8px)] px-5 flex items-start justify-between">
@@ -114,7 +116,7 @@ export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscove
         </div>
 
     </div>
-    {directoryOpen && <AtlasSearch people={people} memoryService={memoryService} currentWorld={cur} query={view.query ?? ''}
+    {directoryOpen && <AtlasSearch memoriesOnly={!!onCloseSearch} worldImages={night ? undefined : DAY_WORLD_SCENES} people={people} memoryService={memoryService} currentWorld={cur} query={view.query ?? ''}
       onQuery={query => onView({ ...view, world: cur, query })} onClose={closeDirectory}
       onWorld={world => go(slots.indexOf(world), true)} onOpen={onOpen} onSeek={onSeek} />}
   </div>

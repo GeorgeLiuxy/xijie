@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type SetStateAction } from 'react'
+import { useCallback, useEffect, useRef, useState, type SetStateAction } from 'react'
 import type { Msg } from './model'
 
 type Exchange = Exclude<Msg, { kind: 'note' }>
@@ -27,23 +27,67 @@ export function useConversationHistory(initial: Msg[] | undefined, persist: (mes
   return [messages, setMessages] as const
 }
 
-const sessionDrafts = new Map<string, string>()
+const sessionDrafts = new Map<string, { value: string; pendingStorage: boolean }>()
 const draftKey = (owner: string, threadId: string | number) => JSON.stringify([owner, threadId])
-if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('xijie:private-drafts-erased',event=>{const id=(event as CustomEvent<{accountId?:string}>).detail?.accountId;if(typeof id!=='string')return;for(const key of sessionDrafts.keys()){try{if(JSON.parse(key)[0]==='account.'+id)sessionDrafts.delete(key)}catch{/* Unknown ownership is never inferred from text. */}}})
+const storageKey = (part: string) => 'xijie.conversation.draft.' + part
+
+function writePart(part: string, value: string, durable: boolean) {
+  let pendingStorage = false
+  if (durable) {
+    try {
+      if (value) sessionStorage.setItem(storageKey(part), value)
+      else sessionStorage.removeItem(storageKey(part))
+    } catch { pendingStorage = true }
+  }
+  // An unsuccessful removal must also take precedence over the obsolete stored copy.
+  if (value || pendingStorage) sessionDrafts.set(part, { value, pendingStorage })
+  else sessionDrafts.delete(part)
+}
+
+function readPart(part: string, durable: boolean) {
+  const cached = sessionDrafts.get(part)
+  if (!durable || cached?.pendingStorage) return cached?.value ?? ''
+  try {
+    const value = sessionStorage.getItem(storageKey(part)) ?? ''
+    if (value) sessionDrafts.set(part, { value, pendingStorage: false })
+    else sessionDrafts.delete(part)
+    return value
+  } catch { return cached?.value ?? '' }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('xijie:private-drafts-erased', event => {
+    const id = (event as CustomEvent<{ accountId?: string }>).detail?.accountId
+    if (typeof id !== 'string') return
+    for (const key of sessionDrafts.keys()) {
+      if (JSON.parse(key)[0] === 'account.' + id) writePart(key, '', true)
+    }
+  })
+}
 
 export function clearConversationDraft(owner: string, threadId: string | number) {
-  sessionDrafts.delete(draftKey(owner, threadId))
+  for (const key of [draftKey(owner, threadId), JSON.stringify([owner, threadId, 'dictated'])]) {
+    writePart(key, '', true)
+  }
 }
 
 export function useConversationDraft(owner: string, threadId: string | number, durable = false) {
   const key = draftKey(owner, threadId)
-  const stored = () => { try { return durable ? sessionStorage.getItem('xijie.conversation.draft.' + key) ?? '' : '' } catch { return '' } }
-  const [draft, setDraft] = useState(() => durable ? stored() : sessionDrafts.get(key) ?? '')
-  function update(value: string) {
-    if (value) sessionDrafts.set(key, value)
-    else clearConversationDraft(owner, threadId)
-    if (durable) { try { if (value) sessionStorage.setItem('xijie.conversation.draft.' + key, value); else sessionStorage.removeItem('xijie.conversation.draft.' + key) } catch { /* Keep the live draft when storage is unavailable. */ } }
+  const modeKey = JSON.stringify([owner, threadId, 'dictated'])
+  const [draft, setDraft] = useState(() => readPart(key, durable))
+  const [dictated, setDictated] = useState(() => Boolean(draft) && readPart(modeKey, durable) === '1')
+  useEffect(() => {
+    if (!durable) return
+    for (const part of [key, modeKey]) {
+      const cached = sessionDrafts.get(part)
+      if (cached?.pendingStorage) writePart(part, cached.value, true)
+    }
+  }, [key, modeKey, durable])
+  function update(value: string, fromDictation = false) {
+    writePart(key, value, durable)
+    writePart(modeKey, value && fromDictation ? '1' : '', durable)
     setDraft(value)
+    setDictated(Boolean(value) && fromDictation)
   }
-  return [draft, update] as const
+  return [draft, update, dictated] as const
 }

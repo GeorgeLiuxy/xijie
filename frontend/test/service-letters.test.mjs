@@ -39,6 +39,50 @@ test('lost acceptance persists the full immutable intent across refresh and retr
  const result=await second.send({text:'新输入不能覆盖未知操作',wantReply:false,when:'now'});assert.equal(result.id,saved.id);assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);assert.equal(second.pending(),undefined);assert.equal(second.draft().text,'');assert(![...storage.keys()].some(k=>k.endsWith('.intent')));second.dispose()
 })
 
+test('only a confirmed send sets the next reply choice for the same account and recipient', async () => {
+  const owner = actor(), storage = new Map(), sourceMemory = { id: randomUUID(), version: 2 }
+  const history = []
+  let lose = true
+  const h = await load(async (_path, init) => {
+    if (!init.method) return response(history)
+    if (lose) throw Error('Unconfirmed')
+    const input = JSON.parse(init.body)
+    const saved = letter(owner.personId, input)
+    history.unshift(saved)
+    return response(saved)
+  }, storage)
+  const open = (who = owner) => h.api.createLetterService(who, () => {})
+  const first = open()
+  const prefix = 'xijie.letter.' + owner.accountId + '.' + owner.personId
+  assert.equal(first.draft().wantReply, true)
+  const choice = { text: '这封不用回。', wantReply: false, when: 'now', sourceMemory }
+  first.saveDraft(choice)
+  await assert.rejects(first.send(choice))
+  assert.equal(storage.has(prefix + '.wantReply'), false)
+  first.dispose()
+  const retry = open()
+  lose = false
+  await retry.send({ text: '不能覆盖原请求', wantReply: true, when: 'morning' })
+  assert.deepEqual(JSON.parse(JSON.stringify(retry.draft())), { text: '', wantReply: false, when: 'morning' })
+  assert.deepEqual([...storage.entries()], [[prefix + '.wantReply', 'false']])
+  const reopened = open({ ...owner, sessionId: randomUUID() })
+  assert.equal(reopened.draft().wantReply, false)
+  reopened.saveDraft({ ...reopened.draft(), wantReply: true })
+  assert.equal(reopened.draft().wantReply, false)
+  for (const who of [{ ...owner, accountId: randomUUID() }, { ...owner, personId: randomUUID() }]) {
+    const other = open(who)
+    assert.equal(other.draft().wantReply, true)
+    other.dispose()
+  }
+  const reply = { text: '这封可以回。', wantReply: true, when: 'now' }
+  reopened.saveDraft(reply)
+  await reopened.send(reply)
+  assert.equal(reopened.draft().wantReply, true)
+  assert.equal(reopened.draft().when, 'morning')
+  retry.dispose()
+  reopened.dispose()
+})
+
 test('authorization and conflict errors retain unknown identity; only INVALID_ARGUMENT releases it while preserving the draft',async()=>{
  for(const [status,value,retained]of [[403,'LETTER_REPLY_PERMISSION_REQUIRED',true],[401,'UNAUTHORIZED',true],[409,'AUTHORIZATION_CHANGED',true],[409,'IDEMPOTENCY_CONFLICT',true],[400,'INVALID_ARGUMENT',false]]){
   const a=actor(),h=await load(async()=>error(status,value)),s=h.api.createLetterService(a,()=>{}),draft={text:'合成草稿',wantReply:true,when:'now'};s.saveDraft(draft);await assert.rejects(s.send(draft));assert.equal(!!s.pending(),retained);assert.equal(s.draft().text,draft.text);s.dispose()

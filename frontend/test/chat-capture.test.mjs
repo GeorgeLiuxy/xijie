@@ -31,12 +31,27 @@ async function harness(initial=fixture(),options={}){
   if(method==='release'){const match=current&&data.operationId===current.operationId&&JSON.stringify(data.owner)===JSON.stringify(current.owner);if(match)current=undefined;return {operationId:data.operationId,cleared:!current}}
   throw Error('Unexpected native method')
  }
- const context=vm.createContext({crypto:globalThis.crypto,TextEncoder,Uint8Array,Blob,atob,DOMException,Date,window:{Capacitor:{isNativePlatform:()=>true,getPlatform:()=> 'android',isPluginAvailable:()=>true,nativePromise:native}}})
+ const context=vm.createContext({crypto:globalThis.crypto,TextEncoder,Uint8Array,Blob,atob,DOMException,Date,window:{Capacitor:{isNativePlatform:()=>true,getPlatform:()=>options.platform??'android',isPluginAvailable:()=>options.pluginAvailable??true,nativePromise:native}}})
  const module=new vm.SourceTextModule(code,{context});await module.link(name=>{assert.equal(name,'../serviceChatPhotos');return new vm.SyntheticModule(['clearCapturePhotoJournals'],function(){this.setExport('clearCapturePhotoJournals',async record=>cleared.push(copy(record)))},{context})});await module.evaluate()
  const api=module.namespace;api.setChatCaptureIdentity(initial.owner);const client=new api.ChatCaptureClient(initial.owner,()=>true)
  return {api,client,calls,cleared,get current(){return current},set current(value){current=value},pauseRead(){readGate=deferred();return readGate},loseCheckpoint(){loseCheckpoint=true}}
 }
 const photoIntent = record => ({personId:record.owner.personId,conversationId:record.owner.conversationId,clientMessageId:record.operationId,key:record.operationId,metadata:{mimeType:'image/jpeg',byteSize:bytes.length,sha256}})
+
+test('iOS capture uses the registered native plugin and respects its availability', async () => {
+ const ios = await harness(fixture(), {platform:'ios'})
+ assert.equal(ios.api.chatCaptureAvailable(), true)
+ assert.equal((await ios.client.refresh()).operationId, ios.current.operationId)
+ const missing = await harness(fixture(), {platform:'ios', pluginAvailable:false})
+ assert.equal(missing.api.chatCaptureAvailable(), false)
+ const denied = await harness(fixture(), {platform:'ios', override(method) {
+   if (method === 'capture') throw failure('CAPTURE_CAMERA_ACCESS_DENIED')
+ }})
+ await assert.rejects(denied.client.launch(denied.current.owner, randomUUID()), error => {
+   assert.match(denied.api.captureFailure(error, true), /系统设置/)
+   return true
+ })
+})
 
 test('capture UUIDv8 identities match the approved vectors and each document keeps one page identity',async()=>{
  const h=await harness(),op='018f0e0a-9c2b-7a34-8c55-710d6d0ec305'

@@ -68,5 +68,22 @@ test('durable model gate requires independent current production consent and fen
   assert.deepEqual((await pool.query('SELECT result_allowed,usage FROM model_executions WHERE id=$1',[revoked.attemptId])).rows[0],{result_allowed:false,usage:meter})
   process.env.MODEL_ALLOWED_ACCOUNT_IDS=accountId;process.env.NODE_ENV='test';await assert.rejects(store.claim('conversations',input()),{code:'MODEL_BUDGET_EXCEEDED'})
   assert.equal((await pool.query('SELECT attempts FROM model_execution_days')).rows[0].attempts,5)
+  await pool.query(await readFile(new URL('../db/036_direct_chat_grant.sql',import.meta.url),'utf8'))
+  await pool.query(`INSERT INTO consent_events(account_id,purpose,policy_id,policy_version,decision,authorization_version,idempotency_key,request_fingerprint,notice_authorization_version)
+   SELECT account_id,purpose,policy_id,policy_version,'grant_direct_chat',2,$2,'chat-only',notice_authorization_version FROM consent_events WHERE account_id=$1 AND purpose='ai_text_processing'`,[accountId,randomUUID()])
+  await pool.query("UPDATE current_consents SET authorization_version=2 WHERE account_id=$1 AND purpose='ai_text_processing'",[accountId])
+  process.env.MODEL_DAILY_ACCOUNT_LIMIT='8'
+  delete process.env.MODEL_ALLOWED_PURPOSES
+  for(const [service,purpose] of [['memories','automatic_memory'],['memories','memory_suggest'],['social','memory_echo'],['conversations','world_action']]){
+   await assert.rejects(store.claim(service,{...input(),purpose}),{code:'AI_PERMISSION_REQUIRED'})
+  }
+  const direct=input()
+  await store.claim('conversations',direct)
+  const captured=(await pool.query('SELECT authorizations FROM model_executions WHERE id=$1',[direct.attemptId])).rows[0].authorizations
+  assert.equal(captured.aiTextProcessing.allowed,false)
+  assert.equal(captured.directTextProcessing.allowed,true)
+  assert.deepEqual(await store.finish('conversations',direct.attemptId,true),{allowed:true})
+  process.env.NODE_ENV='production'
+  await assert.rejects(store.claim('conversations',input()),{code:'AI_PERMISSION_REQUIRED'})
  }finally{for(const[k,v]of Object.entries(old))v===undefined?delete process.env[k]:process.env[k]=v;await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end()}
 })

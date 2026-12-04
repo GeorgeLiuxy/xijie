@@ -9,15 +9,15 @@ const settle=async()=>{for(let i=0;i<7;i++)await new Promise(r=>setImmediate(r))
 const element=(type,props,...children)=>({type,props:{...props,children:children.flat()}})
 const all=node=>node&&typeof node==='object'?[node,...(node.props?.children??[]).flatMap(all)]:[]
 const text=node=>typeof node==='string'?node:node&&typeof node==='object'?(node.props?.children??[]).map(text).join(''):''
-async function harness(purpose,authorityName,componentName){
- let si=0,ri=0,ei=0,version=0,allowed=false;const states=[],refs=[],effects=[],pending=[],storage=new Map(),posts=[],listeners=new Map(),sessionId=randomUUID()
+async function harness(purpose,authorityName,componentName,chatOnly=false){
+ let si=0,ri=0,ei=0,version=chatOnly?1:0,allowed=false;const states=[],refs=[],effects=[],pending=[],storage=new Map(),posts=[],listeners=new Map(),sessionId=randomUUID()
  const policy={id:randomUUID(),kind:purpose,version:1},privacy={id:randomUUID(),kind:'privacy_notice',version:1}
  const add=(n,f)=>{const group=listeners.get(n)??new Set();group.add(f);listeners.set(n,group)},remove=(n,f)=>listeners.get(n)?.delete(f)
  const fetcher=async(path,init)=>{
   assert.equal(init.headers.get('X-Xijie-Expected-Session'),sessionId)
-  if(init.method==='POST'){const body=JSON.parse(init.body);posts.push(body);version++;allowed=body.decision==='grant';return new Response(JSON.stringify({data:{id:randomUUID(),purpose,decision:body.decision,authorizationVersion:version}}))}
+  if(init.method==='POST'){const body=JSON.parse(init.body);posts.push(body);version++;chatOnly=false;allowed=body.decision==='grant';return new Response(JSON.stringify({data:{id:randomUUID(),purpose,decision:body.decision,authorizationVersion:version}}))}
   if(path.startsWith('/v1/policies/current'))return new Response(JSON.stringify({data:[privacy,policy].map(p=>({...p,documentUrl:'/v1/policies/'+p.id+'/1?locale=zh-CN'}))}))
-  if(path.startsWith('/v1/accounts/me/consents'))return new Response(JSON.stringify({data:[],meta:{currentAuthorizationVersions:{privacy_notice:1,ai_text_processing:0,private_story_storage:0,[purpose]:version},currentDecisions:{privacy_notice:'acknowledge',...(version?{[purpose]:allowed?'grant':'revoke'}:{})},[authorityName]:{allowed,authorizationVersion:version}}}))
+  if(path.startsWith('/v1/accounts/me/consents'))return new Response(JSON.stringify({data:[],meta:{currentAuthorizationVersions:{privacy_notice:1,ai_text_processing:0,private_story_storage:0,[purpose]:version},currentDecisions:{privacy_notice:'acknowledge',...(version?{[purpose]:allowed||chatOnly?'grant':'revoke'}:{})},[authorityName]:{allowed,authorizationVersion:version},...(purpose==='ai_text_processing'?{directTextProcessing:{allowed:allowed||chatOnly,authorizationVersion:version}}:{})}}))
   return new Response('当前独立政策正文')
  }
  const context=vm.createContext({React:{createElement:element},fetch:fetcher,Headers,AbortSignal,AbortController,crypto:globalThis.crypto,Event,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{setInterval:()=>1,clearInterval(){},addEventListener:add,removeEventListener:remove,dispatchEvent(event){for(const f of listeners.get(event.type)??[])f()}},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
@@ -25,8 +25,19 @@ async function harness(purpose,authorityName,componentName){
  const imports={react:synthetic({useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})}}),'../i18n':synthetic({useI18n:()=>({lang:'zh-CN'}),isZh:()=>true})}
  const purposes=new vm.SourceTextModule(ts.transpileModule(await readFile(new URL('../src/auth/consentPurposes.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText,{context});await purposes.link(()=>assert.fail('Unexpected purpose import'));await purposes.evaluate()
  const module=new vm.SourceTextModule(code,{context});await module.link(n=>n==='./consentPurposes'?purposes:imports[n]);await module.evaluate()
- return {posts,render(){si=ri=ei=0;const wrapper=module.namespace[componentName]({sessionId,onUnauthorized(){throw Error('unexpected auth')}}),tree=wrapper.type(wrapper.props);while(pending.length)pending.shift()();return tree},unmount(){effects.forEach(e=>e.cleanup?.())}}
+ return {posts,render(){si=ri=ei=0;const group=module.namespace[componentName]({sessionId,onUnauthorized(){throw Error('unexpected auth')}}),wrapper=componentName==='AiTextPermission'?group.props.children[0]:group,tree=wrapper.type(wrapper.props);while(pending.length)pending.shift()();return tree},unmount(){effects.forEach(e=>e.cleanup?.())}}
 }
+test('settings shows a private-chat grant and lets its owner withdraw it without enabling wider processing',async()=>{
+ for(const [button,decision] of [['撤回人物文字私聊授权','revoke'],['扩大到文字与记忆处理','grant']]){
+  const h=await harness('ai_text_processing','aiTextProcessing','AiTextPermission',true)
+  h.render();await settle();const tree=h.render()
+  assert.match(text(tree),/当前仅允许人物文字私聊/);assert.equal(h.posts.length,0)
+  all(tree).find(node=>node.type==='button'&&text(node)===button).props.onClick()
+  await settle();assert.equal(h.posts.length,1)
+  assert.equal(h.posts[0].purpose,'ai_text_processing');assert.equal(h.posts[0].decision,decision);assert.equal(h.posts[0].expectedAuthorizationVersion,1)
+  assert.doesNotMatch(text(h.render()),/当前仅允许人物文字私聊/);h.unmount()
+ }
+})
 test('letter storage, letter replies and gathering replies use separate original privacy regions and independent grants',async()=>{
  for(const [purpose,authority,component,region,grant,revoke]of [
   ['private_letter_storage','letterStorage','LetterStoragePermission','书信保存授权','允许保存书信','撤回书信保存授权'],
