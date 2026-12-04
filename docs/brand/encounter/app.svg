@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">西界 · Elynear · 隔界相触</title>
+  <rect id="background" width="256" height="256" fill="#FFF6E9"/>
+  <defs>
+    <linearGradient id="dawn" gradientUnits="userSpaceOnUse" x1="470" y1="330" x2="280" y2="1110">
+      <stop stop-color="#FF994B"/><stop offset=".4" stop-color="#FF4F31"/><stop offset="1" stop-color="#F02B67"/>
+    </linearGradient>
+    <linearGradient id="sky" gradientUnits="userSpaceOnUse" x1="980" y1="134" x2="839" y2="998">
+      <stop stop-color="#48CAFF"/><stop offset=".52" stop-color="#3272FF"/><stop offset="1" stop-color="#6749EC"/>
+    </linearGradient>
+  </defs>
+  <g id="encounter" transform="translate(128 128) scale(0.182) translate(-599 -628)">
+    <path id="near-wing" fill="url(#dawn)" d="M629 621C521 451 246 346 124 410C19 465 119 634 185 707C230 757 282 787 332 775C393 760 415 703 497 674C543 659 580 653 603 652C631 650 634 680 609 686C564 697 537 698 501 723C537 711 567 715 579 728C593 744 579 762 561 753C539 742 511 751 486 766C511 759 544 757 552 775C559 791 541 803 528 794C515 785 493 792 474 807C513 793 528 813 514 828C506 837 492 824 473 832C454 840 434 842 409 844C234 858 219 980 309 1082C386 1169 482 1114 566 1023C628 956 662 843 659 758C657 708 648 664 629 621Z"/>
+    <path id="far-wing" fill="url(#sky)" d="M629 621C641 420 847 184 1026 134C1158 97 1125 298 1087 393C1050 487 917 495 837 511C767 525 703 583 667 626C649 648 672 665 690 648C722 618 754 593 791 574C763 600 745 626 748 643C751 661 774 662 777 642C781 623 795 608 813 595C797 616 785 640 790 653C797 669 816 666 819 650C821 637 831 626 843 615C833 630 826 648 831 658C836 671 854 668 858 652C867 620 899 636 940 595C980 555 1060 590 1079 671C1118 834 986 1025 878 997C785 973 698 897 659 758C656 708 647 664 629 621Z"/>
+  </g>
+</svg>
