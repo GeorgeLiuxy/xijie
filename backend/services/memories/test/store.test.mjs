@@ -61,6 +61,22 @@ test('source provenance is verified but confirmed original survives removed sour
  await assert.rejects(f.store.create(a.id,a.person.id,randomUUID(),text),{status:404})
  assert.equal((await f.store.search(a.id,'河边')).length,0)
 })
+test('keeping my direct words binds the original text and version to my own person without generating a candidate',async t=>{
+ const f=await fixture(t),a=f.account(),b=f.account(),reply=f.source(a),source=f.sources.get(reply.replyToMessageId)
+ const command={...input(),body:source.text,sourceMessageId:source.id,sourceMessageVersion:source.version}
+ const saved=await f.store.create(a.id,a.person.id,randomUUID(),command)
+ assert.equal(saved.origin,'manual')
+ assert.equal(saved.body,source.text)
+ assert.deepEqual(saved.source,{kind:'message',messageId:source.id,authorKind:'self',createdAt:source.createdAt})
+ assert.equal((await f.store.create(a.id,a.person.id,randomUUID(),command)).id,saved.id)
+ for(const change of [{body:'another text'},{sourceMessageVersion:source.version+1}])
+  await assert.rejects(f.store.create(a.id,a.person.id,randomUUID(),{...command,...change,clientMemoryId:randomUUID()}),{code:'SOURCE_CHANGED'})
+ await assert.rejects(f.store.create(b.id,b.person.id,randomUUID(),command),{code:'SOURCE_CHANGED'})
+ f.sources.delete(source.id)
+ const original=await f.store.detail(a.id,a.person.id,saved.id)
+ assert.equal(original.source,undefined)
+ assert.equal(original.body,source.text)
+})
 test('revoked story storage blocks private reading while cleanup remains available; cursor pages contain real originals',async t=>{
  const f=await fixture(t),a=f.account(),first=await f.store.create(a.id,a.person.id,randomUUID(),input())
  await f.store.create(a.id,a.person.id,randomUUID(),input('另一份正文'))

@@ -42,7 +42,7 @@ node --env-file=.env.local dist/main.js
 
 | 方法 | 接口与行为 |
 | --- | --- |
-| POST | `/v1/persons/:personId/memories`：用户手写或直接摘录，`clientMemoryId,title,body`；可选成对 `sourceMessageId,sourceMessageVersion`。返回 201 正式原文 |
+| POST | `/v1/persons/:personId/memories`：用户手写或直接摘录，`clientMemoryId,title,body`；可选成对 `sourceMessageId,sourceMessageVersion`。摘录本人私聊消息时校验账号、人物、消息版本与原文，保留可见来源的 `authorKind=self`。返回 201 正式原文 |
 | POST | `/v1/persons/:personId/memory-candidates`：`{sourceMessageId}`，202 返回 `generationJobId`，任务与真实入队同事务 |
 | GET | `.../memory-candidates/:id`：只有当前可读 ready 候选返回建议标题、正文；其他状态只返回元数据，消费后可含 `consumedByMemoryId` |
 | GET/POST | `/v1/generation-jobs/:id?kind=memory_suggestion`、`.../cancel?kind=memory_suggestion`、`.../retry?kind=memory_suggestion`：当前账号任务的查询、取消、显式重试 |

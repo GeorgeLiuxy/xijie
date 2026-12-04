@@ -1,13 +1,18 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { isZh, useI18n, type WorldId } from '../i18n'
 import type { Person } from '../model'
 import { WORLDS } from '../worlds'
 import { COSMOS, Lens } from '../fx'
-import { I, fxPrefs } from '../ui'
+import { I, NightCtx, fxPrefs } from '../ui'
+import courtyardPlanet from '../study/assets/sun/planet.webp'
+import tidePlanet from '../study/assets/planet.webp'
+import islesPlanet from '../study/assets/isles/planet.webp'
+import unknownNebula from '../study/assets/isles/nebula.webp'
 import { useAtlasDrag } from './useAtlasDrag'
 import './atlas-carousel.css'
 
 export type AtlasSlot = WorldId | 'unknown'
+export const daylightPlanets: Record<AtlasSlot,string> = {courtyard: courtyardPlanet, tide: tidePlanet, isles: islesPlanet, unknown: unknownNebula}
 const STEP = 196
 const TICK = 112
 const settle = 'transform .32s cubic-bezier(.2,.8,.2,1), opacity .24s ease-out'
@@ -140,7 +145,8 @@ function AtlasStep({ disabled, onStep, label, children }: { disabled: boolean; o
 
 /* 一颗平行世界：场景摄影作为星球表面，明暗交界 + 大气光晕 + 前后两半的轨道环 */
 function Planet({ slot, size, residents, active, onResident }: { slot: AtlasSlot; size: number; residents: Person[]; active: boolean; onResident: (id: number) => void }) {
-  const img = slot === 'unknown' ? COSMOS.swirl : WORLDS[slot].img
+  const night = useContext(NightCtx)
+  const img = night ? (slot === 'unknown' ? COSMOS.swirl : WORLDS[slot].img) : daylightPlanets[slot]
   const glow = slot === 'unknown' ? 'rgba(169,202,199,0.9)' : WORLDS[slot].glow
   const soft = glow.replace(/[\d.]+\)$/, '0.18)')
   const orbit = slot === 'unknown' ? '#a9cac7' : WORLDS[slot].accent
@@ -161,9 +167,11 @@ function Planet({ slot, size, residents, active, onResident }: { slot: AtlasSlot
       <div className="absolute -inset-16 rounded-full pointer-events-none" style={{ background: `radial-gradient(circle, ${soft} 0%, rgba(0,0,0,0) 60%)` }} />
       {ring(false)}
       <div className="absolute inset-0 overflow-hidden rounded-full" style={{ boxShadow: `0 0 0 1px ${soft}, 0 22px 48px -22px rgba(0,0,0,0.55)` }}>
-        <img src={img} alt="" className="absolute left-0 top-0 h-full max-w-none object-cover fx planet-pan" style={{ width: '145%' }} />
-        <div className="absolute inset-0 rounded-full" style={{ background: 'radial-gradient(circle at 30% 26%, rgba(255,250,236,0.3) 0%, rgba(255,250,236,0) 34%), radial-gradient(circle at 74% 80%, rgba(3,9,11,0.5) 0%, rgba(3,9,11,0) 60%)' }} />
-        <div className="absolute inset-0 rounded-full" style={{ boxShadow: 'inset -24px -28px 58px rgba(3,9,11,0.55), inset 10px 12px 28px rgba(255,243,220,0.2)' }} />
+        {night ? <>
+          <img src={img} alt="" className="absolute left-0 top-0 h-full max-w-none object-cover fx planet-pan" style={{ width: '145%' }} />
+          <div className="absolute inset-0 rounded-full" style={{ background: 'radial-gradient(circle at 30% 26%, rgba(255,250,236,0.3) 0%, rgba(255,250,236,0) 34%), radial-gradient(circle at 74% 80%, rgba(3,9,11,0.5) 0%, rgba(3,9,11,0) 60%)' }} />
+          <div className="absolute inset-0 rounded-full" style={{ boxShadow: 'inset -24px -28px 58px rgba(3,9,11,0.55), inset 10px 12px 28px rgba(255,243,220,0.2)' }} />
+        </> : <img src={img} alt="" className="atlas-day-planet" data-world={slot} />}
         {slot === 'unknown' && <div className="absolute inset-0 flex items-center justify-center"><I.Beacon className="h-12 w-12 text-core drop-shadow-[0_0_14px_rgba(235,201,149,0.9)]" weight="duotone" /></div>}
       </div>
       <div className="absolute -inset-[5px] rounded-full pointer-events-none" style={{ boxShadow: `0 0 0 1px ${soft}` }} />

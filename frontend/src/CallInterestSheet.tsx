@@ -76,6 +76,9 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview }: {
   const data = current?.data
   const registered = !!data?.[kind]
   return <Sheet title={title} onClose={onClose} footer={<div className="space-y-2">
+    {onPhotoPreview && <button type="button" onClick={onPhotoPreview} className="w-full min-h-11 text-[14px] text-sky-deep">
+      {zh ? '查看动态照片' : 'View moving photo'}
+    </button>}
     <button type="button" className="w-full min-h-12 rounded-full btn-dark px-4 text-[15px] disabled:opacity-60"
       disabled={!current || current.busy} aria-busy={current?.busy ?? true}
       onClick={() => void refresh(data ? { kind, registered: !registered, version: data.version } : undefined)}>
@@ -83,9 +86,7 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview }: {
         : registered ? (zh ? '取消开通提醒' : 'Cancel reminder')
         : (zh ? '登记开通提醒' : 'Request a reminder')}
     </button>
-    {onPhotoPreview && <button type="button" onClick={onPhotoPreview} className="w-full min-h-11 text-[14px] text-sky-deep">
-      {zh ? '查看动态照片' : 'View moving photo'}
-    </button>}
+
   </div>}>
     <p className="text-[15px] leading-relaxed text-ink-soft">{zh
       ? '实时通话暂未开放。你可以登记开通提醒，也可以随时取消。'

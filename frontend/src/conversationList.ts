@@ -17,20 +17,36 @@ export type ConversationRow = {
   time?: string
   messageId?: number
   anchor?: ConversationAnchor
+  unread?: boolean
   conversationId?: string
   worldId?: string
+}
+
+export function conversationDate(lang: Lang, date: Date, now = new Date()) {
+  if (date.toDateString() === now.toDateString()) return fmtTime(lang, date)
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (date.toDateString() === yesterday.toDateString()) return isZh(lang) ? '昨天' : 'Yesterday'
+  return date.toLocaleDateString(lang, {
+    ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' as const } : {}),
+    month: 'short', day: 'numeric',
+  })
 }
 
 /** Service search only trusts API message hits. Summaries remain display text, never search evidence. */
 export function serviceConversationRows(people: Person[], chats: Chats, query: string, hits: ConversationHit[], t: Translate, lang: Lang, summaries: ConversationSummary[] = [], worlds: WorldCard[] = []): ConversationRow[] {
   const needle = query.trim().toLocaleLowerCase(lang), zh = isZh(lang)
   const byPerson = new Map(hits.filter(hit => hit.conversationKind !== 'gather').map(hit => [hit.personId, hit]))
+  const byContact = new Map(summaries.filter(item => item.personId).map(item => [item.personId, item]))
   const direct = conversationRows(people, chats, '', t, lang).filter(row => !!row.person).flatMap(row => {
     const person = row.person!, hit = person.serverId ? byPerson.get(person.serverId) : undefined
     if (!hit && ![person.name, person.realName, person.relation, t(`world.${person.world}`)].some(value => value?.toLocaleLowerCase(lang).includes(needle))) return []
+    const summary = byContact.get(person.serverId ?? null)
+    const unread = !needle && summary?.conversationId && summary.firstUnreadReplyId
+      ? { conversationId: summary.conversationId, messageId: summary.firstUnreadReplyId } : undefined
     const latest = exchanges(chats[row.key], person.greeting).at(-1)
     return [{ row: hit ? { ...row, preview: (hit.author.kind === 'self' && hit.messageKind !== 'photo' ? (zh ? t('nav.me') + '：' : 'You: ') : '') + hit.excerpt,
-      time: fmtTime(lang, new Date(hit.createdAt)), anchor: { conversationId: hit.conversationId, messageId: hit.messageId } } : row,
+      time: conversationDate(lang, new Date(hit.createdAt)), anchor: { conversationId: hit.conversationId, messageId: hit.messageId } } : unread ? { ...row, unread: true, anchor: unread } : row,
       activity: hit ? Date.parse(hit.lastActivityAt) : latest?.at ?? -1, id: person.serverId ?? String(person.id) }]
   })
   const byWorld = new Map(worlds.map(world => [world.id, world.code]))
@@ -44,8 +60,8 @@ export function serviceConversationRows(people: Person[], chats: Chats, query: s
     const prefix = author?.kind === 'self' ? (zh ? t('nav.me') + '：' : 'You: ') : author?.kind === 'persona' ? author.displayName + (zh ? '：' : ': ') : ''
     const at = hit?.createdAt ?? summary.lastMessage?.createdAt
     return [{ row: { key: `g:${world}`, world, title, preview: prefix + (hit?.excerpt ?? summary.lastMessage?.preview ?? ''),
-      conversationId: summary.conversationId, worldId: summary.worldId!, ...(at ? { time: fmtTime(lang, new Date(at)) } : {}),
-      ...(hit ? { anchor: { conversationId: hit.conversationId, messageId: hit.messageId } } : {}) },
+      conversationId: summary.conversationId, worldId: summary.worldId!, ...(at ? { time: conversationDate(lang, new Date(at)) } : {}),
+      ...(hit ? { anchor: { conversationId: hit.conversationId, messageId: hit.messageId } } : !needle && summary.firstUnreadReplyId ? { unread: true, anchor: { conversationId: summary.conversationId, messageId: summary.firstUnreadReplyId } } : {}) },
       activity: Date.parse(hit?.lastActivityAt ?? summary.lastActivityAt ?? '') || -1, id: summary.conversationId }]
   })
   // A search may observe a newly created world conversation before the summary poll.
@@ -54,7 +70,7 @@ export function serviceConversationRows(people: Person[], chats: Chats, query: s
     if (!world) continue
     const prefix = hit.author.kind === 'self' ? (zh ? t('nav.me') + '：' : 'You: ') : hit.author.displayName + (zh ? '：' : ': ')
     gather.push({ row: { key: `g:${world}`, world, title: t('gather.title', { world: t(`world.${world}`) }), preview: prefix + hit.excerpt,
-      time: fmtTime(lang, new Date(hit.createdAt)), conversationId: hit.conversationId, worldId: hit.worldId!, anchor: { conversationId: hit.conversationId, messageId: hit.messageId } }, activity: Date.parse(hit.lastActivityAt), id: hit.conversationId })
+      time: conversationDate(lang, new Date(hit.createdAt)), conversationId: hit.conversationId, worldId: hit.worldId!, anchor: { conversationId: hit.conversationId, messageId: hit.messageId } }, activity: Date.parse(hit.lastActivityAt), id: hit.conversationId })
   }
   return [...direct, ...gather].sort((a, b) => b.activity - a.activity || a.id.localeCompare(b.id)).map(item => item.row)
 }
@@ -113,7 +129,7 @@ export function conversationRows(people: Person[], chats: Chats, query: string, 
         : `${worldName} · ${zh ? '说第一句话' : 'Say hello'}`
     }
     rows.push({
-      row: { key, world, person, title, preview, time: shown?.time, ...(messageId == null ? {} : { messageId }) },
+      row: { key, world, person, title, preview, time: shown?.at ? conversationDate(lang, new Date(shown.at)) : shown?.time, ...(messageId == null ? {} : { messageId }) },
       activity: latest?.at ?? latest?.id ?? -1,
     })
   }

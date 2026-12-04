@@ -9,8 +9,14 @@ import { observeDeletionReceipt, readDeletionReceipt } from './auth/dataRightsCl
 import { Atlas, WorldView, type AtlasView, type WorldPlaceView, type Rect } from './home'
 import { contentZoomStyle, hasLegacyZoomBounds } from './mobile/layout'
 import { Home, ProductUpdates, type HomeRecommendation } from './Conversations'
-import { PersonSpace, Gathering } from './person'
-import { Profile } from './profile'
+import { deferredPage } from './deferredPage'
+// Keep the existing route styles ready when a page opens. JavaScript can then
+// be retried in place without depending on an earlier stylesheet preload.
+import './gifts/gift-messages.css'
+import './chat-theme.css'
+import './gather-theme.css'
+import './seek-theme.css'
+import './seek-journey-theme.css'
 import { usePersonPhotoMedia } from './servicePersonPhotos'
 import { useServiceGifts, type GiftNotification } from './serviceGifts'
 import { useServiceGiftPhotos } from './serviceGiftPhotos'
@@ -19,7 +25,6 @@ import { preparePhotos } from './serviceMedia'
 import { Moments, useMomentsPostDraft } from './moments'
 import { savePreviewAccount } from './previewAccountStorage'
 import { eraseDevicePosts } from './devicePostDraft'
-import { Seek } from './seek'
 import type { ServicePerson } from './auth/PeopleDraftExperience'
 import { displayConfirmedPerson, PeopleReadError, readConfirmedPeople, readConversationWorlds, usePersonManagement, type WorldCard } from './servicePeople'
 import { ConversationError, readConversationSummaries, type ConversationSummary } from './serviceConversations'
@@ -51,6 +56,19 @@ import { completeGuestPerson } from './guestJournal'
 
 clearCheckoutReturnParameters()
 
+const loadPersonPage = () => import('./person')
+const PersonSpace = deferredPage(() => loadPersonPage().then(module => module.PersonSpace))
+const Gathering = deferredPage(() => loadPersonPage().then(module => module.Gathering))
+const Profile = deferredPage(() => import('./profile').then(module => module.Profile))
+const Seek = deferredPage(() => import('./seek').then(module => module.Seek))
+function startConversationPageLoad() {
+  void loadPersonPage().catch(() => { /* Opening the page retries an unsuccessful preload. */ })
+}
+function prepareConversationPage() {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection
+  if (document.visibilityState !== 'visible' || connection?.saveData || ['slow-2g', '2g', '3g'].includes(connection?.effectiveType ?? '')) return
+  startConversationPageLoad()
+}
 const GiftExperience = lazy(() => import('./gifts/GiftExperience').then(module => ({ default: module.GiftExperience })))
 const AssetWallet = lazy(() => import('./gifts/AssetWallet').then(module => ({ default: module.AssetWallet })))
 const CheckoutPreview = lazy(() => import('./commerce/CheckoutPreview').then(module => ({ default: module.CheckoutPreview })))
@@ -64,7 +82,7 @@ const initialRecommendation: HomeRecommendation | null = discoveryPreview?.get('
   : null
 
 /* ------------------------------------------------------------------ *
- * 西界 / ELYSIUM — A world for the stories we share.
+ * 西界 / Elynear — A world for the stories we share.
  *
  * 以记忆为坐标，在诸世界中找到 TA，确认关系后加入联系人，
  * 再像微信一样说话、通话、写信。一个账号 = 一个私人多元宇宙：
@@ -73,7 +91,7 @@ const initialRecommendation: HomeRecommendation | null = discoveryPreview?.get('
  * ------------------------------------------------------------------ */
 
 type Route =
-  | { s: 'home'; query?: string } | { s: 'space' } | { s: 'atlas'; view?: AtlasView } | { s: 'me' }
+  | { s: 'home'; query?: string } | { s: 'space' } | { s: 'atlas'; view?: AtlasView; fromHomeQuery?: string } | { s: 'me' }
   | { s: 'seek'; clue?: string; name?: string; guestId?: string; from?: Route }
   | { s: 'person'; id: number; captureOperationId?: string; captureRequestId?: string; branch?:StoryBranch; origin?: Rect; landed?: boolean; focusMessageId?: number; anchor?: ConversationAnchor; memoryId?: number; letter?: boolean; call?: 'voice' | 'video'; from?: Route }
   | { s: 'profile'; id: number; letterId?: string; from?: Route }
@@ -369,8 +387,13 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   const content = useRef<HTMLDivElement>(null)
   const night = isNight(theme)
   const draftOwner = verified ? `account.${verified.account.id}` : user ? accountOwner(user) : 'login.undefined'
-  const postDraft = useMomentsPostDraft(draftOwner, verified?.account.id, verified?.session.id ?? (previewUser ? previewUser.postDraftSession ?? 'preview' : undefined))
   usePreviewReplies(!serviceMode && user ? draftOwner : null, chats, setChats)
+  const postDraft = useMomentsPostDraft(draftOwner, verified?.account.id, verified?.session.id ?? (previewUser ? previewUser.postDraftSession ?? 'preview' : undefined))
+  const spaceProps = {
+    postDraft,
+    readStatus: serviceMode ? (peopleLoad === 'ready' ? socialStore.readStatus : peopleLoad) : undefined,
+    onRetryRead: () => { if (peopleLoad === 'error') void loadPeople(); else void socialService?.refresh(true) },
+  }
   const giftContext = verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh } : undefined
   const personReminders=useServiceReminders(giftContext)
   const memoryImports=useMemoryImports(giftContext?{...giftContext,onChanged:id=>memoryService?.refresh([id])}:undefined)
@@ -908,9 +931,9 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   const embedded: EmbeddedAuthControls | undefined = identity && {
     state: identity.view.kind === 'unavailable' ? 'unavailable' : 'ready',
     providers:identity.providers,
-    startProvider:(provider,signal)=>identity.startProvider(provider,switchingAccount?'switch':'sign_in',signal),
+    startProvider:(provider,signal,acceptedTerms)=>identity.startProvider(provider,switchingAccount?'switch':'sign_in',signal,acceptedTerms),
     cancelProvider:identity.cancelProvider,
-    requestCode: (dial, phone, signal) => identity.requestCode(switchingAccount ? 'switch' : 'sign_in', dial, phone, signal),
+    requestCode: (dial, phone, signal, acceptedTerms) => identity.requestCode(switchingAccount ? 'switch' : 'sign_in', dial, phone, signal, acceptedTerms),
     verifyCode: identity.verifyCode,
     onComplete: identity.completeEmbedded,
     onRetry: () => { void identity.refresh() },
@@ -939,7 +962,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     <GiftServiceContext.Provider value={giftService}>
     <ToneCtx.Provider value={pushTone}>
       <NightCtx.Provider value={night}>
-      <div className="app-shell min-h-screen w-full flex items-center justify-center py-0 sm:py-8">
+      <div data-tone={night ? 'night' : 'day'} className="app-shell min-h-screen w-full flex items-center justify-center py-0 sm:py-8">
         <div ref={frame} onPointerMove={onTilt}
           className={`app-device-frame ${night ? 'night' : ''} ${calm ? 'calm' : ''} relative w-full max-w-[393px] h-[852px] max-h-screen sm:max-h-[calc(100dvh-64px)] bg-abyss overflow-hidden shadow-[0_40px_100px_-30px_rgba(20,40,40,0.55)] ring-1 ring-black/10 sm:rounded-[46px] isolate`}>
           <ContentReports context={giftContext}>
@@ -961,23 +984,26 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 onUpdates={initialRecommendation ? () => setUpdatesOpen(true) : undefined}
                 onGiftActivity={(id, goalId, receiptId) => openGift(id, goalId ? { goalId } : receiptId ? { tab: 'receipts', receiptId } : {})}
                 onQuery={(query) => setRoute({ s: 'home', query })}
+                onSearchMemories={query => setRoute({ s: 'atlas', view: { searchOpen: true, query }, fromHomeQuery: query })}
                 onOpen={openPerson} onGather={openGather} onSeek={() => openSeek()} conversationSummaries={conversationSummaries} conversationWorlds={conversationWorlds}
+                onPrepareConversation={switchingAccount ? undefined : prepareConversationPage}
                 onGuestTransfer={guestTransferAvailable && memoryService ? () => setGuestTransfer(true) : undefined}
                 onLetter={(id) => setRoute({ s: 'person', id, letter: true, from: route })}
                 onReadLetterReply={(id, letterId) => setRoute({ s: 'profile', id, letterId, from: route })} />
             )}
             {user && route.s === 'atlas' && (
               <Atlas people={people} memoryService={memoryService} onWorld={openWorld} onOpen={openProfile}
-                view={route.view ?? {}} onView={(view) => setRoute({ s: 'atlas', view })}
+                view={route.view ?? {}} onView={(view) => setRoute({ ...route, view })}
+                onCloseSearch={route.fromHomeQuery !== undefined ? () => setRoute({ s: 'home', query: route.fromHomeQuery }) : undefined}
                 onDiscoverSearch={canShowRecommendation && recommendation === 'atlas' ? dismissRecommendation : undefined}
                 onSeek={openSeek} />
             )}
             {user && route.s === 'space' && (
-              <Moments user={user} people={people} posts={visiblePosts} postDraft={postDraft} onMySpace={openMySpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined}
+              <Moments user={user} people={people} posts={visiblePosts} {...spaceProps} onMySpace={openMySpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined}
                 onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={(w) => openWorld(w)} />
             )}
             {user && route.s === 'moments' && (
-              <Moments user={user} people={people} posts={visiblePosts} postDraft={postDraft} filter={route.author} giftOwner={draftOwner} focusGiftId={route.focusGiftId}
+              <Moments user={user} people={people} posts={visiblePosts} {...spaceProps} filter={route.author} giftOwner={draftOwner} focusGiftId={route.focusGiftId}
                 onGift={openGift} onBack={backFromPersonalSpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined} onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={(w) => openWorld(w)} />
             )}
             {user && route.s === 'me' && (
@@ -996,15 +1022,17 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
             {user && route.s === 'seek' && canSeek && (
               <Seek people={people} nick={user.nick} draftOwner={draftOwner} large={large} initialName={route.name} initialStory={route.clue} onClose={() => backFrom(route)}
                 serviceDraft={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, guestId: route.guestId, onUnauthorized: identity.refresh, onConfirmed: finishServiceSeeking } : undefined}
-                onDone={finishSeeking} />
+                onConnecting={startConversationPageLoad} onDone={finishSeeking} />
             )}
             {user && route.s === 'person' && current && (
               <PersonSpace key={JSON.stringify([draftOwner, current.id,route.branch?.id])} serviceAccount={serviceMode} draftOwner={draftOwner} person={route.branch?{...currentWithLetters!,world:route.branch.scene.world.code}:currentWithLetters!} people={people} chat={route.branch?undefined:visibleChats[String(current.id)]}
+                managed={managedPerson}
                 letterService={letterStore.service}
                 memoryService={memoryService}
                 serviceConversation={verified && identity && current.serverId ? {
                   sessionId: verified.session.id, accountId: verified.account.id, personId: current.serverId,
                   chatCapture: captureClient,
+                  onOpenSettings: () => setRoute({ s: 'me' }),
                   storyBranchId:route.branch?.id,storyBranchName:route.branch?.name,
                   anchor: route.anchor,
                   onUnauthorized: identity.refresh, onMissing: () => { void loadPeople() },
@@ -1089,7 +1117,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 onAdopt={adoptSharedMemory} adopted={giftPerson.memories.flatMap(memory => memory.source?.kind === 'shared' ? [`${memory.source.goalId}:${memory.source.seat}`] : [])} /></Suspense>}
               </div>
               {user && mySpaceOpen && <div className="absolute inset-0 z-[106] bg-canvas" role="dialog" aria-modal="true" inert={!!incomingGiftId} aria-label={isZh(lang) ? '我的空间' : 'My space'}>
-                <Moments user={user} people={people} posts={visiblePosts} postDraft={postDraft} filter="me" giftOwner={draftOwner} onReceivedGift={showReceivedGift}
+                <Moments user={user} people={people} posts={visiblePosts} {...spaceProps} filter="me" giftOwner={draftOwner} onReceivedGift={showReceivedGift}
                   onBack={closeMySpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined} onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={openWorld}/>
               </div>}
               {user && incomingGiftId && <Suspense fallback={<ContextLoading label={isZh(lang) ? '收到的礼物' : 'Received gift'} onClose={closeReceivedGift} />}><ReceivedGiftDetail key={incomingGiftId} owner={draftOwner} id={incomingGiftId}

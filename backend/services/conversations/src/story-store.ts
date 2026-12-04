@@ -124,7 +124,13 @@ export class StoryStore{
    messages=(await this.pool.query(`SELECT m.* FROM story_messages m WHERE m.account_id=$1 AND m.branch_id=$2 AND m.removed_at IS NULL AND m.sequence<=(SELECT sequence FROM story_messages WHERE id=$3) ORDER BY m.sequence DESC LIMIT 20`,[j.account_id,j.branch_id,j.source_message_id])).rows.reverse()
    const filtered=[];for(const m of messages){if(m.author_kind==='persona'){const parent=(await this.pool.query('SELECT * FROM story_jobs WHERE id=$1',[m.job_id])).rows[0];if(!await this.messageValid(j.account_id,b.id,parent.message_refs)||!await this.references(b,world,parent.event_refs)||!await this.memoryValid(j.account_id,j.person_id,parent.memory_refs)||!(await this.pool.query('SELECT id FROM story_messages WHERE id=$1 AND removed_at IS NULL',[m.reply_to_message_id])).rowCount)continue}filtered.push(m)}messages=filtered;events=await this.eventContext(b,world)
   }else{
-   const context=await this.worlds.context({account_id:j.account_id,conversation_id:j.conversation_id!,person_id:j.person_id,source_message_id:null},world,'',[],access.account.worldActionProcessing?.historicalWorldEventsAllowed===true);revision=context.revision;events=context.events.map(e=>({...e,kind:'main',inherited:true,worldName:e.origin?.world.displayName??world.currentWorld.displayName}));worldContext={world:world.currentWorld,worldVersion:world.worldVersion}
+   const context=await this.worlds.context({account_id:j.account_id,conversation_id:j.conversation_id!,person_id:j.person_id,source_message_id:null},
+    world,'',[],access.account.worldActionProcessing?.historicalWorldEventsAllowed===true,true)
+   // The event itself needs one slot on top of every input reference when it
+   // is recalled. At the limit, write only an independently generated episode.
+   revision=context.revision
+   events=context.refs.length<32?context.events.map(e=>({...e,kind:'main',inherited:true,worldName:e.origin?.world.displayName??world.currentWorld.displayName})):[]
+   worldContext={world:world.currentWorld,worldVersion:world.worldVersion}
   }
   const memories=await this.dependencies.memories?.(j.account_id,j.person_id,messages.at(-1)?.text??'')??[],refs=new Map<string,any>(),messageRefs=new Map<string,any>(messages.map(m=>[m.id,{id:m.id,version:m.version}])),memoryRefs=new Map<string,any>(memories.map(m=>[m.id,{id:m.id,version:m.version}]))
   for(const e of events){refs.set(e.id,e);for(const ref of e.dependencyRefs??[])refs.set(ref.id,ref);for(const ref of e.dependencyMemoryRefs??[])memoryRefs.set(ref.id,ref)}
@@ -145,7 +151,10 @@ export class StoryStore{
   if(mode==='branch'&&!await this.messageValid(j.account_id,j.branch_id!,ctx.messageRefs))throw changed()
   this.stable(ctx.access,await this.authority(mode,j))
   const expected=mode==='branch'?'person-story-branches-v1':'person-offline-life-v1';if(result.provenance?.provider!=='openai'||result.provenance.promptVersion!==expected||!result.provenance.responseId||result.provenance.responseId.length>300)throw changed()
-  const validated=mode==='branch'?storyOutput({text:result.text,decision:result.decision,...(result.action?{action:result.action}:{})},ctx.input):storyOutput(result.decision==='none'?{decision:'none'}:{decision:result.decision,text:result.text,summary:result.action?.summary,memory:result.action?.memory},ctx.input)
+  if(result.provenance.promptRevision!==undefined&&(mode!=='offline'||!['continuity-v2','variation-v3','interest-v4'].includes(result.provenance.promptRevision)))throw changed()
+  if(result.interestEnd!==undefined&&(mode!=='offline'||result.decision!=='event'||result.provenance.promptRevision!=='interest-v4'))throw changed()
+  if(result.lifeContinuity!==undefined&&(mode!=='offline'||result.decision!=='event'||!result.provenance.promptRevision))throw changed()
+  const validated=mode==='branch'?storyOutput({text:result.text,decision:result.decision,...(result.action?{action:result.action}:{})},ctx.input):storyOutput(result.decision==='none'?{decision:'none'}:{decision:result.decision,text:result.text,summary:result.action?.summary,memory:result.action?.memory,...(result.lifeContinuity?{lifeContinuity:result.lifeContinuity}:{}),...(result.interestEnd?{interestEnd:result.interestEnd}:{})},ctx.input)
   return this.tx(j.account_id,async db=>{
    await db.query('SELECT id FROM conversations WHERE id=$1 FOR UPDATE',[mode==='branch'?ctx.b.main_conversation_id:j.conversation_id]);if(mode==='branch')await db.query('SELECT id FROM story_branches WHERE id=$1 FOR UPDATE',[j.branch_id])
    const table=mode==='branch'?'story_jobs':'offline_life_runs',active=(await db.query<StoryTask>(`SELECT * FROM ${table} WHERE id=$1 FOR UPDATE`,[j.id])).rows[0];if(!active||active.state!=='running'||active.attempt_id!==j.attempt_id)return false
@@ -163,7 +172,17 @@ export class StoryStore{
    }else{
     const event=validated.decision==='event'?randomUUID():null
     await db.query("UPDATE offline_life_runs SET state='succeeded',decision=$2,event_id=$3,attempt_id=NULL,lease_until=NULL,person_context_ref=$4,world_context_ref=$5,event_refs=$6,memory_refs=$7,provider_provenance=$8,version=version+1,updated_at=clock_timestamp() WHERE id=$1",[j.id,validated.decision,event,personRef,virtualWorldUse(world),JSON.stringify(ctx.eventRefs),JSON.stringify(memoryRefs),result.provenance])
-    if(event){const seq=(await db.query('UPDATE conversations SET world_event_revision=world_event_revision+1 WHERE id=$1 RETURNING world_event_revision',[j.conversation_id])).rows[0].world_event_revision;await db.query("INSERT INTO person_world_events(id,account_id,conversation_id,person_id,world_id,world_version,sequence,request_quote,summary,memory,source_kind,source_author,life_run_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'offline_life',NULL,$11)",[event,j.account_id,j.conversation_id,j.person_id,world.currentWorld.id,world.worldVersion,seq,validated.action!.requestQuote,validated.action!.summary,validated.action!.memory,j.id])}
+    if(validated.decision==='event'){
+     const seq=(await db.query('UPDATE conversations SET world_event_revision=world_event_revision+1 WHERE id=$1 RETURNING world_event_revision',[j.conversation_id])).rows[0].world_event_revision
+     const {action,lifeContinuity,interestEnd}=validated
+     const interestStatus=result.provenance.promptRevision!=='interest-v4'?null:
+      interestEnd?.outcome??(lifeContinuity?.interestQuote?'open':'background')
+     await db.query(`INSERT INTO person_world_events(
+      id,account_id,conversation_id,person_id,world_id,world_version,sequence,request_quote,summary,memory,
+      source_kind,source_author,life_run_id,life_mood_quote,life_interest_quote,life_interest_status,life_interest_end_quote)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'offline_life',NULL,$11,$12,$13,$14,$15)`,
+      [event,j.account_id,j.conversation_id,j.person_id,world.currentWorld.id,world.worldVersion,seq,action.requestQuote,action.summary,action.memory,j.id,lifeContinuity?.moodQuote??null,lifeContinuity?.interestQuote??null,interestStatus,interestEnd?.evidence??null])
+    }
    }
    await db.query("INSERT INTO outbox_events(type,account_id,aggregate_type,aggregate_id,aggregate_version,request_id,payload) VALUES($1,$2,$3,$4,$5,$4,$6)",[mode==='branch'?'StoryReplyCommitted.v1':'OfflineLifeCommitted.v1',j.account_id,mode==='branch'?'story_job':'offline_life_run',j.id,active.version+1,{personId:j.person_id,decision:validated.decision}]);return true
   })

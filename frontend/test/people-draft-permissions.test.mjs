@@ -66,7 +66,7 @@ const descendants = value => !value || typeof value !== 'object' ? [] : Array.is
 function fill(h) { let api = h.render(); api.setField('displayName', '合成人物'); api.setField('story', '保留的原始故事'); return h.render() }
 function statement(h, api) {
   const sheet = h.sheets(api), all = descendants(sheet), statements = all.filter(node => node.type === h.PrivacyStatement)
-  assert.equal(sheet.type, h.Sheet); assert.equal(sheet.props.title, '隐私与 AI 使用声明')
+  assert.equal(sheet.type, h.Sheet); assert.equal(sheet.props.title, api.photoPermission ? '人物照片保存授权' : '私人文字保存授权')
   assert.equal(sheet.props.footer, undefined); assert.equal(statements.length, 1)
   assert.equal(all.filter(node => node.type === 'input' && node.props.type === 'checkbox').length, 0)
   assert.equal(statements[0].props.sessionId, h.scope.sessionId)
@@ -113,6 +113,7 @@ test('one statement resumes the original save or preview only after a fresh auth
     let api = fill(h); await api.saveDraft(mode, 'courtyard'); api = h.render()
     assert.equal(api.permission.mode, mode); assert.equal(h.calls.filter(call => call.method !== 'GET').length, 0)
     const component = statement(h, api), before = h.calls.length
+    assert.equal(component.props.scope, 'story')
     allowed = true; await component.props.onAgreed(); api = h.render()
     assert.equal(h.calls[before].path, '/v1/accounts/me/consents')
     assert.equal(h.calls.filter(call => call.path === '/v1/person-drafts' && call.method === 'POST').length, 1)

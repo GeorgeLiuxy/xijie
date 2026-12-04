@@ -37,9 +37,9 @@ export type SocialService = {
   comment: (postId: number, text: string, replyToCommentId?: string) => Promise<boolean>
 }
 type Scope = {
+  readStatus: FeedReadStatus
   key: string; context: Context; stopped: boolean; requests: Set<AbortController>; ids: Map<string, number>
   cache: Map<string, CompletePost>; intents: Map<string, Promise<Intent>>; busy: Set<string>; revision: number; refreshId: number; lastReadFailure: string
-  readStatus: FeedReadStatus
   retryableJobs: Set<string>; notifiedFailures: string
   media: MediaClient; deleteTargets: Map<number, { id: string; version: number }>
 }
@@ -206,7 +206,9 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         : known && error.status === 403 && error.code === 'AI_PERMISSION_REQUIRED'
         ? zh ? '请到「我」的「隐私与 AI 说明」同意说明后重试。' : 'Open Me → Privacy & AI and agree to the statement, then try again.'
         : known && error.status === 403
-        ? zh ? '请到「我」的「隐私与 AI 说明」同意说明，再回来发表。填写内容已保留。' : 'Open Me → Privacy & AI, agree to the statement, then return to post. Your draft is kept.'
+        ? writing
+          ? zh ? '请到「我」的「隐私与 AI 说明」同意说明，再回来发表。填写内容已保留。' : 'Open Me → Privacy & AI, agree to the statement, then return to post. Your draft is kept.'
+          : zh ? '请在「我」的「隐私与 AI 说明」中查看动态的读取权限。' : 'Check your permission to view posts in Me → Privacy & AI.'
         : error instanceof MediaError
           ? zh ? '照片暂未处理完成，文字与照片已保留，请重试。' : 'The photos could not be confirmed. Your text and photos are kept; retry.'
           : error instanceof SocialError && error.code === 'READ_LIMIT_EXCEEDED'
@@ -266,6 +268,10 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
     }
     async function refresh(announceFailures = false) {
       const turn = ++scope!.refreshId, revision = scope!.revision
+      if (announceFailures && scope!.readStatus === 'error') {
+        scope!.readStatus = 'loading'
+        publish()
+      }
       try {
         const budget = { ...readBudget(), current: () => live() && turn === scope!.refreshId && revision === scope!.revision }
         let generation: GenerationStatus = { pending: 0, failed: 0, retryableJobIds: [] }

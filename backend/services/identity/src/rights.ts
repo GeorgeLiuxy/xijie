@@ -10,6 +10,7 @@ import {
 import type { Pool, PoolClient } from "pg"
 
 import { IdentityStore } from "./store.js"
+import { hasTermsCatalog, termsReceipts } from './service-terms.js'
 import {referralExport,eraseReferrals} from './referrals.js'
 import {exportReports,eraseReports} from './content-reports.js'
 
@@ -508,6 +509,7 @@ export class RightsStore {
         scope === "account_data"
           ? {
               account,
+              ...(await hasTermsCatalog(db) ? {termsReceipts: await termsReceipts(db,accountId)} : {}),
               identities: (
                 await db.query(
                   "SELECT issuer,subject,status,created_at,verified_at FROM auth_identities WHERE account_id=$1 ORDER BY issuer,subject",
@@ -516,7 +518,11 @@ export class RightsStore {
               ).rows,
               consents: (
                 await db.query(
-                  'SELECT policy_id,policy_version,purpose,decision,recorded_at,authorization_version,notice_authorization_version AS "noticeAuthorizationVersion" FROM consent_events WHERE account_id=$1 ORDER BY recorded_at,id',
+                  `SELECT policy_id,policy_version,purpose,
+                    CASE WHEN decision='grant_direct_chat' THEN 'grant' ELSE decision END AS decision,
+                    CASE WHEN decision='grant_direct_chat' THEN 'direct_chat' END AS "grantScope",
+                    recorded_at,authorization_version,notice_authorization_version AS "noticeAuthorizationVersion"
+                   FROM consent_events WHERE account_id=$1 ORDER BY recorded_at,id`,
                   [accountId],
                 )
               ).rows,
@@ -627,6 +633,16 @@ export class RightsStore {
         [row.account_id],
       )
       await this.eraseAuthenticationAdditions(db,row.account_id)
+      if (await hasTermsCatalog(db)) {
+        await db.query(
+          `UPDATE auth_attempts a SET accepted_terms_sha256=NULL WHERE a.accepted_terms_sha256 IS NOT NULL
+           AND (EXISTS (SELECT 1 FROM app_sessions s WHERE s.auth_attempt_id=a.id AND s.account_id=$1)
+             OR EXISTS (SELECT 1 FROM account_terms_receipts r WHERE r.source_attempt_id=a.id AND r.account_id=$1)
+             OR (a.state<>'completed' AND EXISTS (SELECT 1 FROM app_sessions s WHERE s.id=a.initiating_session_id AND s.account_id=$1)))`,
+          [row.account_id],
+        )
+        await db.query('DELETE FROM account_terms_receipts WHERE account_id=$1',[row.account_id])
+      }
       await db.query(
         "UPDATE auth_attempts SET state='cancelled',finished_at=clock_timestamp(),nonce=NULL,pkce_verifier=NULL,authorization_url=NULL,exchange_claim_id=NULL,exchange_lease_until=NULL,social_provider=NULL WHERE state='pending' AND initiating_session_id IN(SELECT id FROM app_sessions WHERE account_id=$1)",
         [row.account_id],

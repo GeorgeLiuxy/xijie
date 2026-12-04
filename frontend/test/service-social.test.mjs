@@ -44,7 +44,7 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
   useRef(initial){const index=current.refIndex++;return current.refs[index]??(current.refs[index]={current:initial})},
   useMemo(fn,deps){const index=current.memoIndex++,old=current.memos[index];if(!old||deps.some((value,i)=>value!==old.deps[i]))current.memos[index]={deps:[...deps],value:fn()};return current.memos[index].value},
   useEffect(fn,deps){const fiber=current,index=fiber.effectIndex++,old=fiber.effects[index];if(!old||!deps||deps.some((value,i)=>value!==old.deps[i]))effects.push(()=>{old?.cleanup?.();fiber.effects[index]={deps:deps?[...deps]:null,cleanup:fn()}})},
-  useContext:()=>false,
+  useContext:()=>options.night??false,
  })
  const jsx=(type,props,key)=>({type,props:props??{},key})
  const i18n=synthetic(['WORLD_IDS','isZh','useI18n'],{WORLD_IDS:['courtyard','tide','isles'],isZh:()=>true,useI18n:()=>({lang:'zh-CN',t:key=>key})})
@@ -59,6 +59,7 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
   './moments-theme.css':synthetic([],{}),
   './PrivatePhoto':synthetic(['PrivatePhoto'],{PrivatePhoto:'PrivatePhoto'}),
   './ContentReports':synthetic(['useContentReports'],{useContentReports:()=>options.reports}),
+  './auth/MaterialGuidance':synthetic(['MaterialGuidance'],{MaterialGuidance:'MaterialGuidance'}),
  }
  const mediaModule=new vm.SourceTextModule(sources['serviceMedia.ts'],{context:runtime});await mediaModule.link(spec=>Promise.reject(new Error('Unexpected media runtime import '+spec)));await mediaModule.evaluate()
  modules['./serviceMedia']=file==='moments.tsx'?synthetic(['socialPhotoDataUrl'],{socialPhotoDataUrl:options.photoReader??(async()=> 'data:synthetic')}):mediaModule
@@ -86,6 +87,20 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
 function nodes(value){if(!value||typeof value!=='object')return [];if(Array.isArray(value))return value.flatMap(nodes);const result=value.type?[value]:[];if(value.props)for(const child of Object.values(value.props))if(typeof child!=='function')result.push(...nodes(child));return result}
 const find=(tree,predicate)=>{const result=nodes(tree).find(predicate);assert(result,'Expected original component/control');return result}
 const composer=tree=>find(tree,node=>typeof node.type==='function'&&node.type.name==='Composer')
+
+test('a local preview can save its draft without requesting service material policies',async()=>{
+ for (const accountId of [undefined,'account-a']) {
+  const view=await harness('moments.tsx')
+  const postDraft=view.sessionDraft(accountId ? 'account.account-a' : 'preview', accountId, 'session-one')
+  assert.ok(postDraft.key)
+  const input={...props,postDraft}
+  find(view.render(input),node=>node.type==='button' && node.props['aria-label']==='moments.post').props.onClick()
+  const sheet=composer(view.render(input))
+  const parts=nodes(view.renderType(sheet.type,sheet.props))
+  assert.equal(parts.some(node=>node.type==='MaterialGuidance'), Boolean(accountId))
+  view.unmount()
+ }
+})
 
 test('full feed and full comment pagination retain stable UUID mappings instead of displaying previews as complete',async()=>{
  const a=makePost({commentCount:5}),b=makePost(),comments=Array.from({length:5},(_,i)=>makeComment(a.id,{body:'评论'+i}));a.commentPreview=comments.slice(2)
@@ -173,10 +188,11 @@ test('account changes and unmount fence late acknowledgements and late unauthori
 
 test('denied storage and unavailable source reads remove the old private view instead of treating stale cache as current',async()=>{
  let status=200;const item=makePost(),h=await harness('serviceSocial.ts',async()=>status===200?json([item]):denied(status,status===403?'STORAGE_PERMISSION_REQUIRED':'DEPENDENCY_UNAVAILABLE')),ctx=makeContext()
- let state=h.render(ctx,[]);await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,1)
+ let state=h.render(ctx,[]);assert.equal(state.readStatus,'loading');await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,1)
  status=403;await state.service.refresh();state=h.render(ctx,[]);assert.equal(state.posts.length,0);assert.match(state.notice,/隐私与 AI 说明/)
- status=200;await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,1)
- status=503;await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,0);h.unmount()
+ assert.equal(state.readStatus,'error')
+ status=200;await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,1);assert.equal(h.render(ctx,[]).readStatus,'ready')
+ status=503;await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,0);assert.equal(h.render(ctx,[]).readStatus,'error');h.unmount()
 })
 
 test('a late interaction acknowledgement cannot resurrect post text removed by a newer denied read',async()=>{
@@ -746,6 +762,30 @@ test('the photo gallery uses the original Sheet and owned delete requires confir
  const gallery=find(tree,node=>node.type==='Sheet'&&String(node.props.title).startsWith('照片 '));assert.equal(gallery.props.title,'照片 2 / 2');assert.equal(find(gallery,node=>node.type==='PrivatePhoto').props.photo.id,photos[1].id)
  gallery.props.onClose();tree=h.render(input);item=find(tree,node=>typeof node.type==='function'&&node.type.name==='PostItem');item.props.onRemove();tree=h.render(input);assert.equal(seen.length,0)
  const confirm=find(tree,node=>node.type==='Sheet'&&node.props.title==='删除这条动态？');find(confirm.props.footer,node=>node.type==='button'&&node.props.children==='del.confirm').props.onClick();await settle();assert.equal(JSON.stringify(seen),JSON.stringify([[40,7]]));h.unmount()
+})
+
+test('the feed and gallery use the same daytime art only for a built-in local world photo',async()=>{
+ for(const night of [false,true]){
+  const h=await harness('moments.tsx',undefined,new Map(),{night})
+  for(const [kind,serverId,src,expected] of [
+   ['world',undefined,'stock-tide',night?'stock-tide':'day-tide'],
+   ['echo',undefined,'stock-tide',night?'stock-tide':'day-tide'],
+   ['echo',undefined,'uploaded-photo','uploaded-photo'],
+   ['mine',undefined,'stock-tide','stock-tide'],
+   ['world','server-post','stock-tide','stock-tide'],
+  ]){
+   const post={id:1,kind,serverId,world:'tide',author:'world:tide',text:'',images:[src],likes:[],comments:[],at:Date.now()}
+   const input={...props,posts:[post]}
+   const item=find(h.render(input),node=>node.type.name==='PostItem')
+   const thumbnail=find(h.renderType(item.type,item.props),node=>node.props['aria-label']==='查看第 1 张照片')
+   assert.equal(find(thumbnail,node=>node.type==='img').props.src,expected)
+   thumbnail.props.onClick()
+   const gallery=find(h.render(input),node=>node.type==='Sheet'&&node.props.title==='照片 1 / 1')
+   assert.equal(find(gallery,node=>node.type==='img').props.src,expected)
+   gallery.props.onClose()
+  }
+  h.unmount()
+ }
 })
 
 test('private photo bytes are lazy, revoked on leaving view or consent change, and late downloads stay fenced',async()=>{

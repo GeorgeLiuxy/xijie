@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { MaterialGuidance } from '../auth/MaterialGuidance'
 import {
   ArrowLeftIcon, ArrowUpRightIcon, BackpackIcon, CheckCircleIcon,
   CircleNotchIcon, GiftIcon as PresentIcon, HouseSimpleIcon,
@@ -362,7 +363,11 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           <button onClick={() => { setConfirmedId(null); setTab('catalog') }}>{text('继续挑选', 'Choose another')}</button>
           {!failed && <button disabled={watchBusy} onClick={() => onWatch(confirmed)}><PaperPlaneTiltIcon />{text('观看这次旅途', 'Watch the journey')}</button>}
         </div>
-        <small className="gs-bill">{confirmed.source === 'inventory' ? text('使用背包', 'From your bag') : confirmed.source === 'reward' ? text('使用基础赠礼券 ×1', '1 gift voucher used') : confirmed.cost === 0 ? text('免费心意', 'Free gift') : text(`使用 ${confirmed.cost} ${service?'邮资':'试用邮资'}`, `${confirmed.cost} ${service?'postage':'trial postage'} used`)} · {text('无真实扣费', 'No real charge')}</small>
+        <small className="gs-bill">{confirmed.source === 'inventory' ? text('使用背包', 'From your bag') : confirmed.source === 'reward' ? text('使用基础赠礼券 ×1', '1 gift voucher used') : confirmed.cost === 0 ? text('免费心意', 'Free gift') : text(`使用 ${confirmed.cost} ${service?'邮资':'试用邮资'}`, `${confirmed.cost} ${service?'postage':'trial postage'} used`)}
+          {service ? <>
+            {' · '}{text('本次寄送未另扣现金', 'No additional cash payment')}
+            {balanceReady && <>{' · '}{text(`当前余额 ${state.credits} 邮资`, `Current balance: ${state.credits} postage`)}</>}
+          </> : <> · {text('无真实扣费', 'No real charge')}</>}</small>
       </div>
     </section>
   } else if (tab === 'catalog' || compact) {
@@ -399,6 +404,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <p className="gs-outcome">{outcomeOf(gift)}</p>
         {gift.available && !goalGift && <>
           <label className="gs-note-field"><span>{text('捎句话', 'A note')}</span><input value={note} maxLength={120} disabled={busy || !!pendingIntent} onChange={event => updateDraft({ note: event.target.value })} placeholder={text('想说的话，可以留空', 'Add a few words, if you like')} /></label>
+          {service && <MaterialGuidance field="gift" zh={zh} />}
           {gift.cost > 0 && (stock > 0 || canUseReturn || !!pendingIntent) && <div className="gs-sources" role="group" aria-label={text('使用方式', 'Postage source')}>
             {(stock > 0 || pendingIntent?.body.source === 'inventory') && <button disabled={busy || !!pendingIntent} aria-pressed={source === 'inventory'} onClick={() => { updateDraft({ source: 'inventory' }); setError('') }}><BackpackIcon />{text('背包', 'Bag')} {stock}</button>}
             <button disabled={busy || !!pendingIntent} aria-pressed={source === 'trial'} onClick={() => { updateDraft({ source: 'trial' }); setError('') }}>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</button>
@@ -416,7 +422,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         {onInvite && !affordable && acceptsPostage(gift) && quantity === 1 && returnPostage === 0 && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={openInvite}><TicketIcon aria-hidden />{text('邀友领券', 'Invite for a voucher')}<ArrowUpRightIcon aria-hidden /></button>}
         </> : <div className="flex items-center gap-3"><p className="gs-outcome flex-1" role="status">{note ? text('附言已保留，选一件礼物后可继续。', 'Your note is saved. Choose a gift to continue.') : text('先选一件礼物。', 'Choose a gift to begin.')}</p>{(note || preferred) && <button className="min-h-11 shrink-0 px-1 text-[13px] text-ink-soft" onClick={discard}>{text('取消赠礼', 'Cancel gift')}</button>}</div>}
       </section>}
-      {compact && !compactConfirm && <div className="gs-compact-footer"><span>{service ? text('当前账号虚拟赠礼 · 无真实扣费', 'Account virtual gifts · No real charge') : text('本机虚拟赠礼 · 无真实扣费', 'Local virtual gifts · No real charge')}</span><button disabled={busy || !!pendingIntent} onClick={() => expand('receipts')}>{text('礼物记录', 'Gift records')}<ArrowUpRightIcon aria-hidden /></button></div>}
+      {compact && !compactConfirm && <div className="gs-compact-footer"><span>{service ? text('寄送时可使用邮资、背包或赠礼券', 'Send with postage, a bag item or a gift voucher') : text('本机虚拟赠礼 · 无真实扣费', 'Local virtual gifts · No real charge')}</span><button disabled={busy || !!pendingIntent} onClick={() => expand('receipts')}>{text('礼物记录', 'Gift records')}<ArrowUpRightIcon aria-hidden /></button></div>}
     </>
   } else if (tab === 'bag') {
     const bagItems = browseCatalog.filter(item => (state.inventory[item.id] ?? 0) > 0)
@@ -486,7 +492,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <b>{postageLabel}</b><small>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</small><span className="gs-credit-link"><span>{text(`券 ${voucherLabel} · 邀友领券`, `${voucherLabel} vouchers · Invite`)}</span><ArrowUpRightIcon aria-hidden /></span>
       </button> : <span className="gs-credit"><b>{postageLabel}</b><small>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</small></span>}
     </header>
-    {!confirmed && !compact && <div className="gs-context"><img src={WORLDS[target.world].thumb} alt="" /><span>{target.name}<small>{worldName}</small></span><em>{text('虚拟寄送 · 无真实扣费', 'Virtual gifts · No real charge')}</em></div>}
+    {!confirmed && !compact && <div className="gs-context"><img src={WORLDS[target.world].thumb} alt="" /><span>{target.name}<small>{worldName}</small></span><em>{service ? text('虚拟寄送', 'Virtual delivery') : text('虚拟寄送 · 无真实扣费', 'Virtual gifts · No real charge')}</em></div>}
     <main className={'gs-main gs-view-' + tab}>{service && service.status !== 'ready' && <div className="gs-form-status" role="status">{service.status === 'loading' ? text('正在读取礼物与资产…', 'Loading gifts and assets…') : giftServiceMessage(service.error, zh)}{service.status === 'error' && <button className="min-h-11 px-3" onClick={() => void service.refresh()}>{text('重试', 'Retry')}</button>}</div>}{content}</main>
     {!confirmed && !compact && <nav className="gs-bottom-nav" aria-label={text('礼物中心', 'Gift centre')}>{tabs.map(item => <button key={item.id} disabled={busy || !!pendingIntent} aria-current={tab === item.id ? 'page' : undefined} onClick={() => openTab(item.id)}><item.icon weight={tab === item.id ? 'fill' : 'regular'} /><span>{zh ? item.cn : item.en}</span></button>)}</nav>}
   </div>

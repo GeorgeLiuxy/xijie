@@ -309,11 +309,11 @@ function Station() {
     <header className="rw-header">
       <a
         href={import.meta.env.BASE_URL}
-        aria-label={msg("回到西界", "Back to Elysium")}
+        aria-label={msg("回到西界", "Back to Elynear")}
       >
         ‹
       </a>
-      <span>ELYSIUM　/　{msg("联运港", "SHARED PORT")}</span>
+      <span>ELYNEAR　/　{msg("联运港", "SHARED PORT")}</span>
       <strong>{id ? id.slice(0, 6).toUpperCase() : "PORT 07"}</strong>
     </header>
   )

@@ -11,7 +11,7 @@ import './invite.css'
 function RewardRules() {
   const { lang } = useI18n(), zh = isZh(lang)
   return <ol className="gi-rules">
-    <li><span>1</span><p>{zh ? '朋友从邀请首次加入西界' : 'Your friend joins Elysium for the first time through the invitation.'}</p></li>
+    <li><span>1</span><p>{zh ? '朋友从邀请首次加入西界' : 'Your friend joins Elynear for the first time through the invitation.'}</p></li>
     <li><span>2</span><p>{zh ? '找到想念的 TA，保存第一段记忆' : 'They find someone they miss and save their first memory.'}</p></li>
   </ol>
 }
@@ -63,7 +63,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
   async function share(message?: string) {
     if (!status?.inviteId) return
     const url = status.shareUrl??inviteUrl(status.inviteId)
-    const title = zh ? status.publicName + '邀请你加入西界' : status.publicName + ' invites you to Elysium'
+    const title = zh ? status.publicName + '邀请你加入西界' : status.publicName + ' invites you to Elynear'
     const text = message === undefined ? undefined : [title, message.trim()].filter(Boolean).join('\n')
     try {
       if (navigator.share) await navigator.share({ title, url, ...(text && { text }) })
@@ -99,7 +99,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
       {status && <div className="gi-share">
         {!status.inviteId && <label className="gg-label">{zh ? '邀请中展示的称呼' : 'Your name on the invitation'}
           <input maxLength={32} value={service?.pendingName??name} disabled={busy||!!service?.pendingName} onChange={event => setName(event.target.value)} /></label>}
-        <div className="gi-preview"><I.Mail /><div><b>{(status.publicName || name.trim() || '…') + (zh ? '邀请你加入西界' : ' invites you to Elysium')}</b>
+        <div className="gi-preview"><I.Mail /><div><b>{(status.publicName || name.trim() || '…') + (zh ? '邀请你加入西界' : ' invites you to Elynear')}</b>
           <small>{zh ? '分享卡只展示这个称呼和参与规则。' : 'Only this name and the invitation rules are shared.'}</small></div></div>
         {status.inviteId
           ? <button className="gg-primary" onClick={() => void share()}>{zh ? '分享邀请链接' : 'Share invitation'}</button>
@@ -110,8 +110,8 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
         {service && status.inviteId && ticketOpen && <section className="gi-ticket" aria-label={zh ? '邀请船票预览' : 'Invitation ticket preview'}>
           <div className="gi-ticket__paper">
             <I.PaperBird aria-hidden />
-            <p>{zh ? '西界 · 邀请船票' : 'Elysium · Invitation ticket'}</p>
-            <h3>{status.publicName + (zh ? '邀请你来到西界' : ' invites you to Elysium')}</h3>
+            <p>{zh ? '西界 · 邀请船票' : 'Elynear · Invitation ticket'}</p>
+            <h3>{status.publicName + (zh ? '邀请你来到西界' : ' invites you to Elynear')}</h3>
             {ticketMessage.trim() && <p className="gi-ticket__message">{ticketMessage.trim()}</p>}
           </div>
           <label className="gg-label">{zh ? '给朋友的留言（可选）' : 'Message for your friend (optional)'}
@@ -157,13 +157,13 @@ function PublicInvite({ id }: { id: string }) {
   async function enter(){if(joining)return;setJoining(true);setJoinFailed(false);const controller=new AbortController();joinController.current=controller;try{await joinReferral(id,controller.signal);if(!controller.signal.aborted)location.assign(import.meta.env.BASE_URL)}catch{if(!controller.signal.aborted){setJoinFailed(true);setJoining(false)}}}
   return <main className="gg-overlay gi-page"><div className="gg-scroll gi-content gi-public">
     {result ? <><span className="gi-seal"><I.PaperBird /></span>
-      <p>{result.publicName || (zh ? '一位朋友' : 'A friend')}{zh ? '邀请你来到西界' : ' invites you to Elysium'}</p>
+      <p>{result.publicName || (zh ? '一位朋友' : 'A friend')}{zh ? '邀请你来到西界' : ' invites you to Elynear'}</p>
       <h1>{zh ? '为想念的人，留下一段记忆。' : 'Keep a memory of someone you miss.'}</h1><RewardRules />
       <p>{zh ? '完成后，你和邀请人各得一张基础赠礼券。' : 'After both steps, you and your friend each receive a basic gift voucher.'}</p>
-      {service?<button className="gg-primary gi-link" disabled={joining} onClick={enter}>{joining?(zh?'正在进入…':'Entering…'):(zh?'进入西界':'Enter Elysium')}</button>:<a className="gg-primary gi-link" href={import.meta.env.BASE_URL + '?invite=' + encodeURIComponent(id)}>{zh ? '进入西界' : 'Enter Elysium'}</a>}
+      {service?<button className="gg-primary gi-link" disabled={joining} onClick={enter}>{joining?(zh?'正在进入…':'Entering…'):(zh?'进入西界':'Enter Elynear')}</button>:<a className="gg-primary gi-link" href={import.meta.env.BASE_URL + '?invite=' + encodeURIComponent(id)}>{zh ? '进入西界' : 'Enter Elynear'}</a>}
       {joinFailed&&<p role="status" className="gg-error">{zh?'暂时无法记录邀请，请再试一次。':'We could not record this invitation. Please try again.'}</p>}
       <p className="gg-caption">{service?(zh?'进入即参与邀请：记录首次加入与首段正式记忆的保存进度，不公开故事。已有账号也可进入，奖励仅面向首次加入的新用户。':'Entering records invitation progress without sharing stories. Existing accounts can enter; rewards are for new users.'):(zh ? '已有演示账号也可以进入西界。邀请奖励面向首次加入的本机用户。' : 'Existing accounts can also enter. The offer is for first-time local preview users.')}</p>
-    </> : failed ? <><h1>{zh ? '暂时无法打开邀请' : 'Invitation unavailable'}</h1><button className="gg-secondary" onClick={() => setRetry(n => n + 1)}>{zh ? '重新读取' : 'Try again'}</button><a className="gi-link" href={import.meta.env.BASE_URL}>{zh ? '回到西界' : 'Open Elysium'}</a></> : <p role="status">{zh ? '正在读取邀请…' : 'Opening invitation…'}</p>}
+    </> : failed ? <><h1>{zh ? '暂时无法打开邀请' : 'Invitation unavailable'}</h1><button className="gg-secondary" onClick={() => setRetry(n => n + 1)}>{zh ? '重新读取' : 'Try again'}</button><a className="gi-link" href={import.meta.env.BASE_URL}>{zh ? '回到西界' : 'Open Elynear'}</a></> : <p role="status">{zh ? '正在读取邀请…' : 'Opening invitation…'}</p>}
   </div></main>
 }
 export function InviteEntry() {

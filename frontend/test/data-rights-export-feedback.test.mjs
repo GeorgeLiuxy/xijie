@@ -40,9 +40,10 @@ async function harness(failureCode, lang = 'zh-CN', options = {}) {
   }
   for (const name of ['clearDeletionReceipt', 'createDeletionReceipt', 'receiptStatus', 'saveDeletionReceipt', 'saveExportIntent', 'deletionProgressText', 'clearPrivateOperationDrafts']) rights[name] = () => assert.fail('Unexpected ' + name)
   const module = new vm.SourceTextModule(code, { context })
-  await module.link(name => name === 'react' ? react : name === '../i18n' ? synthetic({ useI18n: () => ({ lang }), isZh: () => lang === 'zh-CN' })
+  await module.link(name => name === 'react' ? react : name === '../i18n' ? synthetic({ useI18n: () => ({ lang }), isZh: () => lang === 'zh-CN', initialAuthCountry: () => ({dial:'+65'}) })
     : name === './dataRightsClient' ? synthetic(rights)
       : name === './phoneNumber' ? synthetic(phoneNumber)
+      : name === './VerificationHelp' ? synthetic({ VerificationHelp: 'verification-help' })
       : name === './password' ? synthetic({ passwordFailure: () => 'Account verification is unavailable.' })
       : name === './downloadDataExport' ? synthetic({ downloadDataExport: async () => { downloads++;if(failureCode===null)return{kind:'saved'};throw new RightsError(failureCode === 'UNAUTHENTICATED' ? 401 : failureCode==='REAUTHENTICATION_REQUIRED'?403:503, failureCode) } })
         : name === '../mobile/ContextSheet' ? synthetic({ ContextSheet: 'sheet' }) : name === '../ui' ? synthetic({ I: {} }) : Promise.reject(Error('Unexpected import ' + name)))
@@ -82,4 +83,22 @@ test('a social-only account can reauthenticate with its original provider and st
   assert.deepEqual(JSON.parse(h.storage.get('xijie.identity.rights-return')),{accountId:'account',sessionId:'session',mode:'export'})
   authentication.completed=1;h.render();h.render();assert.match(h.text,/当前账号已验证/);assert.equal(h.downloads,1,'Reauthentication must not automatically download or delete')
   h.setFailure(null);h.find().props.onClick();await settle();assert.equal(h.downloads,2);assert.match(h.text,/导出文件已保存/);h.unmount()
+})
+
+test('verification help is reachable before sending a code and when no linked provider is enabled', async () => {
+  for (const sms of [false, true]) {
+    const authentication = {service:{authentication: async () => ({ reauthenticationMethods:{sms, social:['google']} })},
+      providers:{google:false}, reauthenticate: () => assert.fail('No enabled provider'), completed:0}
+    const h = await harness('REAUTHENTICATION_REQUIRED', 'en', {authentication})
+    h.render(); await settle()
+    assert(nodes(h.render()).some(n => n.type === 'verification-help' && n.props.mode === 'export'))
+    if (sms) {
+      nodes(h.render()).find(n => n.type === 'button' && text(n) === 'Use a phone verification code').props.onClick()
+      const tree = h.render()
+      assert(nodes(tree).some(n => n.type === 'verification-help'))
+      assert.equal(nodes(tree).find(n => n.props.autoComplete === 'tel-country-code').props.value, '+65')
+    } else assert.match(h.text, /No verification method is currently available/)
+    assert.equal(h.calls.length, 2)
+    h.unmount()
+  }
 })

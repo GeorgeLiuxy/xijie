@@ -56,7 +56,7 @@ test('world action uses actual SDK serialization with whitelisted virtual source
     for (const forbidden of ['PHOTO_SENTINEL', 'OTHER_PERSON_SENTINEL', 'EVENT_EXTRA_SENTINEL', 'TREASURE_EXTRA_SENTINEL', 'AUTOMATIC_EXTRA_SENTINEL', 'SOURCE_EXTRA_SENTINEL', 'LETTER_SENTINEL', 'synthetic-key', input.accountId, input.person.id, input.person.worldId, input.jobId, input.attemptId, ...input.messages.map(item => item.id), ...input.worldEvents.map(item => item.id), ...input.memories.map(item => item.id), input.automaticMemories[0].sourceId, input.virtualWorld.recentMovements[0].id]) assert.equal(options.body.includes(forbidden), false)
     return response(output)
   } })
-  assert.deepEqual(await provider.generate(input), { ...output, provenance: { model: 'synthetic-model', responseId: 'synthetic-response', promptVersion: 'person-world-actions-v1', promptRevision: 'recipient-v2' } })
+  assert.deepEqual(await provider.generate(input), { ...output, provenance: { model: 'synthetic-model', responseId: 'synthetic-response', promptVersion: 'person-world-actions-v1', promptRevision: 'recipient-persona-v4' } })
   assert.equal(calls, 1)
 })
 
@@ -129,6 +129,39 @@ test('world action provenance requires the actual bounded OpenAI response identi
   assert.equal(calls, 5)
 })
 
+test('current virtual feelings fade across days without turning an interest, a user emotion or an AI line into an event', async t => {
+  const input=fixture(t), event=input.worldEvents[0]
+  const mood='看到新芽有些高兴', interest='还想看看下一片叶子'
+  Object.assign(event,{memory:mood+'，'+interest+'。',lifeContinuity:{moodQuote:mood,interestQuote:interest}})
+  input.messages[1].text='上次一时觉得有点失落。'
+  input.messages.at(-1).text='今天我好紧张，你呢？'
+  input.encounters=[{displayName:'OTHER_ACCOUNT_ENCOUNTER_SENTINEL'}]
+  let packet
+  const provider=createWorldActionGenerationProvider({fetch:async (_url,options)=>{
+    const body=JSON.parse(options.body), instructions=body.messages[0].content
+    packet=JSON.parse(instructions.slice(instructions.indexOf('{"profile"')))
+    const transcript=JSON.parse(body.messages[1].content)
+    assert.equal(transcript.currentMessage.text,input.messages.at(-1).text)
+    assert.match(instructions,/回想或表达感受仅需 chat/u)
+    assert.match(instructions,/先前的心情会变/u)
+    assert.match(instructions,/不要凭空认人或断言从没见过/u)
+    assert(!options.body.includes('OTHER_ACCOUNT_ENCOUNTER_SENTINEL'))
+    return response({text:'Synthetic conversational reply.',decision:'chat'})
+  }})
+  for (const [hours,strength,hasInterest] of [[2,'fresh',true],[30,'fading',true],[52,undefined,true],[170,undefined,false]]) {
+    input.messages.at(-1).createdAt=new Date(Date.parse(event.occurredAt)+hours*3_600_000).toISOString()
+    assert.equal((await provider.generate(input)).decision,'chat')
+    assert.deepEqual(packet.lifeContinuity?.mood, strength ? {evidence:mood,strength} : undefined)
+    assert.deepEqual(packet.lifeContinuity?.openInterest,hasInterest?{evidence:interest}:undefined)
+    assert.equal(packet.worldEvents[0].memory,event.memory)
+    assert.equal(packet.worldEvents[0].lifeContinuity,undefined)
+  }
+  input.messages.at(-1).createdAt=new Date(Date.parse(event.occurredAt)+3_600_000).toISOString()
+  delete event.lifeContinuity
+  await provider.generate(input)
+  assert.equal(packet.lifeContinuity,undefined)
+})
+
 test('explicit historical permission sends attributed past episodes while keeping current scene and bounded intent',async t=>{
   const input=fixture(t),world=input.virtualWorld,old=world.recentMovements[0].fromWorld
   input.worldActionProcessing.historicalWorldEventsAllowed=true
@@ -143,7 +176,7 @@ test('explicit historical permission sends attributed past episodes while keepin
     for(const id of [old.id,input.person.id,input.accountId,input.worldEvents[0].id])assert(!options.body.includes(id))
     return response({text:'那是在过去的虚拟回廊；现在住在庭院。',decision:'chat'})
   }})
-  assert.equal((await provider.generate(input)).provenance.promptRevision,'history-v3')
+  assert.equal((await provider.generate(input)).provenance.promptRevision,'history-persona-v4')
   for(const change of [
     v=>({...v,worldActionProcessing:{allowed:true,authorizationVersion:3}}),
     v=>({...v,worldActionProcessing:{...v.worldActionProcessing,historicalWorldEventsAllowed:'true'}}),

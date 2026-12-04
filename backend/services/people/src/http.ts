@@ -555,6 +555,19 @@ class InternalPeopleController {
     return { data: await this.store.personContext(this.account(request), identifier(id)) }
   }
 
+  @Get('persons/:id/encounter-context')
+  async encounterContext(@Req()request:Request,@Param('id')id:string){
+    const accountId=this.account(request,true), personId=identifier(id)
+    if(Object.keys(request.query).length)throw invalid()
+    const row=await this.store.pool.query(`SELECT p.world_id AS "worldId",p.world_version AS "worldVersion",
+      p.access_version AS "accessVersion",w.code AS "worldCode",w.enabled AS "worldEnabled"
+      FROM persons p JOIN worlds w ON w.id=p.world_id
+      WHERE p.account_id=$1 AND p.id=$2 AND p.status='active'
+      AND NOT EXISTS(SELECT 1 FROM account_erasure_fences f WHERE f.account_id=$1 AND f.erased_at IS NOT NULL)`,[accountId,personId])
+    if(!row.rows[0])throw notFound()
+    return {data:{accountId,personId,...row.rows[0]}}
+  }
+
   @Get('persons/:id/world-context')
   async worldContext(@Req()request:Request,@Param('id')id:string){
     const accountId=this.account(request)

@@ -14,29 +14,26 @@ const element=(type,props,...children)=>({type,props:{...props,children:children
 const all=node=>node&&typeof node==='object'?[node,...(node.props?.children??[]).flatMap(all)]:[]
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r))}
 function harness(remote,lang='zh-CN',runEffects=false){
- let si=0,ri=0,ei=0,draft='保留的文字草稿',writes=0,templateCalls=0;const states=[],refs=[],timers=[],effects=[],queued=[],I=new Proxy({},{get:(_,key)=>String(key)})
+ let si=0,ri=0,ei=0,draft='保留的文字草稿',dictated=false,writes=0,templateCalls=0;const states=[],refs=[],timers=[],effects=[],queued=[],I=new Proxy({},{get:(_,key)=>String(key)})
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return[states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){if(!runEffects)return;const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))queued.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useLayoutEffect(){},useMemo:fn=>fn()}
- const context=vm.createContext({...hooks,React:{createElement:element},useI18n:()=>({lang,t:k=>k}),isZh:()=>lang!=='en',quickReplies:()=>[],useNativeBack(){},useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useServiceConversation:()=>remote,useConversationDraft:()=>[draft,v=>{draft=v}],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),nid:()=>1,fmtTime:()=>'',fmtDuration:()=>'',fxPrefs:{calm:true},haptic(){},photoReply(){templateCalls++;throw Error('No service template')},fileToDataUrl(){throw Error('No local service photo')},I,Gift:'Gift',Lens:'Lens',PrivatePhoto:'PrivatePhoto',Act:'Act',HorizonSignal:'HorizonSignal',MessageRow:'MessageRow',GiftMessageCard:'GiftMessageCard',Toast:'Toast',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){}})
+ const context=vm.createContext({...hooks,React:{createElement:element},useI18n:()=>({lang,t:k=>k}),isZh:()=>lang!=='en',quickReplies:()=>['今天有点想你。'],requestAnimationFrame(fn){fn()},useNativeBack(){},useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useServiceConversation:()=>remote,useConversationDraft:()=>[draft,(v,mode=false)=>{draft=v;dictated=mode},dictated],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),nid:()=>1,fmtTime:()=>'',fmtDuration:()=>'',fxPrefs:{calm:true},haptic(){},photoReply(){templateCalls++;throw Error('No service template')},fileToDataUrl(){throw Error('No local service photo')},I,Gift:'Gift',Lens:'Lens',PrivatePhoto:'PrivatePhoto',Act:'Act',HorizonSignal:'HorizonSignal',MessageRow:'MessageRow',GiftMessageCard:'GiftMessageCard',Toast:'Toast',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){}})
  context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
  const component=vm.runInContext(code+'\n({TalkTab,Bubble})',context)
- return {render(props){si=ri=ei=0;const tree=component.TalkTab(props);while(queued.length)queued.shift()();return tree},bubble:component.Bubble,get draft(){return draft},set draft(v){draft=v},get writes(){return writes},get templateCalls(){return templateCalls},timers}
+ context.EncounterChatTurn='EncounterChatTurn';context.useEncounterChat=()=>remote.encounterChat??{ask:()=> 'pass',close(){}}
+ return {render(props){si=ri=ei=0;const tree=component.TalkTab(props);while(queued.length)queued.shift()();return tree},bubble(props){si=ri=ei=0;return component.Bubble(props)},get draft(){return draft},set draft(v){draft=v},get writes(){return writes},get templateCalls(){return templateCalls},timers}
 }
 const props=()=>({person:{id:1,serverId:'synthetic',name:'合成TA',world:'courtyard',memories:[]},neighbors:[],draftOwner:'account.synthetic',serviceAccount:true,serviceConversation:{},overlayRoot:{current:null},onUpdate(){throw Error('local person update')},onPersist(){throw Error('local transcript write')},onLetter(){},onGather(){},onGift(){},onProfile(){},onEcho(){}})
 const remoteState=()=>({conversationId:'bound-service-conversation',messages:[],loading:false,sending:false,typing:false,feedback:null,clearFeedback(){},readPhoto:async()=>{},sendPhoto:async()=>false})
 
-test('keeping a personal message writes its exact words and verified source to the current person without an AI request',async()=>{
- const source={id:45,serverId:'private-message',serverVersion:3,kind:'me',text:'外婆总把鱼留给我。',time:'10:00'}
- const h=harness({...remoteState(),messages:[source]}),p=props(),writes=[]
- p.memoryService={save:async(...args)=>{writes.push(args);return{id:7,title:'合成记忆',body:source.text}}}
- const row=all(h.render(p)).find(n=>n.props?.onKeepOriginal)
- const first=row.props.onKeepOriginal(source);const second=row.props.onKeepOriginal(source)
- await Promise.all([first,second])
- assert.equal(writes.length,1);const [person,original,ref]=writes[0]
- assert.equal(person,p.person.serverId);assert.equal(original.title,source.text);assert.equal(original.body,source.text)
- assert.equal(ref.sourceMessageId,source.serverId);assert.equal(ref.sourceMessageVersion,source.serverVersion)
- p.person.memories=[{id:7,source:{kind:'message',messageId:source.serverId},body:source.text}]
- await all(h.render(p)).find(n=>n.props?.onKeepOriginal).props.onKeepOriginal(source)
- assert.equal(writes.length,1)
+test('journal turns stay outside ordinary sends, including while a source is loading',async()=>{
+ const sent=[],recalled=[]
+ const remote={...remoteState(),send:async text=>{sent.push(text);return false},
+   encounterChat:{ask(text){recalled.push(text);return text==='后来呢'?'wait':'accepted'},close(){}}}
+ const h=harness(remote),p=props(),submit=()=>all(h.render(p)).find(n=>n.props?.['aria-label']==='talk.send').props.onClick()
+ h.draft='最近遇见谁了';submit();assert.equal(h.draft,'')
+ h.draft='后来呢';submit();assert.equal(h.draft,'后来呢')
+ remote.pendingText='原先的待确认消息';submit();await settle()
+ assert.deepEqual(recalled,['最近遇见谁了','后来呢']);assert.deepEqual(sent,['原先的待确认消息']);assert.equal(h.writes,0)
 })
 
 test('reply failure stays next to the composer and clears when a new message is edited', () => {
@@ -106,6 +103,42 @@ test('a continuation waits for the actual bound conversation even when its first
  remote.conversationId='confirmed-original-conversation';h.render(p);h.render(p);await settle();assert.deepEqual(calls,['original-operation']);assert.deepEqual(consumed,['one-ui-request'])
 })
 
+test('suggested opening lines are editable drafts and a correction is sent only on explicit send',async()=>{
+ const sent=[],h=harness({...remoteState(),send:async(text,mode)=>{sent.push({text,mode});return true}}),p=props();h.draft=''
+ const suggested=all(h.render(p)).find(n=>n.type==='button'&&n.props.children.includes('今天有点想你。'))
+ suggested.props.onClick()
+ assert.deepEqual(sent,[]);assert.equal(h.draft,'今天有点想你。')
+ const editor=all(h.render(p)).find(n=>n.type==='textarea')
+ editor.props.onChange({target:{value:'今天路过你喜欢的公园。'}})
+ all(h.render(p)).find(n=>n.props?.['aria-label']==='talk.send').props.onClick()
+ await settle();assert.deepEqual(sent,[{text:'今天路过你喜欢的公园。',mode:'typed'}]);assert.equal(h.draft,'')
+})
+
+test('keeping a personal message writes its exact words and verified source to the current person without an AI request',async()=>{
+ const source={id:45,serverId:'private-message',serverVersion:3,kind:'me',text:'外婆总把鱼留给我。',time:'10:00'}
+ const h=harness({...remoteState(),messages:[source]}),p=props(),writes=[]
+ p.memoryService={save:async(...args)=>{writes.push(args);return{id:7,title:'合成记忆',body:source.text}}}
+ const row=all(h.render(p)).find(n=>n.props?.onKeepOriginal)
+ const first=row.props.onKeepOriginal(source);const second=row.props.onKeepOriginal(source)
+ await Promise.all([first,second])
+ assert.equal(writes.length,1);const [person,original,ref]=writes[0]
+ assert.equal(person,p.person.serverId);assert.equal(original.title,source.text);assert.equal(original.body,source.text)
+ assert.equal(ref.sourceMessageId,source.serverId);assert.equal(ref.sourceMessageVersion,source.serverVersion)
+ p.person.memories=[{id:7,source:{kind:'message',messageId:source.serverId},body:source.text}]
+ await all(h.render(p)).find(n=>n.props?.onKeepOriginal).props.onKeepOriginal(source)
+ assert.equal(writes.length,1)
+})
+
+test('deleting opens a reversible inline decision before the first actual delete',()=>{
+ const removed=[],h=harness(remoteState()),p={m:{id:7,kind:'me',text:'合成回忆',time:'10:00'},selected:true,onDelete:id=>removed.push(id),onKeepOriginal(){}}
+ const action=tree=>all(tree).find(n=>n.type==='Act'&&n.props.label==='talk.delete')
+ const button=(tree,name)=>all(tree).find(n=>n.type==='button'&&n.props.children.includes(name))
+ action(h.bubble(p)).props.onClick();assert.deepEqual(removed,[])
+ button(h.bubble(p),'common.cancel').props.onClick();assert.deepEqual(removed,[])
+ action(h.bubble(p)).props.onClick();button(h.bubble(p),'talk.delete').props.onClick()
+ assert.deepEqual(removed,[7])
+})
+
 test('private photo bubble keeps original remove affordance and vision text cannot become a treasure',()=>{
  const h=harness(remoteState()),common={who:{name:'合成TA',world:'courtyard'},selected:true,onSelect(){},onSpeak(){},onCopy(){},onRemember(){},onDelete(){},readPhoto:async()=>{}}
  const photo=h.bubble({...common,m:{id:5,kind:'photo',time:'00:00',photo:{id:'media'}}});assert(all(photo).some(n=>n.type==='PrivatePhoto'));assert(!all(photo).some(n=>n.type==='img'));assert(all(photo).some(n=>n.type==='Act'&&n.props.label==='talk.delete'))
@@ -126,21 +159,21 @@ test('direct unknown sends restore and lock the original input and retry through
  remote.sending=true;tree=h.render(p);assert.equal(all(tree).find(n=>n.props?.['aria-label']==='talk.send').props.disabled,true)
  remote.pendingText=undefined;remote.sending=false;h.draft='被明确拒绝后保留的草稿';tree=h.render(p);field=all(tree).find(n=>n.type==='textarea');assert.equal(field.props.readOnly,false);assert.equal(field.props.value,h.draft)
 })
-test('original hold control confirms browser recognition, waits for final results and sends real text without clearing the typed draft',async()=>{
+test('original hold control confirms browser recognition, inserts the final transcript after the typed draft and sends only on explicit tap',async()=>{
  let engine;class Recognition{constructor(){engine=this}start(){}stop(){}abort(){}result(text,isFinal){const item=[{transcript:text}];item.isFinal=isFinal;this.onresult({results:[item]})}}
- const sent=[],remote={...remoteState(),Recognition,send:async(text,mode)=>{sent.push({text,mode});return true}},h=harness(remote),p=props();let tree=h.render(p);all(tree).find(n=>n.props?.['aria-label']==='talk.voiceMode').props.onClick();tree=h.render(p);assert(all(tree).some(n=>n.type==='Sheet'));all(tree).find(n=>n.type==='Sheet').props.footer.props.onClick();tree=h.render(p);const hold=all(tree).find(n=>n.props?.onPointerDown);hold.props.onPointerDown({currentTarget:{setPointerCapture(){}},pointerId:1,clientY:200});engine.onstart();engine.result('临时识别',false);assert.equal(sent.length,0);hold.props.onPointerUp();assert.equal(sent.length,0);engine.result('松手后最终识别',true);engine.onend();await settle();assert.deepEqual(sent,[{text:'松手后最终识别',mode:'transcribed'}]);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.templateCalls,0);assert.equal(h.writes,0)
+ const sent=[],remote={...remoteState(),Recognition,send:async(text,mode)=>{sent.push({text,mode});return true}},h=harness(remote),p=props();let tree=h.render(p);all(tree).find(n=>n.props?.['aria-label']==='talk.voiceMode').props.onClick();tree=h.render(p);assert(all(tree).some(n=>n.type==='Sheet'));all(tree).find(n=>n.type==='Sheet').props.footer.props.onClick();tree=h.render(p);const hold=all(tree).find(n=>n.props?.onPointerDown);hold.props.onPointerDown({button:0,currentTarget:{setPointerCapture(){}},pointerId:1,clientY:200});engine.onstart();engine.result('临时识别',false);assert.equal(sent.length,0);hold.props.onPointerUp({pointerId:1});assert.equal(sent.length,0);engine.result('松手后最终识别',true);engine.onend();await settle();assert.deepEqual(sent,[]);assert.equal(h.draft,'保留的文字草稿\n松手后最终识别');tree=h.render(p);all(tree).find(n=>n.props?.['aria-label']==='talk.send').props.onClick();await settle();assert.deepEqual(sent,[{text:'保留的文字草稿\n松手后最终识别',mode:'transcribed'}]);assert.equal(h.draft,'');assert.equal(h.templateCalls,0);assert.equal(h.writes,0)
 })
 test('sliding up cancels before the next React render, so late browser speech never creates a message',async()=>{
  let engine;class Recognition{constructor(){engine=this}start(){}stop(){}abort(){}result(){const item=[{transcript:'迟到文字'}];item.isFinal=true;this.onresult({results:[item]})}}
- const sent=[],remote={...remoteState(),Recognition,send:async text=>{sent.push(text);return true}},h=harness(remote),p=props();let tree=h.render(p);all(tree).find(n=>n.props?.['aria-label']==='talk.voiceMode').props.onClick();tree=h.render(p);all(tree).find(n=>n.type==='Sheet').props.footer.props.onClick();tree=h.render(p);const hold=all(tree).find(n=>n.props?.onPointerDown);hold.props.onPointerDown({currentTarget:{setPointerCapture(){}},pointerId:1,clientY:200});hold.props.onPointerMove({clientY:0});hold.props.onPointerUp();engine.result();engine.onend();await settle();assert.equal(sent.length,0);assert.equal(h.draft,'保留的文字草稿')
+ const sent=[],remote={...remoteState(),Recognition,send:async text=>{sent.push(text);return true}},h=harness(remote),p=props();let tree=h.render(p);all(tree).find(n=>n.props?.['aria-label']==='talk.voiceMode').props.onClick();tree=h.render(p);all(tree).find(n=>n.type==='Sheet').props.footer.props.onClick();tree=h.render(p);const hold=all(tree).find(n=>n.props?.onPointerDown);hold.props.onPointerDown({button:0,currentTarget:{setPointerCapture(){}},pointerId:1,clientY:200});hold.props.onPointerMove({pointerId:1,clientY:0});hold.props.onPointerUp({pointerId:1});engine.result();engine.onend();await settle();assert.equal(sent.length,0);assert.equal(h.draft,'保留的文字草稿')
 })
 test('speech service network failure keeps the draft and offers typing without claiming a microphone permission failure',async()=>{
  for(const lang of ['zh-CN','en']){
   let engine;class Recognition{constructor(){engine=this}start(){}stop(){}abort(){}}
   const sent=[],remote={...remoteState(),Recognition,send:async text=>{sent.push(text);return true}},h=harness(remote,lang),p=props();let tree=h.render(p)
   all(tree).find(n=>n.props?.['aria-label']==='talk.voiceMode').props.onClick();tree=h.render(p);all(tree).find(n=>n.type==='Sheet').props.footer.props.onClick();tree=h.render(p)
-  const hold=all(tree).find(n=>n.props?.onPointerDown);hold.props.onPointerDown({currentTarget:{setPointerCapture(){}},pointerId:1,clientY:200});engine.onstart();engine.onerror({error:'network'});engine.onend();hold.props.onPointerUp();await settle();tree=h.render(p)
-  const feedback=all(tree).find(n=>n.type==='Toast').props.text
+  const hold=all(tree).find(n=>n.props?.onPointerDown);hold.props.onPointerDown({button:0,currentTarget:{setPointerCapture(){}},pointerId:1,clientY:200});engine.onstart();engine.onerror({error:'network'});engine.onend();hold.props.onPointerUp({pointerId:1});await settle();tree=h.render(p)
+  const feedback=all(tree).find(n=>n.props?.id==='chat-composer-status').props.children.join('')
   assert.match(feedback,lang==='en'?/speech recognition service.*not be reached/i:/语音识别服务.*连不上/);assert.match(feedback,lang==='en'?/nothing was sent/i:/没有发送/);assert.match(feedback,lang==='en'?/type your message/i:/直接打字/);assert.doesNotMatch(feedback,/麦克风|microphone/i)
   assert.equal(sent.length,0);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.writes,0);assert.equal(h.templateCalls,0);assert.equal(all(tree).find(n=>n.props?.onPointerDown).props['aria-busy'],false)
  }
@@ -152,6 +185,7 @@ test('profile call routes open distinct reminder settings with the verified sess
  for(const mode of ['voice','video']){
   const remote=remoteState(),h=harness(remote),p=props()
   p.startCall=mode;p.serviceConversation={accountId:'account-id',sessionId:'session-id',personId:'synthetic',onUnauthorized(){}}
+  if (mode === 'video') p.person.avatar = 'data:image/png;base64,AA=='
   const tree=all(h.render(p)),reminder=tree.find(n=>n.type==='CallInterestSheet')
   assert.ok(reminder);assert.equal(reminder.props.kind,mode);assert.equal(reminder.props.context.sessionId,'session-id')
   assert.equal(tree.some(n=>n.type==='CallOverlay'),false)
@@ -164,10 +198,43 @@ test('profile call routes open distinct reminder settings with the verified sess
   }else assert.equal(reminder.props.onPhotoPreview,undefined)
   assert.equal(h.writes,0)
  }
+ const photoFree=harness(remoteState()),noPhoto=props();noPhoto.startCall='video';assert.equal(all(photoFree.render(noPhoto)).find(n=>n.type==='CallInterestSheet').props.onPhotoPreview,undefined)
  const h=harness(remoteState()),p=props();p.startCall='voice';p.serviceConversation.storyBranchId='unselected-branch-extension'
  assert.equal(all(h.render(p)).some(n=>['CallOverlay','CallInterestSheet'].includes(n.type)),false)
 })
 
+test('keyboard dictation and tap-to-speak both leave a reviewable draft', async () => {
+  for (const input of ['keyboard', 'tap']) {
+    let engine
+    class Recognition {
+      constructor() { engine = this }
+      start() {}
+      stop() {
+        const segment = [{ transcript: '校对样句' }]
+        segment.isFinal = true
+        this.onresult({ results: [segment] })
+        this.onend()
+      }
+      abort() {}
+    }
+    const h = harness({ ...remoteState(), Recognition }), p = props()
+    const nodes = () => all(h.render(p))
+    nodes().find(n => n.props?.['aria-label'] === 'talk.voiceMode').props.onClick()
+    nodes().find(n => n.type === 'Sheet').props.footer.props.onClick()
+    const hold = nodes().find(n => n.props?.onPointerDown)
+    const toggle = () => nodes().find(n => n.type === 'button' && n.props?.['aria-pressed'] !== undefined && n.props.children?.some(v => v === '点按说话' || v === '结束'))
+    const space = { key: ' ', repeat: false, preventDefault() {} }
+    if (input === 'keyboard') hold.props.onKeyDown(space)
+    else toggle().props.onClick()
+    engine.onstart()
+    assert.equal(h.draft, '保留的文字草稿')
+    if (input === 'keyboard') hold.props.onKeyUp(space)
+    else toggle().props.onClick()
+    await settle()
+    assert.equal(h.draft, '保留的文字草稿\n校对样句')
+    assert.equal(h.writes, 0)
+  }
+})
 
 test('photo review uses the existing recovery area without losing text or presenting original-file selection as a review bypass',async()=>{
  for(const lang of ['zh-CN','en'])for(const code of ['MEDIA_REVIEW_PENDING','MEDIA_REVIEW_UNAVAILABLE','CONTENT_REJECTED']){

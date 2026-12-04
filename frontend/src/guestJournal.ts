@@ -92,8 +92,24 @@ export function saveGuestPerson(name: string, story: string, expectedId?: string
 
 export function saveGuestOriginal(guestId: string, title: string, body: string) {
   return change(current => {
-    if (current?.guestId !== guestId || current.owner || !field(title, 120) || !field(body, 10000)) throw new Error('Guest original cannot be saved')
-    return { ...current, original: { id: current.original?.id ?? crypto.randomUUID(), title: title.trim(), body: body.trim() } }
+    const displayTitle = title.trim() || guestMemoryTitle(body)
+    if (current?.guestId !== guestId || current.owner || !field(displayTitle, 120) || !field(body, 10000)) throw new Error('Guest original cannot be saved')
+    return { ...current, original: { id: current.original?.id ?? crypto.randomUUID(), title: displayTitle, body: body.trim() } }
+  })
+}
+
+export function guestMemoryTitle(body: string) {
+  const firstLine = body.trim().split(/[\r\n]/, 1)[0]
+  const firstSentence = firstLine.match(/^.*?(?:[。！？!?]+|\.(?=\s|$)|$)/u)?.[0] ?? firstLine
+  return Array.from(firstSentence).slice(0, 120).join('').trim()
+}
+
+export function clearGuestJournal(expected: GuestJournal) {
+  return change(current => {
+    if (!current || current.owner || current.guestId !== expected.guestId || current.name !== expected.name || current.story !== expected.story
+      || current.original?.id !== expected.original?.id || current.original?.title !== expected.original?.title || current.original?.body !== expected.original?.body)
+      throw new Error('Guest material changed')
+    return undefined
   })
 }
 

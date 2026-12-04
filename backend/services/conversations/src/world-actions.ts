@@ -6,11 +6,17 @@ import {decodeWorldStages,type VirtualWorldContext,type VirtualWorldUse,type Wor
 import type {WorldEventRef,WorldEventMemory} from './world-action-contracts.js'
 
 type Scope=Pick<JobRow,'account_id'|'conversation_id'|'person_id'>&{source_message_id:string|null}
-type EventRow={id:string;person_id:string;world_id:string;world_version:number;version:1;summary:string;memory:string;created_at:Date;sequence:string;memory_context_refs:MemoryUse[];world_event_context_refs:WorldEventRef[]}
+type EventRow={id:string;person_id:string;world_id:string;world_version:number;version:1;summary:string;memory:string;created_at:Date;sequence:string;memory_context_refs:MemoryUse[];world_event_context_refs:WorldEventRef[];life_mood_quote:string|null;life_interest_quote:string|null}
 export type WorldActionContext={revision:string;events:WorldEventMemory[];refs:WorldEventRef[];memoryUses:MemoryUse[];historyAllowed?:boolean}
 const changed=()=>new ConversationError(409,'WORLD_EVENT_CONTEXT_CHANGED','The virtual experience used for this response changed.')
 const ref=(row:EventRow):WorldEventRef=>({id:row.id,version:1,personId:row.person_id,worldId:row.world_id,worldVersion:row.world_version,reality:'virtual',branch:'main'})
-const memory=(row:EventRow):WorldEventMemory=>({...ref(row),summary:row.summary,memory:row.memory,occurredAt:row.created_at.toISOString()})
+const memory=(row:EventRow,moodSource?:string,interestSource?:string):WorldEventMemory=>({
+ ...ref(row),summary:row.summary,memory:row.memory,occurredAt:row.created_at.toISOString(),
+ ...((row.id===moodSource&&row.life_mood_quote)||(row.id===interestSource&&row.life_interest_quote)?{lifeContinuity:{
+  ...(row.id===moodSource&&row.life_mood_quote?{moodQuote:row.life_mood_quote}:{}),
+  ...(row.id===interestSource&&row.life_interest_quote?{interestQuote:row.life_interest_quote}:{}),
+ }}:{}),
+})
 const validRef=(r:WorldEventRef)=>r&&typeof r==='object'&&typeof r.id==='string'&&uuid.test(r.id)&&r.version===1&&r.reality==='virtual'&&r.branch==='main'
 const available=`e.removed_at IS NULL AND ((e.source_kind='text' AND s.removed_at IS NULL AND s.version=e.source_version AND r.removed_at IS NULL AND j.state='succeeded' AND j.world_action_decision='execute') OR(e.source_kind='offline_life' AND l.state='succeeded' AND l.event_id=e.id))
  AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(j.world_action_message_refs,'[]')) mr
@@ -60,17 +66,41 @@ export class WorldActions{
   return rows.length===refs.length&&rows.every(row=>refs.some(r=>r.id===row.id&&r.version===row.version&&r.personId===row.person_id&&r.worldId===row.world_id&&r.worldVersion===row.world_version))?rows:null
  }
  async valid(current:Scope,world:VirtualWorldContext|VirtualWorldUse,refs:WorldEventRef[],historyAllowed=false){const rows=await this.rows(current,world,refs,this.pool,historyAllowed);return rows!==null&&await this.validRows(current,rows,historyAllowed)}
- async context(current:Scope,world:VirtualWorldContext,query:string,inherited:WorldEventRef[]=[],historyAllowed=false):Promise<WorldActionContext>{
+ async context(current:Scope,world:VirtualWorldContext,query:string,inherited:WorldEventRef[]=[],historyAllowed=false,dailyEpisode=false):Promise<WorldActionContext>{
   const revision=await this.revision(current)
   if(!this.scope(inherited,current,world,historyAllowed))throw changed()
   const inheritedRows=await this.rows(current,world,inherited,this.pool,historyAllowed)
   if(!inheritedRows||!await this.validRows(current,inheritedRows,historyAllowed))throw changed()
+  // Choose authoritative sources before relevance ranking. Searching for an
+  // old event cannot re-open an interest that a newer episode has closed.
+  const markers=(await this.pool.query<{id:string;life_interest_status:string|null}>(`
+   WITH clock AS (SELECT COALESCE((SELECT created_at FROM messages WHERE account_id=$1 AND id=$6::uuid),clock_timestamp()) AS as_of),
+   local AS (
+    SELECT id,sequence,life_interest_status FROM person_world_events
+    WHERE account_id=$1 AND conversation_id=$2 AND person_id=$3 AND world_id=$4 AND world_version=$5
+      AND source_kind='offline_life' AND removed_at IS NULL
+      AND created_at>(SELECT as_of FROM clock)-interval '7 days' AND created_at<(SELECT as_of FROM clock)
+   )
+   (SELECT * FROM local ORDER BY sequence DESC LIMIT 1)
+   UNION
+   (SELECT * FROM local WHERE life_interest_status IS DISTINCT FROM 'background' ORDER BY sequence DESC LIMIT 1)
+   ORDER BY sequence DESC`,[current.account_id,current.conversation_id,current.person_id,world.currentWorld.id,world.worldVersion,current.source_message_id])).rows
+  const moodSource=markers[0]?.id, interestSource=markers.find(row=>row.life_interest_status!=='background')?.id
+  // After a daily episode starts from the scene and profile alone, its next
+  // instalment need not inherit every event of the preceding storyline. Chat
+  // searches can still reach that older material through their usual checks.
+  const episodeStart=dailyEpisode?(await this.pool.query<{sequence:string}>(`
+   SELECT e.sequence FROM person_world_events e JOIN offline_life_runs l ON e.life_run_id=l.id AND e.account_id=l.account_id
+   WHERE e.account_id=$1 AND e.conversation_id=$2 AND e.world_id=$3 AND e.world_version=$4 AND e.removed_at IS NULL
+    AND l.state='succeeded' AND l.event_id=e.id AND l.event_refs='[]'::jsonb
+   ORDER BY e.sequence DESC LIMIT 1`,[current.account_id,current.conversation_id,world.currentWorld.id,world.worldVersion])).rows[0]?.sequence:null
   // Keep recent episodes and literal matches. Bigrams allow bounded Chinese
   // matching without pretending a database full-text dictionary understands it.
   const words=query.toLowerCase().match(/[\p{L}\p{N}]{2,}/gu)??[],terms=[...new Set(words.flatMap(word=>/\p{Script=Han}/u.test(word)?[word,...Array.from({length:Math.min(word.length-1,24)},(_,i)=>word.slice(i,i+2))]:[word]))].slice(0,32)
   const candidates=(await this.pool.query<EventRow>(`${select} WHERE e.account_id=$1 AND e.conversation_id=$2 AND ((e.world_id=$3 AND e.world_version=$4) OR ($7::boolean AND e.world_version<$4)) AND ${available}
+   AND ($9::bigint IS NULL OR e.sequence >= $9)
    AND ($5::uuid IS NULL OR s.sequence<(SELECT sequence FROM messages WHERE account_id=$1 AND id=$5) OR(e.source_kind='offline_life' AND e.created_at<(SELECT created_at FROM messages WHERE account_id=$1 AND id=$5)))
-   ORDER BY CASE WHEN EXISTS(SELECT 1 FROM unnest($6::text[]) term WHERE strpos(lower(e.summary||' '||e.memory),term)>0) THEN 0 ELSE 1 END,e.sequence DESC LIMIT 24`,[current.account_id,current.conversation_id,world.currentWorld.id,world.worldVersion,current.source_message_id,terms,historyAllowed])).rows
+   ORDER BY CASE WHEN EXISTS(SELECT 1 FROM unnest($6::text[]) term WHERE strpos(lower(e.summary||' '||e.memory),term)>0) THEN 0 WHEN e.id=ANY($8::uuid[]) THEN 1 ELSE 2 END,e.sequence DESC LIMIT 24`,[current.account_id,current.conversation_id,world.currentWorld.id,world.worldVersion,current.source_message_id,terms,historyAllowed,markers.map(row=>row.id),episodeStart??null])).rows
   const chosen=new Map(inheritedRows.map(row=>[row.id,row]))
   let direct=0
   for(const row of candidates){
@@ -93,7 +123,7 @@ export class WorldActions{
    for(const value of decodeWorldStages({accountId:world.accountId,personId:world.personId,personVersion:world.personVersion,currentWorldVersion:world.worldVersion,stages:resolved},world,past))stages.set(value.worldVersion,value)
   }
   if(revision!==await this.revision(current))throw changed()
-  return{revision,events:rows.map(row=>({...memory(row),origin:stages.get(row.world_version)!})),refs:rows.map(ref),memoryUses:rows.flatMap(row=>row.memory_context_refs),...(historyAllowed?{historyAllowed:true}:{})}
+  return{revision,events:rows.map(row=>({...memory(row,moodSource,interestSource),origin:stages.get(row.world_version)!})),refs:rows.map(ref),memoryUses:rows.flatMap(row=>row.memory_context_refs),...(historyAllowed?{historyAllowed:true}:{})}
  }
  async commit(db:PoolClient,current:JobRow,replyId:string,world:VirtualWorldUse,context:WorldActionContext,action:{requestQuote:string;summary:string;memory:string}){
   const revision=(await db.query<{revision:string}>('UPDATE conversations SET world_event_revision=world_event_revision+1 WHERE account_id=$1 AND id=$2 AND world_event_revision=$3 RETURNING world_event_revision::text AS revision',[current.account_id,current.conversation_id,context.revision])).rows[0]?.revision

@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { Msg } from './model'
 import { fxPrefs } from './ui'
 
-export function useThreadScroll(thread: Msg[], typing: boolean, focusMessageId?: number | string) {
+export function useThreadScroll(thread: Msg[], typing: boolean, focusMessageId?: number | string, markRead?: (ids: string[]) => Promise<void>) {
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const previous = useRef<{ id?: number | string; thread: Msg[]; typing: boolean } | null>(null)
@@ -31,7 +31,8 @@ export function useThreadScroll(thread: Msg[], typing: boolean, focusMessageId?:
     }
     const lastMessage = thread.at(-1), justSent = lastMessage?.kind === 'me' && lastMessage.id !== last?.thread.at(-1)?.id
     if (opening || (focusMessageId === undefined && (following.current || justSent) && (last.thread !== thread || last.typing !== typing))) {
-      list.scrollTo({ top: list.scrollHeight, behavior: opening || fxPrefs.calm ? 'auto' : 'smooth' })
+      const firstMessages = !last || last.thread.every(message => message.kind === 'note')
+      list.scrollTo({ top: list.scrollHeight, behavior: opening || firstMessages || fxPrefs.calm ? 'auto' : 'smooth' })
     } else if (position.current && last?.thread !== thread) {
       const row = list.querySelector<HTMLElement>(`[data-message-id="${position.current.id}"]`)
       if (row) list.scrollTop = row.offsetTop - position.current.offset
@@ -41,10 +42,57 @@ export function useThreadScroll(thread: Msg[], typing: boolean, focusMessageId?:
   useEffect(() => {
     const list = scroller.current
     if (!list) return
-    const track = () => { following.current = list.scrollHeight - list.scrollTop - list.clientHeight < 90; remember(list) }
+    let height = list.clientHeight
+    const resize = () => {
+      const next = list.clientHeight
+      if (!next || next === height) return
+      height = next
+      // Keep following the newest reply when the keyboard takes part of the screen.
+      if (following.current && previous.current?.id === undefined) list.scrollTop = list.scrollHeight
+    }
+    const track = () => {
+      // Android can deliver a scroll event before the resize observer fires.
+      resize()
+      following.current = list.scrollHeight - list.scrollTop - height < 90
+      remember(list)
+    }
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : undefined
+    if (observer) observer.observe(list)
+    else window.addEventListener('resize', resize)
     list.addEventListener('scroll', track, { passive: true })
-    return () => list.removeEventListener('scroll', track)
+    return () => {
+      if (observer) observer.disconnect()
+      else window.removeEventListener('resize', resize)
+      list.removeEventListener('scroll', track)
+    }
   }, [])
+  useEffect(() => {
+    const list = scroller.current
+    const unread = new Set(thread.filter(m => m.unreadReply && m.serverId).map(m => m.serverId!))
+    if (!list || !markRead || !unread.size) return
+    let disposed = false, timer = 0
+    const inspect = async () => {
+      if (disposed) return
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        const bounds = list.getBoundingClientRect()
+        const ids: string[] = []
+        for (const row of list.querySelectorAll<HTMLElement>('[data-server-message-id]')) {
+          const id = row.dataset.serverMessageId
+          if (!id || !unread.has(id)) continue
+          const rect = row.getBoundingClientRect()
+          const top = Math.max(rect.top, bounds.top + 56, 0)
+          const bottom = Math.min(rect.bottom, bounds.bottom, window.innerHeight)
+          if (bottom - top < Math.min(20, rect.height) || bottom <= top) continue
+          const visibleElement = document.elementFromPoint(rect.left + rect.width / 2, (top + bottom) / 2)
+          if (visibleElement && row.contains(visibleElement)) ids.push(id)
+        }
+        if (ids.length) await markRead(ids)
+      }
+      if (!disposed) timer = window.setTimeout(inspect, 2000)
+    }
+    timer = window.setTimeout(inspect, 350)
+    return () => { disposed = true; window.clearTimeout(timer) }
+  }, [thread, markRead])
   useEffect(() => {
     if (highlighted === undefined) return
     const timer = window.setTimeout(() => setHighlighted(undefined), 2200)

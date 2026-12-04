@@ -256,3 +256,33 @@
 @media (prefers-reduced-motion: reduce) {
   .meet-page *, .meet-page *::before { animation: none !important; transition: none !important; }
 }
+
+.meet-unread { display: inline-block; width: 8px; height: 8px; margin-inline-start: 7px; border-radius: 50%; vertical-align: middle; background: var(--color-sky-deep, #357888); }
+
+/* Let the contacts share one quiet reading surface below the blue morning light. */
+.app-device-frame:not(.night) .meet-page { background: var(--color-paper); }
+.app-device-frame:not(.night) .meet-wash {
+  background:
+    linear-gradient(to top, var(--color-paper), transparent 65%),
+    linear-gradient(108deg, var(--color-sky-tint), var(--color-canvas) 78%);
+}
+.app-device-frame:not(.night) .meet-home-list {
+  background: linear-gradient(180deg, var(--color-paper) 68%, var(--color-canvas));
+}
+.app-device-frame:not(.night) .meet-search-toggle {
+  background: var(--color-paper);
+  color: var(--color-sky-deep);
+}
+.app-device-frame:not(.night) .meet-search-toggle[aria-pressed=true] {
+  background: var(--color-sky-tint);
+  border-color: var(--color-sky);
+}
+.app-device-frame:not(.night) :is(.meet-add, .meet-cta) {
+  color: var(--color-paper);
+  background: var(--color-sky-deep);
+}
+.app-device-frame:not(.night) .meet-search { border-color: var(--color-sky); }
+.app-device-frame:not(.night) .meet-search:focus-within { border-color: transparent; outline-offset: 0; }
+.app-device-frame:not(.night) .meet-circle { border-color: var(--color-line); }
+.app-device-frame:not(.night) .meet-time { color: var(--color-muted); }
+.app-device-frame:not(.night) .meet-copy mark { background: var(--color-sky-tint); }

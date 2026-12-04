@@ -221,13 +221,13 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
   </section>
 }
 
-export function PasswordLogin({ service, purpose, dial, phone, onPhone, onDial, agreement, canProceed, onSuccess, onBack, onBusyChange, registerBack }: { service: PasswordService; purpose: 'sign_in' | 'switch'; dial: string; phone: string; onPhone: (value: string) => void; onDial: (value: string) => void; agreement: React.ReactNode; canProceed: () => boolean; onSuccess: () => void; onBack: () => void;onBusyChange?:(busy:boolean)=>void;registerBack?:(back:(()=>void)|undefined)=>void }) {
+export function PasswordLogin({ service, acceptedTerms, onTermsChanged, purpose, dial, phone, onPhone, onDial, agreement, canProceed, onSuccess, onBack, onBusyChange, registerBack }: { service: PasswordService; acceptedTerms?:string; onTermsChanged?:()=>void; purpose: 'sign_in' | 'switch'; dial: string; phone: string; onPhone: (value: string) => void; onDial: (value: string) => void; agreement: React.ReactNode; canProceed: () => boolean; onSuccess: () => void; onBack: () => void;onBusyChange?:(busy:boolean)=>void;registerBack?:(back:(()=>void)|undefined)=>void }) {
   const { lang } = useI18n(), zh = isZh(lang)
   const feedback = useFieldFeedback()
   const [policy, setPolicy] = useState<PasswordPolicy>(), [loading, setLoading] = useState(true), [retry, setRetry] = useState(0), [password, setPassword] = useState(''), [visible, setVisible] = useState(false), [busy, setBusy] = useState(false), [message, setMessage] = useState(''), [reset, setReset] = useState(false)
   const current = useRef({ service, dial, phone,onBack,onBusyChange,registerBack }); current.current = { service, dial, phone,onBack,onBusyChange,registerBack }
   const resetCurrent=useRef(reset);resetCurrent.current=reset;const resetBack=useRef<(()=>void)|undefined>(undefined)
-  const operation = useRef<{ password: string; dial: string; phone: string; key: string } | undefined>(undefined), active = useRef<AbortController | null>(null), lifetime = useRef<AbortController | null>(null)
+  const operation = useRef<{ password: string; dial: string; phone: string; key: string; acceptedTerms?:string } | undefined>(undefined), active = useRef<AbortController | null>(null), lifetime = useRef<AbortController | null>(null)
   useEffect(()=>{active.current?.abort();active.current=null;setBusy(false);setMessage('');feedback.clear();setPassword('');setVisible(false);setReset(false);operation.current=undefined},[service.scopeKey])
   function back(){if(active.current)return;if(resetCurrent.current){resetBack.current?.();return};setPassword('');operation.current=undefined;current.current.onBack()}
   useEffect(()=>{current.current.registerBack?.(back);return()=>{current.current.registerBack?.(undefined);current.current.onBusyChange?.(false)}},[service.scopeKey])
@@ -241,11 +241,15 @@ export function PasswordLogin({ service, purpose, dial, phone, onPhone, onDial, 
     if (!canProceed()) return
     feedback.clear()
     const controller = new AbortController(); active.current = controller; current.current.onBusyChange?.(true);setBusy(true); setVisible(false)
-    if (!operation.current || operation.current.password !== password || operation.current.dial !== dial || operation.current.phone !== phone) operation.current = { password, dial, phone, key: crypto.randomUUID() }
-    try { await service.signIn({ password, dial, phone, purpose }, operation.current.key, controller.signal); if (!controller.signal.aborted && lifetime.current && !lifetime.current.signal.aborted && current.current.service.scopeKey === service.scopeKey) { setPassword(''); operation.current = undefined; onSuccess() } }
+    if (!operation.current || operation.current.password !== password || operation.current.dial !== dial || operation.current.phone !== phone || operation.current.acceptedTerms !== acceptedTerms) operation.current = { password, dial, phone, acceptedTerms, key: crypto.randomUUID() }
+    try { await service.signIn({ password, dial, phone, purpose, ...(acceptedTerms ? {acceptedTerms} : {}) }, operation.current.key, controller.signal); if (!controller.signal.aborted && lifetime.current && !lifetime.current.signal.aborted && current.current.service.scopeKey === service.scopeKey) { setPassword(''); operation.current = undefined; onSuccess() } }
     catch (error) {
       if (!controller.signal.aborted && current.current.service.scopeKey === service.scopeKey) {
-        if ((error as { code?: string } | undefined)?.code === 'AUTH_INVALID_CREDENTIALS') {
+        if ((error as { code?: string } | undefined)?.code === 'TERMS_CHANGED') {
+          operation.current = undefined
+          onTermsChanged?.()
+          setMessage(passwordFailure(error, zh))
+        } else if ((error as { code?: string } | undefined)?.code === 'AUTH_INVALID_CREDENTIALS') {
           operation.current = undefined
           feedback.fail('password', passwordFailure(error, zh))
         } else setMessage(operationFailure(error, zh))

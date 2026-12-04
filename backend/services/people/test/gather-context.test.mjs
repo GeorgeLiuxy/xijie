@@ -132,6 +132,11 @@ test('gather HTTP reuses only Conversations credentials and rejects account, sou
  const app=await NestFactory.create(PeopleModule.register(config,f.store),{logger:false,abortOnError:false})
  app.use(peopleHeaders);app.useGlobalFilters(new PeopleErrors());await app.listen(0,'127.0.0.1');t.after(()=>app.close())
  const origin=await app.getUrl(),path='/internal/v1/worlds/'+f.worlds[0].id+'/gather-context'
+ const encounter=(accountId,token)=>fetch(origin+'/internal/v1/persons/'+a.person.id+'/encounter-context',{headers:{Authorization:'Bearer '+token,'X-Xijie-Account-Id':accountId}})
+ assert.equal((await encounter(a.accountId,memoryToken)).status,403)
+ assert.equal((await encounter(foreign.accountId,conversationToken)).status,404)
+ const meta=(await (await encounter(a.accountId,conversationToken)).json()).data
+ assert.deepEqual(meta,{accountId:a.accountId,personId:a.person.id,worldId:f.worlds[0].id,worldCode:f.worlds[0].code,worldEnabled:true,worldVersion:1,accessVersion:1})
  const get=(accountId=a.accountId,credential=conversationToken,suffix='')=>{reads=0;return fetch(origin+path+suffix,{headers:{Authorization:'Bearer '+credential,'X-Xijie-Account-Id':accountId}})}
  for(const credential of [memoryToken,socialToken,peopleToken,'0'.repeat(64),''])assert.equal((await get(a.accountId,credential)).status,403)
  assert.equal((await get('invalid')).status,400)

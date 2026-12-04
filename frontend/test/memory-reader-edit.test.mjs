@@ -15,7 +15,7 @@ async function compileComponent(file, name) {
 
 const [reader, sheet] = await Promise.all([
   compileComponent('MemoryReader.tsx', 'MemoryReader'),
-  compileComponent('person.tsx', 'MemorySheet'),
+  compileComponent('MemorySheet.tsx', 'MemorySheet'),
 ])
 const element = (type, props, ...children) => ({ type, props: { ...props, children: children.flat() } })
 function nodes(node) {
@@ -104,6 +104,10 @@ test('the reader and edit sheet keep personal message text visible and limit cha
   button(read(props), '修改标题').props.onClick()
   const edit = nodes(read(props)).find(node => node.type === components.MemorySheet)
   assert.equal(edit.props.originalBodyReadOnly, true)
+  const refreshing = read({ ...props, memory: { ...memory, serverVersion: 2 } })
+  const pendingEdit = nodes(refreshing).find(node => node.type === components.MemorySheet)
+  assert.equal(pendingEdit.props.originalBodyReadOnly, true)
+  assert.equal(pendingEdit.props.title, '修改标题')
   const renderEdit = renderer(components.MemorySheet)
   let tree = renderEdit(edit.props)
   assert.equal(nodes(tree).some(node => node.type === 'textarea'), false)

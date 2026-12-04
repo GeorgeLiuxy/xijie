@@ -14,6 +14,7 @@ import {IdentityModule,IdentityErrors,identityHeaders} from '../dist/http.js'
 import {ModelExecutionStore} from '../dist/model-execution.js'
 import {NestFactory} from '@nestjs/core'
 import {captureSecurityReplay,replaySecurity} from '../../../../deploy/recovery/security-replay.mjs'
+import {termsReceipts} from '../dist/service-terms.js'
 import {capture as recoveryCapture,quarantine} from '../../../../deploy/recovery/policy.mjs'
 const connectionString=process.env.XIJIE_TEST_DATABASE_URL
 if(!connectionString)throw new Error('Set XIJIE_TEST_DATABASE_URL to an isolated integration fixture')
@@ -25,9 +26,9 @@ async function fixture(t){
  const identity=new IdentityStore(pool),dispatches=[],queue={async send(_db,value){dispatches.push(value)}}
  const config={enabled:true,serviceToken:'a'.repeat(64),encryptionKey:randomBytes(32),queueSchema:'identity_rights_queue',peopleUrl:new URL('http://127.0.0.1:3102'),conversationsUrl:new URL('http://127.0.0.1:3103'),memoriesUrl:new URL('http://127.0.0.1:3104'),deleteProviderUsers:true,managementClientId:'fixture',managementClientSecret:'fixture-secret',managementResource:'https://default.logto.app/api',issuer:new URL('https://id.example.test/oidc')}
  const store=new RightsStore(pool,identity,config,queue)
- async function login(subject='fixture-a',browser=randomUUID(),session=null,purpose='sign_in'){
+ async function login(subject='fixture-a',browser=randomUUID(),session=null,purpose='sign_in',acceptedTerms){
   const id=randomUUID(),claimId=randomUUID(),stateHash=randomUUID(),proof=randomBytes(32).toString('base64url')
-  await identity.begin({id,browserHash:browser,key:randomUUID(),purpose,sessionHash:session?sha(session):null,stateHash,nonce:randomUUID(),verifier:randomUUID(),authorizationUrl:'https://id.example.test/oidc/auth',expiresAt:new Date(Date.now()+60000)})
+  await identity.begin({id,browserHash:browser,key:randomUUID(),purpose,acceptedTerms,sessionHash:session?sha(session):null,stateHash,nonce:randomUUID(),verifier:randomUUID(),authorizationUrl:'https://id.example.test/oidc/auth',expiresAt:new Date(Date.now()+60000)})
   await identity.claim({browserHash:browser,stateHash,claimId})
   assert.equal(await identity.finish({browserHash:browser,attemptId:id,claimId,principal:{issuer:config.issuer.href,subject,authenticatedAt:new Date()},sessionHash:sha(proof)}),true)
   const current=await identity.current(sha(session??proof));return {...current,proof:session??proof,browser,hash:sha(session??proof)}
@@ -231,13 +232,22 @@ test('requests require dedicated recent evidence, are scoped and idempotent, and
 })
 
 test('accepted deletion freezes both sessions immediately, records progress, retries provider failure and scrubs identity without resurrection',async t=>{
- const f=await fixture(t),a=await f.login(),other=await f.login('fixture-a');await f.recent(a)
+ const f=await fixture(t),a=await f.login(),terms=(await f.pool.query("SELECT * FROM service_terms_documents WHERE locale='en' ORDER BY edition DESC LIMIT 1")).rows[0]
+ assert.deepEqual((await f.store.ownSnapshot(a.accountId,'account_data')).data.termsReceipts,[])
+ const other=await f.login('fixture-a',randomUUID(),null,'sign_in',terms.sha256)
+ const independent=await f.login('receipt-other-person',randomUUID(),null,'sign_in',terms.sha256)
+ const records=(await f.store.ownSnapshot(a.accountId,'account_data')).data.termsReceipts
+ assert.equal(records.length,1); assert.equal(records[0].body,terms.body)
+ await f.recent(a)
  const receiptId=randomUUID(),proof=randomBytes(32).toString('base64url'),r=await f.store.create(a.hash,a.id,randomUUID(),{kind:'delete_account',scope:'account_data',deletionReceiptId:receiptId,statusProof:proof},randomUUID())
  assert.equal(await f.identity.current(a.hash),null);assert.equal(await f.identity.current(other.hash),null);assert.equal(await f.identity.accountContext(a.accountId),null)
  const internal=await f.store.context(r.id);assert.equal(internal.accountStatus,'deletion_pending');assert.equal((await f.store.readReceipt(receiptId,proof)).id,r.id);await assert.rejects(f.store.readReceipt(receiptId,randomBytes(32).toString('base64url')),e=>e.status===404)
  f.providerFailure(true);await f.engine.run(f.dispatches[0]);assert.equal((await f.store.row(r.id)).status,'failed');assert.equal(f.erasures.length,3);assert.equal((await f.pool.query('SELECT status FROM accounts WHERE id=$1',[a.accountId])).rows[0].status,'deletion_pending')
  f.providerFailure(false);const retry=await f.store.retryReceipt(receiptId,proof,randomUUID());assert.equal(retry.id,r.id);await f.engine.run(f.dispatches[1]);assert.equal(f.erasures.length,3);assert.equal((await f.store.readReceipt(receiptId,proof)).status,'completed')
  const account=(await f.pool.query('SELECT status,display_name,deleted_at FROM accounts WHERE id=$1',[a.accountId])).rows[0];assert.equal(account.status,'deleted');assert.equal(account.display_name,'');assert.ok(account.deleted_at)
+ assert.equal((await f.pool.query('SELECT a.accepted_terms_sha256 FROM auth_attempts a JOIN app_sessions s ON s.auth_attempt_id=a.id WHERE s.account_id=$1 AND a.accepted_terms_sha256 IS NOT NULL',[a.accountId])).rowCount,0)
+ assert.equal((await f.pool.query('SELECT 1 FROM account_terms_receipts WHERE account_id=$1',[a.accountId])).rowCount,0)
+ assert.equal((await f.store.ownSnapshot(independent.accountId,'account_data')).data.termsReceipts.length,1)
  assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM consent_events WHERE account_id=$1',[a.accountId])).rows[0].n,0)
  const id=randomUUID(),browser=randomUUID(),claimId=randomUUID(),stateHash=randomUUID();await f.identity.begin({id,browserHash:browser,key:randomUUID(),purpose:'sign_in',sessionHash:null,stateHash,nonce:randomUUID(),verifier:randomUUID(),authorizationUrl:'https://id.example.test/oidc/auth',expiresAt:new Date(Date.now()+60000)});await f.identity.claim({browserHash:browser,stateHash,claimId});assert.equal(await f.identity.finish({browserHash:browser,attemptId:id,claimId,principal:{issuer:f.config.issuer.href,subject:'fixture-a',authenticatedAt:new Date()},sessionHash:sha(randomUUID())}),false)
 })
@@ -423,7 +433,8 @@ test('security replay applies the exact latest explicit revocation while retaini
 })
 
 test('credential recovery clears unchanged encrypted operations, retains monotonic subject fences and requires a new strong proof',async t=>{
- const f=await fixture(t),actor=await f.login('recover-password'),other=await f.login('recover-no-fence'),schema=(await f.pool.query('SELECT current_schema() n')).rows[0].n,target={domain:'identity',kind:'target',runId:randomUUID()},marker='PRIVATE_PASSWORD_AND_WECHAT_RECOVERY_CONTEXT'
+ const f=await fixture(t),terms=(await f.pool.query("SELECT * FROM service_terms_documents WHERE locale='en' ORDER BY edition DESC LIMIT 1")).rows[0]
+ const actor=await f.login('recover-password',randomUUID(),null,'sign_in',terms.sha256),other=await f.login('recover-no-fence'),schema=(await f.pool.query('SELECT current_schema() n')).rows[0].n,target={domain:'identity',kind:'target',runId:randomUUID()},marker='PRIVATE_PASSWORD_AND_WECHAT_RECOVERY_CONTEXT'
  assert.match(schema,/^rights_test_[a-f0-9]+$/)
  const convert=sql=>sql.replaceAll("'public'","'"+schema+"'").replaceAll('"public".','"'+schema+'".').replaceAll('public.','"'+schema+'".')
  const runtime={async query(t,sql){assert.equal(t,target);if(sql.includes('SELECT DISTINCT n.nspname AS schema'))return[];const rows=(await f.pool.query(convert(sql))).rows;return sql.includes('c.relkind AS kind')?rows.map(r=>({...r,schema:'public',...(r.foreignKeys&&{foreignKeys:r.foreignKeys.map(k=>({...k,parentSchema:'public'}))})})):rows},async json(t,sql){assert.equal(t,target);return(await f.pool.query(convert(sql))).rows[0]['QUERY PLAN']},async sql(t,sql){assert.equal(t,target);await f.pool.query(convert(sql))},async assertIsolatedTarget(t){assert.equal(t,target);assert.equal((await f.pool.query('SELECT current_schema() n')).rows[0].n,schema)}}
@@ -433,13 +444,21 @@ test('credential recovery clears unchanged encrypted operations, retains monoton
  await f.pool.query("INSERT INTO auth_password_logins(id,browser_hash,idempotency_key,request_hash,phone_hash,phase,result_cipher)VALUES($1,$2,$3,$4,$4,'completed',$5)",[randomUUID(),actor.browser,randomUUID(),sha(marker),marker])
  await f.pool.query("INSERT INTO auth_password_challenges(id,browser_hash,idempotency_key,phone_hash,purpose,account_id,phase,context_cipher)VALUES($1,$2,$3,$4,'reset',$5,'unknown',$6)",[randomUUID(),actor.browser,randomUUID(),sha(marker),actor.accountId,marker])
  await f.pool.query("INSERT INTO auth_credential_fences(issuer,subject,fenced_at,password_pending)VALUES($1,'recover-password','2026-11-17T00:00:00Z',NULL),($1,'provider-only-subject','2026-11-16T00:00:00Z',$2)",[f.config.issuer.href,randomUUID()])
+ const receiptsBefore=(await f.store.ownSnapshot(actor.accountId,'account_data')).data.termsReceipts
+ assert.equal(receiptsBefore[0].body,terms.body)
  const latest=await captureSecurityReplay(runtime,target);assert.equal(JSON.stringify(latest).includes(marker),false)
+ assert.equal(latest.tables.find(t=>t.name==='account_terms_receipts').rows[0].accountId,actor.accountId)
+ assert.equal(JSON.stringify(latest).includes(terms.body),false)
  await f.pool.query("UPDATE auth_credential_fences SET fenced_at=fenced_at-interval '1 day'")
+ // A backup can contain an older version of a session. Replay drops it and keeps the receipt.
+ await f.pool.query("UPDATE app_sessions SET expires_at=expires_at-interval '1 minute' WHERE id=$1",[actor.id])
  const replay=await replaySecurity(runtime,target,latest);assert.equal(replay.releaseReady,false)
+ assert.equal((await f.pool.query('SELECT 1 FROM app_sessions WHERE id=$1',[actor.id])).rowCount,0)
  assert.equal((await f.pool.query("SELECT fenced_at::text FROM auth_credential_fences WHERE subject='recover-password'")).rows[0].fenced_at.startsWith('2026-11-17'),true)
  for(const table of ['auth_sms_challenges','native_auth_handoffs','native_wechat_transactions','auth_password_logins','auth_password_challenges'])assert.equal((await f.pool.query('SELECT count(*)::int n FROM '+table)).rows[0].n,0)
  const backward=structuredClone(latest);backward.tables.find(t=>t.name==='auth_credential_fences').safeRows[0].fenced_at='2000-01-01T00:00:00Z';await assert.rejects(replaySecurity(runtime,target,backward),/credential fence moved backwards/)
  const before=await recoveryCapture(runtime,target),proof=await quarantine(runtime,target),after=await recoveryCapture(runtime,target)
+ assert.deepEqual(await termsReceipts(f.pool,actor.accountId),receiptsBefore)
  assert.deepEqual(before.core,after.core);assert.equal(proof.assertions.passwordAndSocialContextsCleared,true);assert.equal(proof.assertions.credentialFencesRequireFreshProof,true);assert.equal(JSON.stringify({before,after,proof}).includes(marker),false)
  const gates=(await f.pool.query('SELECT subject,password_pending FROM auth_credential_fences ORDER BY subject')).rows;assert.equal(gates.length,3);assert(gates.every(r=>r.password_pending));assert.equal(await f.identity.current(actor.hash),null);assert.equal(await f.identity.current(other.hash),null)
  // Simulate the separate operator release of this owned isolated fixture; passwords stay gated.
@@ -447,4 +466,5 @@ test('credential recovery clears unchanged encrypted operations, retains monoton
  async function candidate(password,fresh){const id=randomUUID(),browser=sha(randomUUID()),stateHash=sha(randomUUID()),claimId=randomUUID();await f.identity.begin({id,browserHash:browser,sessionHash:null,key:randomUUID(),purpose:'sign_in',password,stateHash,nonce:'synthetic',verifier:'synthetic',authorizationUrl:'https://id.example.test/oidc/auth',expiresAt:new Date(Date.now()+60000)});await f.identity.claim({browserHash:browser,stateHash,claimId});return f.identity.finish({browserHash:browser,attemptId:id,claimId,sessionHash:sha(randomUUID()),principal:{issuer:f.config.issuer.href,subject:'recover-password',authenticatedAt:new Date(),authenticationTimeVerified:fresh}})}
  assert.equal(await candidate(true,true),false);assert.equal(await candidate(false,false),false);assert.equal(await candidate(false,true),true)
  assert.equal((await f.pool.query("SELECT password_pending FROM auth_credential_fences WHERE subject='recover-password'")).rows[0].password_pending,null)
+ assert.deepEqual((await f.store.ownSnapshot(actor.accountId,'account_data')).data.termsReceipts,receiptsBefore)
 })

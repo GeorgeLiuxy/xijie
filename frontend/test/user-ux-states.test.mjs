@@ -53,3 +53,32 @@ test('language detection uses an available translation instead of claiming unsup
  }
 })
 
+test('phone region follows an explicit locale region or a previously selected country', async () => {
+  const source = await readFile(new URL('../src/i18n.tsx', import.meta.url), 'utf8')
+  const code = ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,
+  } }).outputText
+  const saved = new Map()
+  const navigator = { language: 'en', languages: [] }
+  const localStorage = { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) }
+  const context = { navigator, localStorage, require: () => ({ createContext: () => ({}) }), exports: {} }
+  vm.runInNewContext(code, context)
+  const { initialAuthCountry, rememberAuthCountry } = context.exports
+  for (const [language, languages, iso, dial] of [
+    ['zh-SG', [], 'SG', '+65'], ['en-SG', [], 'SG', '+65'],
+    ['zh-Hans-SG', [], 'SG', '+65'], ['en-GB-u-hc-h23', [], 'GB', '+44'],
+    ['en', ['en', 'en-SG'], 'SG', '+65'], ['zh', [], '', ''],
+    ['en-u-ca-gregory', [], '', ''], ['en-IN', ['en-IN', 'en-US'], '', ''],
+  ]) {
+    Object.assign(navigator, { language, languages })
+    assert.deepEqual([initialAuthCountry().iso, initialAuthCountry().dial], [iso, dial], language)
+  }
+  assert.equal(saved.size, 0)
+  rememberAuthCountry('CA')
+  navigator.language = 'en-GB'
+  assert.equal(initialAuthCountry().iso, 'CA')
+  assert.equal(initialAuthCountry().dial, '+1')
+  localStorage.getItem = () => { throw new Error('Storage is blocked') }
+  assert.equal(initialAuthCountry().iso, 'GB')
+})
+

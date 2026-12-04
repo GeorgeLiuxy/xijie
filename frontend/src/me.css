@@ -204,3 +204,30 @@
 .me-privacy-manage[open] > summary::after { content: '−'; }
 .me-privacy-manage > summary:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: -2px; }
 .me-privacy-manage fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+
+.app-device-frame:not(.night) .me-initial {
+  color: var(--color-sky-deep);
+  background: var(--color-sky-tint);
+  border-color: var(--color-paper);
+}
+.app-device-frame:not(.night) :is(.me-assets, .me-setting-list) {
+  box-shadow: 0 3px 10px -6px rgba(32, 56, 70, .15);
+}
+.app-device-frame:not(.night) .me-wallet {
+  background: var(--color-sky-tint);
+  background: linear-gradient(112deg, var(--color-sky-tint), color-mix(in srgb, var(--color-sky-tint) 35%, var(--color-paper)));
+}
+.app-device-frame:not(.night) .me-balances b { color: var(--color-sky-deep); }
+.app-device-frame:not(.night) .me-invite-link { color: var(--color-ink); }
+.app-device-frame:not(.night) .me-invite-link > svg:first-child { color: var(--color-sun-deep); }
+.app-device-frame:not(.night) .me-wallet:active { background: var(--color-sky-tint); }
+.app-device-frame:not(.night) .me-setting-value { color: var(--color-muted); }
+.app-device-frame:not(.night) .me-theme-options { background: var(--color-canvas); }
+.app-device-frame:not(.night) .me-theme-options button[aria-pressed=true] {
+  color: var(--color-paper);
+  background: var(--color-sky-deep);
+  box-shadow: none;
+}
+.app-device-frame:not(.night) .me-theme-options button[aria-pressed=true]:focus-visible {
+  outline-color: var(--color-paper);
+}

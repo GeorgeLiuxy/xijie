@@ -4,7 +4,7 @@ import type { Person } from './model'
 import type { MemoryService } from './serviceMemories'
 import { I, Sheet } from './ui'
 import { useBrowserBackStep, useNativeBack } from './mobile/back'
-import { acceptGuestPerson, beginGuestTransfer, completeGuestPerson, completeGuestTransfer, readGuestJournal, saveGuestOriginal, saveGuestPerson, watchGuestJournal, type GuestJournal, type GuestPersonSeed } from './guestJournal'
+import { acceptGuestPerson, beginGuestTransfer, clearGuestJournal, completeGuestPerson, completeGuestTransfer, guestMemoryTitle, readGuestJournal, saveGuestOriginal, saveGuestPerson, watchGuestJournal, type GuestJournal, type GuestPersonSeed } from './guestJournal'
 
 const fieldClass = 'mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2 text-[15px] text-ink'
 const action = 'inline-flex min-h-11 items-center justify-center rounded-full px-5 text-[14px] disabled:opacity-50'
@@ -63,12 +63,20 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
   const [editing, setEditing] = useState<'person' | 'memory'>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [confirmClear, setConfirmClear] = useState<GuestJournal>()
+  const clearButton = useRef<HTMLButtonElement>(null)
+  function cancelClear() {
+    if (busy) return
+    setConfirmClear(undefined)
+    requestAnimationFrame(() => clearButton.current?.focus({ preventScroll: true }))
+  }
   function leave() {
     if (busy) return
     setNotice('')
+    setConfirmClear(undefined)
     onClose()
   }
-  useNativeBack(() => { leave(); return true }, open, 52, layer)
+  useNativeBack(() => { if (confirmClear) cancelClear(); else leave(); return true }, open, 52, layer)
   useBrowserBackStep(open)
   if (!open) return null
 
@@ -85,13 +93,37 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
     } catch { setNotice(zh ? '没能保存，请保留页面并重试。' : 'Saving failed. Keep this page open and try again.') }
     finally { setBusy(false) }
   }
-  return <div ref={layer} className="absolute inset-0 z-[100] flex flex-col bg-canvas text-ink" role="dialog" aria-modal="true" aria-label={zh ? '本机体验' : 'Try on this device'}>
+  async function clear() {
+    if (!confirmClear || busy) return
+    setBusy(true)
+    try { await clearGuestJournal(confirmClear) }
+    catch { setNotice(zh ? '资料已变化或暂时无法清除，请重新查看。' : 'The material changed or could not be cleared. Review it and try again.') }
+    finally { setConfirmClear(undefined); setBusy(false) }
+  }
+  const signIn = <button type="button" onClick={() => { setNotice(''); setConfirmClear(undefined); onSignIn() }} disabled={busy}
+    className={action + ' mt-3 w-full ' + (journal && !journal.owner ? 'btn-dark' : 'glass-light')}>
+    {journal && !journal.owner ? (zh ? '登录后选择带入' : 'Sign in to review and transfer') : (zh ? '返回登录' : 'Sign in')}
+  </button>
+  return <div ref={layer} className="absolute inset-0 z-[100] flex flex-col bg-canvas text-ink" role="dialog" aria-modal="true" aria-label={zh ? '本机体验' : 'Try on this device'}
+    onKeyDown={event => {
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation()
+        if (confirmClear) cancelClear(); else leave()
+      }
+      if (event.key === 'Tab') {
+        const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled')
+        const from = event.shiftKey ? controls[0] : controls[controls.length - 1]
+        const to = event.shiftKey ? controls[controls.length - 1] : controls[0]
+        if (from && document.activeElement === from) { event.preventDefault(); to.focus() }
+      }
+    }}>
     <header className="px-5 pt-[calc(var(--app-status-height)+8px)]">
-      <button type="button" onClick={leave} disabled={busy} className="grid h-11 w-11 place-items-center rounded-full glass-light" aria-label={zh ? '返回登录' : 'Back to sign in'}><I.Back className="h-5 w-5" /></button>
+      <button type="button" disabled={busy} onClick={leave} className="grid h-11 w-11 place-items-center rounded-full glass-light" aria-label={zh ? '返回登录' : 'Back to sign in'}><I.Back className="h-5 w-5" /></button>
     </header>
     <div className="scroll-quiet flex-1 overflow-y-auto px-6 pb-8">
       <h1 className="mt-4 font-serif text-[29px]">{zh ? '从一段回忆开始' : 'Begin with a memory'}</h1>
-      <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '先在这台设备记录 TA 和一段回忆。登录后，你可以选择带进自己的账号。' : 'Write about someone and a memory on this device. You can choose to bring them into your account when you sign in.'}</p>
+      <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '可以先写下 TA 的称呼和一段故事。登录后，由你选择是否带进账号。' : 'Start with their name and a story. After signing in, you choose whether to bring them into your account.'}</p>
       {status === 'ready' && !journal?.owner && (
         ((!journal || editing === 'person') && (name !== (journal?.name ?? '') || story !== (journal?.story ?? '')))
         || (journal && (!journal.original || editing === 'memory') && (title !== (journal.original?.title ?? '') || body !== (journal.original?.body ?? '')))
@@ -104,27 +136,34 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
           {(!journal || editing === 'person') ? <form onSubmit={event => void preserve(event, 'person')} className="mt-5 space-y-3 rounded-2xl border border-line p-4">
             <label className="block text-[13px]">{zh ? '称呼' : 'Name'}<input aria-label={zh ? '称呼' : 'Name'} value={name} maxLength={80} onChange={event => setName(event.target.value)} className={fieldClass} required /></label>
             <label className="block text-[13px]">{zh ? '一段故事' : 'A story'}<textarea aria-label={zh ? '一段故事' : 'A story'} value={story} maxLength={20000} onChange={event => setStory(event.target.value)} className={fieldClass} rows={3} required /></label>
-            <button type="submit" disabled={busy || !name.trim() || !story.trim()} className={action + ' btn-dark w-full'}>{zh ? '在本机保存人物' : 'Save person on this device'}</button>
+            <p id="guest-save-privacy" className="text-[13px] leading-relaxed text-ink-soft">{zh ? '带入账号前，共用这台设备和浏览器的人也能在这里查看、编辑或清除你保存的内容。' : 'Until you bring this into an account, anyone using this browser on this device can view, edit or clear what you save here.'}</p>
+            <button type="submit" aria-describedby="guest-save-privacy" disabled={busy || !name.trim() || !story.trim()} className={action + ' btn-dark w-full'}>{zh ? '在本机保存人物' : 'Save person on this device'}</button>
           </form> : <article className="mt-5 rounded-2xl border border-line bg-paper p-4">
             <h2 className="font-serif text-[21px] [overflow-wrap:anywhere]">{journal.name}</h2>
             <p className="mt-2 whitespace-pre-wrap text-[14px] leading-relaxed [overflow-wrap:anywhere]">{journal.story}</p>
             <button type="button" className={action + ' -ml-3 text-sky-deep'} onClick={() => { setName(journal.name); setStory(journal.story); setEditing('person') }}>{zh ? '编辑人物' : 'Edit person'}</button>
           </article>}
+          {journal && signIn}
           {journal && (!journal.original || editing === 'memory'
             ? <form onSubmit={event => void preserve(event, 'memory')} className="mt-3 space-y-3 rounded-2xl border border-line p-4">
-              <h2 className="font-serif text-[18px]">{zh ? '留下一段回忆' : 'Keep a memory'}</h2>
-              <label className="block text-[13px]">{zh ? '回忆标题' : 'Memory title'}<input aria-label={zh ? '回忆标题' : 'Memory title'} value={title} maxLength={120} onChange={event => setTitle(event.target.value)} className={fieldClass} required /></label>
+              <h2 className="font-serif text-[18px]">{journal.original ? (zh ? '编辑回忆' : 'Edit memory') : (zh ? '再留一段回忆（可选）' : 'One more memory (optional)')}</h2>
               <label className="block text-[13px]">{zh ? '回忆原文' : 'Original memory'}<textarea aria-label={zh ? '回忆原文' : 'Original memory'} value={body} maxLength={10000} onChange={event => setBody(event.target.value)} className={fieldClass} rows={3} required /></label>
-              <button type="submit" disabled={busy || !title.trim() || !body.trim()} className={action + ' btn-dark w-full'}>{zh ? '在本机珍藏' : 'Keep on this device'}</button>
+              <label className="block text-[13px]">{zh ? '回忆标题（可选）' : 'Memory title (optional)'}<input aria-label={zh ? '回忆标题' : 'Memory title'} value={title} maxLength={120} placeholder={guestMemoryTitle(body) || (zh ? '默认使用第一句' : 'Uses the first sentence')} onChange={event => setTitle(event.target.value)} className={fieldClass} /></label>
+              <button type="submit" disabled={busy || !body.trim()} className={action + ' btn-dark w-full'}>{zh ? '在本机珍藏' : 'Keep on this device'}</button>
             </form>
             : <article className="mt-3 rounded-2xl border border-line bg-paper p-4">
               <h2 className="font-serif text-[19px] [overflow-wrap:anywhere]">{journal.original.title}</h2>
               <p className="mt-2 whitespace-pre-wrap text-[14px] leading-relaxed [overflow-wrap:anywhere]">{journal.original.body}</p>
               <button type="button" className={action + ' -ml-3 text-sky-deep'} onClick={() => { setTitle(journal.original!.title); setBody(journal.original!.body); setEditing('memory') }}>{zh ? '编辑回忆' : 'Edit memory'}</button>
             </article>)}
+          {journal && (confirmClear ? <div className="mt-3 rounded-2xl border border-line p-4">
+            <p>{zh ? '清除这台设备上的游客人物和回忆？' : 'Clear this guest profile and memory from this device?'}</p>
+            <button type="button" autoFocus disabled={busy} className={action} onClick={cancelClear}>{zh ? '保留' : 'Keep'}</button>
+            <button type="button" disabled={busy} className={action + ' text-coral'} onClick={() => void clear()}>{zh ? '确认清除' : 'Confirm removal'}</button>
+          </div> : <button ref={clearButton} type="button" disabled={busy} className={action + ' mt-2 text-ink-soft'} onClick={() => { setConfirmClear(journal); setNotice('') }}>{zh ? '清除本机游客资料' : 'Clear guest material from this device'}</button>)}
         </>)}
       {notice && <p role="status" className="mt-3 text-[13px]">{notice}</p>}
-      <button type="button" onClick={onSignIn} disabled={busy} className={action + ' mt-3 w-full glass-light'}>{zh ? '返回登录' : 'Sign in'}</button>
+      {(!journal || journal.owner) && signIn}
     </div>
   </div>
 }

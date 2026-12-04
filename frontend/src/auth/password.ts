@@ -12,7 +12,7 @@ export type PasswordService = {
   scopeKey: string
   policy(signal: AbortSignal): Promise<PasswordPolicy>
   authentication(signal: AbortSignal): Promise<AuthenticationMethods>
-  signIn(input: { dial: string; phone: string; password: string; purpose: 'sign_in' | 'switch' }, key: string, signal: AbortSignal): Promise<{ status: 'verified' }>
+  signIn(input: { dial: string; phone: string; password: string; acceptedTerms?:string; purpose: 'sign_in' | 'switch' }, key: string, signal: AbortSignal): Promise<{ status: 'verified' }>
   challenge(input: { purpose: 'manage' } | { purpose: 'reset'; dial: string; phone: string }, key: string, signal: AbortSignal): Promise<PasswordChallenge>
   verify(id: string, code: string, key: string, signal: AbortSignal): Promise<{ status: 'verified' | 'incorrect' | 'expired' }>
   save(id: string, password: string, key: string, signal: AbortSignal): Promise<{ status: 'completed'; requiresSignIn: true }>
@@ -46,6 +46,7 @@ export function validProgress(v: unknown): v is PasswordProgress {
 }
 export function passwordFailure(error: unknown, zh: boolean) {
   const value = error as { code?: string; status?: number; retryAfter?: number }
+  if (value?.code === 'TERMS_CHANGED') return zh ? '服务条款已更新。请查看新版条款，重新勾选同意后登录。' : 'The terms have changed. Review the new version and select the agreement again.'
   if (value?.code === 'AUTH_INVALID_CREDENTIALS') return zh ? '手机号或密码不正确，请重新输入。' : 'The phone number or password is incorrect. Try again.'
   if (value?.code === 'AUTH_PHONE_NOT_BOUND') return zh ? '当前账号未绑定手机号，请使用原第三方方式登录。' : 'This account has no linked phone number. Use your original sign-in method.'
   if (value?.code === 'AUTH_PASSWORD_POLICY_REJECTED') return zh ? '这个密码未符合安全要求，请参考密码规则修改，避免常见密码和个人信息。' : 'This password does not meet the security requirements. Follow the password rules and avoid common passwords and personal information.'
@@ -61,6 +62,7 @@ export function passwordRules(value: PasswordPolicy, zh: boolean) {
     : `Use ${p.minimumLength}–${p.maximumLength} characters${p.minimumCharacterTypes > 1 ? ` from at least ${p.minimumCharacterTypes} character groups` : ''}. ${p.asciiOnly ? 'English letters, numbers and standard symbols, including spaces, are supported. ' : ''}Avoid common passwords and personal information.`
 }
 export function socialFailure(error: unknown, zh: boolean) {
+  if ((error as {code?:string})?.code === 'TERMS_CHANGED') return passwordFailure(error, zh)
   const code=(error as {code?:string})?.code
   if(code==='WECHAT_NOT_INSTALLED')return zh?'手机上还没有安装微信，请先安装，或使用手机号登录。':'WeChat is not installed. Install it or sign in with your phone number.'
   if(code==='WEBVIEW_OUTDATED')return zh?'请更新 Android System WebView 或 Chrome 后重试。':'Update Android System WebView or Chrome, then try again.'

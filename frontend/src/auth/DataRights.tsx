@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { isZh, useI18n } from '../i18n'
+import { initialAuthCountry, isZh, useI18n } from '../i18n'
 import { ContextSheet } from '../mobile/ContextSheet'
 import { I } from '../ui'
 import { downloadDataExport, type ExportDownload } from './downloadDataExport'
+import { VerificationHelp } from './VerificationHelp'
 import { nationalPhoneInput, phoneInputError } from './phoneNumber'
 import { passwordFailure, type AccountAuthenticationControls, type AuthenticationMethods, type SocialProvider } from './password'
 import {
@@ -25,7 +26,7 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
   const [step, setStep] = useState<'main' | 'phone' | 'code' | 'reauth'>('main')
   const [methods,setMethods]=useState<AuthenticationMethods>(),[methodsError,setMethodsError]=useState(''),[methodsLoading,setMethodsLoading]=useState(false),[methodsRetry,setMethodsRetry]=useState(0)
   const firstReauth=useRef(authentication?.completed??0)
-  const [phone, setPhone] = useState(''), [dial, setDial] = useState('+86'), [code, setCode] = useState('')
+  const [phone, setPhone] = useState(''), [dial, setDial] = useState(() => initialAuthCountry().dial), [code, setCode] = useState('')
   const [challenge, setChallenge] = useState<{ id: string; expiresAt: string; resendAt: string }>()
   const [confirmed, setConfirmed] = useState(false)
   const [busy, setBusy] = useState(false), [loading, setLoading] = useState(mode === 'export')
@@ -46,7 +47,7 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
   const live = (signal: AbortSignal) => !signal.aborted && session.current === context.sessionId
   useEffect(()=>{
     if(step!=='reauth'||!authentication)return
-    const controller=new AbortController();setMethodsLoading(true);setMethodsError('')
+    const controller=new AbortController();setMethodsLoading(true);setMethods(undefined);setMethodsError('')
     void authentication.service.authentication(controller.signal).then(value=>{if(!controller.signal.aborted)setMethods(value)}).catch(error=>{if(!controller.signal.aborted)setMethodsError(passwordFailure(error,zh))}).finally(()=>{if(!controller.signal.aborted)setMethodsLoading(false)})
     return()=>controller.abort()
   },[step,context.accountId,context.sessionId,methodsRetry])
@@ -89,7 +90,7 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
     } else if (step === 'code' && error instanceof RightsError && error.code === 'AUTH_CHALLENGE_EXPIRED') {
       requestNewCode()
     } else if (error instanceof RightsError && error.code === 'EXPORT_WEBVIEW_OUTDATED') {
-      setMessage(zh ? '手机的网页组件版本较旧，暂时无法保存资料文件。请在应用商店更新 Android System WebView 或 Chrome，重新打开西界后再试。' : 'Your phone’s WebView is too old to save this file. Update Android System WebView or Chrome in your app store, reopen Xijie and try again.')
+      setMessage(zh ? '手机的网页组件版本较旧，暂时无法保存资料文件。请在应用商店更新 Android System WebView 或 Chrome，重新打开西界后再试。' : 'Your phone’s WebView is too old to save this file. Update Android System WebView or Chrome in your app store, reopen Elynear and try again.')
     } else if (error instanceof RightsError && error.status === 401) {
       callbacks.current.onUnauthorized(); setMessage(zh ? '登录已失效，请重新登录后继续。' : 'Your session expired. Sign in again to continue.')
     } else if (error instanceof RightsError && error.code === 'EXPORT_STALE') {
@@ -264,10 +265,11 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
     {methodsLoading?<p role="status">{zh?'正在读取登录方式…':'Loading sign-in methods…'}</p>:<>
       {methods?.reauthenticationMethods.sms&&<button className="me-primary btn-dark" disabled={busy} onClick={()=>setStep('phone')}>{zh?'使用手机号验证码':'Use a phone verification code'}</button>}
       {methods?.reauthenticationMethods.social.map(provider=><button key={provider} className="me-primary btn-dark" disabled={busy||!authentication.providers[provider]} onClick={()=>void socialReauth(provider)}>{zh?`使用 ${provider==='wechat'?'微信':provider==='apple'?'Apple': 'Google'} 验证`:`Verify with ${provider==='wechat'?'WeChat':provider==='apple'?'Apple':'Google'}`}{!authentication.providers[provider]?(zh?' · 暂未开通':' · Not available'):''}</button>)}
-      {methods&&!methods.reauthenticationMethods.sms&&!methods.reauthenticationMethods.social.length&&<p>{zh?'当前账号暂无可用的重新验证方式，请稍后重试。':'No verification method is available for this account right now. Try again later.'}</p>}
+      {methods&&!methods.reauthenticationMethods.sms&&!methods.reauthenticationMethods.social.some(provider=>authentication.providers[provider])&&<p>{zh?'这个账号当前没有可用的验证方式。':'No verification method is currently available for this account.'}</p>}
     </>}
     {methodsError&&<><p role="status">{methodsError}</p><button className="me-secondary btn-ghost" onClick={()=>setMethodsRetry(value=>value+1)}>{zh?'重新读取':'Try again'}</button></>}
     {message&&<p role="status">{message}</p>}
+    <VerificationHelp key={lang} zh={zh} mode={mode} />
     <button className="me-secondary btn-ghost" disabled={busy} onClick={()=>setStep('main')}>{zh?'返回':'Back'}</button>
   </section>
   if (step !== 'main') return <section className="me-rights" aria-busy={busy}>
@@ -296,6 +298,11 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
       <button type="button" className="me-secondary btn-ghost" disabled={busy} onClick={() => { setStep('main'); setCode(''); setFieldError(undefined) }}>{zh ? '返回' : 'Back'}</button>
       {step === 'code' && <button type="button" className="me-secondary btn-ghost" disabled={busy} onClick={() => { setStep('phone'); setCode(''); setFieldError(undefined) }}>{zh ? '更改号码或重新获取' : 'Change number or request a new code'}</button>}
     </form>
+    {authentication && methods?.reauthenticationMethods.social.some(provider => authentication.providers[provider]) &&
+      <button type="button" className="me-secondary btn-ghost" disabled={busy} onClick={() => { setStep('reauth'); setCode(''); setFieldError(undefined); setMessage('') }}>
+        {zh ? '选择其他验证方式' : 'Choose another verification method'}
+      </button>}
+    <VerificationHelp key={lang} zh={zh} mode={mode} />
     {message && <p role="status">{message}</p>}
   </section>
 

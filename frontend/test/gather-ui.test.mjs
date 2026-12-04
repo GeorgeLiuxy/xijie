@@ -46,7 +46,7 @@ test('unsubmitted gathering drafts survive remount and remain separated by accou
  async function mounted(owner,thread){
   let si=0;const states=[]
   const context=vm.createContext({sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
-  const react=new vm.SyntheticModule(['useCallback','useRef','useState'],function(){this.setExport('useCallback',fn=>fn);this.setExport('useRef',value=>({current:value}));this.setExport('useState',v=>{const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=v]})},{context})
+  const react=new vm.SyntheticModule(['useCallback','useEffect','useRef','useState'],function(){this.setExport('useCallback',fn=>fn);this.setExport('useEffect',fn=>fn());this.setExport('useRef',value=>({current:value}));this.setExport('useState',v=>{const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=v]})},{context})
   const module=new vm.SourceTextModule(historyCode,{context});await module.link(()=>react);await module.evaluate()
   return ()=>{si=0;return module.namespace.useConversationDraft(owner,thread,true)}
  }

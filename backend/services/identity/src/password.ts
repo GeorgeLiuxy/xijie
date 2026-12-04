@@ -54,9 +54,9 @@ export class PasswordAuth {
     const legacySocial=!phone&&providers.length===0
     return{password:{canManage:!!phone&&policy.enabled&&policy.resetEnabled,phoneBound:!!phone,maskedPhone:phone?'+'+'*'.repeat(phone.length-4)+phone.slice(-4):null},reauthenticationMethods:{sms:!!phone,social:(['apple','google','wechat'] as const).filter(p=>this.config.socialProviders?.[p]===true&&(legacySocial||providers.includes(p)))}}
   }
-  async login(input:Scope&{key:string;phone:string;password:string;purpose:'sign_in'|'switch';requestId:string}){
+  async login(input:Scope&{key:string;phone:string;password:string;acceptedTerms?:string;purpose:'sign_in'|'switch';requestId:string}){
     const policy=await this.policy();if(!policy.enabled)throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE')
-    const fingerprint=this.proof(JSON.stringify(['login',input.browserHash,input.key,input.phone,input.password,input.purpose,input.expectedSessionId??null])),phoneHash=this.proof('phone:'+input.phone)
+    const fingerprint=this.proof(JSON.stringify(['login',input.browserHash,input.key,input.phone,input.password,input.purpose,input.expectedSessionId??null,...(input.acceptedTerms?[input.acceptedTerms]:[])])),phoneHash=this.proof('phone:'+input.phone)
     const reserved=await this.tx(async db=>{
       for(const key of ['browser:'+input.browserHash,'phone:'+phoneHash].sort())await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['xijie/password-login/'+key])
       const prior=(await db.query('SELECT * FROM auth_password_logins WHERE browser_hash=$1 AND idempotency_key=$2',[input.browserHash,input.key])).rows[0]
@@ -70,7 +70,7 @@ export class PasswordAuth {
     let claimId:string|undefined,attemptId:string|undefined
     try{
       const state=token(),nonce=token(),verifier=token(),authorizationUrl=await this.oidc.authorize({state,nonce,verifier,fresh:true})
-      const attempt=await this.store.begin({id:row.id,password:true,browserHash:input.browserHash,sessionHash:input.sessionHash,key:'password:'+input.key,purpose:input.purpose,clientRegistrationKey:this.config.clientRegistrationKey,stateHash:hash(state),nonce,verifier,authorizationUrl,expiresAt:new Date(Date.now()+300000)})
+      const attempt=await this.store.begin({id:row.id,password:true,acceptedTerms:input.acceptedTerms,browserHash:input.browserHash,sessionHash:input.sessionHash,key:'password:'+input.key,purpose:input.purpose,clientRegistrationKey:this.config.clientRegistrationKey,stateHash:hash(state),nonce,verifier,authorizationUrl,expiresAt:new Date(Date.now()+300000)})
       attemptId=attempt.id;await this.pool.query('UPDATE auth_password_logins SET attempt_id=$2 WHERE id=$1',[row.id,attempt.id])
       const result=await this.provider.passwordSignIn(attempt.authorizationUrl,input.phone,input.password)
       if(result.callback.searchParams.get('state')!==state)throw conflict()

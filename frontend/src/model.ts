@@ -78,7 +78,7 @@ export type Msg = (
   | { id: number; kind: 'photo'; time: string; src?: string; photo?: PostPhoto; pendingPreviewReply?: PreviewReply }
   | { id: number; kind: 'call'; time: string; mode: 'voice' | 'video'; secs: number }
   | { id: number; kind: 'gift'; owner: string; time: string; direction: 'sent' | 'received'; giftId: string; text: string }
-) & { at?: number; serverId?: string; serverVersion?: number; sequence?: string; generationJobId?: string; generationKind?: 'gather_reply' | 'photo_reply' | 'story_reply'; sourceDomain?: 'virtual_action' | 'virtual_context'; canSuggestMemory?: boolean }
+) & { at?: number; serverId?: string; serverVersion?: number; sequence?: string; unreadReply?: true; generationJobId?: string; generationKind?: 'gather_reply' | 'photo_reply' | 'story_reply'; sourceDomain?: 'virtual_action' | 'virtual_context'; canSuggestMemory?: boolean }
 export type Chats = Record<string, Msg[]>
 
 export type User = { phone: string; dial: string; nick: string; localLoginId?: string; postDraftSession?: string }

@@ -27,6 +27,7 @@ export type SessionContext = {
   expiresAt: string
   storyStorage: StorageContext
   aiTextProcessing: StorageContext
+  directTextProcessing?: StorageContext
   letterStorage?: StorageContext
   letterReplies?: StorageContext
   gatherReplies?: StorageContext
@@ -34,6 +35,7 @@ export type SessionContext = {
   chatImageReplies?: StorageContext
 }
 export type AccountContext = {
+  directChatModelAvailable?: boolean
   chatReplySpeech?:StorageContext
   productionModelExecution?:StorageContext
   voiceCalls?:StorageContext
@@ -44,7 +46,8 @@ export type AccountContext = {
   status: "active"
   accessVersion: number
   storyStorage: StorageContext
-  aiTextProcessing: StorageContext
+  aiTextProcessing: StorageContext & { automaticMemoryAllowed?: boolean }
+  directTextProcessing?: StorageContext
   giftStorage?: StorageContext
   giftReturns?: StorageContext
   letterStorage?: StorageContext
@@ -52,6 +55,9 @@ export type AccountContext = {
   gatherReplies?: StorageContext
   chatPhotoStorage?: StorageContext
   chatImageReplies?: StorageContext
+}
+export function directTextPermission(account: AccountContext): StorageContext {
+  return account.directTextProcessing ?? account.aiTextProcessing
 }
 export type PersonContext = {
   conversationTone?:'gentle'|'witty'|'quiet'|'stern'|null;voiceTimbre?:'warm'|'bright'|'deep'|null;personality?:string[];life?:string[];unknowns?:string[];catchphrase?:string|null
@@ -79,7 +85,9 @@ export type AutomaticMemoryContext = {
   sources:{id:string;version:number}[]
 }
 export type MemoryUse = {kind:'cherished'|'automatic';id:string;version:number;sourceKind?:'profile'|'message';sourceId?:string;sourceVersion?:number;sources?:{id:string;version:number}[]}
+export type EncounterPerson={accountId:string;personId:string;worldId:string;worldVersion:number;worldCode:'courtyard'|'tide'|'isles';worldEnabled:boolean;accessVersion:number}
 export interface ContextProvider {
+  encounterPerson?(accountId:string,personId:string):Promise<EncounterPerson>
   photoBind?(accountId:string,conversationId:string,clientMessageId:string,mediaId:string,version:number):Promise<PhotoBinding>
   photoBytes?(accountId:string,jobId:string,attemptId:string):Promise<Buffer>
   memoryContextAvailable?():boolean
@@ -164,6 +172,7 @@ export class Dependencies implements ContextProvider {
       !uuid.test(value.sessionId) ||
       !storage(value.storyStorage) ||
       !storage(value.aiTextProcessing) ||
+      (value.directTextProcessing !== undefined && !storage(value.directTextProcessing)) ||
       (value.chatReplySpeech!==undefined&&!storage(value.chatReplySpeech)) ||
       (value.voiceCalls!==undefined&&!storage(value.voiceCalls)) || (value.storyBranches!==undefined&&!storage(value.storyBranches)) || (value.offlineLife!==undefined&&!storage(value.offlineLife)) || (value.worldActionProcessing!==undefined&&!worldPermission(value.worldActionProcessing)) ||
       (value.letterStorage!==undefined&&!storage(value.letterStorage)) ||
@@ -192,8 +201,10 @@ export class Dependencies implements ContextProvider {
       value.status !== "active" ||
       !Number.isSafeInteger(value.accessVersion) ||
       value.accessVersion < 1 ||
+      (value.directChatModelAvailable !== undefined && typeof value.directChatModelAvailable !== 'boolean') ||
       !storage(value.storyStorage) ||
       !storage(value.aiTextProcessing) ||
+      (value.directTextProcessing !== undefined && !storage(value.directTextProcessing)) ||
       (value.chatReplySpeech!==undefined&&!storage(value.chatReplySpeech)) ||
       (value.productionModelExecution!==undefined&&!storage(value.productionModelExecution)) ||
       (value.voiceCalls!==undefined&&!storage(value.voiceCalls)) || (value.storyBranches!==undefined&&!storage(value.storyBranches)) || (value.offlineLife!==undefined&&!storage(value.offlineLife)) || (value.worldActionProcessing!==undefined&&!worldPermission(value.worldActionProcessing)) ||
@@ -279,6 +290,11 @@ export class Dependencies implements ContextProvider {
     )) as PersonContext
     if (!this.validPerson(value, accountId, personId))
       throw dependencyUnavailable()
+    return value
+  }
+  async encounterPerson(accountId:string,personId:string):Promise<EncounterPerson>{
+    const value=await this.get(this.config.peopleOrigin,'/internal/v1/persons/'+personId+'/encounter-context',{'X-Xijie-Account-Id':accountId}) as EncounterPerson
+    if(!value||value.accountId!==accountId||value.personId!==personId||!uuid.test(value.worldId)||!['courtyard','tide','isles'].includes(value.worldCode)||typeof value.worldEnabled!=='boolean'||![value.worldVersion,value.accessVersion].every(v=>Number.isSafeInteger(v)&&v>0))throw dependencyUnavailable()
     return value
   }
   async persons(accountId: string): Promise<PersonContext[]> {

@@ -4,6 +4,7 @@ import type { Request } from 'express'
 import type { ConversationConfig } from './config.js'
 import { invalid, notFound, ConversationError, uuid } from './contracts.js'
 import type { ContextProvider } from './dependencies.js'
+import {EncounterStore} from './encounter-store.js'
 
 export type ExportScope = 'interaction_data' | 'account_data'
 type RightsContext = { requestId: string; accountId: string; kind: 'export' | 'delete_account'; scope: ExportScope; status: string; accountStatus: string; accountAccessVersion: number }
@@ -51,6 +52,14 @@ const LIMIT = 20 * 1024 * 1024
 export async function exportConversations(pool: Pool, dependencies: ContextProvider, accountId: string, scope: ExportScope) {
   // A removed person is not readable through conversation routes either.
   const visible = (await dependencies.persons(accountId)).map(person => person.id).sort()
+  const encounters=new EncounterStore(pool,dependencies)
+  async function encounterExport(){
+    const plans=(await pool.query<{person_id:string}>('SELECT person_id FROM encounter_plans WHERE account_id=$1 AND person_id=ANY($2::uuid[]) ORDER BY person_id',[accountId,visible])).rows
+    const result=[]
+    for(const p of plans)result.push({settings:await encounters.state(accountId,p.person_id),events:await encounters.history(accountId,p.person_id)})
+    return result
+  }
+  const encounterHistory=await encounterExport()
   const db = await pool.connect()
   try {
     await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -70,7 +79,7 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
     )t`,[accountId,visible])).rows[0].bytes
     if(Number(estimated)+Number(letterEstimate)+Number(gatherEstimate)+Number(photoEstimate)+Number(worldEstimate)>LIMIT)throw new ConversationError(413,'EXPORT_TOO_LARGE','The export exceeds the supported size.')
     const conversations = (await db.query(`SELECT id,person_id AS "personId",world_id AS "worldId",kind,version,created_at AS "createdAt",updated_at AS "updatedAt" FROM conversations WHERE account_id=$1 AND(person_id=ANY($2::uuid[]) OR kind='gather') ORDER BY id`, [accountId, visible])).rows
-    const messageRows = (await db.query(`SELECT m.id,m.kind,m.gift_delivery_id AS "giftDeliveryId",m.gift_received_id AS "receivedGiftId",m.gather_reply_job_id AS "gatherReplyJobId",m.photo_reply_job_id AS "photoReplyJobId",m.conversation_id AS "conversationId",m.sequence::text,m.author_kind AS "authorKind",m.text,m.client_message_id AS "clientMessageId",m.reply_to_message_id AS "replyToMessageId",m.speaker_person_id AS "speakerPersonId",m.display_name AS "displayName",m.version,m.created_at AS "createdAt",j.world_context_ref AS "virtualWorld" FROM messages m LEFT JOIN generation_jobs j ON m.author_kind='persona' AND j.account_id=m.account_id AND j.id=m.generation_job_id WHERE m.account_id=$1 AND m.conversation_id=ANY($2::uuid[]) AND m.removed_at IS NULL ORDER BY m.conversation_id,m.sequence,m.id`, [accountId, conversations.map(conversation => conversation.id)])).rows
+    const messageRows = (await db.query(`SELECT m.id,m.kind,m.gift_delivery_id AS "giftDeliveryId",m.gift_received_id AS "receivedGiftId",m.gather_reply_job_id AS "gatherReplyJobId",m.photo_reply_job_id AS "photoReplyJobId",m.conversation_id AS "conversationId",m.sequence::text,m.author_kind AS "authorKind",CASE WHEN m.kind='text' AND m.author_kind='persona' THEN NOT m.reply_seen END AS "unreadReply",m.text,m.client_message_id AS "clientMessageId",m.reply_to_message_id AS "replyToMessageId",m.speaker_person_id AS "speakerPersonId",m.display_name AS "displayName",m.version,m.created_at AS "createdAt",j.world_context_ref AS "virtualWorld" FROM messages m LEFT JOIN generation_jobs j ON m.author_kind='persona' AND j.account_id=m.account_id AND j.id=m.generation_job_id WHERE m.account_id=$1 AND m.conversation_id=ANY($2::uuid[]) AND m.removed_at IS NULL ORDER BY m.conversation_id,m.sequence,m.id`, [accountId, conversations.map(conversation => conversation.id)])).rows
     const messages=messageRows.map(({virtualWorld,...message})=>virtualWorld?{...message,virtualWorld}:message)
     const letters=(await db.query('SELECT * FROM letters WHERE account_id=$1 AND person_id=ANY($2::uuid[]) AND removed_at IS NULL ORDER BY id',[accountId,visible])).rows
     const letterIds=letters.map(row=>row.id)
@@ -101,10 +110,11 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
       FROM chat_reply_speech s JOIN messages m ON m.account_id=s.account_id AND m.conversation_id=s.conversation_id AND m.id=s.message_id
       WHERE s.account_id=$1 AND s.message_id=ANY($2::uuid[]) AND s.source_version=m.version AND s.state='ready' ORDER BY s.id`,
       [accountId,messages.map(message => message.id)])).rows : undefined
-    const data = { callSessions, ...(replySpeech === undefined ? {} : { replySpeech }), storyBranches,storyMessages,storyJobs,storyEvents,offlineLifePlans,offlineLifeRuns,conversations, messages, messageMedia, photoReplyJobs, worldEvents, worldActionJobs, letters, letterReplies, letterReplyJobs, letterReadCursors,gatherReplyJobs,gatherReplyParticipants,gatherReplySlots }, serialized = JSON.stringify(data)
+    const data = { ...(encounterHistory.length?{encounterHistory}:{}), callSessions, ...(replySpeech === undefined ? {} : { replySpeech }), storyBranches,storyMessages,storyJobs,storyEvents,offlineLifePlans,offlineLifeRuns,conversations, messages, messageMedia, photoReplyJobs, worldEvents, worldActionJobs, letters, letterReplies, letterReplyJobs, letterReadCursors,gatherReplyJobs,gatherReplyParticipants,gatherReplySlots }, serialized = JSON.stringify(data)
     if (Buffer.byteLength(serialized) > LIMIT) throw new ConversationError(413, 'EXPORT_TOO_LARGE', 'The export exceeds the supported size.')
     await db.query('COMMIT')
     const stillVisible = (await dependencies.persons(accountId)).map(person => person.id).sort()
+    if(JSON.stringify(encounterHistory)!==JSON.stringify(await encounterExport()))throw new ConversationError(409,'EXPORT_STALE','Encounter access changed while exporting.')
     if (JSON.stringify(stillVisible) !== JSON.stringify(visible)) throw new ConversationError(409, 'EXPORT_STALE', 'Person access changed while exporting.')
     return { schemaVersion: 1, domain: 'conversations' as const, accountId, capturedAt, revision: createHash('sha256').update(serialized).digest('hex'), data }
   } catch (error) { await db.query('ROLLBACK'); throw error } finally { db.release() }
@@ -130,6 +140,7 @@ export async function eraseConversations(pool: Pool, queueSchema: string, accoun
     if(queue)await db.query(`DELETE FROM "${queueSchema}".job WHERE name='photo.reply.v1' AND data->>'jobId' IN(SELECT id::text FROM photo_reply_jobs WHERE account_id=$1)`,[accountId])
     if(queue)await db.query(`DELETE FROM "${queueSchema}".job WHERE (name='story.reply.v1' AND data->>'jobId' IN(SELECT id::text FROM story_jobs WHERE account_id=$1)) OR(name='world.life.v1' AND data->>'jobId' IN(SELECT id::text FROM offline_life_runs WHERE account_id=$1))`,[accountId])
     await db.query('SET CONSTRAINTS ALL DEFERRED')
+    await db.query('DELETE FROM encounter_plans WHERE account_id=$1',[accountId])
     for (const table of ['call_grants','call_sessions','story_events','story_messages','story_jobs','story_branches','person_world_events','offline_life_runs','offline_life_plans','message_media','photo_reply_jobs','conversation_commands', 'outbox_events', 'letter_read_cursors','letter_replies','letter_reply_jobs','letters','gather_reply_slots','gather_reply_participants','gather_reply_jobs','generation_jobs', 'messages', 'conversations']) await db.query('DELETE FROM ' + table + ' WHERE account_id=$1', [accountId])
     await db.query('COMMIT'); return { accountId, requestId, erasedAt, alreadyErased: false }
   } catch (error) { await db.query('ROLLBACK'); throw error } finally { db.release() }

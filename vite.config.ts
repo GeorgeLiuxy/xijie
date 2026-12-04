@@ -41,7 +41,7 @@ export default defineConfig(({ mode }) => {
     ...(conversationsTarget ? {
       '^/v1/search\\?(?:[^&]*&)*scope=conversations(?:&|$)': { target: conversationsTarget },
       '^/v1/persons/[^/]+/letters([/?]|$)': { target: conversationsTarget },
-      '^/v1/persons/[^/]+/(story-branches|offline-life)([/?]|$)':{target:conversationsTarget},
+      '^/v1/persons/[^/]+/(story-branches|offline-life|encounters)([/?]|$)':{target:conversationsTarget},
       '^/v1/(story-branches|story-generation-jobs)([/?]|$)':{target:conversationsTarget},
     } : {}),
     ...(memoriesTarget ? {
@@ -94,7 +94,7 @@ export default defineConfig(({ mode }) => {
       port: parseInt(process.env.PORT || '8443'),
       strictPort: true,
       proxy: serviceProxy,
-      fs: { allow: [frontendRoot, path.resolve(__dirname, 'node_modules')] },
+      fs: { allow: [frontendRoot, path.resolve(__dirname, 'node_modules'), path.resolve(__dirname, 'backend/services/people/src/profile-clues.ts')] },
       watch: {
         ignored: [
           '**/.figma/**',

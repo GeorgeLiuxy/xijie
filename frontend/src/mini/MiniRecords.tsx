@@ -89,11 +89,11 @@ function AccountEntry() {
     onPasswordComplete: identity.completePassword, onRetry: () => { void recheck() },
   }
   return <main className="relative mx-auto min-h-screen max-w-xl bg-canvas text-ink">
-    {checking && <p role="status" className="px-5 py-12">{zh ? '正在确认西界账号…' : 'Checking your Xijie account…'}</p>}
+    {checking && <p role="status" className="px-5 py-12">{zh ? '正在确认西界账号…' : 'Checking your Elynear account…'}</p>}
     <div hidden={checking}>
       {view.kind === 'signed-out' && <div className="relative h-[100dvh] min-h-[320px]">
         <AuthFlow intro={false} embedded={embedded} method={method} onMethodChange={setMethod}
-          message={zh ? '登录西界账号，查看或写下你的私人文字记录。' : 'Sign in to your Xijie account to read and write private records.'} />
+          message={zh ? '登录西界账号，查看或写下你的私人文字记录。' : 'Sign in to your Elynear account to read and write private records.'} />
       </div>}
       {view.kind === 'unavailable' && <div className="px-5 py-12">
         <h1 className="font-serif text-3xl">{zh ? '我的记录' : 'My records'}</h1>
@@ -135,7 +135,7 @@ function RecordBook({ view, revision, onUnauthorized, draft, setDraft, savedText
       if (confirmed) {
         const cleared = savedText === undefined || keepDraft('')
         setDraft(''); setQuery('')
-        setMessage(cleared ? (zh ? '已保存到西界账号。' : 'Saved to your Xijie account.')
+        setMessage(cleared ? (zh ? '已保存到西界账号。' : 'Saved to your Elynear account.')
           : (zh ? '已保存到西界账号，窗口草稿未能移除。请放弃旧草稿。' : 'Saved to your account. The window draft could not be cleared. Discard the old draft.'))
         reload()
       }

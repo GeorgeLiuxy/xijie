@@ -2,6 +2,65 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { createGenerationProvider } from '../dist/provider.js'
+import { personPerspective } from '../dist/person-reply-style.js'
+
+test('direct replies keep the actor, latest turn and conversation breaks distinct across personae', async t => {
+  const cases = [
+    {story:'他习惯先听完，再问要不要帮忙。', tone:'quiet', text:'面试砸了。先别劝我。', followUp:'算了，我们聊点别的吧。', gap:5, expected:undefined},
+    {story:'她平时会打趣，遇到正经事就收起来。', tone:'witty', text:'大家都笑了，我没觉得好笑。', followUp:'今天有件真的好笑的事。', gap:18 * 60, expected:2},
+    {story:'They usually ask one practical question.', tone:'stern', text:'No advice today.', followUp:'Actually, can we work it out together?', gap:3, expected:undefined},
+    {story:'她平时先听我说，遇到不同意见会直说。', tone:'gentle', text:'我还在为比赛失落。', followUp:'后来有转机，选上了！', gap:2 * 24 * 60, expected:2},
+    {story:'习惯直接回答。', tone:'quiet', text:'我去了集市。', followUp:'你在那儿见过小舟吗？', gap:12, expected:undefined},
+    {story:'有疑问会坦白说。', tone:'gentle', text:'还没把名单贴出去。', followUp:'改一下，名单昨晚就贴出去了。现在还有什么办法？', gap:2, expected:undefined},
+    {story:'Careful about promises.', tone:'gentle', text:'I thought the invitations had already gone out.', followUp:'Actually, they are still drafts. What do you think?', gap:8, expected:undefined},
+    {story:'她讲究分寸。', tone:'quiet', text:'我们讨论一下。', followUp:'如果都已经寄出去了，你会怎么收场？我是在打比方。', gap:1, expected:undefined},
+    {story:'她会坦白讲出担心。', tone:'gentle', text:'我们两个定好了周三轮值。', followUp:'我发了改期通知，对方还没回复。你怎么看？', gap:2, expected:undefined},
+  ]
+  const env={NODE_ENV:'test',MODEL_EXECUTION_ENABLED:'true',MODEL_BASE_URL:'https://api.openai.com/v1',MODEL_NAME:'gpt-6-luna',MODEL_API_KEY:'synthetic-key',MODEL_ALLOWED_ACCOUNT_IDS:'',MODEL_API_KEY_FILE:undefined}
+  for (const [key,value] of Object.entries(env)) {
+    const old=process.env[key]
+    if(value===undefined)delete process.env[key];else process.env[key]=value
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old})
+  }
+  for (const c of cases) {
+    const accountId=randomUUID()
+    process.env.MODEL_ALLOWED_ACCOUNT_IDS=accountId
+    const at=minute=>new Date(Date.UTC(2026,1,1,12,minute)).toISOString()
+    const messages=[
+      {author:{kind:'self'},text:c.text,createdAt:at(0)},
+      {author:{kind:'persona'},text:'A reply in this conversation.',createdAt:at(1)},
+      {author:{kind:'self'},text:c.followUp,createdAt:at(1+c.gap)},
+    ]
+    const provider=createGenerationProvider({fetch:async (_url,req)=>{
+      const wire=JSON.parse(req.body).messages
+      const instruction=wire[0].content
+      const context=JSON.parse(instruction.slice(instruction.indexOf('{"name"')))
+      assert.equal(context.story,c.story)
+      assert.equal(context.userResponsePreferences.conversationTone,c.tone)
+      assert.equal(context.earlierTurnCount,c.expected)
+      assert.ok(instruction.includes(personPerspective.trim()))
+      assert.match(instruction,/已经做完的事.+事后沟通、更正或补救/u)
+      assert.match(instruction,/作假设或更正先前叙述时，照最新原话/u)
+      assert.match(instruction,/只在原话确有既有约定.+仍可能未经对方同意/u)
+      assert.match(instruction,/对方只说遇到困难时，直接接这个困难/u)
+      assert.match(instruction,/用户.*提出更正时，立即调整/u)
+      assert.match(instruction,/分清用户明说的感受/u)
+      assert.match(instruction,/一次往事可以作为例子/u)
+      assert.match(instruction,/不要凭空认人或断言从没见过/u)
+      assert.match(instruction,/按已知习惯选第一反应/u)
+      assert.match(instruction,/平常倾听的人可以只接一句/u)
+      assert.match(instruction,/不用查询系统、资料或记录的口吻/u)
+      assert.deepEqual(wire.slice(1).map(({role,content})=>[role,content]),[
+        ['user',c.text],['assistant',messages[1].text],['user',c.followUp],
+      ])
+      for(const forbidden of ['offline-event-sentinel','other-person-encounter-sentinel',accountId,messages[0].createdAt])assert(!req.body.includes(forbidden))
+      return Response.json({id:'mock',object:'chat.completion',created:1,model:'fixture',choices:[{index:0,message:{role:'assistant',content:'Test transport.'},finish_reason:'stop'}]})
+    }})
+    await provider.generate({accountId,jobId:randomUUID(),attemptId:randomUUID(),aiTextProcessing:{allowed:true,authorizationVersion:1},
+      person:{id:randomUUID(),displayName:'Fictional test person',story:c.story,conversationTone:c.tone},messages,
+      worldEvents:[{memory:'offline-event-sentinel'}],encounters:[{name:'other-person-encounter-sentinel'}],signal:new AbortController().signal})
+  }
+})
 
 test('SDK requires independent AI consent and the authorized provider before transmitting text', async t => {
   const names = ['MODEL_BASE_URL','MODEL_NAME','MODEL_API_KEY','MODEL_EXECUTION_ENABLED','MODEL_ALLOWED_ACCOUNT_IDS','NODE_ENV']

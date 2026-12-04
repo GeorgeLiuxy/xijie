@@ -6,6 +6,10 @@ export const modelPurposes={conversations:['text_reply','world_action','letter_r
 export type ModelService=keyof typeof modelPurposes
 export class ModelExecutionError extends Error{constructor(readonly status:number,readonly code:string){super(code)}}
 const knownPurposes = new Set<string>(Object.values(modelPurposes).flat())
+export function directChatModelAvailable(accountId: string) {
+ try { return modelAccountAllowed(accountId) && modelPurposeAllowed('text_reply') }
+ catch { return false }
+}
 function modelPurposeAllowed(purpose: string) {
  const configured = process.env.MODEL_ALLOWED_PURPOSES
  if (configured === undefined) return true
@@ -15,12 +19,22 @@ function modelPurposeAllowed(purpose: string) {
 const required:Record<string,string[]>={speech_reply:['storyStorage','chatReplySpeech'],voice_call:['storyStorage','voiceCalls'],text_reply:['storyStorage','aiTextProcessing'],world_action:['storyStorage','aiTextProcessing','worldActionProcessing'],letter_reply:['storyStorage','letterStorage','letterReplies'],gather_reply:['storyStorage','gatherReplies'],photo_reply:['storyStorage','chatPhotoStorage','chatImageReplies'],story_branch:['storyStorage','aiTextProcessing','storyBranches'],offline_life:['storyStorage','aiTextProcessing','worldActionProcessing','offlineLife'],memory_suggest:['storyStorage','aiTextProcessing'],automatic_memory:['storyStorage','aiTextProcessing'],memory_echo:['storyStorage','aiTextProcessing'],gift_return:['giftStorage','giftReturns']}
 const positive=(name:string,fallback:number,max:number)=>{const v=process.env[name]??String(fallback);if(!/^[1-9][0-9]*$/.test(v)||Number(v)>max)throw new Error('Invalid '+name);return Number(v)}
 const modelGrants=(grants:Record<string,any>,purpose:string)=>{
- const {personVoiceStorage,chatReplySpeech,...model}=grants
+ const {personVoiceStorage,chatReplySpeech,directTextProcessing,...model}=grants
+ if (purpose === 'text_reply' && directTextProcessing) return {...model, directTextProcessing}
  return purpose==='speech_reply'?{storyStorage:model.storyStorage,chatReplySpeech,productionModelExecution:model.productionModelExecution}:model
 }
 export class ModelExecutionStore{
  constructor(private readonly pool:Pool,private readonly consents:ConsentStore){}
- private valid(purpose:string,grants:Record<string,any>){return (required[purpose]??[]).every(key=>grants[key]?.allowed===true)&&Boolean(required[purpose])&&(purpose!=='automatic_memory'||grants.aiTextProcessing?.automaticMemoryAllowed===true)&&(purpose!=='memory_echo'||grants.aiTextProcessing?.privateFeedProcessingAllowed===true)&&(process.env.NODE_ENV!=='production'||grants.productionModelExecution?.allowed===true)}
+ private valid(purpose:string,grants:Record<string,any>){
+  const permissions = required[purpose]
+  if (!permissions || (process.env.NODE_ENV === 'production' && grants.productionModelExecution?.allowed !== true)) return false
+  if (purpose === 'automatic_memory' && grants.aiTextProcessing?.automaticMemoryAllowed !== true) return false
+  if (purpose === 'memory_echo' && grants.aiTextProcessing?.privateFeedProcessingAllowed !== true) return false
+  return permissions.every(key => {
+   if (purpose === 'text_reply' && key === 'aiTextProcessing') return (grants.directTextProcessing ?? grants.aiTextProcessing)?.allowed === true
+   return grants[key]?.allowed === true
+  })
+ }
  async eligible(service:ModelService,purpose:string,after?:string){
   if(!['automatic_memory','memory_echo'].includes(purpose)||!(modelPurposes[service] as readonly string[]).includes(purpose))throw new ModelExecutionError(403,'FORBIDDEN')
   if (!modelPurposeAllowed(purpose)) return {items: [], nextCursor: null}

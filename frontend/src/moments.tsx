@@ -1,13 +1,14 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { PostRetryJournal } from './serviceSocial'
+import type { FeedReadStatus, PostRetryJournal } from './serviceSocial'
 import type { PreviewSaveFailure } from './previewAccountStorage'
+import { MaterialGuidance } from './auth/MaterialGuidance'
 import { devicePostKey, DraftChanged, readDevicePost, writeDevicePost, type DevicePostRecord, type MissingPhoto } from './devicePostDraft'
 import {useContentReports} from './ContentReports'
 import { useI18n, isZh, type WorldId } from './i18n'
 import { accountOwner, loadUser, USER_STORE, type Author, type Person, type Post, type User } from './model'
 import { socialPhotoDataUrl } from './serviceMedia'
 import { PrivatePhoto, type ReadPrivatePhoto } from './PrivatePhoto'
-import { WORLDS, WorldScene } from './worlds'
+import { DAY_WORLD_SCENES, WORLDS, WorldScene } from './worlds'
 import { DeepField, Lens } from './fx'
 import { I, NightCtx, Sheet, Toast, haptic, useStatusTone } from './ui'
 import { PersonalGiftScene } from './gifts/PersonalGiftScene'
@@ -180,7 +181,7 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
   }
   return {
     read: () => value, update: (patch: Partial<PostDraft>) => { update(patch); scheduleAutoSave() },
-    clear, key, refresh, adopt: () => adopt(value.saved),
+    clear, key, serviceAccount: !!accountId, refresh, adopt: () => adopt(value.saved),
     activate: () => { active = true; void Promise.resolve().then(refresh) },
     stop: () => { active = false; ++readId; clear() },
     save: () => save(), enableAutoSave: () => { update({ autoSave: true }); return save(true) }, flushAutoSave,
@@ -260,9 +261,9 @@ export function useMomentsPostDraft(owner: string, accountId?: string, session?:
   return draft
 }
 
-export function Moments({ user, people, posts, postDraft, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
+export function Moments({ user, people, posts, postDraft, readStatus = 'ready', onRetryRead, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
   user: User; people: Person[]; posts: Post[]; filter?: number | 'me'
-  postDraft: ReturnType<typeof createPostDraft>
+  postDraft: ReturnType<typeof createPostDraft>; readStatus?: FeedReadStatus; onRetryRead?: () => void
   onBack?: () => void; onPost?: (text: string, images: string[], journal?: PostRetryJournal) => void | boolean | PreviewSaveFailure | Promise<boolean>; onLike: (postId: number) => void | boolean | Promise<boolean>
   onRemove?: (postId: number, expectedVersion?: number) => Promise<boolean>; readPhoto?: ReadPrivatePhoto
   onComment: (postId: number, text: string, to?: Author, replyToCommentId?: string) => void | boolean | Promise<boolean>; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
@@ -452,7 +453,10 @@ export function Moments({ user, people, posts, postDraft, filter, giftOwner, foc
             <button className="min-h-11 text-sky-deep" onClick={() => { void postDraft.refresh() }}>{zh ? '重试读取本机草稿' : 'Retry loading device draft'}</button>
           </div>}
           {self && giftOwner && onReceivedGift && <ReceivedGiftsShelf owner={giftOwner} onOpen={onReceivedGift}/>}
-          {list.length === 0 && <p className="px-10 py-12 text-center text-[13.5px] leading-relaxed text-muted">{self ? (isZh(lang) ? '这里会留下你发布的日常，也可以陈列收到的心意。' : 'A place for your own moments and the gifts you choose to display.') : owner ? t('moments.ofEmpty') : t('moments.empty')}</p>}
+          {list.length === 0 && (readStatus === 'ready' ? <p className="px-10 py-12 text-center text-[13.5px] leading-relaxed text-muted">{self ? (isZh(lang) ? '这里会留下你发布的日常，也可以陈列收到的心意。' : 'A place for your own moments and the gifts you choose to display.') : owner ? t('moments.ofEmpty') : t('moments.empty')}</p> : <div className="px-10 py-12 text-center text-[14px] text-ink-soft">
+            <p role="status">{readStatus === 'loading' ? (zh ? '正在读取动态…' : 'Loading posts…') : (zh ? '暂时无法读取动态。' : 'Your posts could not be loaded.')}</p>
+            {readStatus === 'error' && onRetryRead && <button className="mt-2 min-h-11 rounded-full px-4 text-sky-deep" onClick={onRetryRead}>{zh ? '重新读取' : 'Try again'}</button>}
+          </div>)}
           {list.map((p, i) => (
             <PostItem key={p.id} p={p} index={i} people={people} user={user} nameOf={nameOf} ago={ago} zh={zh} menuOpen={menu === p.id}
               readPhoto={readPhoto} onPhoto={(index) => { setMenu(null); setViewing({ postId: p.id, index }) }} onRemove={onRemove && p.author === 'me' && p.kind === 'mine' ? () => { setMenu(null); setRemoving(p) } : undefined}
@@ -509,7 +513,7 @@ export function Moments({ user, people, posts, postDraft, filter, giftOwner, foc
       </Sheet>}
       {viewed && viewing && photoCount > 0 && <Sheet tall title={zh ? `照片 ${viewing.index + 1} / ${photoCount}` : `Photo ${viewing.index + 1} / ${photoCount}`} onClose={() => setViewing(null)}>
         {viewed.media?.[viewing.index] && readPhoto ? <PrivatePhoto postId={viewed.id} photo={viewed.media[viewing.index]} read={readPhoto} contain label={zh ? '查看照片' : 'View photo'} className="h-[58vh] w-full rounded-xl" />
-          : viewed.images[viewing.index] && <img src={viewed.images[viewing.index]} alt={zh ? '发布的照片' : 'Posted photo'} className="h-[58vh] w-full rounded-xl object-contain" />}
+          : viewed.images[viewing.index] && <img src={postPhotoSource(viewed, viewed.images[viewing.index], night)} alt={zh ? '发布的照片' : 'Posted photo'} className="h-[58vh] w-full rounded-xl object-contain" />}
         {photoCount > 1 && <div className="mt-4 flex items-center justify-between gap-3"><button disabled={viewing.index === 0} onClick={() => setViewing({ ...viewing, index: viewing.index - 1 })} className="min-h-11 rounded-full bg-paper px-5 text-[14px] text-ink ring-1 ring-line disabled:opacity-40">{zh ? '上一张' : 'Previous'}</button><button disabled={viewing.index === photoCount - 1} onClick={() => setViewing({ ...viewing, index: viewing.index + 1 })} className="min-h-11 rounded-full bg-paper px-5 text-[14px] text-ink ring-1 ring-line disabled:opacity-40">{zh ? '下一张' : 'Next'}</button></div>}
       </Sheet>}
       {unavailableText && <Toast text={unavailableText} dark={night} />}
@@ -518,12 +522,19 @@ export function Moments({ user, people, posts, postDraft, filter, giftOwner, foc
 }
 
 /* ------------------------------- 一条动态 ------------------------------- */
+function postPhotoSource(post: Post, src: string, night: boolean) {
+  const world = post.world
+  const stockScene = post.kind === 'world' || post.kind === 'echo'
+  return !night && !post.serverId && stockScene && world && src === WORLDS[world].img ? DAY_WORLD_SCENES[world] : src
+}
+
 function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, onComment, onProfile, onWorld, readPhoto, onPhoto, onRemove }: {
   p: Post; index: number; people: Person[]; user: User; nameOf: (a: Author) => string; ago: (ts: number) => string; zh: boolean; menuOpen: boolean
   onMenu: (id: number | null, anchor?: HTMLElement) => void; onLike: () => void | boolean | Promise<boolean>; onComment: (to?: Author, replyToCommentId?: string, toName?: string) => void; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
   readPhoto?: ReadPrivatePhoto; onPhoto: (index: number) => void; onRemove?: () => void
 }) {
   const { t } = useI18n()
+  const night = useContext(NightCtx)
   const reports=useContentReports()
   const liking = useRef(false), mounted = useRef(true)
   const [likePending, setLikePending] = useState(false)
@@ -567,8 +578,8 @@ function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, o
         {p.media?.length && readPhoto ? p.media.length === 1
           ? <PrivatePhoto postId={p.id} photo={p.media[0]} read={readPhoto} label={zh ? '查看第 1 张照片' : 'View photo 1'} onOpen={() => onPhoto(0)} className="mt-2.5 h-52 w-[74%] rounded-xl ring-1 ring-black/5" />
           : <div className="mt-2.5 grid w-[88%] grid-cols-3 gap-1.5">{p.media.slice(0, 9).map((photo, i) => <PrivatePhoto key={photo.id} postId={p.id} photo={photo} read={readPhoto} label={zh ? `查看第 ${i + 1} 张照片` : `View photo ${i + 1}`} onOpen={() => onPhoto(i)} className="aspect-square w-full rounded-lg" />)}</div>
-          : <>{p.images.length === 1 && <button onClick={() => onPhoto(0)} aria-label={zh ? '查看第 1 张照片' : 'View photo 1'} className="mt-2.5 block h-52 w-[74%] overflow-hidden rounded-xl ring-1 ring-black/5"><img src={p.images[0]} alt="" className="h-full w-full object-cover" /></button>}
-            {p.images.length > 1 && <div className="mt-2.5 grid w-[88%] grid-cols-3 gap-1.5">{p.images.slice(0, 9).map((s, i) => <button key={i} onClick={() => onPhoto(i)} aria-label={zh ? `查看第 ${i + 1} 张照片` : `View photo ${i + 1}`} className="aspect-square w-full overflow-hidden rounded-lg"><img src={s} alt="" className="h-full w-full object-cover" /></button>)}</div>}</>}
+          : <>{p.images.length === 1 && <button onClick={() => onPhoto(0)} aria-label={zh ? '查看第 1 张照片' : 'View photo 1'} className="mt-2.5 block h-52 w-[74%] overflow-hidden rounded-xl ring-1 ring-black/5"><img src={postPhotoSource(p, p.images[0], night)} alt="" className="h-full w-full object-cover" /></button>}
+            {p.images.length > 1 && <div className="mt-2.5 grid w-[88%] grid-cols-3 gap-1.5">{p.images.slice(0, 9).map((s, i) => <button key={i} onClick={() => onPhoto(i)} aria-label={zh ? `查看第 ${i + 1} 张照片` : `View photo ${i + 1}`} className="aspect-square w-full overflow-hidden rounded-lg"><img src={postPhotoSource(p, s, night)} alt="" className="h-full w-full object-cover" /></button>)}</div>}</>}
 
         <div className="mt-2.5 flex items-center gap-2">
           <span className="text-[12px] text-muted shrink-0">{ago(p.at)}</span>
@@ -660,7 +671,8 @@ function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, on
             : zh ? '本机暂时无法保存，动态未发表。请保留此页，检查浏览器的存储设置后重试。' : 'This device could not save the post. Keep this page open, check browser storage settings, and try again.'}
         </p>}
         <button onClick={onPost} disabled={busy || needsReview || postState.missingPhotos.length > 0 || excess > 0 || (!text.trim() && !imgs.length)} aria-busy={pending} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-60">{pending ? zh ? '正在发布…' : 'Publishing…' : zh ? '发表到私人空间' : 'Post to my private space'}</button></>}>
-      <textarea autoFocus disabled={pending} value={text} onChange={(e) => onText(e.target.value)} rows={5} placeholder={t('moments.post.ph')} aria-label={t('moments.post.ph')} aria-invalid={excess > 0} aria-describedby={excess > 0 ? 'post-length-feedback' : undefined} className="w-full resize-none bg-transparent outline-none text-[17px] leading-relaxed text-ink placeholder:text-muted" />
+      {postDraft.serviceAccount && <MaterialGuidance field="post" zh={zh} id="post-material-scope" />}
+      <textarea autoFocus disabled={pending} value={text} onChange={(e) => onText(e.target.value)} rows={5} placeholder={t('moments.post.ph')} aria-label={t('moments.post.ph')} aria-invalid={excess > 0} aria-describedby={[postDraft.serviceAccount && 'post-material-scope', excess > 0 && 'post-length-feedback'].filter(Boolean).join(' ') || undefined} className="w-full resize-none bg-transparent outline-none text-[17px] leading-relaxed text-ink placeholder:text-muted" />
       {excess > 0 && <p id="post-length-feedback" role="status" className="text-[13px] text-coral">{zh ? `请再精简 ${excess} 个字，就可以发表。` : `Shorten your post by ${excess} more character${excess === 1 ? '' : 's'}.`}</p>}
       <p role="status" className="mt-3 text-[13px] text-ink-soft">{zh ? `照片 ${imgs.length} / ${maxPostPhotos} 张` : `Photos: ${imgs.length} / ${maxPostPhotos}`}</p>
       {postState.overLimit > 0 && <p role="status" className="mt-1 text-[14px] text-ink">{zh ? `最后选择的 ${postState.overLimit} 张照片超出上限，未添加。可移除已选照片后重新选择。` : `The last ${postState.overLimit} selected exceeded the photo limit. Remove a photo to choose another.`}</p>}
@@ -719,9 +731,10 @@ function MeAvatar({ nick, size }: { nick: string; size: number }) {
   )
 }
 function WorldBadge({ world }: { world: WorldId }) {
+  const night = useContext(NightCtx)
   return (
     <span className="relative block h-[46px] w-[46px] overflow-hidden rounded-full" style={{ boxShadow: `0 0 0 1px rgba(235,201,149,0.75), 0 0 16px -2px ${WORLDS[world].glow}` }}>
-      <img src={WORLDS[world].thumb} alt="" className="h-full w-full object-cover" />
+      <img src={night ? WORLDS[world].thumb : DAY_WORLD_SCENES[world]} alt="" className="h-full w-full object-cover" />
       <span className="absolute inset-0" style={{ background: 'radial-gradient(circle at 30% 25%, rgba(255,255,255,0.5), transparent 45%), radial-gradient(circle at 75% 80%, rgba(0,0,0,0.5), transparent 58%)' }} />
     </span>
   )

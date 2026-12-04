@@ -24,7 +24,7 @@ https://app.example.test:8443 {
         reverse_proxy @memoryJob 127.0.0.1:3104
         @identity path /v1/auth/* /v1/sessions/* /v1/accounts/* /v1/policies/* /v1/data-request-receipts/* /v1/referrals/* /v1/public/referrals/* /v1/content-reports /v1/content-reports/*
         reverse_proxy @identity 127.0.0.1:3101
-        @letters path /v1/persons/*/letters /v1/persons/*/letters/* /v1/persons/*/story-branches /v1/persons/*/story-branches/* /v1/persons/*/offline-life /v1/persons/*/offline-life/*
+        @letters path /v1/persons/*/letters /v1/persons/*/letters/* /v1/persons/*/story-branches /v1/persons/*/story-branches/* /v1/persons/*/offline-life /v1/persons/*/offline-life/* /v1/persons/*/encounters /v1/persons/*/encounters/*
         reverse_proxy @letters 127.0.0.1:3103
         @memories path /v1/persons/*/memories /v1/persons/*/memories/* /v1/persons/*/memory-candidates /v1/persons/*/memory-candidates/* /v1/persons/*/memory-imports /v1/search
         reverse_proxy @memories 127.0.0.1:3104

@@ -178,6 +178,12 @@ Gifts 在新寄件接受时捕获账号访问、赠礼保存、文字保存和�
 
 `node node_modules/typescript/bin/tsc -p tsconfig.json` 编译，`node dist/migrate.js` 使用本服务的 `DATABASE_URL` 按校验和迁移。
 
+### 服务条款回执
+
+迁移 `038_service_terms.sql` 归档中英文 1.0 正文。迁移 `039_elynear_terms.sql` 仅将英文品牌名称更新为 Elynear，英文条款为 1.1，中文仍为 1.0。发布后续版本时，使用新迁移追加每种语言的递增 `edition`、展示版本与完整正文。先完成身份服务迁移，再发布相同文本的 `frontend/public/legal/terms.{zh-CN,en}.txt`。摘要按 UTF-8 编码、LF 换行计算，保留末尾换行。已发布版本不可修改。新登录提交已勾选正文的摘要；版本落后时返回 `412 TERMS_CHANGED`，需要重新阅读和勾选。
+
+`GET /v1/accounts/me/terms-receipts` 要求有效会话及匹配的 `X-Xijie-Expected-Session`。每个版本与语言保留首次成功认证对应的提交时间、登录确认时间和原文。老客户端省略摘要时维持既有登录流程，历史回执从可验证记录开始。账号资料导出包含这些回执，注销时清除账号关联。
+
 测试使用独立 PostgreSQL 连接 `XIJIE_TEST_DATABASE_URL`；每个用例创建自己的随机 schema，结束时仅清理该 schema。执行 `node --run test`，包括数据权利和私人空间授权回归。
 
 AI 授权测试覆盖旧账号升级、政策版本重确认、无默认 AI 许可、两次独立登录、账号隔离、不同用途独立、同键并发、旧操作重放、用途版本竞争、撤回／再允许、告知 ABA、政策更新及数据库级来源约束；测试不调用模型、不修改业务数据库。

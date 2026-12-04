@@ -11,27 +11,26 @@ import { ResidenceGift } from '../gifts/ResidenceGift'
 import {StoryControls} from './StoryControls'
 import type {ReferralContext} from '../serviceReferrals'
 import type {StoryBranch} from '../serviceStoryControls'
-import tideFar from '../study/assets/tide/landfall.webp'
+import { DAY_WORLD_SCENES } from '../worlds'
 import tideNear from '../study/assets/tide/threshold-close.webp'
-import islesFar from '../study/assets/isles/landfall.webp'
 import islesNear from '../study/assets/isles/threshold-close.webp'
 import './world-view.css'
 
 const places = {
   courtyard: {
-    far: `${import.meta.env.BASE_URL}experience/courtyard-v2.jpg`, near: `${import.meta.env.BASE_URL}experience/courtyard-v2.jpg`,
+    far: DAY_WORLD_SCENES.courtyard, near: DAY_WORLD_SCENES.courtyard,
     place: ['雨后的旧院', 'The courtyard after rain'], seat: ['檐下 · 茶桌', 'Under the eaves'],
     invitation: ['坐到桌边', 'Sit by the table'],
     line: ['雨停了。\n在这儿坐一会儿。', 'The rain has stopped.\nStay for a while.'],
   },
   tide: {
-    far: tideFar, near: tideNear,
+    far: DAY_WORLD_SCENES.tide, near: tideNear,
     place: ['幽水渡口', 'Stillwater crossing'], seat: ['灯下 · 船舱', 'By the cabin lantern'],
     invitation: ['走进船舱', 'Step aboard'],
     line: ['渡口的灯亮着。\n这里不必赶路。', 'A lantern by the water.\nThere is no hurry.'],
   },
   isles: {
-    far: islesFar, near: islesNear,
+    far: DAY_WORLD_SCENES.isles, near: islesNear,
     place: ['虹桥云站', 'Cloudbridge station'], seat: ['云间 · 长椅', 'The platform bench'],
     invitation: ['到长椅旁坐坐', 'Sit by the bench'],
     line: ['云从桥下经过。\n在这里，停一停。', 'Clouds pass beneath the bridge.\nRest here a moment.'],

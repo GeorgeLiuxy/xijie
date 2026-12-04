@@ -8,12 +8,167 @@ import pg from 'pg'
 import { ConsentStore } from '../dist/consent-store.js'
 import { IdentityErrors, IdentityModule, identityHeaders } from '../dist/http.js'
 import { IdentityStore } from '../dist/store.js'
+import { preparePrivacyNotice, publishPrivacyNotice } from '../scripts/privacy-notice.mjs'
+import { prepareMaterialPolicies, publishMaterialPolicies } from '../scripts/material-policies.mjs'
 
 const connectionString = process.env.XIJIE_TEST_DATABASE_URL
 if (!connectionString) throw new Error('Set XIJIE_TEST_DATABASE_URL to a PostgreSQL integration test database.')
 
 const { Pool } = pg
 const hash = value => createHash('sha256').update(value).digest('hex')
+
+test('privacy notice publication keeps historical reads, requires reviewed facts and creates no user decisions', async () => {
+  const contactDomain = 'release-' + randomUUID() + '.org'
+  const data = {
+    previousVersion: 4, publicContact: 'https://' + contactDomain + '/contact',
+    'zh-CN': { operator: '隔离测试机构', dataUses: '本次仅使用合成账号信息。', recipientsAndRegions: '当前测试在独立本机处理，不对外发送。', retention: '测试实例结束时清理资料。' },
+    en: { operator: 'Isolated QA Operator', dataUses: 'This test uses synthetic account data only.', recipientsAndRegions: 'Processing stays in the local test instance.', retention: 'The fixture is removed when the test finishes.' },
+  }
+  const release = preparePrivacyNotice(data)
+  assert.equal(release.version, 5)
+  assert.equal(release.bodies.en.split('\n')[0], 'Elynear (西界) Privacy Policy · Version 5')
+  assert.match(release.bodies.en, /must pass manual review/)
+  assert.match(release.bodies['zh-CN'], /获授权的审核人员/)
+  const mediaRelease = prepareMaterialPolicies({noticeVersion:6, purposes:{private_person_photo_storage:2, private_photo_storage:2, private_story_storage:2}})
+  for (const policy of mediaRelease.policies) {
+    const photo = policy.kind !== 'private_story_storage'
+    assert.equal(policy.en.includes('must pass manual review'), photo)
+    assert.equal(policy.zh.includes('获授权的审核人员'), photo)
+  }
+  assert.equal(preparePrivacyNotice({...data, publicContact: 'contact@' + contactDomain}).bodies.en.includes('contact@' + contactDomain), true)
+  for (const publicContact of [undefined, '', 'https://127.0.0.1/contact', 'https://one.example.com', 'https://name:secret@' + contactDomain, 'a@localhost', 'a@example.org', 'user@' + contactDomain + '?subject=help']) {
+    assert.throws(() => preparePrivacyNotice({...data, publicContact}))
+  }
+  assert.throws(() => preparePrivacyNotice({...data, en: {...data.en, operator: 'TODO'}}))
+  assert.throws(() => preparePrivacyNotice({...data, 'zh-CN': data.en}))
+  assert.throws(() => preparePrivacyNotice({...data, en: {...data.en, retention: ''}}))
+  const updated = preparePrivacyNotice({...data, en: {...data.en, retention: 'Updated synthetic retention statement.'}})
+  assert.notEqual(release.fingerprint, updated.fingerprint)
+  await assert.rejects(() => publishPrivacyNotice(undefined, updated, release.fingerprint), /SHA-256/)
+
+  const admin = new Pool({connectionString})
+  const schema = 'xijie_privacy_release_' + randomUUID().replaceAll('-', '')
+  const pool = new Pool({connectionString, options: '-c search_path=' + schema})
+  let app
+  try {
+    await admin.query('CREATE SCHEMA ' + schema)
+    for (const name of ['001_identity.sql', '002_consents.sql', '003_embedded_auth.sql', '004_ai_text_processing.sql', '006_automatic_memory_permission.sql', '007_private_feed_permission.sql','009_private_photo_storage.sql','010_private_person_photo_storage.sql','011_virtual_gift_storage.sql']) {
+      await pool.query(await readFile(new URL('../db/' + name, import.meta.url), 'utf8'))
+    }
+    // Rehearse the metadata upgrade against a bilingual notice from the older
+    // publisher and a translation whose public contact does not match.
+    const migration=await readFile(new URL('../db/037_material_policies.sql',import.meta.url),'utf8')
+    const legacy = await pool.connect()
+    await legacy.query('BEGIN')
+    try {
+      for (const version of [5,6]) {
+        const archived=preparePrivacyNotice({...data,previousVersion:version-1})
+        // Migration 037 reads the exact heading used by the pre-Elynear publisher.
+        const legacyEnglish = archived.bodies.en.replace(/^[^\n]+/, 'Elysium (Xijie) Privacy Policy · Version ' + version)
+        await legacy.query(`INSERT INTO policy_versions (id,kind,version,document_zh_cn,document_en)
+          SELECT id,kind,$1,$2,$3 FROM policy_versions WHERE kind='privacy_notice' AND version=4`,
+          [version,archived.bodies['zh-CN'],version===5?legacyEnglish:legacyEnglish.replace(data.publicContact,'admin@'+contactDomain)])
+      }
+      await legacy.query(migration)
+      assert.deepEqual((await legacy.query("SELECT public_contact FROM policy_versions WHERE kind='privacy_notice' AND version>=5 ORDER BY version")).rows,
+        [{public_contact:data.publicContact},{public_contact:null}])
+    } finally { try { await legacy.query('ROLLBACK') } finally { legacy.release() } }
+    await pool.query(migration)
+    const identity = new IdentityStore(pool), store = new ConsentStore(pool, identity)
+    app = await NestFactory.create(IdentityModule.register({secure:false,origin:'http://localhost:5184',clientSecret:randomUUID()}, identity, {}, store), {logger:false,abortOnError:false})
+    app.use(identityHeaders)
+    app.useGlobalFilters(new IdentityErrors())
+    await app.listen(0, '127.0.0.1')
+    const origin = await app.getUrl()
+    const alice = await session(identity, 'privacy-notice-release-qa')
+    const policies = await store.policies('en')
+    const original = policies.find(item => item.kind === 'privacy_notice')
+    const textStorage = policies.find(item => item.kind === 'private_story_storage')
+    const materialConfig = {noticeVersion:5, purposes:{private_story_storage:2,private_person_photo_storage:1}}
+    const materialRelease = prepareMaterialPolicies(materialConfig)
+    assert.throws(() => prepareMaterialPolicies({noticeVersion:5,purposes:{ai_text_processing:1}}))
+    assert.equal(textStorage.materialScope,'synthetic_only')
+    await assert.rejects(publishMaterialPolicies(pool,materialConfig,materialRelease.fingerprint), /public contact/)
+    assert.equal(original.version, 4)
+    const historical = await store.document(original.id, original.version, 'zh-CN')
+    assert.match(historical, /开发联调/)
+    async function choose(policy, decision, expectedAuthorizationVersion) {
+      await store.record(alice.sessionHash, alice.id, randomUUID(), randomUUID(), {
+        policyId: policy.id, version: policy.version, purpose: policy.kind, decision, expectedAuthorizationVersion,
+      })
+    }
+    await choose(original, 'acknowledge', 0)
+    await choose(textStorage, 'grant', 0)
+    assert.equal((await store.authorizations(alice.accountId)).storyStorage.allowed, true)
+    const results = await Promise.all([publishPrivacyNotice(pool, release, release.fingerprint), publishPrivacyNotice(pool, release, release.fingerprint)])
+    assert.deepEqual(results.sort(), ['already published', 'published'])
+    const latest = (await store.policies('en')).find(item => item.kind === 'privacy_notice')
+    assert.equal(latest.version, 5)
+    assert.equal(latest.id, original.id)
+    for (const locale of ['zh-CN', 'en']) {
+      const listing = await fetch(origin + '/v1/policies/current?locale=' + locale)
+      const advertised = (await listing.json()).data.find(item => item.kind === 'privacy_notice')
+      assert.equal(advertised.version, release.version)
+      assert.equal(advertised.publicContact, data.publicContact)
+      const response = await fetch(origin + advertised.documentUrl)
+      assert.equal(response.status, 200)
+      assert.equal(response.headers.get('content-language'), locale)
+      assert.match(response.headers.get('content-type'), /^text\/plain/)
+      const text = await response.text()
+      assert.equal(text, release.bodies[locale])
+      assert(text.includes(data[locale].operator) && text.includes(data.publicContact) && text.includes(data[locale].retention))
+    }
+    assert.equal(await store.document(original.id, 4, 'zh-CN'), historical)
+    assert.deepEqual((await store.policies('en')).filter(item => item.kind !== 'privacy_notice'), policies.filter(item => item.kind !== 'privacy_notice'))
+    const history = await store.history(alice.accountId, 20)
+    assert.equal(history.data.length, 2)
+    assert.equal(history.currentDecisions.privacy_notice, undefined)
+    assert.equal(history.storyStorage.allowed, false)
+    await choose(latest, 'acknowledge', 1)
+    assert.equal((await store.authorizations(alice.accountId)).storyStorage.allowed, false)
+    await choose(textStorage, 'grant', 1)
+    assert.equal((await store.authorizations(alice.accountId)).storyStorage.allowed, true)
+    const drift = {noticeVersion:5,purposes:{...materialConfig.purposes,virtual_gift_storage:9}}
+    await assert.rejects(publishMaterialPolicies(pool,drift,prepareMaterialPolicies(drift).fingerprint), /Recheck/)
+    assert.equal((await store.policies('en')).find(p=>p.kind==='private_person_photo_storage').version,1)
+    await assert.rejects(publishMaterialPolicies(pool,materialConfig,prepareMaterialPolicies(drift).fingerprint), /SHA-256/)
+    const decisionsBefore = (await store.history(alice.accountId,20)).data.length
+    const applied = await Promise.all([1,2].map(()=>publishMaterialPolicies(pool,materialConfig,materialRelease.fingerprint)))
+    assert.deepEqual(applied.sort(),['already published','published'])
+    for (const locale of ['en','zh-CN']) {
+      const {data:listed} = await (await fetch(origin + '/v1/policies/current?locale=' + locale)).json()
+      for (const [purpose,scope] of Object.entries({private_story_storage:'personal_material',private_person_photo_storage:'personal_material',private_photo_storage:'synthetic_only',virtual_gift_storage:'synthetic_only'})) {
+        const item = listed.find(p=>p.kind===purpose)
+        assert.equal(item.materialScope,scope)
+        if (scope === 'personal_material') {
+          const published = materialRelease.policies.find(p=>p.kind===purpose)
+          assert.equal(item.version,published.version)
+          assert.equal(await (await fetch(origin+item.documentUrl)).text(),locale==='en'?published.en:published.zh)
+        }
+      }
+    }
+    assert.equal((await store.history(alice.accountId,20)).data.length,decisionsBefore)
+    assert.equal((await store.authorizations(alice.accountId)).storyStorage.allowed,false)
+    assert.match(await store.document(textStorage.id,2,'zh-CN'),/合成资料开发联调/)
+    const releasedStory = (await store.policies('en')).find(p=>p.kind==='private_story_storage')
+    await choose(releasedStory,'grant',2)
+    assert.deepEqual((await store.authorizations(alice.accountId)).storyStorage,{allowed:true,authorizationVersion:3,privateFeedAllowed:true})
+    await assert.rejects(() => publishPrivacyNotice(pool, updated, updated.fingerprint), /version changed/)
+    const next = preparePrivacyNotice({...data, previousVersion: 5})
+    assert.equal(await publishPrivacyNotice(pool, next, next.fingerprint), 'published')
+    await assert.rejects(() => publishPrivacyNotice(pool, release, release.fingerprint), /version changed/)
+    assert.equal((await store.policies('zh-CN')).find(item => item.kind === 'privacy_notice').version, 6)
+    await assert.rejects(publishMaterialPolicies(pool,materialConfig,materialRelease.fingerprint), /public contact/)
+    const otherPurposes={noticeVersion:6,purposes:{private_photo_storage:1,virtual_gift_storage:1}}
+    await publishMaterialPolicies(pool,otherPurposes,prepareMaterialPolicies(otherPurposes).fingerprint)
+    assert.equal((await store.policies('en')).filter(p=>p.materialScope==='personal_material').length,4)
+  } finally {
+    await app?.close()
+    await pool.end()
+    try { await admin.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE') } finally { await admin.end() }
+  }
+})
+
 
 async function session(store, subject) {
   const browserHash = randomUUID()

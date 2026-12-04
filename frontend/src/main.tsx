@@ -27,3 +27,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     </React.Suspense>
   </React.StrictMode>,
 )
+
+// The app can render with its system font stack while the web fonts load.
+const appFonts = document.querySelector<HTMLLinkElement>('#app-fonts')
+if (appFonts) appFonts.rel = 'stylesheet'

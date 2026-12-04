@@ -6,7 +6,7 @@ import { ConversationStore } from "../dist/store.js"
 import { ConversationQueue } from "../dist/queue.js"
 import { ConversationError } from "../dist/contracts.js"
 
-export async function fixture(t) {
+export async function fixture(t, { virtualDays = false } = {}) {
   const connectionString = process.env.XIJIE_TEST_DATABASE_URL
   if (!connectionString)
     throw new Error(
@@ -19,8 +19,14 @@ export async function fixture(t) {
   await admin.query("CREATE SCHEMA " + schema)
   const pool = new pg.Pool({
     connectionString,
-    options: "-c search_path=" + schema,
+    options: "-c search_path=" + schema + (virtualDays ? ",pg_catalog" : ""),
   })
+  if (virtualDays) {
+    await pool.query(`CREATE TABLE test_day_offset(days integer NOT NULL);
+      INSERT INTO test_day_offset VALUES (-2);
+      CREATE FUNCTION clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS
+      'SELECT pg_catalog.clock_timestamp() + make_interval(days => days) FROM test_day_offset'`)
+  }
   await pool.query(
     await readFile(
       new URL("../db/001_conversations.sql", import.meta.url),
@@ -42,6 +48,13 @@ export async function fixture(t) {
   await pool.query(await readFile(new URL('../db/014_text_input_mode.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../db/015_voice_calls.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../db/017_letter_memory_source.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/018_reply_read_state.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/019_direct_chat_scope.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/020_life_continuity.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/021_world_encounters.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/022_encounter_scenes.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/023_encounter_relationships.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/025_life_interest_progression.sql', import.meta.url), 'utf8'))
   const queue = await new ConversationQueue(
     connectionString,
     queueSchema,
@@ -81,7 +94,7 @@ export async function fixture(t) {
         .map((value) => structuredClone(value))
     },
   }
-  function account() {
+  function account({ automaticMemory = false } = {}) {
     const id = randomUUID(),
       sessionId = randomUUID(),
       credential = randomUUID().replaceAll("-", "").padEnd(43, "x")
@@ -90,7 +103,7 @@ export async function fixture(t) {
       status: "active",
       accessVersion: 1,
       storyStorage: { allowed: true, authorizationVersion: 1 },
-      aiTextProcessing: { allowed: true, authorizationVersion: 1 },
+      aiTextProcessing: { allowed: true, authorizationVersion: 1, ...(automaticMemory ? {automaticMemoryAllowed:true} : {}) },
     })
     sessions.set(credential, {
       accountId: id,

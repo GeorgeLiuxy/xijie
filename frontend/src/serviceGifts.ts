@@ -365,7 +365,7 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         // A confirmed receipt remains valid even if the subsequent balance read is temporarily unavailable.
         scope.reading++; scope.deliveries = [result.data, ...scope.deliveries.filter(value => value.id !== result.data.id)]
         remember(personId)
-        emit({ ...scope.snapshot, state: { ...scope.snapshot.state, receipts: [...scope.snapshot.state.receipts.filter(value => value.id !== saved.id), saved].sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)) } })
+        emit({ ...scope.snapshot, status: 'loading', state: { ...scope.snapshot.state, receipts: [...scope.snapshot.state.receipts.filter(value => value.id !== saved.id), saved].sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)) } })
         void refresh(); return saved
       } catch (error) {
         // Authorization and session checks can fail after the transaction committed. Only

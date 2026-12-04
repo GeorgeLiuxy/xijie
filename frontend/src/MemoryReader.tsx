@@ -3,7 +3,7 @@ import { fmtFullDate, isZh, useI18n } from './i18n'
 import type { Memory } from './model'
 import { ContextSheet } from './mobile/ContextSheet'
 import { I, Sheet } from './ui'
-import { MemorySheet } from './person'
+import { MemorySheet } from './MemorySheet'
 import type { MemoryService } from './serviceMemories'
 import './memory-reader.css'
 
@@ -37,7 +37,10 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
   const ownWords = source?.kind === 'local_message' || source?.kind === 'message' && source.authorKind === 'self'
   const earlierEdit = source?.kind === 'message' && source.authorKind === 'self' && source.originalBody !== undefined
   const original = earlierEdit ? source.originalBody : value?.body
-  const editLabel = ownWords ? (zh ? '修改标题' : 'Edit title') : t('mem.edit')
+  // A background refresh can temporarily clear the reader while the draft stays open.
+  const editSource = actionsCurrent && editing ? editing.source : source
+  const titleOnly = editSource?.kind === 'local_message' || editSource?.kind === 'message' && editSource.authorKind === 'self'
+  const editLabel = titleOnly ? (zh ? '修改标题' : 'Edit title') : t('mem.edit')
   const reader = <ContextSheet label={label} onClose={onClose} className="memory-reader-sheet">
     <header className="memory-reader-heading">
       <h2 className="mr-auto">{label}</h2>
@@ -68,8 +71,8 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
       <button onClick={() => { setMenu(false); setEditing(value) }} className="w-full min-h-12 rounded-2xl glass-light px-4 text-left text-[15px] text-ink">{editLabel}</button>
       <button onClick={() => { setMenu(false); setDeleting(value) }} className="mt-2 w-full min-h-12 rounded-2xl glass-light px-4 text-left text-[15px] text-coral">{t('talk.delete')}</button>
     </Sheet>}
-    {actionsCurrent && editing && <MemorySheet title={editLabel} draft={editing} editing originalBodyReadOnly={ownWords}
-      note={ownWords ? (zh ? '这段聊天原话会保留。' : 'The original chat message is preserved.') : undefined}
+    {actionsCurrent && editing && <MemorySheet title={editLabel} draft={editing} editing originalBodyReadOnly={titleOnly}
+      note={titleOnly ? (zh ? '这段聊天原话会保留。' : 'The original chat message is preserved.') : undefined}
       onClose={() => setEditing(null)} onConfirm={async draft => {
       const result = await service!.update(personId!, editing, draft)
       if (!result) return false

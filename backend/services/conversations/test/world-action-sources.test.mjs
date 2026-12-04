@@ -8,7 +8,7 @@ import {validateWorldActionReferences} from '../../../../deploy/recovery/world-a
 
 const reference=value=>({id:value.message.id,version:value.message.version})
 async function setup(t){
- const f=await fixture(t),a=f.account(),c=(await f.store.ensure(a.id,a.person.id,randomUUID())).conversation,sources=new AutomaticSourceStore(f.pool,f.dependencies)
+ const f=await fixture(t),a=f.account({automaticMemory:true}),c=(await f.store.ensure(a.id,a.person.id,randomUUID())).conversation,sources=new AutomaticSourceStore(f.pool,f.dependencies)
  const person={...a.person,worldVersion:1};f.people.set(person.id,person)
  const core={accountId:a.id,personId:person.id,personVersion:person.version,worldVersion:1,reality:'virtual',branch:'main',currentWorld:{id:person.worldId,code:'courtyard',displayName:'Synthetic courtyard',catalogVersion:1,enabled:true},recentMovements:[]}
  const world={...core,revision:worldContextRevision(core)};f.dependencies.virtualWorld=async()=>structuredClone(world)

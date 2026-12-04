@@ -96,6 +96,21 @@
 .person-space .chat-entry-input { caret-color: var(--color-sky-deep); }
 .person-space .chat-gift { color: var(--color-sky-deep); }
 .person-space .chat-send { background: var(--color-sky-deep); color: var(--color-canvas); }
+.app-shell[data-tone="day"] .chat-topbar {
+  background: rgba(255, 255, 255, .96);
+  box-shadow: inset 0 0 0 1px rgba(52, 82, 102, .12), 0 4px 15px -10px rgba(37, 67, 86, .3);
+}
+.app-shell[data-tone="day"] .chat-message-bubble[data-direction="outgoing"] {
+  background: #cfe5ef;
+  border-color: #b5d4e2;
+}
+.app-shell[data-tone="day"] .chat-message-time {
+  background: rgba(248, 250, 251, .93);
+  border-radius: 4px;
+  padding-inline: 4px;
+}
+.app-shell[data-tone="day"] .chat-composer { background: var(--color-paper); }
+.app-shell[data-tone="day"] .chat-entry { background: var(--color-canvas); }
 .person-space .chat-action-grid > button > :first-child {
   background: var(--color-paper);
   box-shadow: none;
@@ -121,6 +136,9 @@
 .call-shell[data-tone=day] .call-surface {
   background: var(--color-paper);
   box-shadow: inset 0 0 0 1px var(--color-line);
+}
+.call-shell[data-tone=day] .call-scrim {
+  background: linear-gradient(to bottom, var(--color-canvas) var(--app-status-height), rgba(242, 245, 247, .72) 44%, var(--color-canvas) 92%);
 }
 .call-shell[data-tone=day] .call-primary {
   background: var(--color-ink);
