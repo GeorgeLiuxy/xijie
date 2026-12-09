@@ -6,7 +6,7 @@ import {
   type Age, type RelKey, type Tone, type WorldId,
 } from './i18n'
 import { accountOwner, loadUser, nid, fileToDataUrl, HEADER_AVATAR, type Person } from './model'
-import { WORLDS, WorldScene } from './worlds'
+import { WORLDS, WorldScene, worldPreview } from './worlds'
 import { DeepField, Veil, Lens, ArcRing, Dust, Beacon } from './fx'
 import { I, Sheet, haptic, chime, fxPrefs, useStatusTone, NightCtx, AiBadge, type IP } from './ui'
 import { DraftFeedback, PeopleDraftSheets, personStoryLimit, usePeopleDraft, type ServiceDraft } from './auth/PeopleDraftExperience'
@@ -425,7 +425,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
       {showOrbit && (
         <div inert={phase === 'search' || !!serviceDraft && (!!sheet || draft.hasLayer)}
           className={`seek-console absolute inset-0 flex flex-col transition-opacity duration-500 ${phase === 'search' ? 'pointer-events-none' : ''}`}>
-          <div className={`pt-[calc(var(--app-status-height)+8px)] px-5 flex items-center justify-between transition-opacity duration-500 ${phase === 'search' ? 'opacity-0' : ''}`}>
+          <div className={`seek-topbar pt-2 px-5 flex items-center justify-between transition-opacity duration-500 ${phase === 'search' ? 'opacity-0' : ''}`}>
             <button onClick={serviceDraft ? draft.close : onClose} disabled={serviceBusy} aria-label={t('common.close')} className="seek-console-control h-10 w-10 flex items-center justify-center rounded-full active:scale-95 transition-transform"><I.X className="h-5 w-5" /></button>
             <div className="flex items-center gap-1.5">
               {serviceDraft ? <>
@@ -434,7 +434,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
               </> : <button ref={sampleButton} onClick={requestSample} className="seek-console-control h-9 rounded-full px-4 text-[13px] active:scale-95 transition-transform">{t('seek.sample')}</button>}
             </div>
           </div>
-          <div className={`mt-3 text-center transition-all duration-500 ${phase === 'search' ? 'opacity-0 -translate-y-3' : 'rise-in'}`}>
+          <div className={`seek-heading mt-3 text-center transition-all duration-500 ${phase === 'search' ? 'opacity-0 -translate-y-3' : 'rise-in'}`}>
             <h1 className="font-serif text-[30px] tracking-[0.22em] pl-[0.22em]">{t('seek.title')}</h1>
             <p className="seek-console-muted mt-1 text-[12.5px] tracking-[0.34em] pl-[0.34em]">{t('seek.sub')}</p>
           </div>
@@ -471,7 +471,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
                 {/* 中心信标 */}
                 <div className="seek-console-beacon absolute" style={{ left: C - 66, top: C - 66 }}>
                   <Beacon size={132} clarity={clarity} contract={phase === 'search'}>
-                    {face && <img src={face} alt="" className="seek-beacon-face h-full w-full object-cover" style={{ filter: 'grayscale(1) sepia(0.35) hue-rotate(130deg) saturate(1.5) brightness(1.15) contrast(0.9)', opacity: 0.16 + clarity * 0.5, transition: 'opacity .8s' }} />}
+                    {face && <img src={face} alt="" className="seek-beacon-face h-full w-full object-cover" style={{ opacity: 0.16 + clarity * 0.5, transition: 'opacity .8s' }} />}
                     {face && <span className="absolute inset-0" style={{ background: 'repeating-linear-gradient(0deg, rgba(255,255,255,0.09) 0 1px, transparent 1px 3px)' }} />}
                   </Beacon>
                 </div>
@@ -536,7 +536,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
             )}
           </div>
 
-          <div className={`px-7 pb-9 transition-opacity duration-500 ${phase === 'search' ? 'opacity-0' : ''}`}>
+          <div className={`seek-footer px-7 pb-9 transition-opacity duration-500 ${phase === 'search' ? 'opacity-0' : ''}`}>
             <p className="seek-console-muted text-center text-[12.5px]">
               {t('seek.ai')} · <button onClick={() => setSheet('ai')} className="seek-console-link underline underline-offset-2">{t('common.learn')}</button>
             </p>
@@ -577,14 +577,14 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
           ))}
 
           <div className={`absolute inset-0 z-10 flex flex-col items-center ${phase === 'reveal' ? 'overflow-y-auto scroll-quiet' : ''}`}>
-            <div className={`pt-[62px] text-center transition-opacity duration-500 ${phase === 'search' && sub < 4 ? 'opacity-0' : phase === 'connect' ? 'opacity-0' : 'opacity-100'}`}>
-              <div className="font-mono text-[10.5px] tracking-[0.24em]">
-                {t('seek.resonance', { world: worldName })} · {WORLDS[world].code}
+            <div className={`seek-result-heading text-center transition-opacity duration-500 ${phase === 'search' && sub < 4 ? 'opacity-0' : phase === 'connect' ? 'opacity-0' : 'opacity-100'}`}>
+              <div className="font-mono text-[10.5px] tracking-[0.08em] text-balance">
+                {t('seek.resonance', { world: worldName })} <span className="whitespace-nowrap">· {WORLDS[world].code}</span>
               </div>
               {withPeople.length > 0 && <div className="mt-1.5 font-serif text-[15px]">{t('seek.with', { names: withPeople.map((p) => p.name).join('、') })}</div>}
             </div>
 
-            <div className="relative mt-5 h-[176px] w-[176px] transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]" style={{ transform: phase === 'bond' || phase === 'connect' ? 'translateY(-20px) scale(0.74)' : undefined }}>
+            <div className="relative mt-5 h-[176px] w-[176px] shrink-0 transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]" style={{ transform: phase === 'bond' || phase === 'connect' ? 'translateY(-20px) scale(0.74)' : undefined }}>
               {(phase !== 'search' || sub >= 4) && (
                 <div key={focusKey} className="absolute inset-0">
                   <ArcRing size={176} lit={lit} seq={phase === 'search' || focusKey > 0} step={110} track="var(--seek-orbit-track)" className={`seek-journey-ring absolute inset-0 transition-opacity duration-300 ${phase === 'connect' ? 'opacity-0' : ''}`} />
@@ -600,7 +600,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
             <div className={`seek-result-identity w-full min-w-0 max-w-full px-6 flex flex-col items-center transition-all duration-500 ${(phase === 'search' && sub < 4) || phase === 'connect' ? 'opacity-0' : 'opacity-100'} ${phase === 'bond' ? '-translate-y-10' : ''}`}>
               <div className="mt-3 min-w-0 max-w-full flex flex-wrap items-center justify-center gap-x-2.5 gap-y-2">
                 <h2 className={`min-w-0 max-w-full text-center text-balance [overflow-wrap:anywhere] font-serif ${Array.from(d.called).length > 6 ? `${large ? 'text-[32px]' : 'text-[clamp(26px,7vw,32px)]'} leading-[1.2] tracking-[0.04em] pl-[0.04em]` : 'text-[36px] leading-none tracking-[0.12em] pl-[0.12em]'}`}>{d.called}</h2>
-                <span className="shrink-0 whitespace-nowrap"><AiBadge dark={night} label={t('common.ai')} /></span>
+                <span className="inline-flex shrink-0 whitespace-nowrap rounded-full bg-paper"><AiBadge dark={night} label={t('common.ai')} /></span>
               </div>
               {(d.realName || d.years) && <div className="mt-2 min-w-0 max-w-full text-center [overflow-wrap:anywhere] text-[12.5px] tracking-[0.12em] text-ink-soft">{[d.realName, d.years].filter(Boolean).join(' · ')}</div>}
             </div>
@@ -771,12 +771,12 @@ function Tunnel({ world, t, night }: { world: WorldId; t: (k: string, p?: Record
         </div>
         {decoys.map((w, i) => (
           <div key={w} className="seek-tunnel-frame absolute left-1/2 top-1/2 h-[290px] w-[210px] rounded-[28px] overflow-hidden plane-fly" style={{ animationDelay: `${0.42 + i * 0.42}s` }}>
-            <img src={WORLDS[w].img} alt="" className="seek-tunnel-image absolute inset-0 h-full w-full object-cover" />
+            <img src={worldPreview(w, night)} alt="" className="seek-tunnel-image absolute inset-0 h-full w-full object-cover" />
             <span className="seek-tunnel-caption absolute inset-x-0 bottom-0 px-3 py-2 text-center font-mono text-[10px] tracking-[0.3em]">{WORLDS[w].code} · {t(`world.${w}`)}</span>
           </div>
         ))}
         <div className="seek-tunnel-frame absolute left-1/2 top-1/2 h-[290px] w-[210px] rounded-[28px] overflow-hidden plane-arrive" style={{ animationDelay: '1.2s' }}>
-          <img src={WORLDS[world].img} alt="" className="seek-tunnel-image absolute inset-0 h-full w-full object-cover" />
+          <img src={worldPreview(world, night)} alt="" className="seek-tunnel-image absolute inset-0 h-full w-full object-cover" />
         </div>
       </div>
       <div className="absolute inset-x-10 bottom-[110px]">

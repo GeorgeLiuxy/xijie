@@ -12,6 +12,29 @@
 
 图片内容安全还需应用 Media `006_media_moderation.sql` 和 Identity `036_media_safety_notice.sql`，部署对应前端与 API／Worker。Identity 按完整文件名记录迁移，同前缀的 `036_direct_chat_grant.sql` 也要保留。Media 生产默认要求人工审核，禁止关闭；配置独立 `MEDIA_REVIEW_OPERATOR_TOKEN`、审核人标识与一致的策略版本。未审核图片和历史图片均不得默认通过。审核路径仅供受控运维私网访问，不能开放 `/internal/v1/media-reviews` 到公网。尚无外部审核商，不向第三方发送图片；具体流程见[图片人工审核](../media-review/README.md)。
 
+## Android 与 Google Play 联调
+
+执行 `check-play` 时须同时配置账号数据导出与注销、内容举报的 API 和处理进程。按实际运行清单启用 `rights-worker` 与 `reports-worker`，核对六个业务服务的地址和对应角色凭据、导出加密密钥、队列名及身份提供方删除配置。检查只读配置，不会开启收款或发起删除。对外发布前还要按[公开隐私与注销网页](./public-privacy.md)核实中英文页面和收件渠道。构建与部署 Identity 时保留服务目录下的 `shared/`。
+
+身份服务通过 `GET /v1/auth/password-policy` 返回密码、短信和找回密码的状态。短信需要同时满足 `OIDC_SMS_DELIVERY_ENABLED=true` 和 Logto 中已启用手机号验证码登录。默认关闭，正式开启前先在隔离环境验证真实投递和找回流程。客户端读取失败时保留输入，不能通过旧版客户端调用已停用的短信挑战。
+
+联调内购时，先按[支付部署与停购步骤](../../docs/google-play-individual-rollout.md)迁移 Gifts 数据库，启用 `gifts-settlement-worker` 并与 API 共用私有配置。预检会检查工作进程及 Play 配置一致性。上线前另行核验平台回调、真实许可测试订单和[财务操作权限](../../backend/services/gifts/PLAY-ADMIN.md)。
+
+针对 Google 登录和免费试用的 Play 环境，从仓库根目录执行下列检查。使用实际应用 HTTPS 源、私有运行配置路径和 Play 的应用签名证书 SHA-256。商店分发时，上传密钥证书和本机调试证书不能替代 Play 应用签名证书。
+
+```sh
+node deploy/production/launch.mjs check-play --config "$RUNTIME_CONFIG" --origin "$APP_ORIGIN"
+node deploy/production/android-links.mjs prepare "$BUILT_WEB_ROOT" "$PLAY_SIGNING_SHA256"
+```
+
+第一条在已有逐服务配置检查之外，核对七个 API 的公开源、Google 登录、原生回跳及网页收银隔离。它只做静态检查，不连接数据库。第二条在已构建的前端目录生成 `.well-known/assetlinks.json`。已有文件会保留原样并接受核验。密钥轮换时可以按空格追加多个受信指纹。每次重新构建后重新执行准备命令，部署时须包含隐藏目录。
+
+在自有的真实 HTTPS 入口发布后，再运行以下只读验证。该命令要求无重定向的 JSON 响应，检查正式包名、关系与完整指纹集合。安装来自 Play 的包后，还需在手机上完成登录、取消和换号的实际回跳验证。参见 [Android App Links 验证文件](https://developer.android.com/training/app-links/configure-assetlinks)。
+
+```sh
+node deploy/production/android-links.mjs verify "$APP_ORIGIN" "$PLAY_SIGNING_SHA256"
+```
+
 ## 预检、迁移、启动
 
 ### 发布登录页的隐私政策

@@ -1,5 +1,15 @@
 # 西界 · Figma Android USB 调试壳
 
+已按各服务说明准备本地数据库、Logto、对象存储和七份私有 `.tmp/*-dev/server.env`，并完成构建与迁移后，可从仓库根目录运行 `node mobile/run-usb-services.mjs`。仅用于默认 5174 调试源，进程占用本机 3101–3107 端口，退出时同步停止。另行启动同源前端预览并设置 USB 反向转发。该命令不会启动数据库、迁移或后台任务。
+
+签名构建与 Play 部署共用公开域名检查。执行 `verify-release.py` 时追加 `--web-root <准备发布的前端目录>`，与包内入口和静态资源逐一比对。报告的 `webIndexSha256` 可与已部署站点的未压缩入口文件对照。联调用的未签名包只能用于本地检查。
+
+## 登录渠道与联调
+
+常规构建默认连接账号服务。未配置代理时使用同源 API，服务异常不会回退到演示账号。仅开发或测试环境可显式设置 `VITE_XIJIE_AUTH_MODE=preview` 运行隔离样例，不能连接业务服务。
+
+短信由身份服务的 `OIDC_SMS_DELIVERY_ENABLED` 与 Logto 实际登录方式共同控制，默认关闭。本地 Mock SMS 不对外投递，联调时保持关闭。真实渠道配置后在身份服务设置为 `true` 并重启，客户端下次读取登录策略时更新入口，无须重新打包。密码登录、短信找回及第三方登录分别判断，读取失败后可重试。
+
 ## Android 和 iOS 如何同步功能
 
 两个客户端共用仓库根目录的 `frontend/` 和 `backend/`。Android 宿主在 `mobile/android/`，iPhone 宿主在 `mobile/ios/`。两台电脑上的功能开发分支汇入同一个主分支。发版时从同一个提交或标签构建两端，部署该提交的服务模式网页和对应后端，并给两个安装包配置同一正式 HTTPS 域名。可以用 `git rev-parse HEAD` 对照提交号，用 `git status --short` 查看有没有只存在于本机的改动。未提交或只提交在另一分支里的代码不会随主分支同步。
@@ -14,7 +24,7 @@ python3 mobile/verify-shared-ui.py /path/to/android-release.apk /path/to/App.app
 
 本目录承载仓库内的 [共享 React/Vite 前端](../frontend/)，用于 Android USB 联调。
 
-- 包名：`app.elysium.figma.dev`；名称：`西界·Figma调试`。
+- 包名：`app.elysium.figma.dev`；名称：`西界`。
 - Android API 24+；compile/target SDK 36；JDK 21；Gradle 8.13；AGP 8.13.2；Capacitor Android 8.5.2。
 - 官方模板及 runtime 已复制到本目录，来源与 runtime 构建版本调整见 `sources.json`；许可证随 runtime 保留。
 - `MainActivity` 继承 Capacitor `BridgeActivity`，注册 `WindowSurface` 以同步前端主题与窗口底色，并让前端优先处理应用内返回。Manifest 声明 `adjustResize`。
@@ -72,12 +82,20 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 ```powershell
 ./build-release.ps1 -Origin https://release-validation.xijie.invalid -VersionCode 1 -VersionName 0.1.0-local-unsigned -Jdk 'C:/Program Files/Java/latest/jdk-21' -Unsigned
-python verify-release.py artifacts/xijie-1-unsigned.apk --origin https://release-validation.xijie.invalid
+python verify-release.py artifacts/xijie-1-unsigned.apk --aab artifacts/xijie-1-unsigned.aab --origin https://release-validation.xijie.invalid --version-code 1 --version-name 0.1.0-local-unsigned
 ```
 
 真正发行时指定实际 HTTPS 源、递增且未使用过的 `VersionCode` 及版本名；私下设置 `XIJIE_ANDROID_KEYSTORE` 绝对路径、`XIJIE_ANDROID_KEY_ALIAS`、`XIJIE_ANDROID_STORE_PASSWORD`、`XIJIE_ANDROID_KEY_PASSWORD`，去掉 `-Unsigned` 后构建，再执行 `verify-release.py ... --signed`。四项必须同时提供，不会使用 debug 签名代替。长期保管同一发行签名；安装更新必须沿用该签名和包名且递增版本号。 keystore、密码、APK/AAB 和日志不提交。
 
-`verify-release.py` 检查真实 APK 中的正式包名、非 debug 标记、仅 HTTPS 网络策略、指定源、真实前端资源及离线页面；带 `--signed` 才核验 APK 签名。签名证书归属、真实域名可用性、真实短信/第三方登录、支付钱包可用性、通知、手机键盘/安全区/返回/拍摄和升级保留资料仍需正式设备与凭据验收。本轮已接入微信官方 Android SDK；Apple／Google 采用系统浏览器 OIDC 回流。真实外部授权、正式签名／域关联和应用商店发行仍需独立验收。
+`verify-release.py` 会从实际产物读取版本、SDK、权限、调试标记和登录回跳域名，并检查 APK 的启动图标、网络策略及断网重试链接。传入 `--aab` 后会一并比较两份产物的版本信息、前端文件清单和内容哈希。传入 `--signed` 后还会校验 APK 签名，并使用 JDK 21 检查所提供 AAB 的每个内容条目及其与同次构建 APK 的签名证书是否相同。签名构建不能使用 `.invalid` 验证域名。
+
+构建 Google Play 变体时给同一条构建命令增加 `-Play`，验收时增加 `--play`。例如上述未签名示例的 Play 产物为 `artifacts/xijie-1-play-unsigned.apk` 和 `artifacts/xijie-1-play-unsigned.aab`，报告为 `artifacts/release-play-verification.json`。普通变体仍使用 `artifacts/release-verification.json`。Play 变体的静态检查不代表商品可售或支付成功。
+
+Play 变体的「资产与记录 → 购买邮资」通过原生 BillingClient 拉起购买。仅当服务端目录允许购买、当前商店仅有一个受支持的购买选项、商品与意图的 SGD 金额和实时商店价格全部相符时才可下单。其他原生版本保留原订单查询，不能打开网页收银台。客户端只传递商店凭证，后台负责验单、发放和消费确认。购买中断后，登录原账号并切回前台会自动检查未完成的交易，也可以在购买页手动查询。
+
+从仓库根目录运行 `python -B frontend/test/visual/verify_play_checkout.py`，可用本地隔离响应验证购买界面、关闭页面恢复、订单和退款申请。真实验收须从 Google Play 测试轨道安装签名版，使用许可测试账号，核对取消、待支付转成功、杀进程恢复、到账后再购、切换账号与退款。具体服务开关和验收要求见[发布计划](../docs/google-play-individual-rollout.md)。
+
+实际签名归属、域名关联、服务部署、短信与第三方授权、支付、通知、拍摄、返回和升级保留资料仍需正式凭据与真机验收。安装后 WebView 打开指定的服务源，离线页上的“重新连接”会返回该 HTTPS 源。检查本地前端文件无法证明远端已经部署同一版本。
 
 
 原生第三方登录使用手工注册的 `NativeAuthPlugin`，不依赖浏览器与 WebView 共享 cookie，也不放行 Apple/Logto 在主 WebView 导航。私有 verifier 以 AndroidKeyStore AES-GCM 加密后存入 app-private SharedPrefs；仅固定第一方 `/v1/auth/native-launch/:id` 可以启动系统浏览器，仅构建时源域的 `/native-auth/complete` AppLink 能提交对应 pending ticket。App 被杀后重启可读取私有 pending 并按相同幂等键恢复兑换，普通网页不读取此私有存储。会话 cookie 只由后端在原 WebView 的兑换响应设置，URL 不包含会话或 OAuth token。

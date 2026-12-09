@@ -87,7 +87,7 @@ export function withLocalIdentity(user: User): User {
   if (user.phone || user.localLoginId) return user
   return { ...user, localLoginId: crypto.randomUUID() }
 }
-export type Theme = 'auto' | 'day' | 'night'
+export type Theme = 'auto' | 'system' | 'day' | 'night'
 
 /* --------------------- 空间：朋友圈式的诸世界动态 --------------------- */
 /* 作者：联系人 id / 我 / 某个世界（世界时令） */
@@ -175,6 +175,7 @@ function migrate(p: Person, lang: Lang): Person {
 }
 
 export const isNight = (theme: Theme) => {
+  if (theme === 'system') return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches
   if (theme === 'night') return true
   if (theme === 'day') return false
   const h = new Date().getHours(); return h < 6 || h >= 19

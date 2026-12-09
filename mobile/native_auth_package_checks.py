@@ -124,11 +124,15 @@ def protobuf_manifest(data):
     return result
 
 
-def verify_auth_manifest(manifest, application_id):
+def verify_auth_manifest(manifest, application_id, play=False):
     assert manifest['attrs'].get('package') == application_id, 'Wrong actual manifest package.'
     private_permission = application_id + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
     expected = {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO',
                 'android.permission.MODIFY_AUDIO_SETTINGS', private_permission}
+    if play:
+        assert application_id == 'app.elysium.xijie', 'Play requires the release application ID.'
+        # Billing 9.1.0 also brings in transport-backend-cct's connectivity check.
+        expected.update({'com.android.vending.BILLING', 'android.permission.ACCESS_NETWORK_STATE'})
     permissions = [c for c in manifest['children'] if c['tag'].startswith('uses-permission')]
     names = [c['attrs'].get('android:name') for c in permissions]
     assert len(names) == len(expected) and set(names) == expected, 'Packaged permission set changed: ' + repr(names)
@@ -140,6 +144,15 @@ def verify_auth_manifest(manifest, application_id):
     assert len(queries) == 1 and any(c['tag'] == 'package' and c['attrs'].get('android:name') == 'com.tencent.mm' for c in queries[0]['children']), 'Missing scoped WeChat package query.'
     applications = [c for c in manifest['children'] if c['tag'] == 'application']
     assert len(applications) == 1, 'One application is required.'
+    store = [c for c in applications[0]['children'] if c['tag'] == 'meta-data'
+             and c['attrs'].get('android:name') == 'com.google.android.play.billingclient.version']
+    billing = [c for c in applications[0]['children'] if c['tag'] in ('activity', 'activity-alias')
+               and str(c['attrs'].get('android:name', '')).startswith('com.android.billingclient.')]
+    if play:
+        assert len(store) == 1 and store[0]['attrs'].get('android:value') == '9.1.0', 'Unexpected Play Billing version.'
+        assert len(billing) == 2 and all(c['attrs'].get('android:exported') is False for c in billing), 'Billing activities must be private.'
+    else:
+        assert not store and not billing, 'Play components in a non-Play build.'
     callbacks = [c for c in applications[0]['children'] if c['tag'] in ('activity', 'activity-alias') and str(c['attrs'].get('android:name', '')).endswith('.wxapi.WXEntryActivity')]
     expected_callback = application_id + '.wxapi.WXEntryActivity'
     assert len(callbacks) == 1 and callbacks[0]['tag'] == 'activity' and callbacks[0]['attrs'].get('android:name') == expected_callback, 'Only this variant may declare its WeChat callback.'
@@ -151,7 +164,7 @@ def verify_auth_manifest(manifest, application_id):
             'wechatCallbackExported': True, 'otherVariantWechatCallbackDeclared': False}
 
 
-def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev'):
+def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False):
     names = sorted(n for n in package.namelist() if n.startswith(prefix) and re.fullmatch(r'classes(?:(?:[2-9]|[1-9][0-9]+))?\.dex', n[len(prefix):]))
     assert names, 'Missing packaged DEX.'
     descriptors = [b'Lcom/tencent/mm/opensdk/openapi/WXAPIFactory;', b'Lcom/tencent/mm/opensdk/modelmsg/SendAuth$Req;',
@@ -176,6 +189,8 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
             assert end >= start, 'Truncated DEX descriptor.'
             defined.add(data[start:end])
     assert all(value in defined for value in descriptors), 'Official SDK/native private callback classes are not defined in DEX.'
+    for cls in (b'Lapp/elysium/figma/dev/PlayCatalogPlugin;', b'Lcom/android/billingclient/api/BillingClient;'):
+        assert (cls in defined) == play, 'Play catalog SDK and native bridge must match the selected distribution.'
     analyzer = Path(sdk) / 'cmdline-tools/latest/bin/apkanalyzer.bat'
     assert analyzer.is_file(), 'The installed Android SDK apkanalyzer is required for native capability verification.'
     with tempfile.TemporaryDirectory(prefix='xijie-native-dex-') as temp:
@@ -187,6 +202,15 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
         result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.NativeAuthPlugin', str(target)], capture_output=True)
         assert result.returncode == 0, 'Official apkanalyzer could not read NativeAuthPlugin code.'
         code = result.stdout.decode('utf-8', errors='strict')
+        if play:
+            result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.PlayCatalogPlugin', str(target)], capture_output=True)
+            assert result.returncode == 0, 'Cannot inspect Play bridge.'
+            bridge = result.stdout.decode('utf-8', errors='strict')
+            for method in ('lookup', 'buy', 'owned'):
+                assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', bridge, re.M), 'Missing Play bridge method: ' + method
+            for marker in ('launchBillingFlow', 'setObfuscatedAccountId', 'queryPurchasesAsync', 'enablePendingPurchases', 'enableAutoServiceReconnection'):
+                assert marker in bridge, 'Play bridge missing ' + marker
+            assert 'consumeAsync' not in bridge and 'acknowledgePurchase' not in bridge, 'Only the server may acknowledge purchases.'
     assert re.search(r'^\.method public getCapabilities\(Lcom/getcapacitor/PluginCall;\)V$', code, re.M), 'Native capability method is missing.'
     methods = re.findall(r'^\.method[^\n]*getCapabilities[^\n]*\n.*?^\.end method', code, re.M | re.S)
     assert any(all(re.search(r'const-string(?:/jumbo)?\s+[^\n]*"' + value + '"', method) for value in ('apple', 'google', 'wechat', 'browserProviders', 'wechatNative')) for method in methods), 'Actual native capability implementation must contain all three browser providers.'

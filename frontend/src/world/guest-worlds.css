@@ -1,0 +1,22 @@
+.guest-atlas-head {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  flex: none;
+  padding: calc(var(--app-status-height) + 8px) 20px 0;
+}
+.guest-atlas-head h1 { color: var(--color-ink); font-size: 24px; letter-spacing: .06em; }
+.guest-atlas-head .atlas-step { justify-self: start; }
+.guest-atlas-head .atlas-directory-trigger { justify-self: end; }
+.guest-worlds .atlas-world-info { padding-bottom: calc(var(--app-safe-bottom) + 32px); }
+.guest-worlds .world-place[data-panorama=true] { --pano-top: var(--app-status-height); }
+.guest-worlds .atlas-world-actions { max-width: 320px; margin: clamp(24px, 6vh, 56px) auto 0; }
+.guest-world-hint { margin-top: 14px; color: var(--color-ink-soft); font-size: 13px; line-height: 20px; }
+@container atlas (max-height: 620px) {
+  .guest-atlas-head { padding: var(--app-status-height) 14px 0; }
+  .guest-worlds .atlas-world-info { padding-bottom: calc(var(--app-safe-bottom) + 18px); }
+  .guest-worlds .atlas-world-actions { margin-top: 20px; }
+  .guest-world-hint { margin-top: 10px; }
+}

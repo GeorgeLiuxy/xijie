@@ -1,7 +1,7 @@
 /* Bounded fallbacks for the native WebView 103 core flows. Modern CSS stays authoritative. */
 @supports not (color: color-mix(in srgb, red, white)) {
-  .app-device-frame { --legacy-ink-rgb: 32, 56, 70; --legacy-sky-rgb: 56, 111, 132; }
-  .app-device-frame.night { --legacy-ink-rgb: 238, 241, 236; --legacy-sky-rgb: 143, 192, 187; }
+  .app-device-frame { --legacy-ink-rgb: 29, 41, 72; --legacy-sky-rgb: 65, 100, 191; }
+  .app-device-frame.night { --legacy-ink-rgb: 245, 246, 255; --legacy-sky-rgb: 149, 202, 255; }
 
   /* Keep ordinary controls on theme-aware surfaces, including after a theme switch. */
   .app-device-frame :is(.bg-paper\/70, .bg-paper\/80, .bg-paper\/85) { background-color: var(--color-paper); }
@@ -14,7 +14,7 @@
   .app-device-frame .bg-sky\/10 { background-color: rgba(var(--legacy-sky-rgb), .10); }
   .app-device-frame .bg-sky\/12 { background-color: rgba(var(--legacy-sky-rgb), .12); }
   .app-device-frame .bg-sky\/15 { background-color: rgba(var(--legacy-sky-rgb), .15); }
-  .app-device-frame .bg-sun\/20 { background-color: rgba(235, 201, 149, .20); }
+  .app-device-frame .bg-sun\/20 { background-color: rgba(255, 153, 101, .20); }
   .app-device-frame .bg-black\/45 { background-color: rgba(0, 0, 0, .45); }
   .app-device-frame .bg-black\/55 { background-color: rgba(0, 0, 0, .55); }
   .app-device-frame .bg-black\/\[0\.03\] { background-color: rgba(0, 0, 0, .03); }
@@ -51,7 +51,7 @@
   .app-device-frame :is(.border-white\/10, .border-white\/12, .border-white\/20, .border-white\/25) { border-color: rgba(255, 255, 255, .20); }
   .app-device-frame .border-line\/70 { border-color: var(--color-line); }
   .app-device-frame :is(.border-sky\/60, .border-lake\/60) { border-color: var(--color-sky); }
-  .app-device-frame .border-sun\/60 { border-color: rgba(235, 201, 149, .60); }
+  .app-device-frame .border-sun\/60 { border-color: rgba(255, 153, 101, .60); }
   .app-device-frame .border-coral\/70 { border-color: rgba(217, 138, 116, .70); }
   .app-device-frame .bg-gradient-to-b { background-image: linear-gradient(to bottom, var(--tw-gradient-from, transparent), var(--tw-gradient-to, transparent)); }
   .app-device-frame .from-black\/35 { --tw-gradient-from: rgba(0, 0, 0, .35); }
@@ -72,20 +72,19 @@
   .app-device-frame :is(.meet-search, .meet-circle) { border-color: var(--color-line); }
   .app-device-frame .meet-row:active { background: var(--color-sky-tint); }
   .app-device-frame .person-space { --chat-surface: var(--wb); --chat-outgoing: var(--color-sky-tint); }
-  .app-device-frame .person-space.wb-courtyard { --chat-outgoing: #e3e5d8; }
-  .app-device-frame .person-space.wb-tide { --chat-outgoing: #d2e5e3; }
-  .app-device-frame .person-space.wb-isles { --chat-outgoing: #dee3eb; }
-  .app-device-frame.night .person-space.wb-courtyard { --chat-outgoing: #4c594e; }
-  .app-device-frame.night .person-space.wb-tide { --chat-outgoing: #3b5959; }
-  .app-device-frame.night .person-space.wb-isles { --chat-outgoing: #475761; }
+  .app-device-frame .person-space.wb-courtyard { --chat-outgoing: #ffe4dd; }
+  .app-device-frame .person-space.wb-tide { --chat-outgoing: #dceaff; }
+  .app-device-frame .person-space.wb-isles { --chat-outgoing: #eae2ff; }
+  .app-device-frame.night .person-space.wb-courtyard { --chat-outgoing: #583442; }
+  .app-device-frame.night .person-space.wb-tide { --chat-outgoing: #263e69; }
+  .app-device-frame.night .person-space.wb-isles { --chat-outgoing: #3b345f; }
   .app-device-frame .chat-topbar { background: var(--color-paper); box-shadow: none; }
-  .app-device-frame .atlas-world-card { background: var(--atlas-sky, #172f32); }
   .app-device-frame .atlas-directory-sheet { --directory-muted: #d2dcd6; --directory-line: rgba(247, 245, 239, .18); }
   .app-device-frame .atlas-directory-sheet .context-sheet__grip span { background: rgba(247, 245, 239, .35); }
   .app-device-frame .context-sheet__grip span { background: var(--color-ink-soft); }
   .app-device-frame .atlas-clue-close { background: rgba(247, 245, 239, .08); }
   .app-device-frame .atlas-clue-field { background: rgba(247, 245, 239, .05); }
-  .app-device-frame .atlas-directory-filters button[aria-pressed=true] { background: rgba(235, 201, 149, .08); }
+  .app-device-frame .atlas-directory-filters button[aria-pressed=true] { background: rgba(255, 153, 101, .08); }
 
   /* The picker can still distinguish a selection and open readable invite forms. */
   .app-device-frame :is(.gs-tint-pet, .gs-tint-collection) { --gift-surface: var(--color-sun-tint); }

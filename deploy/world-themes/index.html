@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>彼岸主题管理 · Elynear</title>
+  <link rel="stylesheet" href="/editor.css">
+  <script defer src="/editor.js"></script>
+</head>
+<body>
+  <header>
+    <strong class="wordmark">Elynear</strong><span class="divider"></span><span>彼岸主题管理</span>
+    <button id="exit" hidden>退出</button>
+  </header>
+  <form id="login">
+    <span class="eyebrow">ELYNEAR &nbsp; / &nbsp; STUDIO</span>
+    <h1>进入主题工作室</h1>
+    <label>管理口令<input id="token" type="password" autocomplete="off" placeholder="输入服务终端中的口令" required></label>
+    <button class="primary">进入工作室</button>
+    <p id="loginError" role="alert"></p>
+  </form>
+  <main id="studio" hidden>
+    <aside>
+      <label>主题与历史版本<select id="history"></select></label>
+      <p id="version"></p>
+      <h2>场景</h2>
+      <nav id="scenes" aria-label="场景"></nav>
+      <p class="live">当前生效<br><b id="active"></b></p>
+    </aside>
+    <section class="workspace">
+      <div class="heading"><div><span class="eyebrow" id="code"></span><h1 id="title"></h1></div>
+        <div id="times" role="group" aria-label="预览时段"></div>
+      </div>
+      <div id="frame">
+        <img id="picture" alt="当前场景的等距柱状全景预览" draggable="false">
+        <i id="marker" aria-hidden="true"></i>
+        <div id="loading" role="status"></div>
+      </div>
+      <div class="caption"><span>点击画面设置热区</span><output id="dimensions"></output></div>
+      <div class="asset">
+        <div><b id="filename"></b><p id="fileinfo"></p></div>
+        <button id="undo" hidden>恢复原图</button>
+        <label class="button">替换图片<input id="upload" type="file" accept="image/webp,.webp"></label>
+      </div>
+      <p class="spec">静态 WebP · 宽高比 2:1 · 宽 1536–8192 像素 · 单张不超过 20 MiB</p>
+    </section>
+    <section class="inspector">
+      <h2>主题设置</h2>
+      <label>主题名称<input id="name" maxlength="60" required></label>
+      <h2>场景设置</h2>
+      <label>中文标题<input id="zh" maxlength="60" required></label>
+      <label>英文标题<input id="en" maxlength="60" required></label>
+      <div class="angles">
+        <label>水平角 °<input id="yaw" type="number" min="-180" max="180" step="any" required></label>
+        <label>俯仰角 °<input id="pitch" type="number" min="-85" max="85" step="any" required></label>
+      </div>
+      <p>水平向右为正，俯仰向上为正。</p>
+      <div class="actions">
+        <button id="save">另存为新主题</button>
+        <button id="publish" class="primary">发布此版本</button>
+        <p>发布后，下次进入世界时生效。</p>
+      </div>
+    </section>
+    <div id="status" role="status" hidden></div>
+  </main>
+  <dialog id="confirm">
+    <h2 id="question"></h2><p id="detail"></p>
+    <form method="dialog"><button value="cancel" autofocus>取消</button><button id="accept" class="primary" value="ok">确认</button></form>
+  </dialog>
+</body>
+</html>

@@ -1,4 +1,6 @@
+import {PlayStore} from './play-store.js';
 import { Pool } from 'pg';
+import { requireGiftsSchema } from './schema-readiness.js';
 import { readConfig } from './config.js';
 import { Dependencies } from './dependencies.js';
 import { GiftsStore } from './store.js';
@@ -11,6 +13,18 @@ pool.on('error', () => console.error('Gifts worker database interrupted.'));
 const referrals=config.memoriesOrigin?new ReferralRewardsWorker(new ReferralRewardsStore(store)):undefined;
 const commerce=new CommerceStore(store,createCommerceIntegration(config.commerce));
 const operations=new FinancialOperations(store,commerce);
+const play=config.play?new PlayStore(store,config.play):undefined;
+let processing:Promise<void>|undefined,scanning:Promise<void>|undefined;
+let paymentsTimer:NodeJS.Timeout|undefined,scanTimer:NodeJS.Timeout|undefined;
+function pollPayments(){
+    if(stopped||processing||!play)return;
+    processing=(async()=>{for(let i=0;i<10&&!stopped;i++)if(!await play.tick())break})()
+      .catch(()=>{console.error('Play settlement interrupted. Lease will expire.')}).finally(()=>{processing=undefined});
+}
+function scanPayments(){
+    if(stopped||scanning||!play)return;
+    scanning=play.heartbeat().then(()=>play.scan()).catch(()=>{console.error('Play reconciliation delayed.')}).finally(()=>{scanning=undefined});
+}
 let stopped = false, active: Promise<void> | undefined, timer: NodeJS.Timeout | undefined, referralTimer:NodeJS.Timeout|undefined, activeReferrals:Promise<void>|undefined,retentionTimer:NodeJS.Timeout|undefined,activeRetention:Promise<void>|undefined;
 async function sweepRetention(){if(stopped||activeRetention)return;activeRetention=operations.purgeDue().then(()=>{}).catch(()=>{console.error('Financial retention cleanup will retry.')});try{await activeRetention}finally{activeRetention=undefined}}
 async function pollReferrals(){if(stopped||!referrals||activeReferrals)return;activeReferrals=(async()=>{try{await referrals.poll()}catch{console.error('Gifts referral reconciliation will retry.')}})();try{await activeReferrals}finally{activeReferrals=undefined}}
@@ -29,11 +43,14 @@ catch {
 finally {
     active = undefined;
 } }
-async function stop() { if(stopped)return;stopped = true; clearInterval(timer);clearInterval(referralTimer);clearInterval(retentionTimer);referrals?.stop();commerce.stop(); await Promise.all([active,activeReferrals,activeRetention]); await pool.end(); }
+async function stop() { if(stopped)return;stopped = true; clearInterval(timer);clearInterval(referralTimer);clearInterval(retentionTimer);clearInterval(paymentsTimer);clearInterval(scanTimer);referrals?.stop();commerce.stop(); await Promise.all([active,activeReferrals,activeRetention,processing,scanning]); await pool.end(); }
 try {
-    await pool.query('SELECT 1 FROM gifts_jobs LIMIT 1');
-    await pool.query('SELECT 1 FROM referral_reward_awards a FULL JOIN referral_reward_receipts r ON false LIMIT 0');
-    await pool.query('SELECT l.reserved_units FROM asset_lots l FULL JOIN album_reward_receipts a ON false FULL JOIN commerce_reconciliation_jobs j ON false LIMIT 0');
+    await requireGiftsSchema(pool);
+    if(play){
+        await play.initialize();
+        paymentsTimer=setInterval(pollPayments,500);scanTimer=setInterval(scanPayments,30000);
+        pollPayments();scanPayments();
+    }
     process.once('SIGINT', () => { void stop(); });
     process.once('SIGTERM', () => { void stop(); });
     timer = setInterval(() => { void tick(); }, 500);

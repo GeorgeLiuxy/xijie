@@ -1,0 +1,154 @@
+import { useEffect, useRef, useState } from 'react'
+import type { WorldVisit } from './worldTheme'
+import './world-clock.css'
+
+const morning = 10 + 8 / 60
+type ClockVisit = WorldVisit & { followDeviceTime?: boolean }
+
+function deviceHour() {
+  const date = new Date()
+  return date.getHours() + date.getMinutes() / 60
+}
+
+export function useWorldClock(visit: ClockVisit, suspended: boolean, calm = false) {
+  const [local, setLocal] = useState(!!visit.followDeviceTime)
+  const [hour, setHour] = useState(() => local ? deviceHour() : visit.manualHour ?? morning)
+  const [playing, setPlaying] = useState(false)
+  const [target, setTarget] = useState<number | null>(null)
+  const current = useRef(hour)
+
+  function show(value: number) {
+    current.current = value
+    setHour(value)
+  }
+  function choose(value: number, ease = false) {
+    visit.followDeviceTime = false
+    visit.manualHour = value
+    setLocal(false)
+    setPlaying(false)
+    setTarget(ease ? value : null)
+    if (!ease) show(value)
+  }
+  function sync() {
+    if (local) return choose(hour)
+    visit.followDeviceTime = true
+    visit.manualHour = undefined
+    setPlaying(false)
+    setLocal(true)
+    setTarget(deviceHour())
+  }
+  function toggle() {
+    choose(hour)
+    setPlaying(!playing)
+  }
+
+  useEffect(() => {
+    if (suspended || (!local && !playing)) return
+    let timer = 0
+    function resume() {
+      clearInterval(timer)
+      if (document.hidden) return
+      if (local) {
+        const update = () => setTarget(deviceHour())
+        update()
+        timer = window.setInterval(update, 1000)
+      } else {
+        let last = performance.now()
+        timer = window.setInterval(() => {
+          const now = performance.now()
+          const value = (current.current + Math.min(now - last, 180) * .00106) % 24
+          last = now
+          visit.manualHour = value
+          show(value)
+        }, 50)
+      }
+    }
+    resume()
+    document.addEventListener('visibilitychange', resume)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [local, playing, suspended, visit])
+
+  // Preset taps glide to the new light. Dragging the slider always takes effect immediately.
+  useEffect(() => {
+    if (suspended || target === null) return
+    const start = current.current, distance = start - target
+    if (calm || Math.abs(distance) < .00012 || (local && Math.abs(distance) > 23) ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      show(target)
+      return
+    }
+    const began = performance.now()
+    let frame = 0
+    const step = (now: number) => {
+      // Bound the transition. A long exponential tail used to keep the entire
+      // visit and GPU busy well after the displayed minute stopped changing.
+      const progress = Math.max(0, now - began) / 360
+      if (progress >= 1) show(target)
+      else {
+        show(target + distance * Math.pow(1 - progress, 3))
+        frame = requestAnimationFrame(step)
+      }
+    }
+    frame = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(frame)
+  }, [local, suspended, target, calm])
+  return { hour, local, playing, choose, sync, toggle }
+}
+
+const horizon = 'M2 17h20M5 21h14M6 17a6 6 0 0 1 12 0M3 10l1.5 1.5M21 10l-1.5 1.5M12 2v6'
+const marks = [
+  [0, '午夜', 'Midnight', <path d="M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z"/>],
+  [6, '清晨', 'Dawn', <path d={horizon + 'M9 5l3-3 3 3'}/>],
+  [12, '正午', 'Noon', <><circle cx="12" cy="12" r="4.8"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5M18.5 18.5L20 20M20 4l-1.5 1.5M5.5 18.5L4 20"/></>],
+  [18, '黄昏', 'Dusk', <path d={horizon + 'M9 5l3 3 3-3'}/>],
+  [23.99, '夜晚', 'Night', <path d="M8 5Q8 13 1 14Q8 14 8 22Q9 14 15 14Q8 13 8 5ZM17 2Q17 7 13 7Q17 7 17 12Q17 7 22 7Q17 7 17 2Z"/>],
+] as const
+const ticks = Array.from({ length: 49 }, (_, i) => <b key={i}/>)
+const svg = { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.65,
+  strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true } as const
+
+export function WorldClock({ clock, zh }: { clock: ReturnType<typeof useWorldClock>; zh: boolean }) {
+  const { hour, local, playing, choose, sync, toggle } = clock
+  const [notice, setNotice] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (notice === null) return
+    const timeout = window.setTimeout(() => setNotice(null), 2300)
+    return () => clearTimeout(timeout)
+  }, [notice])
+  const minutes = Math.round(hour * 60)
+  const text = String(Math.floor(minutes / 60) % 24).padStart(2,'0') + ':' + String(minutes % 60).padStart(2,'0')
+  const phase = hour < 5 ? 0 : hour < 8 ? 1 : hour < 16 ? 2 : hour < 19.5 ? 3 : 4
+  const period = (zh ? ['深夜','晨曦','白昼','黄昏','月夜'] : ['Late night','Dawn','Day','Dusk','Night'])[phase]
+  const playLabel = playing ? (zh ? '暂停昼夜变化' : 'Pause time lapse') : (zh ? '播放昼夜变化' : 'Play time lapse')
+  const nowLabel = zh ? '跟随设备时间' : 'Use device time'
+  return <><section className="visit-clock" aria-label={zh ? '彼岸时间' : 'World time'}>
+    <div className="visit-clock-head">
+      <button className="visit-clock-play" aria-label={playLabel} title={playLabel} onClick={toggle}>
+        <svg {...svg}>{playing ? <path d="M8 5v14M16 5v14" strokeWidth="4"/> :
+          <path d="M6 4q0-2 2-1l13 8q1.5 1 0 2L8 21q-2 1-2-1z" fill="currentColor" stroke="none"/>}</svg>
+      </button>
+      <div className="visit-clock-info"><time>{text}</time><span>{period}</span></div>
+      <button className="visit-now" aria-pressed={local} onClick={() => { setNotice(!local); sync() }} aria-label={nowLabel} title={nowLabel}>
+        <svg {...svg}><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>{zh ? '此刻' : 'Now'}
+      </button>
+    </div>
+    <div className="visit-track">
+      <div className="visit-clock-ticks" aria-hidden="true">{ticks}</div>
+      <span className="visit-clock-spectrum"/>
+      <span className="visit-clock-thumb" style={{ left: hour * 100 / 24 + '%' }}/>
+      <input type="range" min={0} max={1440} step={1} value={minutes}
+        aria-label={zh ? '拖动改变时间' : 'Adjust world time'} aria-valuetext={text + ' ' + period}
+        onChange={event => choose(event.currentTarget.valueAsNumber / 60)}/>
+    </div>
+    <div className="visit-times">
+      {marks.map(([value, chinese, english, icon]) => <button key={value} onClick={() => choose(value, true)}
+        aria-label={zh ? chinese : english}><svg {...svg}>{icon}</svg></button>)}
+    </div>
+  </section>
+  {notice !== null && notice === local && <div className="visit-clock-notice" role="status">
+    {local ? (zh ? '已跟随设备时间' : 'Using device time') : (zh ? '已切换为自由调时' : 'Using manual time')}
+  </div>}</>
+}

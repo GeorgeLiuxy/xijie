@@ -21,7 +21,7 @@ const echoFixture=()=>{
  return {item,person,author,excerpt}
 }
 const sources={}
-for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','PrivatePhoto.tsx','devicePostDraft.ts','guestJournal.ts'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
+for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','postPhotoSource.ts','PrivatePhoto.tsx','devicePostDraft.ts','guestJournal.ts'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
 const uiSource=ts.createSourceFile('ui.tsx',await readFile(new URL('../src/ui.tsx',import.meta.url),'utf8'),ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX)
 const toastSource=uiSource.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='Toast').getText(uiSource)
 sources['toast.tsx']=ts.transpileModule(toastSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
@@ -50,7 +50,7 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  const i18n=synthetic(['WORLD_IDS','isZh','useI18n'],{WORLD_IDS:['courtyard','tide','isles'],isZh:()=>true,useI18n:()=>({lang:'zh-CN',t:key=>key})})
  const modules={react,'./i18n':i18n,'react/jsx-runtime':synthetic(['jsx','jsxs','Fragment'],{jsx,jsxs:jsx,Fragment:'Fragment'}),
   './model':synthetic(['nid','fileToDataUrl','accountOwner','loadUser','USER_STORE'],{nid:()=>++uid,fileToDataUrl:async()=> 'data:synthetic',accountOwner:u=>'account.'+u.id,loadUser:()=>undefined,USER_STORE:'elysium.user.v1'}),
-  './worlds':synthetic(['DAY_WORLD_SCENES','WORLDS','WorldScene'],{DAY_WORLD_SCENES:{courtyard:'day-courtyard',tide:'day-tide',isles:'day-isles'},WORLDS:Object.fromEntries(['courtyard','tide','isles'].map((code,index)=>[code,{code:'ELY-'+index,img:'stock-'+code,glow:'',thumb:''}])) ,WorldScene:'WorldScene'}),
+  './worlds':synthetic(['worldPreview','WORLDS','WorldScene'],{worldPreview:(world,night)=>(night?'night-':'day-')+world,WORLDS:Object.fromEntries(['courtyard','tide','isles'].map((code,index)=>[code,{code:'ELY-'+index,img:'stock-'+code,glow:'',thumb:''}])) ,WorldScene:'WorldScene'}),
   './fx':synthetic(['DeepField','Lens'],{DeepField:'DeepField',Lens:'Lens'}),
   './ui':synthetic(['I','NightCtx','Sheet','Toast','haptic','useStatusTone'],{I:new Proxy({},{get:(_,key)=>'Icon'+String(key)}),NightCtx:{},Sheet:'Sheet',Toast:'Toast',haptic:value=>haptics.push(value),useStatusTone:()=>{}}),
   './gifts/PersonalGiftScene':synthetic(['PersonalGiftScene'],{PersonalGiftScene:'PersonalGiftScene'}),
@@ -64,6 +64,7 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  const mediaModule=new vm.SourceTextModule(sources['serviceMedia.ts'],{context:runtime});await mediaModule.link(spec=>Promise.reject(new Error('Unexpected media runtime import '+spec)));await mediaModule.evaluate()
  modules['./serviceMedia']=file==='moments.tsx'?synthetic(['socialPhotoDataUrl'],{socialPhotoDataUrl:options.photoReader??(async()=> 'data:synthetic')}):mediaModule
  if(file==='moments.tsx'){
+  modules['./postPhotoSource']=new vm.SourceTextModule(sources['postPhotoSource.ts'],{context:runtime})
   const guest=new vm.SourceTextModule(sources['guestJournal.ts'],{context:runtime})
   await guest.link(()=>assert.fail('Unexpected guest import'));await guest.evaluate()
   const device=new vm.SourceTextModule(sources['devicePostDraft.ts'],{context:runtime})
@@ -764,12 +765,12 @@ test('the photo gallery uses the original Sheet and owned delete requires confir
  const confirm=find(tree,node=>node.type==='Sheet'&&node.props.title==='删除这条动态？');find(confirm.props.footer,node=>node.type==='button'&&node.props.children==='del.confirm').props.onClick();await settle();assert.equal(JSON.stringify(seen),JSON.stringify([[40,7]]));h.unmount()
 })
 
-test('the feed and gallery use the same daytime art only for a built-in local world photo',async()=>{
+test('the feed and gallery use the same local day and night art only for a built-in local world photo',async()=>{
  for(const night of [false,true]){
   const h=await harness('moments.tsx',undefined,new Map(),{night})
   for(const [kind,serverId,src,expected] of [
-   ['world',undefined,'stock-tide',night?'stock-tide':'day-tide'],
-   ['echo',undefined,'stock-tide',night?'stock-tide':'day-tide'],
+   ['world',undefined,'stock-tide',night?'night-tide':'day-tide'],
+   ['echo',undefined,'stock-tide',night?'night-tide':'day-tide'],
    ['echo',undefined,'uploaded-photo','uploaded-photo'],
    ['mine',undefined,'stock-tide','stock-tide'],
    ['world','server-post','stock-tide','stock-tide'],

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Bell, Eye, EyeSlash, Gift, MagnifyingGlass, Planet, Sparkle, Ticket, UserPlus } from '@phosphor-icons/react'
 import { conversationDate, conversationRows, serviceConversationRows } from './conversationList'
 import { useConversationSearch, type ConversationAnchor, type SearchSession } from './serviceConversationSearch'
@@ -28,7 +28,12 @@ const recommendations = {
   },
 }
 
+// The route object lives only for the current navigation stack. Do not persist
+// names, searches or coordinates to device storage when leaving a conversation.
+const homePositions = new WeakMap<object, { owner: string; top: number }>()
+
 type HomeProps = {
+  returnKey?: object
   people: Person[]
   chats: Chats
   serviceAccount?: boolean
@@ -97,7 +102,7 @@ function HomeGiftActivity({ giftOwner, people, chats, searching, onGiftActivity 
   </button>
 }
 
-export function Home({ people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', onRetryPeople, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates }: HomeProps) {
+export function Home({ returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', onRetryPeople, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates }: HomeProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
   const night = useContext(NightCtx)
@@ -124,6 +129,7 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
   const actionGroup = useRef<HTMLDivElement>(null)
   const nativeBackRoot = useRef<HTMLElement>(null)
   const homeList = useRef<HTMLDivElement>(null)
+  const pendingTop = useRef<number | undefined>(undefined)
   const opener = useRef<HTMLButtonElement>(null)
   const searchOpener = useRef<HTMLButtonElement>(null)
   const choiceFrame = useRef(0)
@@ -154,7 +160,9 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
   const letterWriter = unreadLetter ? people.find(person => person.serverId === unreadLetter.personId) : undefined
   const searchReady = !serviceAccount || !searching || search.status === 'ready' && worldsReady
   const systemTitle = zh ? '系统通知' : 'System notices'
-  const systemPreview = serviceSystemPreview ?? (zh ? '基础赠礼券已到账' : 'A standard gift voucher was added')
+  const systemPreview = serviceSystemPreview ?? (serviceAccount
+    ? (zh ? '查看通知' : 'View notices')
+    : (zh ? '基础赠礼券已到账' : 'A standard gift voucher was added'))
   const showSystem = Boolean(onSystem && systemCount > 0 && [systemTitle, systemPreview].some(value => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
   const rowCount = rows.length + Number(showSystem)
   const write = zh ? '写消息' : 'Write a message'
@@ -173,7 +181,22 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
     return () => document.removeEventListener('pointerdown', dismiss)
   }, [actions])
   useEffect(() => () => cancelAnimationFrame(choiceFrame.current), [])
-  useEffect(() => { homeList.current?.scrollTo({ top: 0 }) }, [query])
+  useLayoutEffect(() => {
+    const list = homeList.current
+    if (!list) return
+    const saved = returnKey && homePositions.get(returnKey)
+    pendingTop.current = saved?.owner === giftOwner && saved.top > 0 ? saved.top : undefined
+    if (!pendingTop.current) list.scrollTop = 0
+    return () => {
+      if (returnKey) homePositions.set(returnKey, { owner: giftOwner, top: pendingTop.current ?? list.scrollTop })
+    }
+  }, [returnKey, query, giftOwner])
+  useLayoutEffect(() => {
+    const list = homeList.current
+    if (!list || !pendingTop.current || !searchReady || peopleLoad === 'loading') return
+    list.scrollTop = pendingTop.current
+    pendingTop.current = undefined
+  }, [returnKey, query, giftOwner, searchReady, peopleLoad])
 
   function closeSearch() {
     setSearchMode('closed')
@@ -261,7 +284,7 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
         <div className="meet-title"><h1>{t('nav.meet')}</h1></div>
         <div className="meet-tools">
         <button type="button" className="meet-search-toggle" onClick={togglePreviews} aria-pressed={hidePreviews}
-          aria-label={zh ? '隐藏消息摘要' : 'Hide message previews'} title={hidePreviews ? (zh ? '显示消息摘要' : 'Show message previews') : (zh ? '隐藏消息摘要' : 'Hide message previews')}>
+          aria-label={hidePreviews ? (zh ? '显示消息摘要' : 'Show message previews') : (zh ? '隐藏消息摘要' : 'Hide message previews')} title={hidePreviews ? (zh ? '显示消息摘要' : 'Show message previews') : (zh ? '隐藏消息摘要' : 'Hide message previews')}>
           {hidePreviews ? <EyeSlash size={22} aria-hidden /> : <Eye size={22} aria-hidden />}
         </button>
         <button ref={searchOpener} className="meet-search-toggle" aria-label={searchLabel} onClick={() => {
@@ -280,7 +303,7 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
             {!!people.length && <button onClick={() => choose('message')}><I.Meet />{write}</button>}
             {!!people.length && <button onClick={() => choose('letter')}><I.Mail />{t('home.menu.letter')}</button>}
             {!!circles.length && <button onClick={() => choose('gather')}><I.Gather />{t('home.menu.gather')}</button>}
-            <button onClick={onSeek}><I.Beacon />{t('home.menu.seek')}</button>
+            <button onClick={() => { setActions(false); onSeek() }}><I.Beacon />{t('home.menu.seek')}</button>
             <button onClick={() => choose('gift')}><Gift aria-hidden />{zh ? '送礼物' : 'Send a gift'}</button>
             {onInvite && <button onClick={() => {
               setActions(false)
@@ -313,13 +336,13 @@ export function Home({ people, chats, serviceAccount = false, conversationSummar
         <span className="meet-copy"><b>{zh ? '找回访客时写的回忆' : 'Bring back your guest memory'}</b>
           <small>{zh ? '先查看，再决定是否保存到这里' : 'Review it before keeping it here'}</small></span>
       </button>}
-      {rows.map(row => <button key={row.key} className="meet-row" onFocus={onPrepareConversation} onPointerDown={onPrepareConversation} onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
+      {rows.map(row => <button key={row.key} className="meet-row meet-conversation" data-unread={row.unread || undefined} onFocus={onPrepareConversation} onPointerDown={onPrepareConversation} onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
         onClick={() => row.person ? onOpen(row.person.id, row.messageId, row.anchor) : onGather(row.world, row.messageId, row.anchor, row.worldId)}>
-        {row.person ? <Lens world={row.world} avatar={row.person.avatar} name={row.person.name} size={48} />
+        {row.person ? <Lens world={row.world} avatar={row.person.avatar} name={row.person.name} size={52} dark={night} />
           : <span className="meet-circle"><I.Gather /></span>}
-        <span className="meet-copy"><b>{matchText(row.title, query)}{row.unread && <span className="meet-unread" aria-label={zh ? '有新回复' : 'Unread reply'} role="img" />}</b>
+        <span className="meet-copy"><b>{matchText(row.title, query)}</b>
           {hidePreviews ? row.unread && <small>{zh ? '有新回复' : 'New reply'}</small> : <small>{matchText(row.preview, query)}</small>}</span>
-        {row.time && <span className="meet-time">{row.time}</span>}
+        {(row.time || row.unread) && <span className="meet-time">{row.time}{row.unread && <span className="meet-unread" aria-label={zh ? '有新回复' : 'Unread reply'} role="img" />}</span>}
       </button>)}
       {showSystem && <button className="meet-row" onClick={() => onSystem?.()}>
         <span className="meet-circle"><Bell weight="duotone" aria-hidden /></span>

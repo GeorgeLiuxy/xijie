@@ -2,7 +2,7 @@ import { CaretRight, Check, Clock, Receipt, WarningCircle, X } from '@phosphor-i
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { ContextSheet } from '../mobile/ContextSheet'
-import { createOrdersClient, OrderServiceError, type OrderServiceContext, type OrderView } from './serviceOrders'
+import { createOrdersClient, playOrderNote, OrderServiceError, type OrderServiceContext, type OrderView } from './serviceOrders'
 
 export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect }: { context: OrderServiceContext; onClose: () => void; onUnavailable: () => void; onSelect?: (order: OrderView) => void }) {
   const { lang } = useI18n(), zh = isZh(lang), copy = (cn: string, en: string) => zh ? cn : en
@@ -47,6 +47,8 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
     return format.format(value.amount / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2))
   }
   const label = (value: OrderView) => {
+    const playLabel = playOrderNote(value, copy)
+    if (playLabel) return playLabel
     if (value.refund) return ({ reserved: copy('已申请退款', 'Refund requested'), pending: copy('退款处理中', 'Refund pending'), refunded: copy('退款已确认', 'Refund confirmed'), failed: copy('退款未完成', 'Refund not completed'), review: copy('退款审核中', 'Refund under review') })[value.refund.status]
     return ({ awaiting_payment: copy('待付款', 'Awaiting payment'), confirming: copy('待支付确认', 'Payment pending'), fulfilled: value.fulfillmentStatus === 'fulfilled' ? copy('邮资已到账', 'Postage added') : copy('付款已确认', 'Payment confirmed'), closed: copy('订单已关闭', 'Order closed'), refunded: copy('退款已确认', 'Refund confirmed') })[value.status]
   }
@@ -77,7 +79,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
         <dl className="checkout-receipt">
           <div><dt>{copy('商品', 'Item')}</dt><dd>{order.productSnapshot.name}</dd></div>
           <div><dt>{copy('商品所含邮资', 'Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div>
-          <div><dt>{copy('付款方式', 'Payment method')}</dt><dd>{copy('收银台支付', 'Online checkout')}</dd></div>
+          <div><dt>{copy('付款方式', 'Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付', 'Online checkout')}</dd></div>
           <div><dt>{copy('订单金额', 'Order total')}</dt><dd>{amount(order.price)}</dd></div>
           {order.paidAmount && <div><dt>{copy('实付金额', 'Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}
           <div><dt>{copy('订单编号', 'Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div>

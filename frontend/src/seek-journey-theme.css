@@ -4,7 +4,7 @@
 
 .seek-root[data-phase="search"][data-step="0"],
 .seek-root[data-phase="search"][data-step="1"] {
-  background: radial-gradient(ellipse at 50% 47%, var(--color-sky-tint), transparent 68%), var(--color-canvas);
+  background: var(--ely-wash, none), var(--color-canvas);
 }
 
 .seek-root[data-phase="search"]::after {
@@ -59,23 +59,31 @@
 .seek-tunnel-progress > span { background: var(--seek-signal-gold); }
 
 .seek-scene {
-  --seek-scene-top: rgba(247, 245, 239, .92);
+  --seek-scene-top: rgba(255, 249, 241, .92);
   color: var(--color-ink);
   background: linear-gradient(var(--color-canvas), var(--color-canvas)) top / 100% var(--app-status-height) no-repeat, var(--wb);
   container-type: size;
 }
 
-.seek-root[data-tone="night"] .seek-scene { --seek-scene-top: rgba(21, 38, 42, .84); }
+.seek-root[data-tone="night"] .seek-scene { --seek-scene-top: rgba(22, 26, 55, .88); }
 .seek-root[data-tone="night"] :is(.seek-tunnel-image, .seek-scene-world) { filter: brightness(.72) saturate(.85); }
 
 .seek-scene-picture {
   top: var(--app-status-height);
-  height: 42%;
+  height: min(42%, 340px);
   background: var(--wb);
 }
 
 .seek-scene-scrim {
-  background: linear-gradient(to bottom, var(--color-canvas), var(--seek-scene-top) 28%, transparent 59%, var(--wb) 99%);
+  background: linear-gradient(to bottom, var(--color-canvas), var(--seek-scene-top) 28%, transparent 51%, var(--wb) 79%);
+}
+
+.seek-result-heading {
+  flex: none;
+  width: 100%;
+  /* Reserve the 44px back button and its 16px inset on both sides. */
+  padding: calc(var(--app-status-height) + 17px) 66px 0;
+  overflow-wrap: anywhere;
 }
 
 .seek-scene-cover {
@@ -85,8 +93,8 @@
 
 .seek-scene-tag {
   color: var(--color-ink);
-  background: var(--color-paper);
-  box-shadow: inset 0 0 0 1px var(--seek-field-edge);
+  background: var(--ely-glass);
+  box-shadow: inset 0 0 0 1px var(--ely-stroke);
 }
 
 .seek-root[data-tone="day"] .seek-arrival-dust { filter: brightness(.66) saturate(.85); }
@@ -95,7 +103,7 @@
   max-height: calc(100% - var(--app-status-height) - 52px);
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  box-shadow: 0 -4px 20px rgba(10, 23, 25, .1);
+  box-shadow: 0 -4px 20px rgba(26, 39, 83, .12);
 }
 .seek-bond .seek-chip { min-height: 44px; min-width: 44px; }
 .seek-bond-name { display: none; }
@@ -115,8 +123,9 @@
 }
 
 .seek-journey-action {
-  color: var(--seek-action-text);
-  background: var(--seek-action-fill);
+  color: var(--button-primary-text, var(--color-canvas));
+  background: var(--ely-primary, var(--seek-action-fill));
+  box-shadow: var(--ely-shadow);
 }
 
 .seek-journey-action:disabled {

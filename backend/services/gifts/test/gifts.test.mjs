@@ -21,6 +21,7 @@ async function fixture(t){
  await pool.query(await readFile(new URL('../db/006_commerce_core.sql',import.meta.url),'utf8'))
  await pool.query(await readFile(new URL('../db/007_jeepay_checkout.sql',import.meta.url),'utf8'))
  await pool.query(await readFile(new URL('../db/008_financial_operations.sql',import.meta.url),'utf8'))
+ await pool.query(await readFile(new URL('../db/009_play_payments.sql',import.meta.url),'utf8'))
  t.after(async()=>{await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end()})
  const account=randomUUID(),personId=randomUUID(),conversationId=randomUUID(),worldId=randomUUID(),sessionId=randomUUID(),requests=new Map(),state={allowed:true,authorizationVersion:1,person:true,projectFailure:false,projected:[]}
  const dependencies={

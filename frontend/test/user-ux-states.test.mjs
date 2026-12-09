@@ -54,7 +54,7 @@ test('language detection uses an available translation instead of claiming unsup
 })
 
 test('phone region follows an explicit locale region or a previously selected country', async () => {
-  const source = await readFile(new URL('../src/i18n.tsx', import.meta.url), 'utf8')
+  const source = (await readFile(new URL('../src/i18n.tsx', import.meta.url), 'utf8')).replaceAll('import.meta.env?.VITE_XIJIE_AUTH_MODE', "'service'")
   const code = ts.transpileModule(source, { compilerOptions: {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React,
   } }).outputText

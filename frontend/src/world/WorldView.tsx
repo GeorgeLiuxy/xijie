@@ -1,5 +1,5 @@
-import { useContext, useEffect, useRef, useState } from 'react'
-import { ArrowUpRight, BookOpenText, Eye, Pause, Play, SpeakerHigh, SpeakerSlash, UsersThree } from '@phosphor-icons/react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, BookOpenText, Eye, FilmStrip, Globe, Pause, Play, SpeakerHigh, SpeakerSlash, UsersThree } from '@phosphor-icons/react'
 import { isZh, useI18n, type WorldId } from '../i18n'
 import type { Memory, Person } from '../model'
 import type { MemoryService } from '../serviceMemories'
@@ -11,10 +11,16 @@ import { ResidenceGift } from '../gifts/ResidenceGift'
 import {StoryControls} from './StoryControls'
 import type {ReferralContext} from '../serviceReferrals'
 import type {StoryBranch} from '../serviceStoryControls'
-import { DAY_WORLD_SCENES } from '../worlds'
+import { DAY_WORLD_SCENES, worldPreview } from '../worlds'
 import tideNear from '../study/assets/tide/threshold-close.webp'
 import islesNear from '../study/assets/isles/threshold-close.webp'
 import './world-view.css'
+import { Panorama } from './Panorama'
+import { useWorldTheme, type WorldVisit } from './worldTheme'
+import { WorldClock, useWorldClock } from './WorldClock'
+import { useWorldAmbience } from './useWorldAmbience'
+import { useWorldHotspot } from './useWorldHotspot'
+import './world-panorama.css'
 
 const places = {
   courtyard: {
@@ -24,21 +30,26 @@ const places = {
     line: ['雨停了。\n在这儿坐一会儿。', 'The rain has stopped.\nStay for a while.'],
   },
   tide: {
-    far: DAY_WORLD_SCENES.tide, near: tideNear,
+    far: worldPreview('tide', false), backup: DAY_WORLD_SCENES.tide, near: tideNear,
     place: ['幽水渡口', 'Stillwater crossing'], seat: ['灯下 · 船舱', 'By the cabin lantern'],
     invitation: ['走进船舱', 'Step aboard'],
     line: ['渡口的灯亮着。\n这里不必赶路。', 'A lantern by the water.\nThere is no hurry.'],
   },
   isles: {
-    far: DAY_WORLD_SCENES.isles, near: islesNear,
+    far: worldPreview('isles', false), backup: DAY_WORLD_SCENES.isles, near: islesNear,
     place: ['虹桥云站', 'Cloudbridge station'], seat: ['云间 · 长椅', 'The platform bench'],
     invitation: ['到长椅旁坐坐', 'Sit by the bench'],
     line: ['云从桥下经过。\n在这里，停一停。', 'Clouds pass beneath the bridge.\nRest here a moment.'],
   },
 } as const
 
-export type WorldPlaceView = { near?: boolean; personId?: number; memoryId?: number; quiet?: boolean }
+// Boarding changes the background. Approaching the journal only moves the camera.
+export type WorldPlaceView = { aboard?: boolean; near?: boolean; personId?: number; memoryId?: number; quiet?: boolean; film?: boolean }
 export type WorldViewProps = {
+  visit?: WorldVisit
+  onAtlas?: () => void
+  /** Guest visits are public scenery only. The host supplies a sign-in action through onSeek. */
+  guest?: boolean
   world: WorldId; people: Person[]; calm?: boolean
   view?: WorldPlaceView; onView: (view: WorldPlaceView) => void
   onBack: () => void; onOpen: (id: number) => void
@@ -51,49 +62,91 @@ export type WorldViewProps = {
 }
 
 /** The route owns the selected person, viewpoint and memory so a conversation can return here. */
-export function WorldView({ world, people, calm = false, view, onView, onBack, onOpen, onTalk, onGather, onSeek, memoryService,serviceContext,onStory,giftOwner,onGiftReceipt }: WorldViewProps) {
+export function WorldView({ world, people, calm = false, visit, view, onView, onBack, onAtlas, onOpen, onTalk, onGather, onSeek, guest = false, memoryService,serviceContext,onStory,giftOwner,onGiftReceipt }: WorldViewProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
   const night = useContext(NightCtx)
   const place = places[world]
   const word = (pair: readonly [string, string]) => pair[zh ? 0 : 1]
-  const residents = people.filter(person => person.world === world)
+  const residents = useMemo(() => people.filter(person => person.world === world), [people, world])
   const active = residents.find(person => person.id === view?.personId) ?? residents[0]
-  const memories = residents.flatMap(person => person.memories.map(memory => ({ person, memory })))
-  const selectedMemory = active?.memories.find(item => item.id === view?.memoryId)
-  const [verifiedMemory, setVerifiedMemory] = useState<{ key: string; service: MemoryService; value: Memory } | null>(null)
-  const memoryKey = JSON.stringify([active?.serverId, selectedMemory?.serverId, selectedMemory?.serverVersion])
-  const viewChanged = useRef(onView); viewChanged.current = onView
-  const memory = memoryService && selectedMemory?.serverId ? verifiedMemory?.service === memoryService && verifiedMemory?.key === memoryKey ? verifiedMemory.value : undefined : selectedMemory
+  const firstMemory = active?.memories[0]
+  const memories = useMemo(() => residents.flatMap(person => person.memories.map(memory => ({ person, memory }))), [residents])
+  const selectedMemory = view?.personId !== undefined && view.personId !== active?.id
+    ? undefined : active?.memories.find(item => item.id === view?.memoryId)
+  // A second opening of the same record needs a fresh authorization decision.
+  // Keep the attempt stable across clock ticks, but never reuse it after leaving.
+  const attempt = useMemo(() => ({ service: memoryService, person: active?.serverId, item: selectedMemory, id: view?.memoryId }),
+    [memoryService, active?.serverId, view?.personId, view?.memoryId, selectedMemory?.serverId, selectedMemory?.personServerId, selectedMemory?.serverVersion])
+  const [verifiedMemory, setVerifiedMemory] = useState<{ attempt: typeof attempt; value: Memory } | null>(null)
+  const [notice, setNotice] = useState<'read' | 'unavailable' | null>(null)
+  const current = useRef({ attempt, view, onView })
+  current.current = { attempt, view, onView }
+  const localPreview = !memoryService && !active?.serverId && !selectedMemory?.serverId
+  const memory = localPreview ? selectedMemory
+    : verifiedMemory?.attempt === attempt ? verifiedMemory.value : undefined
   useEffect(() => {
-    if (!memoryService || !active?.serverId || !selectedMemory?.serverId) return
+    setVerifiedMemory(null)
+    const { service, person, item } = attempt
+    if (attempt.id === undefined || localPreview) return
+    setNotice(null)
     let live = true
-    void memoryService.read(active.serverId, selectedMemory).then(result => {
-      if (!live) return
-      if (result) setVerifiedMemory({ key: memoryKey, service: memoryService, value: result })
-      else viewChanged.current({ ...view, memoryId: undefined })
-    })
+    async function verify() {
+      let result: Memory | undefined
+      if (service && person && item?.serverId && (!item.personServerId || item.personServerId === person)) {
+        try { result = await service.read(person, item) } catch { /* A failed read cannot authorize cached text. */ }
+      }
+      if (!live || current.current.attempt !== attempt) return
+      if (result && result.id === attempt.id && result.serverId === item?.serverId && (!result.personServerId || result.personServerId === person)
+        && (result.serverVersion ?? 0) >= (item?.serverVersion ?? 0)) {
+        setVerifiedMemory({ attempt, value: result })
+      } else {
+        setNotice('read')
+        current.current.onView({ ...current.current.view, memoryId: undefined })
+      }
+    }
+    void verify()
     return () => { live = false }
-  }, [memoryService, active?.serverId, selectedMemory?.serverId, selectedMemory?.serverVersion, memoryKey])
+  }, [attempt, localPreview])
   const near = (view?.near ?? false) || !!memory
   const quiet = view?.quiet ?? false
   const [sheet, setSheet] = useState<'people' | 'memories' | 'about' | 'story' | null>(null)
   const [failed, setFailed] = useState<Record<string, boolean>>({})
-  const [unavailableText, setUnavailableText] = useState('')
   const [cupPoint, setCupPoint] = useState({ x: '49%', y: '66%' })
   useEffect(() => {
-    if (!unavailableText) return
-    const timer = window.setTimeout(() => setUnavailableText(''), 2500)
+    if (!notice) return
+    const timer = window.setTimeout(() => setNotice(null), 2500)
     return () => clearTimeout(timer)
-  }, [unavailableText])
-  const unavailable = () => setUnavailableText(zh ? '这项功能暂时无法使用，请稍后再试。' : 'This feature is unavailable right now. Please try again later.')
+  }, [notice])
+  const unavailable = () => setNotice('unavailable')
   const talk = (id: number, memoryId?: number) => onTalk ? onTalk(id, memoryId) : unavailable()
   const gather = () => onGather ? onGather() : unavailable()
   const root = useRef<HTMLDivElement>(null)
+  const session = useRef<WorldVisit>(visit ?? {}).current
+  const { theme, onFailure } = useWorldTheme(session)
+  const aboard = world === 'tide' && (!!view?.aboard || near)
+  const scene = aboard ? 'cabin' : world
+  const scenery = theme?.scenes[scene]
+  const [panoramaReady, setPanoramaReady] = useState(false)
+  const film = world === 'courtyard' && !!view?.film
+  const immersive = panoramaReady && !film
+  const [guide, setGuide] = useState(!view?.near && !view?.aboard && !session.theme)
+  useEffect(() => {
+    if (!guide || !immersive) return
+    if (quiet || near || aboard || sheet) { setGuide(false); return }
+    const timer = window.setTimeout(() => setGuide(false), 3300)
+    return () => clearTimeout(timer)
+  }, [guide, immersive, quiet, near, aboard, sheet])
+  const [resetKey, setResetKey] = useState(0)
+  const clock = useWorldClock(session, !!sheet || !!memory || !immersive, calm)
+  const hotspot = useWorldHotspot(root, immersive && !quiet && !near && !sheet)
+  const approach = useRef<{ person: number; id: number; owner?: string; record?: string } | null>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   const sheetOpener = useRef<HTMLElement | null>(null)
   const source = world === 'courtyard' ? `${import.meta.env.BASE_URL}experience/courtyard-v2.mp4` : undefined
-  const media = useWorldMedia({ src: source, calm, suspended: !!sheet, ducked: !!memory })
+  const media = useWorldMedia({ src: source, calm, covered: immersive, suspended: !!sheet, ducked: !!memory })
+  const ambience = useWorldAmbience(scene, clock.hour, !!sheet, !!memory)
+  const audio = source ? media : ambience
   useStatusTone('light')
 
   useEffect(() => {
@@ -110,14 +163,45 @@ export function WorldView({ world, people, calm = false, view, onView, onBack, o
   }, [world])
 
   function stepBack() {
+    approach.current = null
     if (quiet) { onView({ ...view, quiet: false }); return }
-    if (memory) { onView({ ...view, memoryId: undefined }); return }
-    if (near) { onView({ ...view, near: false, memoryId: undefined }); return }
+    if (view?.memoryId !== undefined) { onView({ ...view, memoryId: undefined }); return }
+    if (near) { onView({ ...view, aboard: immersive && aboard, near: false, memoryId: undefined }); return }
+    if (aboard) { onView({ ...view, aboard: false }); return }
+    if (film && panoramaReady) { onView({ ...view, film: false }); return }
     onBack()
   }
-  useNativeBack(() => { stepBack(); return true }, quiet || near || !!memory, 10, root)
-  function enter() { haptic(8); onView({ ...view, near: true, quiet: false }); backButton.current?.focus({ preventScroll: true }) }
+  useNativeBack(() => { stepBack(); return true }, quiet || near || aboard || (film && panoramaReady), 10, root)
+  function switchScenery() {
+    approach.current = null
+    // Use the original media controller in the gesture so playback is permitted.
+    // Keep the panorama mounted, suspended at the visitor's chosen angle and hour.
+    if (!film && media.videoPaused) media.toggleVideo()
+    onView({ ...view, film: !film, quiet: false })
+  }
+  function enter() {
+    const boarding = immersive && world === 'tide' && !aboard
+    approach.current = immersive && aboard && !near && active && firstMemory ? {
+      person: active.id, id: firstMemory.id, owner: active.serverId, record: firstMemory.serverId,
+    } : null
+    haptic(8)
+    onView({ ...view, aboard: boarding || aboard, near: !boarding, quiet: false })
+    backButton.current?.focus({ preventScroll: true })
+  }
+  function finishApproach() {
+    const target = approach.current
+    approach.current = null
+    if (!target || !near || !aboard || sheet || quiet || view?.memoryId !== undefined) return
+    if (active?.id === target.person && active.serverId === target.owner &&
+        firstMemory?.id === target.id && firstMemory.serverId === target.record) openMemory(active, firstMemory)
+  }
+  function resetView() {
+    approach.current = null
+    if (near) onView({ ...view, aboard, near: false, memoryId: undefined })
+    setResetKey(n => n + 1)
+  }
   function openSheet(value: NonNullable<typeof sheet>) {
+    approach.current = null
     sheetOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setSheet(value)
   }
@@ -131,49 +215,105 @@ export function WorldView({ world, people, calm = false, view, onView, onBack, o
     if (sheet) closeSheet()
     else backButton.current?.focus({ preventScroll: true })
   }
-  const backLabel = quiet ? (zh ? '继续漫游' : 'Show controls') : memory ? (zh ? '回到身旁' : 'Back to the place') : near ? (zh ? '回到远处' : 'Step back') : t('common.back')
-  const firstMemory = active?.memories[0]
+  const backLabel = quiet ? (zh ? '继续漫游' : 'Show controls') : memory ? (zh ? '回到身旁' : 'Back to the place') : near ? (zh ? '回到远处' : 'Step back') : aboard ? (zh ? '回到渡口' : 'Back to the crossing') : t('common.back')
   const memoryIndex = memory && active ? active.memories.findIndex(item => item.id === memory.id) : -1
-  const sceneFailed = !!failed[near ? place.near : place.far]
+  // The first paint matches the 10:08 landing while WebGL initializes. If the
+  // packaged panorama is missing, the original flat artwork is still available.
+  const far = failed[place.far] && 'backup' in place ? place.backup : place.far
+  const sceneFailed = !!failed[near ? place.near : far]
+  const label = scenery && immersive && (!near || scene === 'cabin') ? word(scenery.title) : word(near ? place.seat : place.place)
+  const caption = near && aboard ? (zh ? '船舱 · 手记' : 'Cabin journal') : label
+  const line = aboard ? (zh ? '听一会儿，水轻轻拍在船边。' : 'Listen a moment. Water laps gently against the boat.')
+    : word(place.line).replace('\n', zh ? '' : ' ')
+  const invitation = aboard ? (zh ? '看看手记' : 'See the journal')
+    : world === 'isles' ? (zh ? '靠近云桥' : 'Approach the bridge') : word(place.invitation)
+  const seekLabel = guest ? (zh ? '登录后寻找 TA' : 'Sign in to connect') : t('atlas.seek')
+  function toggleQuiet() {
+    approach.current = null
+    onView({ ...view, quiet: !quiet })
+    if (immersive && !quiet) root.current?.querySelector('canvas')?.focus({ preventScroll: true })
+  }
 
-  return <div ref={root} className="world-place" data-world={world} data-near={near} data-reading={!!memory} data-quiet={quiet} data-night={night}
+  return <div ref={root} className="world-place" lang={lang} data-world={world} data-near={near} data-reading={!!memory} data-quiet={quiet} data-night={night}
+    data-panorama={immersive} data-scene={scene} data-theme-version={theme?.revision}
+    onPointerDownCapture={guide ? () => setGuide(false) : undefined}
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !sheet) { event.preventDefault(); stepBack() } }}>
     <div className="visit-art" aria-hidden="true">
       {world === 'courtyard' ? <div className="visit-camera">
         {!failed[place.far] && <img className="visit-photo" src={place.far} alt="" onError={() => setFailed(current => ({ ...current, [place.far]: true }))} />}
         <video ref={media.videoRef} className={`visit-film ${media.videoReady && !media.videoFailed ? 'is-ready' : ''}`} src={source} poster={place.far} muted playsInline loop preload="metadata" />
-      </div> : [place.far, place.near].map((src, index) => <div key={src} className={`visit-shot ${near === Boolean(index) ? 'is-visible' : ''}`}>
+      </div> : [far, place.near].map((src, index) => <div key={src} className={`visit-shot ${near === Boolean(index) ? 'is-visible' : ''}`}>
         {!failed[src] && <img className="visit-photo" src={src} alt="" onError={() => setFailed(current => ({ ...current, [src]: true }))} />}
       </div>)}
-      <div className="visit-shade" /><div className="visit-reading-shade" />
     </div>
+    {scenery && <Panorama scene={scene} images={scenery.images} hour={clock.hour} near={near}
+      hotspot={scenery.hotspot} calm={calm} paused={!!memory || !!sheet || film} zh={zh} resetKey={resetKey}
+      onPoint={hotspot.position} onReady={setPanoramaReady} onFailure={onFailure} onTap={toggleQuiet} onZoomOut={stepBack} onApproachEnd={finishApproach} />}
+    <div className="visit-shade" /><div className="visit-reading-shade" />
     {source && <audio ref={media.audioRef} src={source} loop preload="none" />}
 
-    <div className="visit-interface" inert={!!sheet}>
+    <div className="visit-interface" inert={!!sheet || (immersive && quiet)}>
       <header className="visit-header">
-        <button ref={backButton} className="visit-icon" onClick={stepBack} aria-label={backLabel}><I.Back className="h-5 w-5" /></button>
-        <button className="visit-heading" onClick={() => openSheet('about')} inert={quiet} aria-label={zh ? '了解这个世界' : 'About this world'}>
-          <h1>{t(`world.${world}`)}</h1><span>{word(near ? place.seat : place.place)}</span>
+        <button ref={backButton} className="visit-icon" onClick={stepBack} aria-label={backLabel}>
+          {immersive ? <SceneIcon name={near || aboard ? 'back' : 'map'}/> : <I.Back className="h-5 w-5" />}
         </button>
-        {source && <button className="visit-icon" onClick={media.toggleVideo} aria-pressed={media.videoPaused} aria-label={media.videoFailed ? (zh ? '重试播放画面' : 'Retry scenery') : media.videoPaused ? (zh ? '播放画面' : 'Play scenery') : (zh ? '暂停画面' : 'Pause scenery')}>{media.videoPaused ? <Play size={17} /> : <Pause size={17} />}</button>}
-        <button className="visit-icon" aria-pressed={quiet} aria-label={quiet ? (zh ? '继续漫游' : 'Show controls') : (zh ? '安静看看' : 'Just linger')} onClick={() => onView({ ...view, quiet: !quiet })}><Eye size={19} /></button>
+        <button className="visit-heading" onClick={immersive ? onAtlas ?? onBack : () => openSheet('about')} inert={quiet} aria-label={immersive ? (zh ? '打开彼岸星图' : 'Open the atlas') : (zh ? '了解这个世界' : 'About this world')}>
+          <h1>{t(`world.${world}`)}</h1>{immersive ? <SceneIcon name="down"/> : <span>{label}</span>}
+        </button>
+        {source && panoramaReady && !memory && <button className="visit-icon visit-mode" onClick={switchScenery}
+          aria-label={film ? (zh ? '回到全景' : 'Return to panorama') : (zh ? '播放庭院短片' : 'Play courtyard film')}>
+          {film ? <Globe size={20} /> : <FilmStrip size={20} />}
+        </button>}
+        {immersive && <button className="visit-icon visit-sound" aria-pressed={audio.audioOn} onClick={audio.toggleAudio} aria-label={audio.audioFailed ? (zh?'重试声音':'Retry sound') : audio.audioOn ? (zh?'关闭声音':'Mute') : (zh?'开启环境音':'Enable ambient sound')}>
+          <SceneIcon name={audio.audioOn ? 'sound' : 'mute'}/>
+        </button>}
+        {source && !immersive && <button className="visit-icon" onClick={media.toggleVideo} aria-pressed={media.videoPaused} aria-label={media.videoFailed ? (zh ? '重试播放画面' : 'Retry scenery') : media.videoPaused ? (zh ? '播放画面' : 'Play scenery') : (zh ? '暂停画面' : 'Pause scenery')}>{media.videoPaused ? <Play size={17} /> : <Pause size={17} />}</button>}
+        {(!immersive || !memory) && <button className="visit-icon" aria-pressed={quiet} aria-label={quiet ? (zh ? '继续漫游' : 'Show controls') : (zh ? '安静看看' : 'Just linger')} onClick={toggleQuiet}>{immersive ? <SceneIcon name="eye"/> : <Eye size={19} />}</button>}
       </header>
+      {immersive && !memory && <>
+        {guide && <div className="visit-clock-notice visit-guide">{zh ? '拖动环顾全景 · 双指或滚轮缩放' : 'Drag to look around · Pinch or scroll to zoom'}</div>}
+        <button className="visit-icon visit-center" aria-label={zh ? '回正视角' : 'Reset view'} onClick={resetView}><SceneIcon name="compass"/></button>
+        <WorldClock clock={clock} zh={zh}/>
+      </>}
 
       <div className="visit-main" inert={quiet}>
-        <div className={`visit-object-plane ${world === 'courtyard' ? 'is-courtyard' : ''}`}>
+        {immersive && !near && <button ref={hotspot.button} className="visit-pin" onClick={enter}>
+          <span aria-hidden="true" />{invitation}<SceneIcon name="next"/>
+        </button>}
+        {!immersive && <div className={`visit-object-plane ${world === 'courtyard' ? 'is-courtyard' : ''}`}>
           <button className="visit-object" style={{ left: world === 'courtyard' ? cupPoint.x : '50%', top: world === 'courtyard' ? cupPoint.y : '46%' }}
             inert={!near || !!memory || !firstMemory} aria-hidden={!near || !!memory || !firstMemory}
             onClick={() => active && firstMemory && openMemory(active, firstMemory)} aria-label={zh ? '翻开一页珍藏的回忆' : 'Open a saved memory'}>
             <span className="visit-object-line" aria-hidden="true" /><span>{zh ? '翻一页往事' : 'A memory here'}</span>
           </button>
-        </div>
+        </div>}
 
-        <section className={`visit-content visit-arrival ${!near ? 'is-current' : ''}`} inert={near} aria-hidden={near}>
+        {immersive && !memory && <section className="visit-content visit-arrival is-current">
+          <div className="visit-kicker">
+            <small className="visit-brand">ELYNEAR · 360°</small>
+            {!near && <div className="visit-shortcuts">
+              <button onClick={() => openSheet('people')} aria-label={zh ? '选择同在这里的人' : 'Choose someone here'}>
+                {active ? <Lens world={world} avatar={active.avatar} name={active.name} size={24} dark /> : <UsersThree size={18}/>}
+              </button>
+              <button onClick={() => openSheet('memories')} aria-label={zh ? '查看这里的全部回忆' : 'All memories here'}><BookOpenText size={18}/></button>
+              {serviceContext && active?.serverId && <button onClick={() => openSheet('story')} aria-label={zh ? '故事线与离线生活' : 'Storylines and offline life'}><I.Story className="h-5 w-5"/></button>}
+            </div>}
+          </div>
+          <h2><button onClick={() => openSheet('about')} aria-label={caption + (zh ? '，了解这个世界' : ', about this world')}>{caption}</button></h2>
+          {!near ? <p className="visit-arrival-line">{line}</p> : <div className="visit-near-actions">
+            {!guest && <button onClick={() => openSheet('people')}><span>{active ? active.name : t('world.together')}</span><SceneIcon name="down"/></button>}
+            <button onClick={() => active ? talk(active.id) : onSeek()}>
+              {guest && aboard ? (zh ? '登录后查看回忆' : 'Sign in to read') : active ? (zh ? '和你说说话' : 'Talk') : seekLabel}
+            </button>
+            <button onClick={() => openSheet('memories')} aria-label={zh ? '查看这里的全部回忆' : 'All memories here'}><BookOpenText size={18}/></button>
+          </div>}
+        </section>}
+        {!immersive && <section className={`visit-content visit-arrival ${!near ? 'is-current' : ''}`} inert={near} aria-hidden={near}>
           <p className="visit-arrival-line">{word(place.line)}</p>
           <button className="visit-text-action" onClick={enter}>{word(place.invitation)}<ArrowUpRight size={18} /></button>
-        </section>
+        </section>}
 
-        <section className={`visit-content visit-near ${near && !memory ? 'is-current' : ''}`} inert={!near || !!memory} aria-hidden={!near || !!memory}>
+        {!immersive && <section className={`visit-content visit-near ${near && !memory ? 'is-current' : ''}`} inert={!near || !!memory} aria-hidden={!near || !!memory}>
           {active ? <>
             <p className="visit-person-line"><span>{active.name}</span><small>{zh ? '同在这个世界' : 'In this world'}</small></p>
             <button className="visit-text-action" onClick={() => talk(active.id)}>{zh ? '和你说说话' : 'Talk for a while'}<ArrowUpRight size={18} /></button>
@@ -181,9 +321,9 @@ export function WorldView({ world, people, calm = false, view, onView, onBack, o
             {near && !quiet && !memory && giftOwner && onGiftReceipt && <ResidenceGift owner={giftOwner} person={active} onOpen={receiptId => onGiftReceipt(active.id, receiptId)} />}
           </> : <>
             <p className="visit-empty-line">{zh ? '可以先在这里坐坐。' : 'You can stay here for a while.'}</p>
-            <button className="visit-text-action" onClick={onSeek}>{t('atlas.seek')}<ArrowUpRight size={18} /></button>
+            <button className="visit-text-action" onClick={onSeek}>{seekLabel}<ArrowUpRight size={18} /></button>
           </>}
-        </section>
+        </section>}
 
         <article className={`visit-content visit-recollection ${memory ? 'is-current' : ''}`} inert={!memory} aria-hidden={!memory}>
           {memory && active && <>
@@ -202,7 +342,7 @@ export function WorldView({ world, people, calm = false, view, onView, onBack, o
         </article>
       </div>
 
-      <footer className="visit-footer">
+      {(!immersive || memory) && <footer className="visit-footer">
         <div className="visit-company" inert={quiet}>
           <button className="visit-person-picker" onClick={() => openSheet('people')} aria-label={zh ? '选择同在这里的人' : 'Choose someone here'}>
             {active ? <Lens world={world} avatar={active.avatar} name={active.name} size={26} dark /> : <UsersThree size={19} />}
@@ -211,29 +351,70 @@ export function WorldView({ world, people, calm = false, view, onView, onBack, o
           <button className="visit-icon" onClick={() => openSheet('memories')} aria-label={zh ? '查看这里的全部回忆' : 'All memories here'}><BookOpenText size={19} /></button>
           {serviceContext&&active?.serverId&&<button className="visit-icon" onClick={()=>openSheet('story')} aria-label={zh?'故事线与离线生活':'Storylines and offline life'}><I.Story className="h-5 w-5"/></button>}
         </div>
-        {source && <button className="visit-sound" aria-pressed={media.audioOn} onClick={media.toggleAudio}>
-          {media.audioOn ? <SpeakerHigh size={17} /> : <SpeakerSlash size={17} />}<span>{media.audioFailed ? (zh ? '重试声音' : 'Retry sound') : media.audioOn ? (zh ? '声音已开' : 'Sound on') : (zh ? '听听这里' : 'Listen here')}</span>
-        </button>}
-      </footer>
-      {(sceneFailed || media.videoFailed || media.audioFailed) && <p className="visit-media-note" role="status">{media.audioFailed ? (zh ? '声音暂未加载，仍可继续漫游。' : 'Sound is unavailable. You can keep exploring.') : sceneFailed ? (zh ? '风景暂未加载，仍可相见和翻看回忆。' : 'Scenery is unavailable. People and memories are still here.') : (zh ? '动态暂未加载，已保留静态风景。' : 'Showing the still scenery for now.')}</p>}
+        {!immersive && <div className="visit-media-actions">
+          <button className="visit-sound" aria-pressed={audio.audioOn} onClick={audio.toggleAudio} aria-label={audio.audioFailed ? (zh?'重试声音':'Retry sound') : audio.audioOn ? (zh?'关闭声音':'Mute') : (zh?'听听这里':'Listen here')}>
+            {audio.audioOn ? <SpeakerHigh size={18} /> : <SpeakerSlash size={18} />}
+          </button>
+        </div>}
+      </footer>}
+      {((!immersive && (sceneFailed || media.videoFailed)) || audio.audioFailed) && <p className="visit-media-note" role="status">{audio.audioFailed ? (zh ? '声音暂未加载，仍可继续漫游。' : 'Sound is unavailable. You can keep exploring.') : sceneFailed ? (zh ? '风景暂未加载，仍可相见和翻看回忆。' : 'Scenery is unavailable. People and memories are still here.') : (zh ? '动态暂未加载，已保留静态风景。' : 'Showing the still scenery for now.')}</p>}
     </div>
 
     {sheet && <Sheet dark onClose={closeSheet} title={sheet === 'story' ? (zh?'故事线与离线生活':'Storylines and offline life') : sheet === 'people' ? t('world.together') : sheet === 'memories' ? (zh ? '留在这里的回忆' : 'Memories kept here') : t(`world.${world}`)}>
       {sheet==='story'&&serviceContext&&active?.serverId&&<StoryControls key={active.serverId} context={{...serviceContext,personId:active.serverId}} name={active.name} onOpen={branch=>{closeSheet();onStory?.(active.id,branch)}}/>}
-      {sheet === 'about' && <div className="visit-about"><p>{t(`world.${world}.law`)}</p><p>{t(`world.${world}.lore`)}</p><button className="visit-text-action" onClick={() => { closeSheet(); enter() }}>{word(place.invitation)}<ArrowUpRight size={18} /></button></div>}
+      {sheet === 'about' && <div className="visit-about">
+        <p>{t(`world.${world}.law`)}</p><p>{t(`world.${world}.lore`)}</p>
+        {(!immersive || !near) && <button className="visit-text-action" onClick={() => { closeSheet(); enter() }}>{immersive ? invitation : word(place.invitation)}<ArrowUpRight size={18} /></button>}
+        {immersive && <div className="visit-scene-links">
+          <button onClick={() => setSheet('people')}><UsersThree size={19}/>{t('world.together')}</button>
+          <button onClick={() => setSheet('memories')}><BookOpenText size={19}/>{zh ? '留在这里的回忆' : 'Memories kept here'}</button>
+        </div>}
+      </div>}
       {sheet === 'people' && <div className="visit-people">
-        {!residents.length && <div className="visit-sheet-empty"><p>{zh ? '这里还没有你认识的人。带着一段记忆，去寻找 TA。' : 'No one you know is here yet. Start with a memory.'}</p><button className="visit-text-action" onClick={onSeek}>{t('atlas.seek')}<ArrowUpRight size={18} /></button></div>}
+        {!residents.length && <div className="visit-sheet-empty">
+          <p>{guest ? (zh ? '登录后，可以在这里与想念的人相见。' : 'Sign in to meet the people you miss here.')
+            : (zh ? '这里还没有你认识的人。带着一段记忆，去寻找 TA。' : 'No one you know is here yet. Start with a memory.')}</p>
+          <button className="visit-text-action" onClick={onSeek}>{seekLabel}<ArrowUpRight size={18} /></button>
+        </div>}
         {residents.map(person => <div key={person.id} className="visit-resident">
           <button className="visit-resident-select" aria-pressed={active?.id === person.id} onClick={() => selectPerson(person.id)}><Lens world={world} avatar={person.avatar} name={person.name} size={40} dark /><span><strong>{person.name}</strong><small>{person.relation}</small></span>{active?.id === person.id && <I.Check className="h-4 w-4" />}</button>
           <button className="visit-icon" onClick={() => onOpen(person.id)} aria-label={zh ? `查看${person.name}的资料` : `View ${person.name}'s profile`}><I.More className="h-5 w-5" /></button>
         </div>)}
+        {immersive && active && <div className="visit-scene-links">
+          <button onClick={() => talk(active.id)}>{zh ? '和你说说话' : 'Talk for a while'}<ArrowUpRight size={18}/></button>
+          {serviceContext && active.serverId && <button onClick={() => setSheet('story')}><I.Story className="h-5 w-5"/>{zh?'故事线与离线生活':'Storylines and offline life'}</button>}
+          {giftOwner && onGiftReceipt && <ResidenceGift owner={giftOwner} person={active} onOpen={id => onGiftReceipt(active.id, id)}/>}
+        </div>}
         {residents.length > 1 && <button className="visit-gather" onClick={gather}><I.Gather className="h-5 w-5" />{t('world.gather')}<ArrowUpRight size={18} /></button>}
       </div>}
       {sheet === 'memories' && <div className="visit-memory-index">
-        {!memories.length && <div className="visit-sheet-empty"><p>{zh ? '这里还没有珍藏的回忆。可以先去说说话。' : 'No memories saved here yet. Start with a conversation.'}</p><button className="visit-text-action" onClick={() => active ? talk(active.id) : onSeek()}>{active ? (zh ? '去说说话' : 'Start a conversation') : t('atlas.seek')}<ArrowUpRight size={18} /></button></div>}
-        {memories.map(({ person, memory: item }) => <button className="visit-memory-row" key={`${person.id}-${item.id}`} onClick={() => openMemory(person, item)}><span><small>{person.name}</small><strong>{item.title}</strong><p>{item.body}</p></span><I.Chevron className="h-4 w-4" /></button>)}
+        {!memories.length && <div className="visit-sheet-empty">
+          <p>{guest ? (zh ? '登录后，可以翻阅你珍藏的回忆。' : 'Sign in to read your saved memories.')
+            : (zh ? '这里还没有珍藏的回忆。可以先去说说话。' : 'No memories saved here yet. Start with a conversation.')}</p>
+          <button className="visit-text-action" onClick={() => active ? talk(active.id) : onSeek()}>
+            {guest ? (zh ? '登录后继续' : 'Sign in to continue') : active ? (zh ? '去说说话' : 'Start a conversation') : t('atlas.seek')}<ArrowUpRight size={18} />
+          </button>
+        </div>}
+        {memories.map(({ person, memory: item }) => <button className="visit-memory-row" key={`${person.id}-${item.id}`} onClick={() => openMemory(person, item)}><span><small>{person.name}</small><strong>{item.title}</strong>{!memoryService && !person.serverId && !item.serverId && <p>{item.body}</p>}</span><I.Chevron className="h-4 w-4" /></button>)}
       </div>}
     </Sheet>}
-    {unavailableText && <Toast text={unavailableText} dark={night} />}
+    {!localPreview && view?.memoryId !== undefined && !memory && !notice &&
+      <div role="status" className="visit-clock-notice">{zh ? '正在翻开回忆…' : 'Opening memory…'}</div>}
+    {notice && <div role="status"><Toast text={notice === 'read'
+      ? zh ? '这页回忆暂时无法打开，请稍后再试。' : 'Unable to open this memory. Try again.'
+      : zh ? '这项功能暂时无法使用，请稍后再试。' : 'Unavailable right now. Try again later.'} dark={night} /></div>}
   </div>
+}
+
+function SceneIcon({ name }: { name: 'map' | 'back' | 'down' | 'next' | 'eye' | 'compass' | 'sound' | 'mute' }) {
+  return <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    {name === 'map' && <><circle cx="12" cy="12" r="7.5"/><ellipse cx="12" cy="12" rx="11.3" ry="3.9" transform="rotate(-34 12 12)"/><circle cx="18.5" cy="4.4" r="1" fill="currentColor"/></>}
+    {name === 'back' && <path d="M15 5l-7 7 7 7"/>}
+    {name === 'down' && <path d="M5 9l7 7 7-7"/>}
+    {name === 'next' && <path d="M9 5l7 7-7 7"/>}
+    {name === 'eye' && <><path d="M1.7 12Q12 -4 22.3 12Q12 28 1.7 12Z"/><circle cx="12" cy="12" r="3.6"/></>}
+    {name === 'compass' && <><circle cx="12" cy="12" r="9.6"/><path d="m16 7-2.2 6.3L7 17l2.7-5.9zM10 10l4 4"/></>}
+    {name === 'mute' && <path d="M3 9h4l5-4v14l-5-4H3zM17 10l5 5M22 10l-5 5"/>}
+    {name === 'sound' && <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" strokeWidth="2"/>}
+  </svg>
 }

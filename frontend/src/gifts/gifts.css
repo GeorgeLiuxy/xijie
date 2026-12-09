@@ -1,18 +1,13 @@
 .gift-icon { display:inline-block; width:1.5em; height:1.5em; flex:none; vertical-align:middle; }
 .gift-icon-photo { object-fit:contain; filter:drop-shadow(0 4px 3px #171d2e1c); }
-.gift-experience,.gg-standalone,.gift-ledger-page {
-  --action: linear-gradient(135deg,#375e55,#263f3a);
-  --on-action: #fff9eb;
-  --action-edge: #78969066;
-  --action-shadow: #193d3880;
-  --material-edge: var(--color-line);
-}
 
 .gift-studio {
   position:absolute; inset:0; z-index:85; display:flex; flex-direction:column; overflow:hidden;
-  color:var(--color-ink); background:var(--color-canvas); isolation:isolate;
+  color:var(--color-ink); background:var(--ely-wash); isolation:isolate;
   animation:gs-enter .24s ease-out both;
 }
+.gift-context-sheet .context-sheet__panel { background:var(--ely-wash); }
+.gift-context-sheet .gift-studio { background:transparent; }
 .gift-studio button { cursor:pointer; -webkit-tap-highlight-color:transparent; }
 .gift-studio button:disabled { cursor:default; }
 .gift-studio button:focus-visible,.gift-studio input:focus-visible,.gift-studio select:focus-visible {
@@ -37,7 +32,7 @@
 .gs-invite-inline svg { width:17px; height:17px; flex:none; }
 .gs-invite-inline:disabled { opacity:.6; }
 .gs-context { display:flex; align-items:center; gap:9px; padding:0 20px 13px; flex:none; }
-.gs-context img { width:32px; height:32px; border-radius:50%; object-fit:cover; box-shadow:inset 0 0 0 1px var(--material-edge); }
+.gs-context img { width:32px; height:32px; border-radius:50%; object-fit:cover; box-shadow:inset 0 0 0 1px var(--ely-stroke); }
 .gs-context > span { font-size:13px; line-height:1.5; }
 .gs-context small { display:block; font:11px/1.4 var(--font-sans); color:var(--color-ink-soft); }
 .gs-context em { font-size:11px; line-height:1.5; color:var(--color-ink-soft); margin-left:auto; font-style:normal; text-align:right; }
@@ -50,7 +45,7 @@
 .gs-category-scroll { display:flex; overflow:auto; gap:8px; padding:4px 0; scrollbar-width:none; }
 .gs-category-scroll::-webkit-scrollbar { display:none; }
 .gs-category-scroll button { flex:none; min-height:44px; padding:8px 12px; border-radius:7px; font-size:13px; color:var(--color-ink-soft); white-space:nowrap; transition:background .15s,color .15s; }
-.gs-category-scroll button[aria-pressed=true] { background:var(--action); color:var(--on-action); box-shadow:inset 0 1px var(--action-edge); }
+.gs-category-scroll button[aria-pressed=true] { background:var(--ely-primary); color:var(--button-primary-text); }
 .gs-category-scroll small { font:11px var(--font-mono); margin-left:5px; }
 .gs-filter-row { display:flex; align-items:center; gap:4px; padding-bottom:4px; }
 .gs-filter-row > span { font-size:12px; color:var(--color-ink-soft); }
@@ -100,7 +95,7 @@
 .gs-quantities { display:flex; gap:3px; background:var(--color-canvas); padding:3px; border:1px solid var(--color-line); border-radius:9px; flex:none; }
 .gs-quantities button { min-width:44px; width:44px; min-height:44px; font:13px var(--font-mono); color:var(--color-ink-soft); border-radius:5px; }
 .gs-quantities button[aria-pressed=true] { background:var(--color-paper); color:var(--color-ink); box-shadow:0 1px 4px #1e2b441a; }
-.gs-primary { min-height:42px; display:flex; align-items:center; justify-content:center; gap:7px; padding:10px 15px; background:var(--action); border:1px solid var(--action-edge); border-radius:10px; color:var(--on-action); font-size:12px; font-weight:600; box-shadow:0 5px 14px -9px var(--action-shadow); }
+.gs-primary { min-height:42px; display:flex; align-items:center; justify-content:center; gap:7px; padding:10px 15px; background:var(--ely-primary); border:1px solid var(--ely-stroke); border-radius:10px; color:var(--button-primary-text); font-size:12px; font-weight:600; box-shadow:var(--ely-shadow); }
 .gs-send-row > .gs-primary { flex:1 1 130px; min-width:0; white-space:normal; }
 .gs-primary:disabled { background:var(--color-cloud); border-color:var(--color-line); color:var(--color-muted); box-shadow:none; }
 .gs-primary svg { width:16px; height:16px; }
@@ -273,14 +268,13 @@
 .calm .gift-studio,.calm .gs-delivery-seal { animation:none; }
 .calm .gift-studio *,.calm .gm-card { transition:none; }
 
-/* Pearl paper, deep teal and warm brass match the person's space. */
-.gift-studio { background:radial-gradient(ellipse at 86% 0,var(--color-sky-tint),transparent 32%),var(--color-canvas); }
+/* Keep the individual gift tints visible against the shared catalogue surface. */
 .gift-studio .gs-header h1 { font-size:24px; }
 .gift-studio .gs-header { padding-bottom:10px; }
 .gift-studio .gs-context { padding-bottom:10px; }
 .gift-studio .gs-category-scroll button, .gift-studio .gs-primary, .gift-studio .gs-sources button { border-radius:100px; }
 .gift-studio .gs-primary { min-height:44px; font-size:14px; padding-inline:12px; }
-.gift-studio .gs-search { border-radius:17px; background:color-mix(in srgb,var(--color-paper) 82%,transparent); }
+.gift-studio .gs-search { border-radius:17px; background:var(--ely-glass); }
 .gift-studio .gs-search input { font-size:14px; }
 .gift-studio .gs-item { border-radius:16px; }
 .gift-studio .gs-item b { font-size:13px; }
@@ -289,7 +283,7 @@
 .gift-studio .gs-item[aria-pressed=true]::after { background:var(--color-sun-deep); }
 .gift-studio .gs-selection { border-radius:20px 20px 0 0; background:var(--color-paper); }
 .gift-studio .gs-note-field input { font-size:14px; }
-.gift-studio .gs-confirm-art { border-radius:22px; background-color:#345650; }
+.gift-studio .gs-confirm-art { border-radius:22px; background-color:var(--color-deep-2); }
 .gs-confirm-art .gift-preview-fallback { background:transparent; }
 @media (max-height:650px) {
   .gift-studio .gs-context { display:none; }
@@ -301,7 +295,7 @@
 }
 
 /* A short, contextual choice uses the same catalogue and send form. */
-.gift-studio.gs-compact { background:var(--color-canvas); animation:none; }
+.gift-studio.gs-compact { animation:none; }
 .gift-studio.gs-compact .gs-header { gap:8px; padding:6px 18px 12px 8px; }
 .gift-studio.gs-compact .gs-header > div { flex:1; }
 .gift-studio.gs-compact .gs-header h1 { margin:0; font-size:22px; line-height:1.45; }

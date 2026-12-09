@@ -3,6 +3,7 @@ import {resolve,dirname,isAbsolute} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {parseEnv} from 'node:util'
 import {spawn} from 'node:child_process'
+import {publicAppOrigin} from './android-links.mjs'
 
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'../..')
 const entrypoints={identity:['main','rights-worker','reports-worker'],people:['main'],conversations:['main','worker'],memories:['main','worker','automatic-worker'],social:['main','echo-worker','albums-worker'],media:['main','worker'],gifts:['main','worker','return-worker']}
@@ -44,18 +45,99 @@ export async function plan(filename){
   result.push({...p,cwd,entry,env})
  }
  if(!result.length)throw new Error('No runtime process is enabled')
+ validatePlayWorkers(result)
  return result
 }
 async function check(items){
  for(const item of items){
-  const code=`try{const m=await import(${JSON.stringify(pathToFileURL(resolve(item.cwd,'dist/config.js')).href)});m.readConfig();}catch{console.error('Configuration validation failed for ${item.id}. Check private environment fields.');process.exitCode=1}`
+  const configUrl = pathToFileURL(resolve(item.cwd,'dist/config.js'))
+  const rights = item.service === 'identity' && item.env.DATA_RIGHTS_ENABLED === 'true'
+    ? `(await import(${JSON.stringify(new URL('rights-config.js',configUrl).href)})).readRightsConfig(config);` : ''
+  const code=`try{const m=await import(${JSON.stringify(configUrl.href)});const config=m.readConfig();${rights}}catch{console.error('Configuration validation failed for ${item.id}. Check private environment fields.');process.exitCode=1}`
   await new Promise((ok,bad)=>{const child=spawn(process.execPath,['--input-type=module','-e',code],{cwd:item.cwd,env:item.env,windowsHide:true,stdio:['ignore','ignore','inherit']});child.on('error',bad);child.on('exit',n=>n===0?ok():bad(new Error('Service configuration rejected')))})
  }
 }
+// The full Play deployment serves the WebView and all API routes from one public
+// origin. An individual service's readConfig() cannot detect a cross-service mismatch.
+export function validatePlayWorkers(items) {
+ const services=items.filter(p=>p.service==='gifts'&&['main','worker'].includes(p.entry))
+ if (!services.some(p=>p.env.GIFTS_GOOGLE_PLAY_PAYMENTS_ENABLED==='true')) return
+ const api=services.find(p=>p.entry==='main'), workers=services.filter(p=>p.entry==='worker')
+ if(!api||!workers.length)throw Error('Play payments need the gifts API and settlement worker')
+ for(const worker of workers){
+  const keys=new Set([...Object.keys(api.env),...Object.keys(worker.env)])
+  for(const key of keys)if(key.startsWith('GIFTS_GOOGLE_PLAY_') && api.env[key]!==worker.env[key])
+    throw Error('Play API and worker configuration mismatch: '+key)
+ }
+ if(services.some(p=>p.env.GIFTS_COMMERCE_ENABLED==='true'))throw Error('Hosted checkout must be disabled for Play payments')
+}
+export function validatePlayDeployment(items, expectedOrigin) {
+ validatePlayWorkers(items)
+ const origin = publicAppOrigin(expectedOrigin)
+ const services = ['identity','people','conversations','memories','social','media','gifts']
+ for (const name of services) {
+  const api = items.filter(p => p.entry === 'main' && p.service === name)
+  if (api.length !== 1) throw Error('Expected one API for ' + name)
+  const env = api[0].env
+  if (name === 'identity') {
+   if (env.OIDC_CALLBACK_URL !== origin + '/v1/auth/callback'
+       || env.OIDC_GOOGLE_ENABLED !== 'true' || env.OIDC_NATIVE_HANDOFF_ENABLED !== 'true') {
+    throw Error('Check Google login, callback and native handoff')
+   }
+   if (env.REFERRALS_PUBLIC_ORIGIN && new URL(env.REFERRALS_PUBLIC_ORIGIN).origin !== origin) throw Error('Unexpected invitation origin')
+  } else if (publicAppOrigin(env[name.toUpperCase() + '_WEB_ORIGIN']) !== origin) {
+   throw Error('Web origin mismatch for ' + name)
+  }
+ }
+ if (items.some(p => p.service === 'gifts' && p.env.GIFTS_COMMERCE_ENABLED === 'true')) {
+  throw Error('Hosted checkout must be disabled for the Play deployment')
+ }
+ validatePlayAccountServices(items)
+}
+
+// A working login alone does not mean users can retrieve or erase their data.
+// Compare the API and workers before a request can be accepted into a dead queue.
+function validatePlayAccountServices(items) {
+ const api = name => items.find(p => p.service === name && p.entry === 'main').env
+ const identity = api('identity')
+ const workers = entry => items.filter(p => p.service === 'identity' && p.entry === entry)
+ const rights = workers('rights-worker'), reports = workers('reports-worker')
+ if (!rights.length || !reports.length) throw Error('Play requires data rights and content report workers')
+ const domains = ['people','conversations','memories','social','media','gifts']
+ const urls = domains.map(name => 'XIJIE_' + name.toUpperCase() + '_URL')
+ const same = (env, keys) => keys.every(key => identity[key]?.trim() && identity[key] === env[key])
+ const rightsToken = 'XIJIE_DATA_RIGHTS_SERVICE_TOKEN', reviewToken = 'XIJIE_CONTENT_REVIEW_SERVICE_TOKEN'
+ if (identity.DATA_RIGHTS_ENABLED !== 'true' || rights.some(({env}) =>
+   !same(env, ['DATA_RIGHTS_ENABLED',rightsToken,'DATA_EXPORT_ENCRYPTION_KEY',...urls,'OIDC_ISSUER']) ||
+   (env.DATA_RIGHTS_QUEUE_SCHEMA ?? 'identity_rights_queue') !== (identity.DATA_RIGHTS_QUEUE_SCHEMA ?? 'identity_rights_queue') ||
+   env.LOGTO_MANAGEMENT_DELETE_USERS !== 'true' || !env.LOGTO_MANAGEMENT_CLIENT_ID?.trim() ||
+   !env.LOGTO_MANAGEMENT_CLIENT_SECRET?.trim())) throw Error('Check Play export, deletion and provider removal settings')
+ if (identity.CONTENT_REPORTS_ENABLED !== 'true' || reports.some(({env}) =>
+   !same(env, ['CONTENT_REPORTS_ENABLED',reviewToken,'XIJIE_CONVERSATIONS_URL','XIJIE_SOCIAL_URL']))) {
+   throw Error('Check Play content report processing')
+ }
+ for (const name of domains) {
+   const token = 'XIJIE_' + name.toUpperCase() + '_SERVICE_TOKEN'
+   if (!same(api(name), [token, rightsToken]) ||
+       (['conversations','social'].includes(name) && !same(api(name), [reviewToken]))) {
+     throw Error('Incomplete Play account service connection for ' + name)
+   }
+ }
+}
+
 async function main(){
  const [command,...args]=process.argv.slice(2),index=args.indexOf('--config')
- if(!['check','start','migrate'].includes(command)||index<0||!args[index+1]||args.length!==2)throw new Error('Usage: node deploy/production/launch.mjs check|start|migrate --config ABSOLUTE_PRIVATE_RUNTIME_JSON')
+ const play = command === 'check-play'
+ if (!['check','check-play','start','migrate'].includes(command) || index !== 0 || !args[1]
+     || (play ? args.length !== 4 || args[2] !== '--origin' || !args[3] : args.length !== 2)) {
+  throw new Error('Usage: node deploy/production/launch.mjs check|start|migrate --config FILE or check-play --config FILE --origin ORIGIN')
+ }
  const items=await plan(args[index+1]);await check(items)
+ if (play) {
+  validatePlayDeployment(items, args[3])
+  console.log('Static Play deployment configuration passed. Domain ownership, app signing and live login are not verified.')
+  return
+ }
  if(command==='check'){console.log('Production static configuration passed for '+items.length+' processes. No network, database migration or process was started.');return}
  if(command==='migrate'){
   const done=new Set();for(const item of items){if(done.has(item.service))continue;done.add(item.service)

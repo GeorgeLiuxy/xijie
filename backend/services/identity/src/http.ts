@@ -7,6 +7,7 @@ import { parse, serialize } from 'cookie'
 import type { Request, Response } from 'express'
 import { ATTEMPT_SECONDS, SESSION_SECONDS, type IdentityConfig } from './config.js'
 import { ConsentError, ConsentStore, type ConsentInput, type PolicyLocale } from './consent-store.js'
+import { sendPublicPolicyPage } from './public-policy-page.js'
 import { EmbeddedAuth, EmbeddedError } from './embedded.js'
 import type { OidcProvider } from './oidc.js'
 import { termsReceipts } from './service-terms.js'
@@ -211,7 +212,7 @@ class IdentityController {
   @Post('auth/sms-challenges')
   async sms(@Req() request: Request, @Res({ passthrough: true }) response: Response, @Body() body: unknown) {
     this.assertOrigin(request)
-    if (!this.embedded) throw new ApiError(503, 'AUTH_PROVIDER_UNAVAILABLE', 'Phone sign-in is not configured.')
+    if (!this.embedded || !this.config.smsDeliveryEnabled) throw new ApiError(503, 'AUTH_PROVIDER_UNAVAILABLE', 'Phone sign-in is not configured.')
     const key = request.get('Idempotency-Key')
     if (!key || !UUID.test(key) || !body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
     const input = body as Record<string, unknown>
@@ -221,6 +222,7 @@ class IdentityController {
         !['sign_in','switch','reauthenticate'].includes(String(input.purpose))) throw invalid()
     if (input.purpose==='reauthenticate'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if (request.get('X-Xijie-Expected-Session') !== undefined || input.purpose !== 'sign_in') await activeSession(this.config, this.store, request)
+    if (!(await this.passwordService().policy()).smsEnabled) throw new ApiError(503, 'AUTH_PROVIDER_UNAVAILABLE', 'Phone sign-in is not configured.')
     const browser = readCookie(this.config, request, 'browser') ?? token()
     // Persist browser binding even when provider delivery fails, so retries cannot bypass recipient/browser throttles.
     this.writeCookie(response, 'browser', browser, 24 * 60 * 60)
@@ -501,6 +503,16 @@ class IdentityController {
   @Get('policies/current')
   async policies(@Query('locale') locale: unknown) {
     return { data: await this.consents.policies(policyLocale(locale)) }
+  }
+
+  @Get('policies/privacy')
+  async publicPrivacy(@Query('locale') locale: unknown, @Res() response: Response) {
+    sendPublicPolicyPage(response, 'privacy', policyLocale(locale), await this.consents.publicPrivacyNotice())
+  }
+
+  @Get('policies/delete-account')
+  async publicDeletion(@Query('locale') locale: unknown, @Res() response: Response) {
+    sendPublicPolicyPage(response, 'delete-account', policyLocale(locale), await this.consents.publicPrivacyNotice())
   }
 
   @Get('policies/:id/:version')

@@ -44,6 +44,14 @@ function harness() {
       const index = current.refIndex++
       return current.refs[index] ??= { current: initial }
     },
+    useMemo(create, deps) {
+      const index = current.refIndex++
+      const previous = current.refs[index]
+      if (!previous || deps.some((value, i) => value !== previous.deps[i])) {
+        current.refs[index] = { deps, value: create() }
+      }
+      return current.refs[index].value
+    },
     useEffect(callback, deps) {
       const index = current.effectIndex++
       const previous = current.effects[index]
@@ -129,4 +137,73 @@ test('the reader and edit sheet keep personal message text visible and limit cha
   const editableBody = nodes(manual).find(node => node.type === 'textarea')
   assert.equal(editableBody.props.value, '仍可修改')
   assert.equal(typeof editableBody.props.onChange, 'function')
+})
+
+const saved = { id: 7, serverId: 'row', serverVersion: 3, personServerId: 'owner', body: 'cached original', title: 'saved' }
+const openProps = { memory: saved, personId: 'owner', personName: '阿澄', onClose() {} }
+
+test('the reader never treats server content as a local preview when service or ownership is lost', async () => {
+  const { components, renderer } = harness()
+  const read = renderer(components.MemoryReader)
+  const service = { read: async () => ({ ...saved, body: 'verified' }) }
+  const props = { ...openProps, service }
+  read(props)
+  await Promise.resolve()
+  assert.match(text(read(props)), /verified/)
+  for (const change of [{ service: undefined }, { personId: undefined }, { personId: 'another' },
+    { memory: { ...saved, serverId: undefined } }]) {
+    let closed = 0
+    const tree = read({ ...props, ...change, onClose() { closed++ } })
+    assert.equal(nodes(tree).some(node => node.type === 'article'), false)
+    assert.equal(closed, 1)
+  }
+  assert.match(text(read({ memory: { id: 1, body: 'local preview' }, personName: '阿澄' })), /local preview/)
+})
+
+test('a rejected, stale or mismatched service response cannot authorize the reader', async () => {
+  for (const result of [Error('denied'), { ...saved, personServerId: 'another' },
+    { ...saved, serverId: 'another' }, { ...saved, serverVersion: 2 }]) {
+    const { components, renderer } = harness()
+    const read = renderer(components.MemoryReader)
+    let closed = 0
+    const props = { ...openProps, onClose() { closed++ }, service: {
+      read: async () => { if (result instanceof Error) throw result; return result },
+    } }
+    read(props)
+    await Promise.resolve()
+    assert.equal(closed, 1)
+    assert.doesNotMatch(text(read(props)), /cached original/)
+  }
+})
+
+test('an old edit or deletion cannot overwrite, reopen an action, or dismiss the next account’s reader', async () => {
+  for (const action of ['edit', 'delete']) {
+    const { components, renderer } = harness()
+    const read = renderer(components.MemoryReader)
+    let finish, closed = 0
+    const pending = new Promise(resolve => { finish = resolve })
+    const old = { ...openProps, service: { read: async () => saved, update: () => pending, remove: () => pending } }
+    const next = { ...openProps, onClose() { closed++ }, service: { read: async () => ({ ...saved, body: 'new content' }) } }
+    read(old)
+    await Promise.resolve()
+    button(read(old), '记忆操作').props.onClick()
+    button(read(old), action === 'edit' ? 'mem.edit' : 'talk.delete').props.onClick()
+    const tree = read(old)
+    if (action === 'edit') {
+      void nodes(tree).find(node => node.type === components.MemorySheet).props.onConfirm(saved)
+    } else {
+      const dialog = nodes(tree).find(node => node.type === 'Sheet')
+      button(dialog.props.footer, 'del.confirm').props.onClick()
+    }
+    assert.doesNotMatch(text(read(next)), /cached original/)
+    await Promise.resolve()
+    finish(action === 'edit' ? saved : true)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(closed, 0)
+    assert.match(text(read(next)), /new content/)
+    button(read(next), '记忆操作').props.onClick()
+    const current = read(next)
+    assert.ok(button(current, 'mem.edit'))
+    assert.equal(nodes(current).some(node => node.type === components.MemorySheet || node.props?.footer), false)
+  }
 })

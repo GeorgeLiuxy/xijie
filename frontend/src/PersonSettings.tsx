@@ -83,6 +83,7 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
   const unavailable = () => say(zh ? '这项功能暂时无法使用，资料未作修改。' : 'This feature is not connected yet. Your information has not changed.')
   const closeSample = () => { pendingSample.current = null; setSample(null) }
   const feed = (k: 'photos' | 'voice' | 'video' | 'chat') => {
+    if (serviceMode) return
     const next = { kind: k, data: extract(lang, k) }
     pendingSample.current = next; setSample(next)
   }
@@ -218,8 +219,8 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
   </div>
 
   return (
-    <Sheet tall onClose={closeGear} title={<div className="flex items-center gap-3"><Lens world={person.world} avatar={person.avatar} name={person.name} size={46} arcs={lit} /><div className="ml-1"><div>{t('gear.title', { name: person.name })}</div><div className="font-sans text-[12.5px] text-ink-soft">{person.relation} · {t(`world.${person.world}`)}</div></div></div>}>
-      <div inert={edit || confirmDel || !!sample || selectedPhoto !== null||importOpen || storyOpen}>
+    <Sheet tall onClose={closeGear} title={<div className="flex items-center gap-3"><Lens world={person.world} avatar={person.avatar} name={person.name} size={46} arcs={lit} /><div className="ml-1 min-w-0"><div className="truncate">{t('gear.title', { name: person.name })}</div><div className="truncate font-sans text-[12.5px] text-ink-soft">{person.relation} · {t(`world.${person.world}`)}</div></div></div>}>
+      <div inert={edit || confirmDel || (!serviceMode && !!sample) || selectedPhoto !== null||importOpen || storyOpen}>
       <GearGroup title={t('gear.profile')} action={<button disabled={!!moving || photoBusy || !!photoPending.current} onClick={() => serviceMode && !managed ? unavailable() : setEdit(true)} className="text-[13px] text-sky-deep disabled:opacity-50">{t('common.edit')}</button>}>
         <Row k={t('gear.called')} v={person.name} />
         <Row k={t('gear.realName')} v={person.realName ?? t('gear.unset')} />
@@ -229,12 +230,12 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
         <Row k={t('gear.years')} v={person.years ?? t('gear.unset')} />
       </GearGroup>
 
-      <GearGroup title={t('gear.material')} action={<span className="text-[12px] text-muted">{isZh(lang) ? '预览示例' : 'Preview samples'}</span>}>
+      <GearGroup title={t('gear.material')} action={!serviceMode && <span className="text-[12px] text-muted">{isZh(lang) ? '预览示例' : 'Preview samples'}</span>}>
         <div className="px-4 py-3.5 flex items-center gap-4">
-          <div className="relative h-14 w-14 shrink-0"><ArcRing size={56} lit={lit} track="rgba(41,69,66,0.14)" stroke={2} /><span className="absolute inset-0 flex items-center justify-center font-mono text-[12px] text-ink">{lit.filter(Boolean).length}/6</span></div>
+          <div className="relative h-14 w-14 shrink-0"><ArcRing size={56} lit={lit} track="rgba(52,66,122,0.14)" stroke={2} /><span className="absolute inset-0 flex items-center justify-center font-mono text-[12px] text-ink">{lit.filter(Boolean).length}/6</span></div>
           <div><div className="text-[15px] text-ink">{t('gear.clarity')}</div><div className="text-[12.5px] text-muted mt-0.5">{t('gear.clarity.note')}</div></div>
         </div>
-        <div className="px-3 pb-3 grid grid-cols-4 gap-2">
+        {!serviceMode && <div className="px-3 pb-3 grid grid-cols-4 gap-2">
           {(['photos', 'voice', 'video', 'chat'] as const).map((k) => {
             const Icon = { photos: I.Photo, voice: I.Voice, video: I.Video, chat: I.Story }[k]
             return (
@@ -244,7 +245,7 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
               </button>
             )
           })}
-        </div>
+        </div>}
         {serviceMode&&memoryImports&&person.serverId&&person.serverVersion&&<MemoryImport personId={person.serverId} personVersion={person.serverVersion} personName={person.name} service={memoryImports} layer={importLayer} onOpen={setImportOpen} onBusy={busy=>{editorBusy.current=busy}} onChanged={say} reload={managed?.reload}/>}
       </GearGroup>
 
@@ -253,7 +254,7 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
           {serviceMode && <MaterialGuidance field="personPhoto" zh={zh} id="gear-photo-scope" />}
           <div className="flex gap-3 overflow-x-auto scroll-quiet pb-1">
             {(serviceMode ? (person.photoMedia ?? []).map((_, index) => person.photos?.[index] ?? '') : photos).map((src, index) => <button disabled={photoBusy || !!photoPending.current} key={serviceMode ? person.photoMedia?.[index].id : src.slice(-30)} onClick={() => serviceMode ? setSelectedPhoto(index) : onUpdate({ avatar: src })} aria-label={isZh(lang) ? `选择第${index + 1}张照片` : `Choose photo ${index + 1}`} aria-pressed={serviceMode ? index === 0 : person.avatar === src} className={`h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 transition-all ${(serviceMode ? index === 0 : person.avatar === src) ? 'ring-sun scale-105' : 'ring-line'}`}>{src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <I.Photo className="mx-auto h-5 w-5" />}</button>)}
-            {FACE_ALBUM.filter((a) => !photos.includes(a.src)).slice(0, 3).map((a, index) => <button key={a.src} onClick={() => serviceMode ? unavailable() : onUpdate({ avatar: a.src, photos: [...(person.photos ?? []), a.src] })} aria-label={isZh(lang) ? `选择第${photos.length + index + 1}张照片` : `Choose photo ${photos.length + index + 1}`} aria-pressed={person.avatar === a.src} className="h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 ring-line opacity-60"><img src={a.src} alt="" className="h-full w-full object-cover" /></button>)}
+            {!serviceMode && FACE_ALBUM.filter((a) => !photos.includes(a.src)).slice(0, 3).map((a, index) => <button key={a.src} onClick={() => serviceMode ? unavailable() : onUpdate({ avatar: a.src, photos: [...(person.photos ?? []), a.src] })} aria-label={isZh(lang) ? `选择第${photos.length + index + 1}张照片` : `Choose photo ${photos.length + index + 1}`} aria-pressed={person.avatar === a.src} className="h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 ring-line opacity-60"><img src={a.src} alt="" className="h-full w-full object-cover" /></button>)}
             <label className="relative h-14 w-14 shrink-0 rounded-full border border-dashed border-line flex items-center justify-center text-muted cursor-pointer focus-within:ring-2 focus-within:ring-sky"><I.Plus className="h-5 w-5" /><input type="file" aria-label={zh ? '添加人物照片' : 'Add character photos'} aria-describedby={serviceMode ? 'gear-photo-scope' : undefined} accept={serviceMode ? 'image/jpeg,image/png,image/webp' : 'image/*'} multiple disabled={photoBusy || !!photoPending.current} className="sr-only" onChange={(e) => { void addPhotos(e.target.files); e.target.value = '' }} /></label>
           </div>
           <p className="mt-2 text-[12px] text-muted">{t('gear.face.note')}</p>
@@ -263,7 +264,7 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
             <button disabled={photoBusy} className="ml-4 min-h-11 text-sky-deep" onClick={() => { void managed?.reload().then(() => { photoPending.current = null; setPhotoFailure(null) }).catch(error => setPhotoFailure(managementFailure(error, zh))) }}>{zh ? '查看最新资料' : 'View latest profile'}</button>
           </div>}
         </div>
-        <Row k={t('gear.voice')} v={serviceMode ? person.hasVoice ? (zh ? '原声已保存 · 可在此聆听' : 'Original sample saved · listen here') : (zh ? '暂无保存的原声' : 'No original sample saved') : person.hasVoice ? t('gear.voice.on') : t('gear.voice.off')} />
+        <Row k={t('gear.voice')} v={serviceMode ? person.hasVoice ? managed?.voiceContext && person.readyVoice ? (zh ? '原声已保存 · 可在此聆听' : 'Original recording saved · listen here') : (zh ? '原声已保存' : 'Original recording saved') : (zh ? '暂无保存的原声' : 'No original recording saved') : person.hasVoice ? t('gear.voice.on') : t('gear.voice.off')} />
         {serviceMode&&managed?.voiceContext&&<details className="px-4 pb-4"><summary onClick={event=>{if(voiceBusy.current)event.preventDefault()}} className="cursor-pointer min-h-11 py-3 text-[13px] text-sky-deep">{zh?'保存或管理原声':'Save or manage original voice'}</summary><PersonVoiceInput context={managed.voiceContext} targetId={managed.voiceContext.draftId} readyVoice={person.readyVoice} ensureTarget={async()=>managed.voiceContext!} onBind={async id=>{await managed.save({voiceId:id})}} onBusy={busy=>{voiceBusy.current=busy}}/></details>}
       </GearGroup>
 
@@ -340,7 +341,7 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
         </div>
       </Sheet>}
       {edit && <EditProfile person={person} managed={managed} onBusyChange={busy => { editorBusy.current = busy }} onClose={() => setEdit(false)} onSave={(p) => { onUpdate(p); setEdit(false); say(t('gear.saved')) }} onSaved={() => { setEdit(false); say(t('gear.saved')) }} />}
-      {sample && (
+      {!serviceMode && sample && (
         <Sheet onClose={closeSample} title={`${t(`media.${sample.kind}`)} · ${isZh(lang) ? '本地示例' : 'Local sample'}`}
           footer={<div className="flex gap-2.5"><button onClick={closeSample} className="rounded-full px-6 py-3 text-[15px] text-ink-soft">{t('common.cancel')}</button><button onClick={confirmSample} className="flex-1 rounded-full btn-dark py-3 text-[16px] font-semibold">{isZh(lang) ? '添加这份示例' : 'Add this sample'}</button></div>}>
           <p className="text-[13px] leading-relaxed text-muted">{isZh(lang) ? '仅用于体验，不来自你上传的资料。' : 'For trying the app, not taken from your uploaded material.'}</p>
@@ -368,8 +369,8 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
 }
 function GearGroup({ title, action, children }: { title: string; action?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <section className="mb-5">
-      <div className="mb-2 px-1 flex items-center justify-between"><h3 className="text-[12.5px] tracking-[0.14em] text-muted">{title}</h3>{action}</div>
+    <section className="person-settings-group mb-5">
+      <header className="mb-1 px-1 flex items-center justify-between"><h3 className="text-[13px] font-medium tracking-[0.04em] text-ink-soft">{title}</h3>{action}</header>
       <div className="rounded-2xl glass-light divide-y divide-line overflow-hidden">{children}</div>
     </section>
   )

@@ -2,6 +2,7 @@ export type OrderServiceContext = { accountId: string; sessionId: string; onUnau
 export type CheckoutLaunch = { type: 'redirect'; url: string; expiresAt: string }
 type Price = { amount: number; currency: string }
 export type OrderView = {
+  playStatus?: 'ready' | 'confirming' | 'review' | 'partial' | 'refunded' | 'used'
   orderId: string
   productSnapshot: { id: string; version: number; name: string; units: number; assetType: 'postage'; assetId: 'postage'; price: Price; channel: string }
   pricingSource: 'server_quote'; price: Price; paidAmount: Price | null; channel: string
@@ -11,6 +12,14 @@ export type OrderView = {
   attemptSummary: { attemptId: string; status: 'preparing' | 'pending' | 'succeeded' | 'failed' | 'closed'; launch?: CheckoutLaunch } | null
   refund: { refundId: string; status: 'reserved' | 'pending' | 'refunded' | 'failed' | 'review'; failureCode: string | null } | null
   createdAt: string; updatedAt: string; version: number
+}
+export function playOrderNote(v: OrderView, copy: (cn: string, en: string) => string) {
+  switch(v.playStatus) {
+    case 'partial': return copy('Google Play 已部分退款', 'Partially refunded by Google Play')
+    case 'refunded': return copy('退款已确认', 'Refund confirmed')
+    case 'review': return copy('订单核对中', 'Order under review')
+    case 'confirming': return copy('邮资已到账，商店确认中', 'Postage added, awaiting Play confirmation')
+  }
 }
 export type OrderPage = { data: OrderView[]; meta: { nextCursor: string | null } }
 export class OrderServiceError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
@@ -40,8 +49,16 @@ export function validateOrder(v: OrderView): OrderView {
       || a.launch !== undefined && (v.paymentState !== 'confirming' || !['preparing','pending'].includes(a.status)))
     || r !== null && (!r || !uuid.test(r.refundId) || !['reserved','pending','refunded','failed','review'].includes(r.status) || r.failureCode !== null && !text(r.failureCode))
     || v.refundStatus !== (r ? r.status === 'reserved' || r.status === 'review' ? 'requested' : r.status : 'none')) throw invalid()
+  if (v.playStatus !== undefined && (v.channel !== 'google-play' || !['ready','confirming','review','partial','refunded','used'].includes(v.playStatus))) throw invalid()
   if (a?.launch !== undefined) validateCheckoutLaunch(a.launch)
   return v
+}
+
+// A stalled response must not trap the user in a non-dismissible sheet.
+// Aborting transport is not a business rejection and never retires a write key.
+export function checkoutDeadline(controller: AbortController) {
+  const timer = setTimeout(() => controller.abort(new OrderServiceError(504, 'CHECKOUT_TIMEOUT')), 20_000)
+  return () => clearTimeout(timer)
 }
 
 // Read-only and session-owned: no storage, quotation, order creation, payment,
@@ -54,6 +71,7 @@ export function createOrdersClient(context: OrderServiceContext) {
   async function get(path: string, signal?: AbortSignal) {
     const captured = epoch, controller = new AbortController()
     const check = () => { if (!active || captured !== epoch || controller.signal.aborted || signal?.aborted) throw new DOMException('Canceled', 'AbortError') }
+    const stopDeadline = checkoutDeadline(controller)
     const cancel = () => controller.abort()
     signal?.addEventListener('abort', cancel, { once: true }); controllers.add(controller)
     try {
@@ -66,11 +84,17 @@ export function createOrdersClient(context: OrderServiceContext) {
       if (!response.ok) { if (response.status === 401) context.onUnauthorized(); throw new OrderServiceError(response.status, body?.error?.code ?? 'UNAVAILABLE') }
       if (body?.data === undefined) throw invalid()
       return body
-    } finally { controllers.delete(controller); signal?.removeEventListener('abort', cancel) }
+    } catch (error) {
+      if (controller.signal.reason instanceof OrderServiceError) throw controller.signal.reason
+      throw error
+    } finally { stopDeadline(); controllers.delete(controller); signal?.removeEventListener('abort', cancel) }
   }
   return {
     activate() { active = true },
     dispose() { active = false; epoch++; controllers.forEach(c => c.abort()); controllers.clear() },
+    async playCatalog(signal: AbortSignal): Promise<unknown> {
+      return (await get('/v1/play/products', signal)).data
+    },
     async list(cursor?: string, signal?: AbortSignal): Promise<OrderPage> {
       if (cursor !== undefined && !uuid.test(cursor)) throw new OrderServiceError(400, 'INVALID_ARGUMENT')
       const result = await get('/v1/orders?' + new URLSearchParams({ limit: '20', ...(cursor ? { cursor } : {}) }), signal)

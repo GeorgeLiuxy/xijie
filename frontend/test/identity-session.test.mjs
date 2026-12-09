@@ -99,17 +99,17 @@ test('lost native starts reuse their edition-scoped server key until the user su
 })
 
 test('WeChat SDK routing is enabled only by all server, configured-AppID and installed-app capabilities',async()=>{
-  for(const [server,configured,installed]of [[false,true,true],[true,false,true],[true,true,false],[true,true,true]]){
-    const id=randomUUID(),startKey=randomUUID(),h=await harness({native:true,providers:[{id:'wechat',enabled:false,nativeHandoffEnabled:true,nativeSdkEnabled:server}],nativeHandler:(method)=>method==='getCapabilities'?{version:1,browserProviders:[],wechatNative:{configured,installed}}:method==='getPending'?{pending:false}:method==='prepare'?{pending:true,provider:'wechat',purpose:'sign_in',transport:'wechat_sdk',startKey,redeemKey:randomUUID(),verifierChallenge:'a'.repeat(64),launchProof:'b'.repeat(43),expiresAt:Date.now()+300000}:method==='launch'?{}:assert.fail(method),fetcher:(path,init)=>{assert.equal(path,'/v1/auth/native-attempts');assert.equal(JSON.parse(init.body).transport,'wechat_sdk');return data({attemptId:id,expiresAt:new Date(Date.now()+300000).toISOString()})}})
-    assert.equal(h.current.providers.wechat,server&&configured&&installed)
-    if(server&&configured&&installed){await h.current.startProvider('wechat','sign_in',new AbortController().signal);assert.equal(h.nativeCalls.find(c=>c[0]==='launch')[1].transport,'wechat_sdk')}
+  for(const [enabled,server,configured,installed]of [[false,true,true,true],[true,false,true,true],[true,true,false,true],[true,true,true,false],[true,true,true,true]]){
+    const id=randomUUID(),startKey=randomUUID(),h=await harness({native:true,providers:[{id:'wechat',enabled,nativeHandoffEnabled:true,nativeSdkEnabled:server}],nativeHandler:(method)=>method==='getCapabilities'?{version:1,browserProviders:[],wechatNative:{configured,installed}}:method==='getPending'?{pending:false}:method==='prepare'?{pending:true,provider:'wechat',purpose:'sign_in',transport:'wechat_sdk',startKey,redeemKey:randomUUID(),verifierChallenge:'a'.repeat(64),launchProof:'b'.repeat(43),expiresAt:Date.now()+300000}:method==='launch'?{}:assert.fail(method),fetcher:(path,init)=>{assert.equal(path,'/v1/auth/native-attempts');assert.equal(JSON.parse(init.body).transport,'wechat_sdk');return data({attemptId:id,expiresAt:new Date(Date.now()+300000).toISOString()})}})
+    assert.equal(h.current.providers.wechat,enabled&&server&&configured&&installed)
+    if(enabled&&server&&configured&&installed){await h.current.startProvider('wechat','sign_in',new AbortController().signal);assert.equal(h.nativeCalls.find(c=>c[0]==='launch')[1].transport,'wechat_sdk')}
     else{await assert.rejects(h.current.startProvider('wechat','sign_in',new AbortController().signal),e=>e.code==='AUTH_PROVIDER_UNAVAILABLE');assert(!h.nativeCalls.some(c=>c[0]==='prepare'))}h.unmount()
   }
 })
 
 test('a pending native completion continues its original operation instead of deleting it and creating a second attempt',async()=>{
   const old={pending:true,provider:'wechat',purpose:'sign_in',transport:'wechat_sdk',stage:'completing',attemptId:randomUUID(),startKey:randomUUID(),redeemKey:randomUUID(),expiresAt:Date.now()+300000}
-  const h=await harness({native:true,providers:[{id:'wechat',enabled:false,nativeHandoffEnabled:true,nativeSdkEnabled:true}],nativeHandler:method=>method==='getCapabilities'?{version:1,browserProviders:[],wechatNative:{configured:true,installed:true}}:method==='getPending'?old:method==='prepare'?old:assert.fail('No clear or launch: '+method)})
+  const h=await harness({native:true,providers:[{id:'wechat',enabled:true,nativeHandoffEnabled:true,nativeSdkEnabled:true}],nativeHandler:method=>method==='getCapabilities'?{version:1,browserProviders:[],wechatNative:{configured:true,installed:true}}:method==='getPending'?old:method==='prepare'?old:assert.fail('No clear or launch: '+method)})
   await h.current.startProvider('wechat','sign_in',new AbortController().signal,'c'.repeat(64))
   assert(!h.requests.some(r=>r.path==='/v1/auth/native-attempts'||r.init.method==='DELETE'));assert(!h.nativeCalls.some(c=>c[0]==='clear'||c[0]==='launch'));assert.equal(h.render().pending.attemptId,old.attemptId);h.unmount()
 })

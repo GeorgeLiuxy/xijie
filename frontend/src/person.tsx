@@ -51,7 +51,8 @@ export function speak(text: string, lang: Lang, pitch = 1) {
   } catch { /* 原型环境可能不支持 */ }
 }
 
-export function PersonSpace({ person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService, managed }: {
+export function PersonSpace({ returnKey, person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService, managed }: {
+  returnKey?: object
   person: Person; people: Person[]; chat?: Msg[]; draftOwner: string; origin?: Rect; landed?: boolean; startLetter?: boolean; startCall?: 'voice' | 'video'; focusMessageId?: number; readAloud: boolean
   memoryContext?: Memory; onDismissMemoryContext?: () => void; serviceAccount?: boolean; serviceConversation?: ServiceConversation; memoryService?: MemoryService; letterService?: LetterService
   managed?: PersonManagement
@@ -70,32 +71,32 @@ export function PersonSpace({ person, people, chat, draftOwner, origin, landed, 
 
   /* 透镜原地展开 */
   useLayoutEffect(() => {
-    if (!origin || landed || !self.current || fxPrefs.calm) return
-    self.current.animate([{ clipPath: `circle(${origin.r}px at ${origin.x}px ${origin.y}px)` }, { clipPath: `circle(150% at ${origin.x}px ${origin.y}px)` }], { duration: 480, easing: 'cubic-bezier(0.16,1,0.3,1)' })
+    if (!origin || landed || !self.current || fxPrefs.calm || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    self.current.animate([{ clipPath: `circle(${origin.r}px at ${origin.x}px ${origin.y}px)` }, { clipPath: `circle(150% at ${origin.x}px ${origin.y}px)` }], { duration: 275, easing: 'cubic-bezier(0.16,1,0.3,1)' })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const back = () => {
     window.speechSynthesis?.cancel()
-    if (!origin || !self.current || fxPrefs.calm) { onBack(); return }
-    const a = self.current.animate([{ clipPath: `circle(150% at ${origin.x}px ${origin.y}px)` }, { clipPath: `circle(${origin.r}px at ${origin.x}px ${origin.y}px)` }], { duration: 340, easing: 'cubic-bezier(0.7,0,0.84,0)', fill: 'forwards' })
+    if (!origin || !self.current || fxPrefs.calm || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { onBack(); return }
+    const a = self.current.animate([{ clipPath: `circle(150% at ${origin.x}px ${origin.y}px)` }, { clipPath: `circle(${origin.r}px at ${origin.x}px ${origin.y}px)` }], { duration: 205, easing: 'cubic-bezier(0.7,0,0.84,0)', fill: 'forwards' })
     a.onfinish = onBack
   }
   const enter = origin && !landed ? 'rise-in' : landed ? 'animate-fade' : ''
 
   return (
-    <div ref={self} className={`person-space absolute inset-0 overflow-hidden wb-${person.world} ${landed ? 'animate-fade' : ''}`} style={{ '--chat-accent': w.accent, background: 'var(--chat-surface)' } as React.CSSProperties}>
+    <div ref={self} className={`person-space absolute inset-0 overflow-hidden wb-${person.world} ${landed ? 'animate-fade' : ''}`} style={{ background: 'var(--chat-surface)' }}>
       {/* 世界远景：只作为会话的氛围 */}
       <div className="chat-scene absolute inset-x-0 overflow-hidden" aria-hidden>
         <div className="chat-scene-view absolute inset-0"><WorldScene world={person.world} /></div>
         <div className="chat-scene-shade absolute inset-x-0 bottom-0" />
       </div>
 
-      <header inert={!!letter || storyOpen} className={`chat-header relative z-30 pt-[var(--app-status-height)] px-3 ${enter}`} style={{ animationDelay: '0.22s' }}>
+      <header inert={!!letter || storyOpen} className={`chat-header relative z-30 pt-[var(--app-status-height)] px-3 ${enter}`} style={{ animationDuration: '.18s' }}>
         <div className="chat-topbar flex items-center gap-1 rounded-[22px] px-1.5 py-1.5">
           <button onClick={back} aria-label={t('common.back')} className="chat-header-action h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft"><I.Back className="h-[22px] w-[22px]" /></button>
           <button onClick={onProfile} aria-label={t('profile.view')} className="chat-profile-link flex min-w-0 min-h-11 flex-1 items-center gap-1.5 rounded-2xl pr-2 text-left">
-            <Lens world={person.world} avatar={person.avatar} name={person.name} size={34} />
+            <Lens world={person.world} avatar={person.avatar} name={person.name} size={34} dark={night} />
             <span className="ml-1 min-w-0 flex-1">
-              <span className="flex items-center gap-1.5"><span className="font-serif text-[19px] leading-tight text-ink truncate">{person.name}</span><AiBadge label={t('common.aiBadge')} /></span>
+              <span className="flex items-center gap-1.5"><span className="min-w-0 font-semibold text-[17px] leading-tight text-ink truncate">{person.name}</span><AiBadge label={t('common.aiBadge')} /></span>
               <span className="chat-world-label block text-ink-soft truncate">{t(`world.${person.world}`)} · {w.code}</span>
             </span>
           </button>
@@ -105,7 +106,7 @@ export function PersonSpace({ person, people, chat, draftOwner, origin, landed, 
       </header>
 
       <div inert={!!letter || storyOpen} className="absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)]">
-        <TalkTab serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
+        <TalkTab returnKey={returnKey} serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
           memoryContext={memoryContext} onDismissMemoryContext={onDismissMemoryContext} captureOperationId={captureOperationId} captureRequestId={captureRequestId} onCaptureConsumed={onCaptureConsumed}
           onLetter={memory => setLetter(memory ?? true)} onGather={onGather} onGift={onGift} onReceivedGift={onReceivedGift} onProfile={onProfile} onEcho={onEcho} startCall={startCall} enter={enter} />
       </div>
@@ -122,7 +123,40 @@ function MessageRow({ id, serverId, highlighted, children }: { id: number; serve
   return <div data-message-id={id} data-server-message-id={serverId} className={highlighted ? 'rounded-2xl bg-sun/20 outline-2 outline-sun/70' : undefined}>{children}</div>
 }
 
-function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onUpdate, onPersist, onLetter, onGather, onGift, onReceivedGift, onProfile, onEcho, startCall, captureOperationId, captureRequestId, onCaptureConsumed, enter, overlayRoot, serviceAccount = false, serviceConversation, memoryService }: {
+// A route owns its reading position only while it remains in the back stack.
+// Store the message key and viewport offset, never the contents of a conversation.
+const chatPositions = new WeakMap<object, { owner: string; person: number; row: string; offset: number }>()
+
+function useProfileReturn(key: object | undefined, owner: string, person: number, listRef: React.RefObject<HTMLDivElement | null>, thread: Msg[]) {
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list || !key) return
+    return () => {
+      if (list.scrollHeight - list.clientHeight - list.scrollTop < 90) {
+        chatPositions.delete(key)
+        return
+      }
+      const row = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]'))
+        .find(item => item.offsetTop + item.offsetHeight > list.scrollTop + 56)
+      if (row) chatPositions.set(key, {
+        owner, person, row: row.dataset.serverMessageId || row.dataset.messageId!,
+        offset: row.offsetTop - list.scrollTop,
+      })
+    }
+  }, [key, owner, person, listRef])
+  useLayoutEffect(() => {
+    const list = listRef.current
+    const saved = key && chatPositions.get(key)
+    if (!list || !key || !saved || saved.owner !== owner || saved.person !== person || !thread.some(m => m.kind !== 'note')) return
+    const row = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]'))
+      .find(item => (item.dataset.serverMessageId || item.dataset.messageId) === saved.row)
+    if (row) list.scrollTop = row.offsetTop - saved.offset
+    chatPositions.delete(key)
+  }, [key, owner, person, listRef, thread])
+}
+
+function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onUpdate, onPersist, onLetter, onGather, onGift, onReceivedGift, onProfile, onEcho, startCall, captureOperationId, captureRequestId, onCaptureConsumed, enter, overlayRoot, serviceAccount = false, serviceConversation, memoryService }: {
+  returnKey?: object
   person: Person; neighbors: Person[]; initial?: Msg[]; draftOwner: string; focusMessageId?: number; readAloud: boolean; onUpdate: (p: Partial<Person>) => void; onPersist: (m: Msg[]) => void
   onLetter: (memory?: Memory) => void; onGather: () => void; onGift: (options?: GiftOpenOptions) => void; onReceivedGift: (id: string) => void; onProfile: () => void; onEcho: (m: Memory) => void; startCall?: 'voice' | 'video'; enter: string
   overlayRoot: React.RefObject<HTMLDivElement | null>
@@ -220,6 +254,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
   const area = useRef<HTMLDivElement>(null)
   const { scroller, highlighted } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId, serviceConversation ? remote.markRepliesRead : undefined)
+  useProfileReturn(returnKey, draftOwner, person.id, scroller, thread)
   const paging = useRef(false)
   useEffect(() => {
     const list = scroller.current
@@ -268,13 +303,14 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
       input.style.height = ''
       input.style.overflowY = ''
     }
-    if (follow) list.scrollTop = list.scrollHeight
+    if (follow && focusMessageId === undefined && remote.focusServerId === undefined) list.scrollTop = list.scrollHeight
   }
   useLayoutEffect(resizeEntry, [displayedDraft, voiceMode])
   useLayoutEffect(() => {
     const input = entryInput.current
     if (!input) return
     let width: number | undefined
+    if (typeof ResizeObserver !== 'function') return
     const observer = new ResizeObserver(([entry]) => {
       if (entry.contentRect.width === width) return
       width = entry.contentRect.width
@@ -613,7 +649,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
         </div>
       )}
 
-      <div className={`app-composer chat-composer relative z-10 px-3 pt-2.5 pb-[30px] rounded-t-[26px] ${enter}`} style={{ animationDelay: '0.3s' }}>
+      <div className={`app-composer chat-composer relative z-10 px-3 pt-2.5 pb-[30px] rounded-t-[26px] ${enter}`} style={{ animationDuration: '.18s' }}>
         {composerStatus && <p id="chat-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
         <div className="chat-entry-row flex items-end gap-2">
           <button onClick={toggleVoice} aria-label={voiceMode ? t('talk.keyboardMode') : t('talk.voiceMode')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 ring-line bg-paper/70 text-ink-soft active:scale-90 transition-transform">
@@ -662,7 +698,7 @@ function TalkTab({ person, neighbors, initial, draftOwner, focusMessageId, memor
           <div id="chat-actions" className="chat-action-grid relative mt-4 mb-1 grid grid-cols-4 gap-x-1 gap-y-3 animate-rise">
             {actions.map((a, i) => (
               <button key={a.key} onClick={a.run} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in" style={{ animationDelay: `${i * 0.024}s` }}>
-                <span className="w-full max-w-[60px] aspect-square flex items-center justify-center rounded-[20px] bg-paper/80 ring-1 ring-paper text-ink shadow-[0_10px_24px_-16px_rgba(41,69,66,0.6)]"><a.icon className="h-[25px] w-[25px]" /></span>
+                <span className="w-full max-w-[60px] aspect-square flex items-center justify-center rounded-[20px] bg-paper/80 ring-1 ring-paper text-ink shadow-[0_10px_24px_-16px_rgba(52,66,122,0.6)]"><a.icon className="h-[25px] w-[25px]" /></span>
                 <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'gift' ? giftLabel
                   : serviceAccount && a.key === 'video' ? t(person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder')
                   : serviceAccount && a.key === 'voice' ? t('act.voiceReminder')
@@ -735,8 +771,9 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
     <div className="flex flex-col items-end animate-rise" onClick={event => event.stopPropagation()}>
       {m.photo && readPhoto ? <PrivatePhoto postId={m.id} photo={m.photo} read={readPhoto} label={t('talk.photo')} onOpen={onSelect}
         permissionLabel={isZh(lang) ? '允许聊天照片保存后查看' : 'Allow chat photo storage to view'}
-        className="rounded-[20px] rounded-br-md overflow-hidden ring-1 ring-white shadow-[0_12px_30px_-18px_rgba(41,69,66,0.6)] h-44 w-48" />
-        : <button onClick={(e) => { e.stopPropagation(); onSelect() }} className="rounded-[20px] rounded-br-md overflow-hidden ring-1 ring-white shadow-[0_12px_30px_-18px_rgba(41,69,66,0.6)] h-44 w-48 bg-cloud"><img src={m.src ?? STORY_IMG} alt={t('talk.photo')} className="h-full w-full object-cover" /></button>}
+        className="rounded-[20px] rounded-br-md overflow-hidden ring-1 ring-white shadow-[0_12px_30px_-18px_rgba(52,66,122,0.6)] h-44 w-48" />
+        : m.photo ? <span className="rounded-2xl bg-cloud px-4 py-3 text-sm text-ink-soft">{isZh(lang) ? '照片暂时无法查看' : 'Photo unavailable'}</span>
+        : <button onClick={(e) => { e.stopPropagation(); onSelect() }} className="rounded-[20px] rounded-br-md overflow-hidden ring-1 ring-white shadow-[0_12px_30px_-18px_rgba(52,66,122,0.6)] h-44 w-48 bg-cloud"><img src={m.src ?? STORY_IMG} alt={t('talk.photo')} className="h-full w-full object-cover" /></button>}
       <span className="mt-1 pr-1 text-[10.5px] text-muted">{m.time}</span>
       {selected && !confirmingDelete && <div className="mt-1.5 flex gap-1.5 animate-rise">{deleteAction}{reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!})}/>}</div>}
       {confirmation}
@@ -744,16 +781,16 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
   )
   const mine = m.kind === 'me'
   const p = speaker ?? who
-  const avatar = p && <Lens world={p.world} avatar={p.avatar} name={p.name} size={32} />
+  const avatar = p && <Lens world={p.world} avatar={p.avatar} name={p.name} size={36} />
   return (
     <div className={`flex gap-2 items-end ${mine ? 'justify-end animate-rise' : 'msg-in'}`}>
       {!mine && p && (onAvatar
         ? <button onClick={(e) => { e.stopPropagation(); onAvatar() }} aria-label={p.name} className="chat-avatar mb-5 shrink-0 rounded-full active:scale-95 transition-transform">{avatar}</button>
         : <span className="chat-avatar mb-5 shrink-0">{avatar}</span>)}
       <div className={`min-w-0 max-w-[76%] flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
-        {!mine && speaker && <span className="mb-1 pl-1 text-[11.5px] text-ink-soft">{speaker.name}</span>}
+        {!mine && speaker && <span className="chat-speaker mb-1 pl-1 text-[11.5px] text-ink-soft">{speaker.name}</span>}
         <button onClick={(e) => { e.stopPropagation(); onSelect() }} aria-expanded={selected} data-direction={mine ? 'outgoing' : 'incoming'} data-selected={selected}
-          className={`chat-message-bubble max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-left text-[16px] leading-relaxed px-4 py-2.5 transition-shadow ${mine ? 'btn-dark rounded-[20px] rounded-br-md shadow-[0_12px_28px_-18px_rgba(41,69,66,0.8)]' : 'glass-light text-ink rounded-[20px] rounded-bl-md'} ${selected ? 'ring-2 ring-sun/70' : ''}`}>
+          className={`chat-message-bubble max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-left text-[16px] leading-relaxed px-4 py-2.5 transition-shadow ${mine ? 'btn-dark rounded-[20px] rounded-br-md shadow-[0_12px_28px_-18px_rgba(52,66,122,0.8)]' : 'glass-light text-ink rounded-[20px] rounded-bl-md'} ${selected ? 'ring-2 ring-sun/70' : ''}`}>
           {mine && m.voice && <span className="mr-1.5 inline-flex align-[-2px] opacity-60"><I.Mic className="h-3.5 w-3.5" /></span>}
           {m.text}
         </button>
@@ -790,7 +827,7 @@ export function LetterCard({ l, person, onReadSource }: { l: Letter; person: Per
     : undefined
   return (
     <div className="space-y-2.5">
-      <div className="letter-paper rounded-2xl paper-fringe px-4 py-3.5 shadow-[0_12px_30px_-24px_rgba(41,69,66,0.6)]">
+      <div className="letter-paper rounded-2xl paper-fringe px-4 py-3.5 shadow-[0_12px_30px_-24px_rgba(52,66,122,0.6)]">
         <p className="font-mono text-[10px] tracking-[0.16em] text-ink-soft">{t('letter.mine', { date: l.date })}</p>
         <p className="mt-2 font-serif text-[16.5px] leading-[1.9] text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{l.text}</p>
         {onReadSource && <button type="button" onClick={onReadSource} className="mt-1 inline-flex min-h-11 items-center gap-1.5 text-[13px] text-sky-deep">
@@ -927,7 +964,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
           <span className="font-mono text-[10px] tracking-[0.2em] text-muted">{fmtDate(lang)}</span>
         </div>
         <div className="relative flex-1 min-h-0 mx-5 mt-4 mb-4">
-          <div className="letter-paper absolute inset-0 rounded-[24px] paper-fringe shadow-[0_30px_60px_-36px_rgba(41,69,66,0.6)] origin-center"
+          <div className="letter-paper absolute inset-0 rounded-[24px] paper-fringe shadow-[0_30px_60px_-36px_rgba(52,66,122,0.6)] origin-center"
             style={{
               transition: 'transform .65s cubic-bezier(0.65,0,0.35,1), opacity .4s, border-radius .4s',
               transform: stage === 'write' ? 'none' : stage === 'fold' ? 'rotateX(58deg) scaleY(0.34) scaleX(0.82)' : 'translateY(-420px) scale(0.06)',
@@ -1246,16 +1283,16 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
     })
   }
   return (
-    <div ref={nativeBackRoot} className={`gathering absolute inset-0 flex flex-col overflow-hidden wb-${world}`} style={{ background: 'var(--wb)' }}>
+    <div ref={nativeBackRoot} className={`gathering absolute inset-0 flex flex-col overflow-hidden wb-${world}`} style={{ background: 'var(--chat-surface)' }}>
       <div className="absolute inset-x-0 top-[var(--app-status-height)] h-[34%] overflow-hidden" aria-hidden>
         <div className="absolute inset-0" style={{ filter: night ? 'blur(1.5px) brightness(.68)' : 'blur(1.5px)', transform: 'scale(1.06)' }}><WorldScene world={world} /></div>
-        <div className="absolute inset-0" style={{ background: 'linear-gradient(to bottom, var(--color-canvas), transparent 42%, var(--wb) 100%)' }} />
+        <div className="absolute inset-0" style={{ background: 'linear-gradient(to bottom, var(--color-canvas), transparent 42%, var(--chat-surface) 100%)' }} />
       </div>
       <header className="relative z-20 shrink-0 pt-[var(--app-status-height)] px-3">
         <div className="absolute inset-x-0 top-0 h-[var(--app-status-height)] bg-canvas" aria-hidden />
-        <div className="flex items-center gap-2 rounded-[22px] bg-paper px-1.5 py-1.5">
+        <div className="chat-topbar flex items-center gap-2 rounded-[22px] bg-paper px-1.5 py-1.5">
           <button onClick={onBack} aria-label={t('common.back')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft active:bg-cloud"><I.Back className="h-6 w-6" /></button>
-          <span className="flex shrink-0 gap-1">{people.slice(0, 3).map((p) => <button key={p.id} onClick={() => onOpen(p.id)} aria-label={p.name} className="h-9 w-9 grid place-items-center rounded-full active:bg-cloud"><Lens world={world} avatar={p.avatar} name={p.name} size={32} dark={night} /></button>)}</span>
+          <span className="flex shrink-0 gap-1">{people.slice(0, 3).map((p) => <button key={p.id} onClick={() => onOpen(p.id)} aria-label={p.name} className="h-11 w-11 grid place-items-center rounded-full active:bg-cloud"><Lens world={world} avatar={p.avatar} name={p.name} size={32} dark={night} /></button>)}</span>
           <div className="ml-1 min-w-0 flex-1">
             <h1 className="font-serif text-[18px] leading-tight text-ink truncate">{t('gather.title', { world: t(`world.${world}`) })}</h1>
             <div className="truncate font-mono text-[9.5px] tracking-[0.12em] text-ink-soft">{t('gather.sub')}</div>
@@ -1264,7 +1301,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
       </header>
       <div className="relative flex-1 min-h-0">
         <div className="absolute inset-x-0 top-0 h-12 z-10 flex items-center justify-center pointer-events-none">{typing && <HorizonSignal world={world} label={t('talk.typing')} />}</div>
-        <div ref={scroller} aria-busy={!!serviceConversation && remote.loading} onClick={() => setSelected(null)} className="absolute inset-0 overflow-y-auto scroll-quiet px-4 pt-14 pb-4 space-y-3" style={{ maskImage: 'linear-gradient(to bottom, transparent 0, #000 60px)', WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, #000 60px)' }}>
+        <div ref={scroller} aria-busy={!!serviceConversation && remote.loading} onClick={() => setSelected(null)} className="chat-history absolute inset-0 overflow-y-auto scroll-quiet px-4 pt-14 pb-4 space-y-3" style={{ maskImage: 'linear-gradient(to bottom, transparent 0, #000 60px)', WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, #000 60px)' }}>
           {thread.map((m) => {
             const linked = m.kind === 'him' ? serviceConversation ? allPeople.find(p => !!m.speakerPersonId && p.serverId === m.speakerPersonId) : people.find(p => p.id === m.who) : undefined
             const speaker = m.kind === 'him' && serviceConversation ? { name: m.speakerDisplayName ?? (isZh(lang) ? '成员' : 'Member'), world: linked?.world ?? world, avatar: linked?.avatar ?? '' } : linked
@@ -1278,11 +1315,11 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
         </div>
       </div>
       {notice && <Toast text={notice} />}
-      <div className="app-composer relative z-10 shrink-0 border-t border-line bg-canvas rounded-t-[26px] px-3 pt-2.5 pb-[30px]">
+      <div className="app-composer chat-composer relative z-10 shrink-0 border-t border-line bg-canvas rounded-t-[26px] px-3 pt-2.5 pb-[30px]">
         {composerStatus && <p id="gather-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
         <div className="flex items-end gap-2">
           <textarea value={displayedDraft} readOnly={!!serviceConversation && (remote.sending || remote.pendingText !== undefined)} onChange={(e) => { setComposerStatus(null); setDraft(e.target.value) }} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send() } }} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'gather-composer-status' : undefined} placeholder={t('talk.ph')} className="min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-paper ring-1 ring-line px-4 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
-          <button onClick={send} disabled={!displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={t('talk.send')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform"><I.Send className="h-5 w-5" /></button>
+          <button onClick={send} disabled={!displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={t('talk.send')} className="chat-send h-11 w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform"><I.Send className="h-5 w-5" /></button>
         </div>
       </div>
     </div>

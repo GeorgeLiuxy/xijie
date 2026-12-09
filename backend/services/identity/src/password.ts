@@ -52,7 +52,7 @@ export class PasswordAuth {
     const{identity}=await this.identityForSession(sessionHash,expected),[phone,policy]=await Promise.all([this.metadata.boundPhone(identity.subject),this.policy()])
     const providers=(await this.pool.query<{social_provider:string}>(`SELECT DISTINCT a.social_provider FROM app_sessions s JOIN auth_attempts a ON a.id=s.auth_attempt_id WHERE s.account_id=(SELECT account_id FROM auth_identities WHERE id=$1) AND a.social_provider IS NOT NULL`,[identity.id])).rows.map(r=>r.social_provider)
     const legacySocial=!phone&&providers.length===0
-    return{password:{canManage:!!phone&&policy.enabled&&policy.resetEnabled,phoneBound:!!phone,maskedPhone:phone?'+'+'*'.repeat(phone.length-4)+phone.slice(-4):null},reauthenticationMethods:{sms:!!phone,social:(['apple','google','wechat'] as const).filter(p=>this.config.socialProviders?.[p]===true&&(legacySocial||providers.includes(p)))}}
+    return{password:{canManage:!!phone&&policy.enabled&&policy.resetEnabled,phoneBound:!!phone,maskedPhone:phone?'+'+'*'.repeat(phone.length-4)+phone.slice(-4):null},reauthenticationMethods:{sms:!!phone&&policy.smsEnabled,social:(['apple','google','wechat'] as const).filter(p=>this.config.socialProviders?.[p]===true&&(legacySocial||providers.includes(p)))}}
   }
   async login(input:Scope&{key:string;phone:string;password:string;acceptedTerms?:string;purpose:'sign_in'|'switch';requestId:string}){
     const policy=await this.policy();if(!policy.enabled)throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE')

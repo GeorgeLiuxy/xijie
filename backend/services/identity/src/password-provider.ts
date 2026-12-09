@@ -34,7 +34,10 @@ export class PasswordMetadata {
     const policy:PasswordPolicy={minimumLength:integer(length.min,8),maximumLength:integer(length.max,256),minimumCharacterTypes:integer(types.min,1,4),asciiOnly:true,rejectsPwned:bool(rejects.pwned),rejectsRepetition:bool(rejects.repetitionAndSequence),rejectsUserInfo:bool(rejects.userInfo)}
     if(policy.minimumLength>policy.maximumLength)throw unavailable()
     if(typeof value.forgotPassword.phone!=='boolean')throw unavailable()
-    return{enabled:value.signIn.methods.some(v=>record(v)&&v.identifier==='phone'&&v.password===true),resetEnabled:value.forgotPassword.phone,policy}
+    const phoneMethods = value.signIn.methods.filter(v => record(v) && v.identifier === 'phone')
+    const enabled = phoneMethods.some(v => v.password === true)
+    const smsEnabled = this.config.smsDeliveryEnabled === true && phoneMethods.some(v => v.verificationCode === true)
+    return { enabled, smsEnabled, resetEnabled: enabled && this.config.smsDeliveryEnabled === true && value.forgotPassword.phone, policy }
   }
   async boundPhone(subject:string){
     const reader=this.config.accountReader

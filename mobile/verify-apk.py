@@ -54,7 +54,7 @@ badging = run(aapt, 'dump', 'badging', artifact)
 assert "package: name='app.elysium.figma.dev'" in badging
 assert 'application-debuggable' in badging
 assert "launchable-activity: name='app.elysium.figma.dev.MainActivity'" in badging
-assert "application-label:'西界·Figma调试'" in badging
+assert "application-label:'西界'" in badging
 assert "minSdkVersion:'24'" in badging and "targetSdkVersion:'36'" in badging
 manifest = run(aapt, 'dump', 'xmltree', artifact, '--file', 'AndroidManifest.xml')
 auth_manifest = verify_auth_manifest(aapt_manifest(manifest), 'app.elysium.figma.dev')
@@ -102,7 +102,7 @@ for name, text in [('apk-badging.txt', badging), ('apk-manifest.txt', manifest),
 report = {
     'result': 'PASS', 'apk': str(artifact), 'bytes': artifact.stat().st_size,
     'sha256': hashlib.sha256(artifact.read_bytes()).hexdigest(),
-    'package': 'app.elysium.figma.dev', 'label': '西界·Figma调试',
+    'package': 'app.elysium.figma.dev', 'label': '西界',
     'debuggable': True, 'launcher': 'app.elysium.figma.dev.MainActivity',
     'minSdk': 24, 'targetSdk': 36, 'adjustResize': True,
     'developmentUrl': config['server']['url'],

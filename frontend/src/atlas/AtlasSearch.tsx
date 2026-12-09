@@ -37,9 +37,11 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
   const contactHeading = useRef<HTMLHeadingElement>(null)
   const [connectedOnly, setConnectedOnly] = useState(false)
   const [pages, setPages] = useState({ key: '', worlds: 0, contacts: 0 })
-  const [reading, setReading] = useState<{ personId: number; memoryId: number; scrollTop: number } | null>(null)
-  const readingPerson = reading ? people.find(person => person.id === reading.personId) : undefined
-  const readingMemory = readingPerson?.memories?.find(memory => memory.id === reading?.memoryId)
+  const [reading, setReading] = useState<{ service?: MemoryService; personId: number; memoryId: number; scrollTop: number } | null>(null)
+  const readingPerson = reading && reading.service === memoryService ? people.find(person => person.id === reading.personId) : undefined
+  const readingMemory = readingPerson?.memories?.find(memory => memory.id === reading?.memoryId &&
+    (memoryService ? !!readingPerson.serverId && !!memory.serverId && (!memory.personServerId || memory.personServerId === readingPerson.serverId)
+      : !readingPerson.serverId && !memory.serverId))
   const clue = query.trim()
   const [remote, setRemote] = useState<{ key: string; service?: MemoryService; hits: MemorySearchHit[]; loading: boolean;failed?:boolean }>({ key: '', hits: [], loading: false })
   const [retry,setRetry]=useState(0)
@@ -67,19 +69,24 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
     return worlds.filter(world => inhabited.has(world.id)).length
   }, [worlds, people])
   const worldMatches = useMemo(() => searchWorlds(worlds, people, clue, { connectedOnly, currentWorld }), [worlds, people, clue, connectedOnly, currentWorld])
-  const suggestions = useMemo(() => suggestClues(people), [people])
+  // A service session can disappear before the directory unmounts. Never
+  // switch the last account's records to the local preview search in that gap.
+  const searchable = useMemo(() => memoryService ? people : people.filter(person =>
+    !person.serverId && !person.memories?.some(memory => memory.serverId)), [people, memoryService])
+  const suggestions = useMemo(() => clue ? [] : suggestClues(searchable), [searchable, clue])
   const allMatches = useMemo<ContactMatch[]>(() => {
-    if (!memoryService) return searchContacts(people, clue, world => t(`world.${world}`))
+    if (!memoryService) return searchContacts(searchable, clue, world => t(`world.${world}`))
     if (!clue || remote.key !== searchKey || remote.service !== memoryService) return []
     return remote.hits.flatMap(hit => {
-      if (hit.kind === 'world') return []
+      if (hit.kind === 'world' || !hit.personId) return []
       const person = people.find(person => person.serverId === hit.personId)
       if (!person) return []
-      const memory = hit.kind === 'memory' ? person.memories.find(memory => memory.serverId === hit.memoryId) : undefined
+      const memory = hit.kind === 'memory' && hit.memoryId ? person.memories.find(memory => memory.serverId === hit.memoryId &&
+        (!memory.personServerId || memory.personServerId === person.serverId)) : undefined
       if (hit.kind === 'memory' && !memory) return []
       return [{ person, evidence: hit.excerpt ?? hit.title, ...(memory ? { memoryId: memory.id } : {}) }]
     })
-  }, [people, clue, t, memoryService, remote, searchKey])
+  }, [people, searchable, clue, t, memoryService, remote, searchKey])
   const matches = memoriesOnly ? allMatches.filter(hit => hit.memoryId !== undefined) : allMatches
   const worldPage = resultPage(worldMatches, pages.key === pageKey ? pages.worlds : 0, 24)
   const contactPage = resultPage(matches, pages.key === pageKey ? pages.contacts : 0, 12)
@@ -130,7 +137,7 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
         {!memoriesOnly && <section className="atlas-directory-group" aria-labelledby="atlas-world-results">
           <h3 ref={worldHeading} tabIndex={-1} id="atlas-world-results">{zh ? '世界' : 'Worlds'}</h3>
           {worldPage.items.map(({ world, residentCount }) => <button className="atlas-world-row" key={world.id} onClick={() => selectWorld(world.id)} aria-current={world.id === currentWorld ? 'location' : undefined}>
-            <img className="atlas-world-thumb" src={world.thumb} alt="" loading="lazy" decoding="async" />
+            <img className="atlas-world-thumb" data-orb={worldImages ? world.id : undefined} src={world.thumb} alt="" loading="lazy" decoding="async" />
             <span className="atlas-world-copy">
               <span className="atlas-world-name"><strong>{world.name}</strong><small>{world.code}</small></span>
               <span className="atlas-world-law">{world.law}</span>
@@ -153,7 +160,7 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
             field.current?.blur()
             if (memoryId === undefined) { onOpen(person.id); return }
             event.currentTarget.focus({ preventScroll: true })
-            setReading({ personId: person.id, memoryId, scrollTop: scroller.current?.scrollTop ?? 0 })
+            setReading({ service: memoryService, personId: person.id, memoryId, scrollTop: scroller.current?.scrollTop ?? 0 })
           }}>
             <Lens world={person.world} name={person.name} avatar={person.avatar} size={44} dark />
             <span className="atlas-clue-copy"><strong>{person.name}</strong><small>{t(`world.${person.world}`)}</small><span>{evidence}</span></span>

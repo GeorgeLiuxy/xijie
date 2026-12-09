@@ -19,11 +19,14 @@ export type GooglePlayInspection = Evidence & (
 
 const packagePattern = /^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*){1,10}$/
 const productPattern = /^[a-z0-9][a-z0-9._]{0,149}$/
-const orderPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
+export const orderPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/
 const accountPattern = /^[A-Za-z0-9_-]{22,64}$/
 const purchaseTokenPattern = /^[A-Za-z0-9._~:+/=-]{1,4096}$/
-const accessTokenPattern = /^[A-Za-z0-9._~+/-]{1,8192}={0,2}$/
-const publisher = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/'
+export const accessTokenPattern = /^[A-Za-z0-9._~+/-]{1,8192}={0,2}$/
+export const publisher = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/'
+export function validPurchaseToken(value: unknown): value is string {
+  return typeof value === 'string' && purchaseTokenPattern.test(value) && value !== '.' && value !== '..'
+}
 const unavailable = () => new GiftsError(503, 'GOOGLE_PLAY_VERIFICATION_UNAVAILABLE')
 const evidenceInvalid = () => new GiftsError(503, 'GOOGLE_PLAY_EVIDENCE_INVALID')
 const responseLimit = 64 * 1024
@@ -112,12 +115,25 @@ export async function inspectGooglePlayPurchase(
 ): Promise<GooglePlayInspection> {
   if (!config || !accessTokenPattern.test(accessToken)) throw unavailable()
   const { purchaseToken, accountBinding } = object(request, ['purchaseToken', 'accountBinding'])
-  if (typeof purchaseToken !== 'string' || !purchaseTokenPattern.test(purchaseToken) || purchaseToken === '.' || purchaseToken === '..'
+  if (!validPurchaseToken(purchaseToken)
     || typeof accountBinding !== 'string' || !accountPattern.test(accountBinding)) throw invalid()
+  const { obfuscatedAccountId: _binding, ...inspection } =
+    await inspectPlayEvidence(config, accessToken, purchaseToken, transport, signal, accountBinding)
+  return inspection
+}
 
+/** Internal evidence only. Notifications may arrive first. Resolve the signed-in
+ * account exclusively from the Publisher binding before crediting a wallet. */
+export async function inspectPlayEvidence(
+  config: Pick<GooglePlayVerificationConfig, 'packageName' | 'productId' | 'mode'>,
+  accessToken: string, purchaseToken: string, transport: typeof fetch, signal?: AbortSignal, expectedBinding?: string,
+): Promise<GooglePlayInspection & { obfuscatedAccountId: string }> {
+  if (!validPurchaseToken(purchaseToken) || !accessTokenPattern.test(accessToken)) throw invalid()
   const root = publisher + encodeURIComponent(config.packageName)
   const purchase = await publisherRead(root + '/purchases/productsv2/tokens/' + encodeURIComponent(purchaseToken), accessToken, transport, signal)
-  if (!matches(accountBinding, purchase.obfuscatedExternalAccountId)) throw new GiftsError(409, 'GOOGLE_PLAY_ACCOUNT_MISMATCH')
+  const obfuscatedAccountId = purchase.obfuscatedExternalAccountId
+  if (expectedBinding && !matches(expectedBinding, obfuscatedAccountId)) throw new GiftsError(409, 'GOOGLE_PLAY_ACCOUNT_MISMATCH')
+  if (typeof obfuscatedAccountId !== 'string' || !accountPattern.test(obfuscatedAccountId)) throw evidenceInvalid()
   const isTest = Object.hasOwn(purchase, 'testPurchaseContext')
   if ((config.mode === 'test') !== isTest || isTest && record(purchase.testPurchaseContext).fopType !== 'TEST')
     throw new GiftsError(409, 'GOOGLE_PLAY_ENVIRONMENT_MISMATCH')
@@ -129,7 +145,7 @@ export async function inspectGooglePlayPurchase(
   if (orderId !== undefined && (typeof orderId !== 'string' || !orderPattern.test(orderId))) throw evidenceInvalid()
   const evidence = {
     purchaseFingerprint: createHash('sha256').update(config.packageName).update('\0').update(purchaseToken).digest('hex'),
-    storeOrderId: orderId ?? null, mode: config.mode, productId: config.productId,
+    storeOrderId: orderId ?? null, mode: config.mode, productId: config.productId, obfuscatedAccountId,
   }
   if (purchaseState === 'PENDING') return { ...evidence, state: 'pending' }
   if (!orderId) {
@@ -155,6 +171,8 @@ export async function inspectGooglePlayPurchase(
   if (order.state === 'PENDING') return { ...evidence, state: 'pending' }
   if (order.state !== 'PROCESSED' || purchaseState !== 'PURCHASED') throw evidenceInvalid()
 
+  if (offer.offerId || details.offerId || offer.purchaseOptionId && details.purchaseOptionId
+    && offer.purchaseOptionId !== details.purchaseOptionId) throw evidenceInvalid()
   if (offer.quantity !== 1 || offer.refundableQuantity !== 1) throw evidenceInvalid()
   if (offer.consumptionState !== 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED' && offer.consumptionState !== 'CONSUMPTION_STATE_CONSUMED') throw evidenceInvalid()
   const completed = purchase.purchaseCompletionTime

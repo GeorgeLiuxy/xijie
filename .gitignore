@@ -38,3 +38,8 @@ Thumbs.db
 # beside it.
 /.plugins/
 /.opencode-skills/
+
+# Local theme publications. The bundled manifest and artwork stay in source control.
+/frontend/public/world-themes/current.json
+/frontend/public/world-themes/v*/
+/frontend/public/world-themes/.current-*.tmp

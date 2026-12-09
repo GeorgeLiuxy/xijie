@@ -1,54 +1,52 @@
 .seek-root {
   --seek-orbit-fg: var(--color-pearl);
-  --seek-orbit-muted: #cbd6d2;
-  --seek-orbit-accent: var(--color-sun);
-  --seek-orbit-track: rgba(247, 245, 239, .2);
-  --seek-orbit-surface: rgba(255, 255, 255, .09);
-  --seek-orbit-filled: rgba(235, 201, 149, .13);
-  --seek-orbit-edge: rgba(255, 255, 255, .24);
+  --seek-orbit-muted: #c7d1ef;
+  --seek-orbit-accent: var(--color-sky-deep);
+  --seek-orbit-track: rgba(171, 196, 255, .32);
+  --seek-orbit-surface: var(--ely-glass, var(--color-paper));
+  --seek-orbit-filled: var(--color-sky-tint);
+  --seek-orbit-edge: var(--ely-stroke, var(--color-line));
+  --seek-selection-ink: var(--color-sky-deep);
+  /* The connecting SVG needs a single stop color, independent of the button gradient. */
+  --seek-action-fill: var(--color-sky-deep);
+  --seek-action-idle: var(--color-cloud);
+  --seek-action-idle-text: var(--color-ink-soft);
+  --seek-action-idle-edge: var(--color-line);
   background: var(--color-abyss);
 }
 
 .seek-root[data-tone="day"] {
-  --seek-selection-ink: var(--color-sky-deep);
-  --seek-field-edge: #80949e;
-  --seek-signal-gold: var(--color-sun-deep);
-  --seek-action-fill: var(--color-sky-deep);
-  --seek-action-text: var(--color-paper);
-  --seek-action-idle: var(--color-cloud);
-  --seek-action-idle-text: var(--color-ink-soft);
-  --seek-action-idle-edge: var(--color-line);
-  --beacon-surface: radial-gradient(circle at 36% 30%, #fffdf8 6%, #deebf0 53%, #a3c1d0 87%);
-  --beacon-ring: rgba(35, 97, 122, .35);
-  --beacon-glow: 202, 154, 101;
+  --seek-field-edge: #7888ac;
+  --seek-signal-gold: var(--color-coral);
+  --beacon-surface: radial-gradient(circle at 35% 25%, #fffdf6 4%, #bcecff 42%, #9bbfff 68%, #9d98f4 96%);
+  --beacon-ring: rgba(58, 91, 191, .4);
+  --beacon-glow: 255, 148, 106;
   --seek-orbit-fg: var(--color-ink);
   --seek-orbit-muted: var(--color-ink-soft);
-  --seek-orbit-accent: var(--seek-selection-ink);
-  --seek-orbit-track: rgba(35, 97, 122, .35);
-  --seek-orbit-surface: var(--color-paper);
-  --seek-orbit-filled: var(--color-sky-tint);
-  --seek-orbit-edge: var(--color-line);
+  --seek-orbit-track: rgba(65, 100, 191, .35);
 }
 
 .seek-root[data-tone="day"][data-phase="console"] {
-  background: radial-gradient(ellipse at 50% 47%, var(--color-sky-tint), transparent 68%), var(--color-canvas);
+  background: var(--ely-wash, none), var(--color-canvas);
 }
 
 .seek-root[data-tone="night"] {
-  --seek-selection-ink: var(--color-sun);
-  --seek-field-edge: #76918c;
+  --seek-field-edge: #8394bf;
   --seek-signal-gold: var(--color-sun);
-  --seek-action-fill: #acd2ca;
-  --seek-action-text: var(--color-abyss);
-  --seek-action-idle: #273e3e;
-  --seek-action-idle-text: #bdd0c9;
-  --seek-action-idle-edge: #53716d;
-  --beacon-surface: radial-gradient(circle at 46% 42%, #4c7670, #2a504f 57%, #182f31);
-  --beacon-ring: rgba(172, 210, 202, .5);
-  --beacon-glow: 235, 201, 149;
+  --beacon-surface: radial-gradient(circle at 36% 30%, #5989cd, #394d94 44%, #302c6d 73%, #191d48);
+  --beacon-ring: rgba(155, 203, 255, .55);
+  --beacon-glow: 255, 164, 130;
+}
+.seek-root[data-tone="night"] .cosmos-drift::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(145deg, rgba(34, 31, 84, .64), rgba(19, 32, 75, .75) 62%, rgba(35, 25, 64, .56));
 }
 
 .seek-console {
+  top: var(--app-status-height);
+  bottom: var(--app-safe-bottom);
   color: var(--seek-orbit-fg);
   overflow-x: hidden;
   overflow-y: auto;
@@ -75,8 +73,21 @@
 .seek-orbit-node[data-filled="true"] { color: var(--seek-orbit-accent); }
 .seek-orbit-dot { background: var(--seek-orbit-accent); }
 .seek-voice-ring { border-color: var(--seek-orbit-track); }
-.seek-beacon-face { mix-blend-mode: multiply; }
-.seek-root[data-tone="night"] .seek-beacon-face { mix-blend-mode: screen; }
+.seek-beacon-face { border-radius: inherit; }
+.seek-topbar, .seek-heading, .seek-footer { flex-shrink: 0; }
+.seek-topbar .seek-console-control { min-height: 44px; min-width: 44px; }
+.seek-orbit-node:not(:disabled):active .seek-console-control {
+  box-shadow: inset 0 0 0 2px var(--seek-orbit-accent), 0 0 14px var(--seek-orbit-track);
+}
+@media (max-height: 640px) {
+  .seek-topbar { padding-top: 3px; }
+  .seek-heading { margin-top: 2px; }
+  .seek-heading h1 { font-size: 24px; line-height: 1.25; }
+  .seek-heading p { margin-top: 0; }
+  .seek-footer { padding: 0 16px 22px; }
+  .seek-footer .seek-console-start { height: 46px; margin-top: 8px; }
+  .seek-footer > .seek-console-muted:last-child { margin-top: 5px; }
+}
 
 .seek-console-center { container-type: size; }
 @container (max-height: 350px) or (max-width: 340px) {
@@ -95,10 +106,12 @@
 }
 
 .seek-console-start {
-  color: var(--seek-action-text);
-  background: var(--seek-action-fill);
+  color: var(--button-primary-text, var(--color-canvas));
+  background: var(--ely-primary, var(--seek-action-fill));
+  box-shadow: var(--ely-shadow);
 }
-.seek-console-start[data-ready="false"] {
+.seek-console-start[data-ready="false"],
+.seek-console-start:disabled {
   color: var(--seek-action-idle-text);
   background: var(--seek-action-idle);
   box-shadow: inset 0 0 0 1px var(--seek-action-idle-edge);
@@ -127,11 +140,8 @@
 .seek-chip[aria-pressed="true"],
 .seek-panel-control[data-filled="true"] {
   color: var(--seek-selection-ink);
-  background: var(--color-sun-tint);
-  box-shadow: inset 0 0 0 1px var(--seek-selection-ink);
-}
-.seek-root[data-tone="day"] :is(.seek-chip[aria-pressed="true"], .seek-panel-control[data-filled="true"]) {
   background: var(--seek-orbit-filled);
+  box-shadow: inset 0 0 0 1px var(--seek-selection-ink);
 }
 .seek-face-option[data-selected="true"] { box-shadow: 0 0 0 2px var(--seek-selection-ink); }
 .seek-face-number {

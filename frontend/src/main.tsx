@@ -12,8 +12,8 @@ const MiniRecords = React.lazy(() => import('./mini/MiniRecords'))
 const GiftGoalEntry = React.lazy(() => import('./gifts/GiftGoals').then(module => ({ default: module.GiftGoalEntry })))
 const InviteEntry = React.lazy(() => import('./gifts/InviteFriends').then(module => ({ default: module.InviteEntry })))
 const RelayEntry = React.lazy(() => import('./relay/RelayStation').then(module => ({ default: module.RelayEntry })))
-const InteractionPreview = React.lazy(() => import('./design/InteractionPreview'))
 const identityMode = import.meta.env.VITE_XIJIE_AUTH_MODE === 'service'
+const InteractionPreview = identityMode ? null : React.lazy(() => import('./design/InteractionPreview'))
 const pathname = location.pathname.replace(/\/$/, '')
 const isGiftInvitation = /\/gifts\/[^/]+$/.test(pathname)
 const isNewUserInvitation = /\/invite\/[^/]+$/.test(pathname)
@@ -22,8 +22,8 @@ const isInteractionPreview = pathname === '/design-interaction'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <React.Suspense fallback={<div className="min-h-screen flex items-center justify-center text-ink-soft">正在打开西界…</div>}>
-      {pathname === '/mini/records' ? <MiniRecords /> : isNewUserInvitation ? <InviteEntry /> : isGiftInvitation ? <GiftGoalEntry /> : identityMode ? <App /> : isInteractionPreview ? <InteractionPreview /> : isRelay ? <RelayEntry /> : <App />}
+    <React.Suspense fallback={<div className="app-launch" role="status" aria-label="正在打开西界"><span aria-hidden>ELYNEAR</span></div>}>
+      {pathname === '/mini/records' ? <MiniRecords /> : isNewUserInvitation ? <InviteEntry /> : isGiftInvitation ? <GiftGoalEntry /> : identityMode ? <App /> : isInteractionPreview && InteractionPreview ? <InteractionPreview /> : isRelay ? <RelayEntry /> : <App />}
     </React.Suspense>
   </React.StrictMode>,
 )

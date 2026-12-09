@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { WorldId } from './i18n'
-import { DAY_WORLD_SCENES, WORLDS } from './worlds'
+import { DAY_WORLD_SCENES, WORLDS, worldPreview } from './worlds'
 import { NightCtx } from './ui'
 
 /* ------------------------------------------------------------------ *
@@ -11,19 +11,12 @@ import { NightCtx } from './ui'
 function rng(seed: number) { let s = seed; return () => (s = (s * 16807) % 2147483647) / 2147483647 }
 
 /* ------------------------------- 深界 ------------------------------- */
-/* 真实的深空与光影摄影（Unsplash · Jr Korpa），统一调到深青 + 杏金 */
-const UX = (id: string, w: number, h: number) => `https://images.unsplash.com/photo-${id}?w=${w}&h=${h}&fit=crop&auto=format&q=72`
-export const COSMOS = {
-  deep: UX('1607496220321-0c71c2fdbffb', 900, 1700),   // 深空：青色星云 + 金色星尘
-  swirl: UX('1597557316367-5dd6a683e6dc', 900, 1700),  // 界隙：青色涡流 + 金色光迹
-  warp: UX('1567400358647-c5c0600475b1', 900, 1700),   // 穿越：雾蓝 + 橙金光线
-}
-export type CosmosKind = keyof typeof COSMOS
+export type CosmosKind = 'deep' | 'swirl' | 'warp'
 export function DeepField({ variant = 'deep', stars = false, className = '', dim = 0.55 }: { variant?: CosmosKind; stars?: boolean; className?: string; dim?: number }) {
   return (
     <div className={`absolute inset-0 overflow-hidden bg-abyss ${className}`} aria-hidden>
-      <div className="absolute inset-0 bg-cover bg-center fx cosmos-drift" style={{ backgroundImage: `url(${COSMOS[variant]})` }} />
-      <div className="absolute inset-0" style={{ background: `radial-gradient(130% 85% at 50% 18%, rgba(10,23,25,${dim * 0.25}) 0%, rgba(10,23,25,${dim}) 58%, rgba(7,16,18,${Math.min(0.96, dim + 0.38)}) 100%)` }} />
+      <div className="absolute inset-0 bg-cover bg-center fx cosmos-drift" data-field={variant} />
+      <div className="absolute inset-0" style={{ background: `radial-gradient(130% 85% at 50% 18%, rgba(16,22,46,${dim * 0.25}) 0%, rgba(16,22,46,${dim}) 58%, rgba(9,13,34,${Math.min(0.96, dim + 0.38)}) 100%)` }} />
       {stars && <Stars count={26} />}
       <div className="absolute inset-0 grain opacity-[0.05]" />
     </div>
@@ -38,7 +31,7 @@ function Stars({ count = 46, seed = 11 }: { count?: number; seed?: number }) {
   return (
     <>
       {stars.map((st, i) => (
-        <span key={i} className="absolute rounded-full fx twinkle" style={{ left: `${st.x}%`, top: `${st.y}%`, width: st.s, height: st.s, opacity: st.o, background: st.gold ? '#ffe7bd' : '#e8f1ef', animationDelay: `${st.d}s`, animationDuration: `${4 + (i % 5)}s` }} />
+        <span key={i} className="absolute rounded-full fx twinkle" style={{ left: `${st.x}%`, top: `${st.y}%`, width: st.s, height: st.s, opacity: st.o, background: st.gold ? '#ffe7bd' : '#e8efff', animationDelay: `${st.d}s`, animationDuration: `${4 + (i % 5)}s` }} />
       ))}
     </>
   )
@@ -50,9 +43,9 @@ export function Veil({ tone = 'deep', className = '', style }: { tone?: 'deep' |
   const deep = tone === 'deep'
   return (
     <div className={`pointer-events-none absolute overflow-hidden ${className}`} style={style} aria-hidden>
-      <div className="absolute inset-0 bg-cover bg-center fx cosmos-drift" style={{ backgroundImage: `url(${COSMOS.swirl})`, opacity: deep ? 0.9 : 0.42, filter: deep ? 'none' : 'saturate(0.85) brightness(1.25)' }} />
+      <div className="absolute inset-0 bg-cover bg-center fx cosmos-drift" data-field={deep ? 'swirl' : 'day'} style={{ opacity: deep ? 0.9 : 0.42, filter: deep ? 'none' : 'saturate(0.85) brightness(1.25)' }} />
       {!deep && <div className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(247,245,239,0.55) 0%, rgba(247,245,239,0.25) 45%, rgba(247,245,239,0.7) 100%)' }} />}
-      {deep && <div className="absolute inset-0" style={{ background: 'radial-gradient(90% 70% at 50% 50%, rgba(10,23,25,0) 0%, rgba(10,23,25,0.45) 100%)' }} />}
+      {deep && <div className="absolute inset-0" style={{ background: 'radial-gradient(90% 70% at 50% 50%, rgba(16,22,46,0) 0%, rgba(16,22,46,0.45) 100%)' }} />}
       <div className="absolute inset-y-0 -left-1/2 w-1/2 fx sheen" style={{ background: `linear-gradient(100deg, rgba(255,243,220,0) 0%, rgba(255,243,220,${deep ? 0.16 : 0.45}) 50%, rgba(255,243,220,0) 100%)` }} />
     </div>
   )
@@ -65,25 +58,29 @@ export function Lens({ world, avatar, name, size = 52, arcs, className = '', sty
 }) {
   const w = WORLDS[world]
   const inset = Math.round(size * 0.15)
-  const day = !useContext(NightCtx)
   const [failedWorldPhoto, setFailedWorldPhoto] = useState('')
   const [failedPortrait, setFailedPortrait] = useState('')
-  const worldPhoto = day && failedWorldPhoto === w.thumb ? DAY_WORLD_SCENES[world] : w.thumb
-  const showPortrait = avatar && (!day || failedPortrait !== avatar)
+  const preview = worldPreview(world, useContext(NightCtx))
+  const worldPhoto = failedWorldPhoto === preview ? DAY_WORLD_SCENES[world] : preview
+  const showPortrait = avatar && failedPortrait !== avatar
   const initial = Array.from(name?.trim() ?? '')[0]
+  const monogram = !showPortrait && initial
+  const tint = monogram ? (monogram.codePointAt(0) ?? 0) % 3 : undefined
   return (
     <span className={`relative inline-block shrink-0 rounded-full ${className}`} style={{ width: size, height: size, ...style }}>
       {glow && <span className="absolute -inset-3 rounded-full fx lens-glow" style={{ background: `radial-gradient(circle, ${w.glow}, transparent 68%)` }} />}
       <span className="absolute inset-0 rounded-full overflow-hidden" style={{ boxShadow: `0 8px 20px -10px ${w.shadow}` }}>
-        <img key={worldPhoto} src={worldPhoto} alt="" onError={worldPhoto === w.thumb ? () => setFailedWorldPhoto(w.thumb) : undefined} className="absolute inset-0 h-full w-full object-cover" style={{ transform: 'translate(calc(var(--tx, 0) * -3px), calc(var(--ty, 0) * -3px)) scale(1.18)' }} />
-        <span className="absolute inset-0" style={{ background: w.lensTint }} />
+        {!monogram && <>
+          <img key={worldPhoto} src={worldPhoto} alt="" onError={worldPhoto === preview ? () => setFailedWorldPhoto(preview) : undefined} className="absolute inset-0 h-full w-full object-cover" style={{ transform: 'translate(calc(var(--tx, 0) * -3px), calc(var(--ty, 0) * -3px)) scale(1.18)' }} />
+          <span className="absolute inset-0" style={{ background: w.lensTint }} />
+        </>}
         {showPortrait
           ? <img key={avatar} src={avatar} alt={name ?? ''} onError={() => setFailedPortrait(avatar)} className="absolute rounded-full object-cover" style={{ inset, width: size - inset * 2, height: size - inset * 2, maskImage: 'radial-gradient(circle, #000 64%, transparent 71%)', WebkitMaskImage: 'radial-gradient(circle, #000 64%, transparent 71%)' }} />
-          : <span className="absolute inset-0 flex items-center justify-center font-serif text-white drop-shadow" style={{ fontSize: size * 0.38, ...(day && initial ? { backgroundColor: 'rgba(18, 42, 54, .65)', zIndex: 1 } : {}) }}>{day ? initial : name?.slice(0, 1)}</span>}
-        <span className="absolute inset-0 rounded-full" style={{ background: 'radial-gradient(circle at calc(30% + var(--tx, 0) * 14%) calc(24% + var(--ty, 0) * 14%), rgba(255,255,255,0.6), transparent 40%)', mixBlendMode: 'screen' }} />
-        <span className="absolute inset-0 rounded-full" style={{ boxShadow: `inset 0 0 0 1px ${dark ? 'rgba(235,201,149,0.6)' : 'rgba(235,201,149,0.7)'}, inset 0 0 ${Math.round(size / 5)}px rgba(255,243,220,0.35)` }} />
+          : <span className="lens-initial absolute inset-0 flex items-center justify-center font-serif" data-tint={tint} style={{ fontSize: size * .4 }}>{initial}</span>}
+        {!monogram && <span className="absolute inset-0 rounded-full" style={{ background: 'radial-gradient(circle at calc(30% + var(--tx, 0) * 14%) calc(24% + var(--ty, 0) * 14%), rgba(255,255,255,0.6), transparent 40%)', mixBlendMode: 'screen' }} />}
+        <span className="absolute inset-0 rounded-full" style={{ boxShadow: `inset 0 0 0 1px ${dark ? 'rgba(174,194,255,0.6)' : 'rgba(255,255,255,0.78)'}, inset 0 0 ${Math.round(size / 5)}px rgba(255,243,220,0.35)` }} />
       </span>
-      {arcs && <ArcRing size={size + 12} lit={arcs} track={dark ? 'rgba(247,245,239,0.16)' : 'rgba(41,69,66,0.12)'} className="absolute" style={{ left: -6, top: -6 }} />}
+      {arcs && <ArcRing size={size + 12} lit={arcs} track={dark ? 'rgba(247,245,239,0.16)' : 'rgba(52,66,122,0.12)'} className="absolute" style={{ left: -6, top: -6 }} />}
     </span>
   )
 }

@@ -1,34 +1,13 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { isIP } from 'node:net'
 import { resolve } from 'node:path'
-import { domainToASCII, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
+import { contactText, placeholder } from '../shared/public-contact.mjs'
 import { photoReviewNotice } from './photo-review-notice.mjs'
 
 const locales = ['zh-CN', 'en']
 const noticeId = '014ab349-a7c7-4764-98ec-c00cbec15e15'
 const fields = ['operator', 'dataUses', 'recipientsAndRegions', 'retention']
-const placeholder = /(?:\{\{[^}]*\}\}|<[^>]+>|\b(?:TODO|TBD|PLACEHOLDER|LOREM IPSUM)\b|待填写|请替换|待补充|占位符)/i
-
-function validPublicDomain(name) {
-  const host = domainToASCII(name).toLowerCase()
-  return host.length <= 253 && host.includes('.') && !isIP(host)
-    && host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-    && !/(?:^|\.)(?:example\.(?:com|net|org)|localhost|local|internal|invalid|example|test|home\.arpa)$/.test(host)
-    && !/^\d+$/.test(host.split('.').at(-1))
-}
-
-function contactText(value) {
-  if (typeof value !== 'string' || value.length > 2048 || /[\s\x00-\x1f\x7f\\]/.test(value) || placeholder.test(value)) throw Error('Supply a public contact email address or HTTPS page.')
-  if (value.startsWith('https://')) {
-    const url = new URL(value)
-    if (url.username || url.password || !validPublicDomain(url.hostname)) throw Error('Supply a public HTTPS contact page.')
-  } else {
-    const email = /^([a-z0-9.!#$%&'*+/=?^_{}|~-]+)@([^@/]+)$/i.exec(value)
-    if (!email || value.length > 254 || email[1].length > 64 || email[1].startsWith('.') || email[1].endsWith('.') || email[1].includes('..') || /[#?:%]/.test(email[2]) || !validPublicDomain(email[2])) throw Error('Supply a public contact email address.')
-  }
-  return value
-}
 
 function content(value, key) {
   if (typeof value !== 'string' || !value.trim() || value.length > 50_000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value) || placeholder.test(value)) throw Error('Missing or invalid public text: ' + key)

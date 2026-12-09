@@ -1,75 +1,41 @@
 .atlas-root {
-  --atlas-accent: var(--atlas-night-accent);
-  --atlas-card-muted: rgba(247, 245, 239, .6);
-  --atlas-card-copy: rgba(247, 245, 239, .75);
-  --atlas-card-resident: rgba(247, 245, 239, .85);
-  color: var(--color-pearl);
-}
-
-.atlas-card-meta { color: var(--atlas-card-muted); }
-.atlas-world-card > p { color: var(--atlas-card-copy); }
-.atlas-resident-names { color: var(--atlas-card-resident); }
-
-/* The world's tint sits inside the same paper-and-ink palette as Home. */
-.atlas-root[data-tone="day"] {
-  --atlas-day-horizon: #d5e6ee;
+  container: atlas / size;
   --atlas-accent: var(--color-sky-deep);
-  --atlas-card-muted: var(--color-ink-soft);
-  --atlas-card-copy: var(--atlas-card-muted);
-  --atlas-card-resident: var(--color-ink);
+  --atlas-glow: #a8e0ff;
+  --atlas-light: rgba(255, 255, 255, .85);
   color: var(--color-ink);
-  background: radial-gradient(ellipse 90% 37% at 50% 36%, var(--atlas-day-horizon), transparent 90%), var(--color-canvas);
+  background: var(--ely-wash);
 }
-.atlas-root[data-tone="day"][data-world="courtyard"] {
-  --atlas-day-horizon: #f1ddc4;
-  --atlas-accent: var(--color-sun-deep);
+.atlas-root[data-world="courtyard"] { --atlas-glow: #ffbfa6; }
+.atlas-root[data-world="isles"] { --atlas-glow: #c6b8ff; }
+.atlas-root[data-world="unknown"] { --atlas-glow: #99adff; }
+.atlas-root[data-tone="night"] { --atlas-light: rgba(166, 199, 255, .32); }
+.atlas-root::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 80% 39% at 50% 37%, var(--atlas-glow), transparent);
+  opacity: .65;
+  pointer-events: none;
 }
-.atlas-root[data-tone="day"][data-world="tide"] {
-  --atlas-day-horizon: #c9e3e8;
-}
-.atlas-root[data-tone="day"][data-world="isles"] {
-  --atlas-day-horizon: #dedcf1;
-  --atlas-accent: #61537b;
-}
-.atlas-root[data-tone="day"] .atlas-ambient { opacity: .045; }
-.atlas-day-planet { width: 100%; height: 100%; object-fit: cover; transform: scale(1.34); }
-.atlas-day-planet[data-world=tide] { transform: scale(1.2); }
-.atlas-day-planet[data-world=unknown] { transform: none; }
-.atlas-root[data-tone="day"] .atlas-planet-resident > span:last-child {
+.night .atlas-root::before { opacity: .26; }
+.atlas-root button:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: 2px; }
+.atlas-root :is(.atlas-directory-trigger, .atlas-step, .atlas-seek, .atlas-more) {
   color: var(--color-ink);
-  background: var(--color-paper);
-  box-shadow: 0 1px 5px rgba(32,56,70,.14);
+  background: var(--ely-glass);
+  box-shadow: inset 0 0 0 1px var(--ely-stroke), var(--ely-shadow);
 }
-.atlas-root[data-tone="day"] .atlas-sky-shade { background: none; }
-.atlas-root[data-tone="day"] .atlas-world-card {
-  background: var(--color-paper);
-  box-shadow: inset 0 0 0 1px var(--color-line), 0 8px 24px -18px rgba(32,56,70,.24);
-}
-.atlas-root[data-tone="day"] :is(.atlas-world-count, .atlas-swipe-hint, .atlas-tick-label) {
-  color: var(--atlas-card-muted);
-}
-.atlas-root[data-tone="day"] .atlas-tick { background: rgba(32, 56, 70, .28); }
-.atlas-root[data-tone="day"] .atlas-tick--major { background: var(--atlas-accent); }
-.atlas-root[data-tone="day"] .atlas-tick-label--active { color: var(--atlas-accent); }
-.atlas-root[data-tone="day"] :is(.atlas-step, .atlas-directory-trigger, .atlas-world-actions .glass-dim) {
-  color: var(--color-ink);
-  background: var(--color-paper);
-  box-shadow: inset 0 0 0 1px var(--color-line);
-}
-.atlas-root[data-tone="day"] :is(.atlas-step, .atlas-directory-trigger, .atlas-world-actions .glass-dim):not(:disabled):active {
+.atlas-root :is(.atlas-directory-trigger, .atlas-step, .atlas-seek, .atlas-more, .atlas-resident-link):not(:disabled):active {
   background: var(--color-sky-tint);
 }
-.atlas-root[data-tone="day"] .btn-light {
-  color: var(--color-paper);
-  background: var(--color-sky-deep);
-}
-.atlas-root[data-tone="day"] :is(.atlas-step, .atlas-directory-trigger, .atlas-planet-target, .atlas-resident-link, .atlas-directory-sheet button):focus-visible {
-  outline-color: var(--color-sky-deep);
-}
+.atlas-world-thumb[data-orb] { transform: scale(1.01); }
+.atlas-root [data-orb="courtyard"] { object-position: left; }
+.atlas-root [data-orb="isles"] { object-position: right; }
+.atlas-root [data-orb="tide"] { object-position: center; }
 
 /* Keep the directory readable on the older native WebView as well. */
 .atlas-root[data-tone="day"] .atlas-directory-sheet {
-  --directory-muted: var(--atlas-card-muted);
+  --directory-muted: var(--color-ink-soft);
   --directory-line: var(--color-line);
   color: var(--color-ink);
 }

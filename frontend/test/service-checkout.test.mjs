@@ -13,8 +13,8 @@ const quote=p=>({quoteId:randomUUID(),productSnapshot:p,quantity:1,channel:p.cha
 const order=(p=product())=>({orderId:randomUUID(),productSnapshot:p,pricingSource:'server_quote',price:p.price,paidAmount:null,channel:p.channel,status:'awaiting_payment',paymentState:'awaiting_payment',fulfillmentStatus:'not_eligible',refundStatus:'none',attemptSummary:null,refund:null,createdAt:'2026-11-15T00:00:00.000Z',updatedAt:'2026-11-15T00:00:00.000Z',version:1})
 const deferred=()=>{let resolve;return{promise:new Promise(r=>resolve=r),resolve:v=>resolve(v)}}
 function storage(map=new Map()){return{map,getItem:key=>map.get(key)??null,setItem:(key,value)=>map.set(key,value)}}
-async function harness(fetch,store=storage(),production=false,navigator,platform){
- const sandbox=vm.createContext({fetch,crypto:globalThis.crypto,structuredClone,URL,URLSearchParams,AbortController,DOMException,localStorage:store,navigator,
+async function harness(fetch,store=storage(),production=false,navigator,platform,timers={setTimeout,clearTimeout}){
+ const sandbox=vm.createContext({...timers,fetch,crypto:globalThis.crypto,structuredClone,URL,URLSearchParams,AbortController,DOMException,localStorage:store,navigator,
    window: platform ? { Capacitor: { getPlatform: () => platform } } : undefined }),modules={}
  for(const [name,code]of Object.entries(sources))modules[name]=new vm.SourceTextModule(code,{context:sandbox,initializeImportMeta(meta){meta.env={PROD:production}}})
  await modules.serviceCheckout.link(name=>{assert.equal(name,'./serviceOrders');return modules.serviceOrders});await modules.serviceCheckout.evaluate()
@@ -26,7 +26,7 @@ test('catalogue uses only configured server items and handles disabled purchasin
  const empty=await harness(async()=>envelope([],{purchasingEnabled:false}));assert.equal((await empty.api.createCheckoutClient(ctx).products()).data.length,0)
  const bad=await harness(async()=>envelope([p],{purchasingEnabled:false}));await assert.rejects(bad.api.createCheckoutClient(ctx).products(),e=>e.code==='INVALID_RESPONSE')
 })
-test('iOS can read orders without advertising, opening or replaying hosted purchases', async () => {
+test('native hosts can read orders without advertising, opening or replaying hosted purchases', async () => {
   const ctx = context(), p = product(), previous = order(p), store = storage(), requests = []
   const key = 'xijie.checkout.v1.' + ctx.accountId
   const journal = JSON.stringify({ version: 1, accountId: ctx.accountId,
@@ -49,8 +49,17 @@ test('iOS can read orders without advertising, opening or replaying hosted purch
   assert.deepEqual(requests, [['/v1/orders/' + previous.orderId, 'GET']])
   assert.equal(store.getItem(key), journal)
   const android = (await harness(fetcher, store, true, undefined, 'android')).api.createCheckoutClient(ctx)
-  assert.equal(android.hostedCheckoutAvailable, true)
-  assert.equal(android.pendingOrderId, previous.orderId)
+  assert.equal(android.hostedCheckoutAvailable, false)
+  assert.equal(android.pendingOrderId, undefined)
+  assert.equal((await android.products()).purchasingEnabled, false)
+  await assert.rejects(android.buy(p), error => error.code === 'PURCHASE_UNAVAILABLE')
+  await assert.rejects(android.startPayment(previous.orderId), error => error.code === 'PURCHASE_UNAVAILABLE')
+  assert.equal((await android.read(previous.orderId)).orderId, previous.orderId)
+  assert.equal(requests.length, 2)
+  assert.equal(store.getItem(key), journal)
+  const web = (await harness(fetcher, store, true, undefined, 'web')).api.createCheckoutClient(ctx)
+  assert.equal(web.hostedCheckoutAvailable, true)
+  assert.equal(web.pendingOrderId, previous.orderId)
 })
 test('lost order response resumes exact quote and key after remount and reauthentication',async()=>{
  const p=product(),q=quote(p),o=order(p),ctx=context(),store=storage(),calls=[];let orders=0
@@ -140,7 +149,8 @@ const plain=node=>typeof node==='string'||typeof node==='number'?String(node):no
 test('the original purchase layout distinguishes unavailable/loading and opens only an explicitly clicked payment URL',async()=>{
  const src=await readFile(new URL('../src/commerce/ServiceCheckoutSheet.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('checkout.tsx',src,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='ServiceCheckout').getText(ast).replace('export ','')
  const compiled=ts.transpileModule(fn,{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText
- let state=[],index=0,hostedCheckoutAvailable=true;const opened=[],h=await harness(async()=>envelope(order())),scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[index<state.length?state[index++]:((index++),v),()=>{}],createCheckoutClient:()=>({hostedCheckoutAvailable}),OrderServiceError:h.orders.OrderServiceError,validateCheckoutLaunch:h.orders.validateCheckoutLaunch,ContextSheet:'ContextSheet',ServiceOrderHistory:'ServiceOrderHistory',Check:'Check',Clock:'Clock',Stamp:'Stamp',Wallet:'Wallet',WarningCircle:'WarningCircle',X:'X',window:{open:(...args)=>opened.push(args)}}
+ let state=[],index=0,hostedCheckoutAvailable=true;const opened=[],h=await harness(async()=>envelope(order())),scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[index<state.length?state[index++]:((index++),v),()=>{}],createCheckoutClient:()=>({hostedCheckoutAvailable}),playOrderNote:h.orders.playOrderNote,OrderServiceError:h.orders.OrderServiceError,validateCheckoutLaunch:h.orders.validateCheckoutLaunch,ContextSheet:'ContextSheet',ServiceOrderHistory:'ServiceOrderHistory',PlayPostage:'PlayPostage',Check:'Check',Clock:'Clock',Stamp:'Stamp',Wallet:'Wallet',WarningCircle:'WarningCircle',X:'X',window:{open:(...args)=>opened.push(args)}}
+ scope.usePlayBilling=()=>({client:null,state:{phase:'idle',busy:false}})
  const render=vm.runInNewContext(compiled+'\nServiceCheckout',scope),props={context:context(),initialView:'purchase',onClose(){}}
  const tree=values=>{index=0;state=values;return render(props)}
  const loading=tree([{kind:'purchase'},[],'',false,false,null,true,'']);assert.match(plain(loading),/正在查询/);assert.doesNotMatch(plain(loading),/购买暂未开放|120|模拟付款/)
@@ -150,7 +160,17 @@ test('the original purchase layout distinguishes unavailable/loading and opens o
  const detail=tree([{kind:'detail',id:o.orderId},[],'',true,true,o,false,'']);assert.equal(opened.length,0);const button=nodes(detail).find(n=>n.type==='button'&&plain(n)==='继续付款');assert(button);button.props.onClick();assert.deepEqual(opened,[['https://cashier.example/pay?token=private','_blank','noopener,noreferrer']]);assert.doesNotMatch(plain(detail),/邮资已到账|付款已确认/)
  o.attemptSummary.launch.url='javascript:alert(1)';button.props.onClick();assert.equal(opened.length,1)
  o.attemptSummary.launch=undefined;const unknown=tree([{kind:'detail',id:o.orderId},[],'',true,true,o,false,'',undefined,'attempt']);assert.equal(nodes(unknown).filter(n=>n.type==='button'&&plain(n)==='查询支付结果').length,1);assert.equal(nodes(unknown).filter(n=>n.type==='button'&&plain(n)==='继续上次付款').length,1)
+ const waiting=order(p)
+ const cancelPending=tree([{kind:'detail',id:waiting.orderId},[],'',true,true,waiting,false,'',undefined,'close',waiting.orderId])
+ assert.match(plain(cancelPending),/取消结果还没有确认/)
+ assert.match(plain(cancelPending),/继续取消订单/)
+ assert.doesNotMatch(plain(cancelPending),/前往收银台付款|取消订单 取消订单/)
+ const other=tree([{kind:'detail',id:waiting.orderId},[],'',true,true,waiting,false,'',undefined,'close',randomUUID()])
+ assert.match(plain(other),/查看上次操作/);assert.doesNotMatch(plain(other),/继续取消订单|前往收银台付款/)
  hostedCheckoutAvailable=false
+ const native=tree([{kind:'purchase'},[p],p.id,true,true,null,false,'',p,'attempt'])
+ assert.equal(nodes(native).find(n=>n.type==='PlayPostage').props.context,props.context)
+ assert.doesNotMatch(plain(native),/创建订单|收银台支付|服务端配置邮资/)
  o.attemptSummary.launch={type:'redirect',url:'https://cashier.example/pay',expiresAt:'2099-11-15T09:00:00.000Z'}
  const ios=tree([{kind:'detail',id:o.orderId},[],'',false,true,o,false,'',undefined,'attempt'])
  assert.doesNotMatch(plain(ios),/继续付款|继续上次付款/)
@@ -168,4 +188,97 @@ test('documented payment return parameters are removed while unrelated query and
  const url=new URL(calls[0][2]);assert.equal(url.searchParams.get('preview'),'discovery');assert.equal(url.searchParams.get('notice'),'invite');assert.equal(url.hash,'#/keep');assert.equal(url.searchParams.size,2)
  assert.equal(mod.namespace.sanitizeCheckoutReturnUrl('https://xijie.example/?status=ordinary&signature=unrelated&client_secret=other-flow'),null)
  assert.equal(mod.namespace.sanitizeCheckoutReturnUrl('https://xijie.example/?payment_client_secret=private&x=keep#story'),'https://xijie.example/?x=keep#story')
+})
+
+test('a disabled payment channel leaves the original order cancellable, while an ambiguous failure keeps its key', async () => {
+  const current=order(), ctx=context(), store=storage(), posts=[]
+  let code='UNAVAILABLE'
+  const h=await harness(async (path, init) => {
+    if (init.method==='GET') return envelope(current)
+    posts.push([path,init.headers['Idempotency-Key']])
+    if (path.endsWith('/close')) return envelope({...current,status:'closed',paymentState:'closed'})
+    return deny(503,code)
+  },store)
+  const c=h.api.createCheckoutClient(ctx)
+  await assert.rejects(c.startPayment(current.orderId),e=>e.code==='UNAVAILABLE')
+  assert.equal(c.pending,'attempt')
+  await assert.rejects(c.close(current.orderId),e=>e.code==='CHECKOUT_PENDING')
+  assert.equal(posts.length,1)
+  code='PURCHASE_UNAVAILABLE'
+  await assert.rejects(c.startPayment(current.orderId),e=>e.code===code)
+  assert.equal(posts[0][1],posts[1][1])
+  assert.equal(c.pending,undefined)
+  assert.equal((await c.close(current.orderId)).paymentState,'closed')
+  assert.match(posts[2][0],/\/close$/)
+})
+test('a rejected quote or order does not pin a removed product, but a malformed rejection never discards an unknown command', async () => {
+  for (const stage of ['quote','order']) {
+    const p=product(),ctx=context()
+    let status=502
+    const h=await harness(async path=>path==='/v1/purchase-quotes'&&stage==='order' ? envelope(quote(p)) : deny(status,'PURCHASE_UNAVAILABLE'))
+    const c=h.api.createCheckoutClient(ctx)
+    await assert.rejects(c.buy(p));assert.equal(c.pending,stage)
+    status=503
+    await assert.rejects(c.buy(p),e=>e.code==='PURCHASE_UNAVAILABLE')
+    assert.equal(c.pending,undefined);assert.equal(c.purchase,undefined)
+  }
+})
+test('after losing a cancellation response, rereading only the same terminal order retires its recovery key', async () => {
+  const current=order(),other=order(),ctx=context(),store=storage(),requests=[]
+  const h=await harness(async (path,init)=>{
+    requests.push([init.method,path])
+    if (init.method==='POST') throw Error('connection lost')
+    return envelope(path.endsWith(current.orderId)?current:other)
+  },store)
+  const c=h.api.createCheckoutClient(ctx)
+  await assert.rejects(c.close(current.orderId))
+  assert.equal(c.pending,'close')
+  await assert.rejects(c.finishPurchase(current.orderId),e=>e.code==='CHECKOUT_PENDING')
+  Object.assign(other,{status:'closed',paymentState:'closed'})
+  await c.finishPurchase(other.orderId);assert.equal(c.pendingOrderId,current.orderId)
+  Object.assign(current,{status:'closed',paymentState:'closed'})
+  await c.finishPurchase(current.orderId);assert.equal(c.pending,undefined)
+  assert.equal(requests.filter(([method])=>method==='POST').length,1)
+})
+test('a terminal order cannot erase an unrelated or unresolved refund command', async () => {
+  const ctx=context(),current=order(),store=storage()
+  Object.assign(current,{status:'fulfilled',paymentState:'paid',paidAmount:current.price,fulfillmentStatus:'fulfilled'})
+  const h=await harness(async (path,init)=>{
+    if (init.method==='GET') return envelope(current)
+    throw Error('refund receipt unavailable')
+  },store)
+  const c=h.api.createCheckoutClient(ctx)
+  await assert.rejects(c.refund(current.orderId));assert.equal(c.pending,'refund')
+  await c.finishPurchase(current.orderId);assert.equal(c.pending,'refund')
+  await assert.rejects(c.buy(product()),e=>e.code==='CHECKOUT_PENDING')
+  assert.equal(c.purchase,undefined)
+})
+
+test('a stalled cancellation unlocks the sheet and reuses the original key on explicit retry', async () => {
+  const current=order(),keys=[]
+  let timeout
+  const timers={setTimeout(fn,ms){assert.equal(ms,20000);timeout=fn;return fn},clearTimeout(fn){if(timeout===fn)timeout=undefined}}
+  const h=await harness(async (path,init)=>{
+    if(init.method==='GET')return envelope(current)
+    keys.push(init.headers['Idempotency-Key'])
+    if(keys.length===1)return new Promise((_,reject)=>{init.signal.addEventListener('abort',()=>reject(init.signal.reason));timeout()})
+    return envelope({...current,paymentState:'closed',status:'closed'})
+  },storage(),false,undefined,undefined,timers)
+  const c=h.api.createCheckoutClient(context())
+  await assert.rejects(c.close(current.orderId),e=>e.code==='CHECKOUT_TIMEOUT')
+  assert.equal(c.pending,'close');assert.equal(timeout,undefined)
+  assert.equal((await c.close(current.orderId)).paymentState,'closed')
+  assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);assert.equal(c.pending,undefined);assert.equal(timeout,undefined)
+})
+
+test('preflight does not cancel an active payment or request a refund before fulfillment', async () => {
+  const current=order(),methods=[]
+  const h=await harness(async(path,init)=>{methods.push(init.method);return envelope(current)})
+  const client=h.api.createCheckoutClient(context())
+  Object.assign(current,{status:'confirming',paymentState:'confirming',attemptSummary:{attemptId:randomUUID(),status:'pending'}})
+  assert.equal((await client.close(current.orderId)).paymentState,'confirming')
+  Object.assign(current,{status:'fulfilled',paymentState:'paid',paidAmount:current.price,attemptSummary:null})
+  assert.equal((await client.refund(current.orderId)).fulfillmentStatus,'not_eligible')
+  assert.equal(client.pending,undefined)
+  assert.deepEqual(methods,['GET','GET'])
 })

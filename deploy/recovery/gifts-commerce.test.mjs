@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {verifyGiftCommerceFacts,validateGiftCommerceReferences} from './gifts-commerce.mjs'
+import {playColumns} from './play-commerce.mjs'
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex'),stamp='2026-11-15T00:00:00.000Z'
 const empty=()=>({lots:[],transactions:[],entries:[],referral_reward_awards:[],referral_reward_receipts:[],album_reward_receipts:[],commerce_quotes:[],commerce_orders:[],commerce_payment_attempts:[],commerce_refunds:[],commerce_refund_reservations:[],commerce_verified_evidence:[],commerce_commands:[],commerce_reconciliation_jobs:[]})
 function referral(){const f=empty(),p={id:'referral',campaign:'first-memory-v1',inviterAccountId:'host',inviteeAccountId:'guest',registeredAt:stamp},q={eventId:'qualification',confirmedAt:stamp,confirmedSeq:'9007199254740993',origin:'manual'},fp=digest({referral:p,qualification:q})
@@ -19,6 +20,94 @@ function paid(){const f=empty(),p={id:'synthetic-only',version:1,name:'SYNTHETIC
  f.commerce_reconciliation_jobs=[{id:'job',account_id:'a',order_id:'order',kind:'payment',resource_id:'attempt',state:'succeeded',version:3,attempt_count:1,attempt_id:null,lease_until:null,finished_at:stamp}];return f
 }
 function refund(state='pending'){const f=paid();f.commerce_refunds=[{id:'refund',account_id:'a',order_id:'order',provider:'synthetic',request_hash:digest({orderId:'order'}),amount:100,currency:'TST',state,debit_transaction_id:null,started_at:stamp}];f.commerce_refund_reservations=[{account_id:'a',refund_id:'refund',lot_id:'lot',units:20,state:'held'}];f.lots[0].reserved_units=20;f.commerce_reconciliation_jobs.push({id:'refund-job',account_id:'a',order_id:'order',kind:'refund',resource_id:'refund',state:'running',version:2,attempt_count:1,attempt_id:'claim',lease_until:'2026-11-15T00:00:30.000Z',finished_at:null});return f}
+
+function playFacts() {
+ const f=paid(),fingerprint='a'.repeat(64),provider='google-play',mode='test',packageName='app.elysium.xijie'
+ const q=f.commerce_quotes[0],p=q.product_snapshot,e=f.commerce_verified_evidence[0],store='GPA.123456'
+ Object.assign(p,{channel:provider,units:40,id:'postage-40',price:{currency:'SGD',amount:100}})
+ Object.assign(q,{channel:provider,currency:'SGD',request_hash:digest({productId:p.id,quantity:1,channel:provider})})
+ Object.assign(e,{provider,currency:'SGD',event_id:'payment-'+fingerprint,transaction_id:store})
+ e.evidence_hash=f.transactions[0].request_hash=digest({outcome:'paid',orderId:'order',operationId:'attempt',eventId:e.event_id,transactionId:store,amount:100,currency:'SGD',occurredAt:stamp})
+ f.entries[0].units=f.lots[0].balance_units=40
+ Object.assign(f.commerce_payment_attempts[0],{provider,provider_binding:digest({packageName,mode})})
+ return Object.assign(f,{
+  commerce_reconciliation_jobs:[],financial_retention_records:[],commerce_operator_commands:[],
+  play_environment:[{mode,package_name:packageName}],play_accounts:[{account_id:'a'}],
+  play_intents:[{id:'intent',account_id:'a',product_id:'postage_40',sku_id:'postage-40',version:1,units:40,price_minor:100}],
+  play_purchases:[{id:'buy',mode,package_name:packageName,fingerprint,account_id:'a',intent_id:'intent',order_id:'order',store_order_id:store,
+   product_id:'postage_40',price_minor:100,money:{units:'1',nanos:0,currencyCode:'SGD'},status:'consumed',consumed_at:stamp,shortfall_units:0}],
+  play_commands:[{account_id:'a',acceptance_key:'request',purchase_id:'buy',request_hash:digest({token:fingerprint,intent:null})}],
+  play_messages:[{subscription:'sub',message_id:'event',kind:'purchased',purchase_id:'buy'}],play_actions:[],play_scan:[{singleton:true,next_at:stamp}],
+ })
+}
+
+test('Play receipt, credited order and original issuer match without a hosted reconciliation job or raw secrets',async()=>{
+ const f=playFacts(),seen=[]
+ const runtime={async query(_target,sql){
+   if(sql.includes('information_schema'))return Object.keys(f).map(table_name=>({table_name}))
+   const name=/FROM public\.(\w+)/.exec(sql)[1]
+   if(Object.hasOwn(playColumns,name)){assert.doesNotMatch(sql,/\*|encrypted_token|review_secret|binding/);seen.push(name)}
+   return f[name]??({asset_lots:f.lots,ledger_transactions:f.transactions,ledger_entries:f.entries}[name]??[])
+ }}
+ const result=await validateGiftCommerceReferences(runtime,[{domain:'gifts'}])
+ assert.equal(result.playOrderCount,1)
+ assert.equal(result.playPurchaseCount,1)
+ assert.deepEqual(seen.sort(),Object.keys(playColumns).sort())
+ assert.doesNotMatch(JSON.stringify(result),/GPA\.|PRIVATE|postage_40|intent/)
+ for(const mutate of [v=>v.play_purchases[0].fingerprint='b'.repeat(64),v=>v.play_purchases[0].mode='live',
+  v=>v.play_purchases[0].money.nanos=10000,v=>v.play_purchases[0].store_order_id='GPA.789',v=>v.play_intents[0].units=50,
+  v=>v.play_intents[0].account_id='b',v=>v.commerce_reconciliation_jobs=paid().commerce_reconciliation_jobs,
+  v=>v.commerce_payment_attempts[0].provider_binding='c'.repeat(64),v=>v.play_commands[0].request_hash='bad',
+  v=>v.play_scan=[],v=>delete v.play_actions,v=>v.play_purchases=[]]){
+   const changed=structuredClone(f);mutate(changed);assert.throws(()=>verifyGiftCommerceFacts(changed),/differs/)
+ }
+ delete f.play_messages
+ await assert.rejects(validateGiftCommerceReferences(runtime,[{domain:'gifts'}]),/differs/)
+})
+
+function playRefund(spent) {
+ const f=playFacts(),a=f.commerce_payment_attempts[0],p=f.play_purchases[0],remaining=40-spent
+ const r={id:'refund',account_id:'a',order_id:'order',provider:a.provider,provider_binding:a.provider_binding,
+   amount:100,currency:'SGD',state:'refunded',request_hash:digest({orderId:'order'}),debit_transaction_id:'reversal',finished_at:stamp}
+ if(spent){
+   f.transactions.push({id:'send',reason:'gift_debit',account_id:'a'})
+   f.entries.push({account_id:'a',lot_id:'lot',transaction_id:'send',direction:'debit',units:spent})
+ }
+ if(remaining){
+   const eventId='refund-'+p.fingerprint,transactionId=p.store_order_id
+   const fp=digest({outcome:'refunded',orderId:'order',operationId:r.id,eventId,transactionId,amount:100,currency:'SGD',occurredAt:stamp})
+   f.commerce_refunds.push(r)
+   f.commerce_refund_reservations.push({account_id:'a',refund_id:'refund',lot_id:'lot',units:remaining,state:'captured'})
+   f.commerce_verified_evidence.push({id:'proof',account_id:'a',order_id:'order',refund_id:r.id,provider:r.provider,event_id:eventId,
+    transaction_id:transactionId,outcome:'refunded',amount:100,currency:'SGD',occurred_at:stamp,evidence_hash:fp})
+   f.transactions.push({id:'reversal',account_id:'a',reason:'purchase_refund',source_id:r.id,original_transaction_id:'credit',request_hash:fp})
+   f.entries.push({account_id:'a',lot_id:'lot',transaction_id:'reversal',direction:'debit',units:remaining})
+ }
+ f.lots[0].balance_units=0
+ Object.assign(p,{status:spent?'review':'refunded',shortfall_units:spent})
+ return f
+}
+test('Play refunds reverse only unspent units from the original lot; shortfalls must reconcile exactly',()=>{
+ for(const spent of [0,3,40]){
+  const f=playRefund(spent)
+  assert.equal(verifyGiftCommerceFacts(f).playShortfallUnits,spent)
+  for(const mutate of [v=>v.play_purchases[0].shortfall_units++,v=>v.entries.at(-1).units--,v=>v.lots[0].balance_units=1]){
+   const changed=structuredClone(f);mutate(changed);assert.throws(()=>verifyGiftCommerceFacts(changed),/differs/)
+  }
+ }
+})
+test('Play rejection must precede dispatch, release reserved units and have an immutable operator decision',()=>{
+ const f=playFacts(),a=f.commerce_payment_attempts[0]
+ f.commerce_refunds.push({id:'denied',order_id:'order',account_id:'a',state:'failed',failure_code:'PLAY_REQUEST_REJECTED',
+   amount:100,currency:'SGD',provider:a.provider,provider_binding:a.provider_binding,request_hash:digest({orderId:'order'}),finished_at:stamp})
+ f.commerce_refund_reservations.push({account_id:'a',refund_id:'denied',lot_id:'lot',units:40,state:'released'})
+ f.play_actions.push({id:'audit',action:'reject',purchase_id:'buy',reviewer:'ops',reason_code:'review.CASE-500'})
+ assert.equal(verifyGiftCommerceFacts(f).verified,true)
+ for(const mutate of [v=>v.play_actions=[],v=>v.play_actions[0].action='refund',v=>v.commerce_refunds[0].started_at=stamp,
+   v=>v.commerce_refund_reservations[0].state='held',v=>v.commerce_refund_reservations[0].units--]){
+   const changed=structuredClone(f);mutate(changed);assert.throws(()=>verifyGiftCommerceFacts(changed),/differs/)
+ }
+})
 
 test('paired referral accepts lost ACK but rejects changed owner, milestone, hash or incomplete benefits',()=>{
  assert.equal(verifyGiftCommerceFacts(referral()).referralReceiptCount,2)

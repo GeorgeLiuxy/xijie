@@ -12,6 +12,9 @@ export function readFinancialRetention(env:NodeJS.ProcessEnv=process.env):Financ
  return{version,days:Number(raw)}
 }
 export async function assertSettledFinancialState(db:PoolClient,account:string){
+ if((await db.query(`SELECT 1 FROM play_purchases p WHERE
+   (p.account_id=$1 AND (p.lease_id IS NOT NULL OR p.next_at IS NOT NULL OR p.status IN ('pending','credited','verifying') OR (p.status='review' AND p.review_resolution IS NULL)))
+   OR (p.account_id IS NULL AND p.status='verifying' AND EXISTS(SELECT 1 FROM play_commands c WHERE c.purchase_id=p.id AND c.account_id=$1)) LIMIT 1`,[account])).rowCount)throw new GiftsError(409,'FINANCIAL_RECONCILIATION_REQUIRED')
  if((await db.query("SELECT 1 FROM commerce_payment_attempts WHERE account_id=$1 AND state IN('preparing','pending') UNION ALL SELECT 1 FROM commerce_refunds WHERE account_id=$1 AND state IN('reserved','pending','review') LIMIT 1",[account])).rowCount)throw new GiftsError(409,'FINANCIAL_RECONCILIATION_REQUIRED')
 }
 const retention=(r:any):FinancialRetention=>({status:'retained',archiveId:r.id,policyVersion:r.policy_version,retainUntil:r.retain_until.toISOString()})

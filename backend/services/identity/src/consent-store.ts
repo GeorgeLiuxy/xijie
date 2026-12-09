@@ -122,6 +122,18 @@ function dto(row: EventRow) {
 export class ConsentStore {
   constructor(private readonly pool: Pool, private readonly identity: IdentityStore) {}
 
+  async publicPrivacyNotice() {
+    // Fetch both reviewed translations and their contact from one current version.
+    // Never fall back to an earlier contact after a policy change.
+    const result = await this.pool.query<{
+      version: number; public_contact: string | null; document_en: string; document_zh_cn: string
+    }>(`WITH active AS (${currentPolicies(true)})
+       SELECT a.version, a.public_contact, p.document_en, p.document_zh_cn
+       FROM active a JOIN policy_versions p USING (id, version)
+       WHERE a.kind = 'privacy_notice' AND p.published_at <= statement_timestamp()`)
+    return result.rows[0] ?? null
+  }
+
   async policies(locale: PolicyLocale) {
     const result = await this.pool.query<PolicyRow & {private_feed_processing_enabled:boolean; public_contact:string|null; allows_personal_material:boolean}>(currentPolicies(true))
     const noticeHasContact = !!result.rows.find(row => row.kind === 'privacy_notice')?.public_contact

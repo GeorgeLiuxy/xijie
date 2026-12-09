@@ -1,6 +1,6 @@
 {
   "appId": "app.elysium.figma.dev",
-  "appName": "西界·Figma调试",
+  "appName": "西界",
   "webDir": "public",
   "loggingBehavior": "none",
   "android": {

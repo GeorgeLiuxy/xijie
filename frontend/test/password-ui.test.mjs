@@ -60,6 +60,26 @@ async function harness(name, props, lang = 'zh-CN') {
 }
 async function verified(h) { h.button('获取验证码').props.onClick?.(); await h.submit(); h.input('验证码', '123456'); await h.submit() }
 
+test('sign-in and switch use the resolved service policy and do not offer unavailable recovery', async () => {
+  for (const purpose of ['sign_in', 'switch']) {
+    let reads = 0
+    const s = service({ policy: async () => { reads++; return policy() } })
+    const props = { service: s, purpose, dial: '+86', phone: '13800000000', onPhone() {}, onDial() {}, agreement: null,
+      canProceed: () => true, onSuccess() {}, onBack() {}, smsDisabled: true, initialPolicy: { ...policy(), smsEnabled: false, resetEnabled: false } }
+    const h = await harness('PasswordLogin', props)
+    assert.equal(reads, 0)
+    assert.doesNotMatch(h.text, /忘记密码|使用验证码登录/)
+    h.input('密码', 'synthetic-fixture')
+    await h.submit()
+    assert.equal(s.calls.length, 1)
+    assert.equal(s.calls[0].input.purpose, purpose)
+    h.unmount()
+    const noPassword = await harness('PasswordLogin', { ...props, initialPolicy: { ...props.initialPolicy, enabled: false } })
+    assert(!all(noPassword.tree).some(node => node.type === 'form' || node.type === 'input'))
+    noPassword.unmount()
+  }
+})
+
 test('password management uses the original masked phone, verifies before accepting a new password, and never sends confirmation', async () => {
   let completed = 0; const s = service(), h = await harness('PasswordSetup', { service: s, mode: 'manage', onBack() {}, onComplete() { completed++ } })
   assert.match(h.text, /138\*\*\*\*0000/); assert(!all(h.tree).some(n => n.type === 'input'))

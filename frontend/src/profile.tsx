@@ -1,7 +1,8 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { useI18n, fmtFullDate } from './i18n'
 import { clarity, nid, type Memory, type Person, type Post } from './model'
-import { WORLDS, WorldScene } from './worlds'
+import { worldPreview, WorldScene } from './worlds'
+import { postPhotoSource } from './postPhotoSource'
 import { Lens } from './fx'
 import { I, Sheet, Switch, AiBadge, NightCtx, useStatusTone, Toast, type IP } from './ui'
 import { GearSheet } from './PersonSettings'
@@ -33,7 +34,6 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
   const { t, lang } = useI18n()
   const night = useContext(NightCtx)
   useStatusTone(night ? 'light' : 'dark')
-  const w = WORLDS[person.world]
   const [toast, setToast] = useState<string | null>(null)
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(null), 2400); return () => clearTimeout(timer) }, [toast])
   const unavailable = () => setToast(lang.startsWith('zh') ? '这项功能暂时无法使用，资料未作修改。' : 'This feature is not connected yet. Your information has not changed.')
@@ -46,7 +46,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
   const selectedLetter = useRef<HTMLDivElement>(null)
   const focusedLetter = useRef<string | undefined>(undefined)
   const mine = posts.filter((p) => p.author === person.id).sort((a, b) => b.at - a.at)
-  const thumbs = [...new Set(mine.flatMap((p) => p.images))].slice(0, 4)
+  const thumbs = [...new Set(mine.flatMap(p => p.images.map(src => postPhotoSource(p, src, night))))].slice(0, 4)
   const letters = person.letters ?? []
   const containsInitialLetter = !!initialLetterId && letters.some(value => value.serverId === initialLetterId)
   const reply = letters.some((l) => l.replyNew)
@@ -74,33 +74,36 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
   }, [sheet, letter, initialLetterId, containsInitialLetter])
 
   return (
-    <div className={`absolute inset-0 overflow-hidden wb-${person.world}`} style={{ background: 'var(--wb)' }}>
+    <div className={`person-profile absolute inset-0 overflow-hidden wb-${person.world}`}>
       <div className="contents" inert={!!letter || sheet === 'story'}>
       <div className="absolute inset-0 overflow-y-auto scroll-quiet">
         {/* 封面：TA 所在的世界 */}
-        <div className="relative h-[330px] overflow-hidden">
+        <div className="profile-cover relative overflow-hidden">
           <div className="absolute inset-x-0 top-[var(--app-status-height)] bottom-0">
             <WorldScene world={person.world} />
           </div>
-          <div className="absolute inset-x-0 bottom-0 h-44" style={{ background: 'linear-gradient(to bottom, transparent, var(--wb))' }} />
+          <div className="absolute inset-x-0 bottom-0 h-48" style={{ background: 'linear-gradient(to bottom, transparent, var(--profile-base) 92%)' }} />
         </div>
 
         <div className="relative -mt-[104px] px-6">
           <div className="flex items-end gap-4">
             <Lens world={person.world} avatar={person.avatar} name={person.name} size={96} arcs={clarity(person)} glow />
             <div className="min-w-0 pb-2">
-              <div className="flex items-center gap-2"><h1 className="font-serif text-[34px] leading-none text-ink truncate">{person.name}</h1><AiBadge label={t('common.ai')} /></div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="min-w-0 max-w-full truncate font-serif text-[30px] leading-tight text-ink">{person.name}</h1>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-paper/85 px-px"><AiBadge label={t('common.ai')} /></span>
+              </div>
               <div className="mt-2 text-[13.5px] text-ink-soft truncate">{[person.relation, person.realName, person.years].filter(Boolean).join(' · ')}</div>
             </div>
           </div>
           {person.foundAt && <div className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">{t('profile.found', { date: fmtFullDate(lang, person.foundAt) })}</div>}
         </div>
 
-        <div className="px-5 mt-6 space-y-3 pb-[132px]">
+        <div className="profile-rows px-5 mt-6 space-y-3 pb-[calc(120px+var(--app-safe-bottom))]">
           <button onClick={onSpace} className="w-full flex items-center gap-3 rounded-2xl glass-light px-4 py-3.5 text-left active:scale-[0.99] transition-transform">
             <span className="h-10 w-10 shrink-0 rounded-xl bg-sun/20 text-sun-deep flex items-center justify-center"><I.Space className="h-[22px] w-[22px]" /></span>
             <span className="flex-1 min-w-0 text-[15.5px] text-ink">{t('profile.space')}</span>
-            <span className="flex min-w-0 max-w-[40%] shrink gap-1">{(thumbs.length ? thumbs : [w.thumb]).map((src, i) => <img key={i} src={src} alt="" className="w-12 min-w-0 aspect-square rounded-lg object-cover ring-1 ring-black/5" />)}</span>
+            <span className="flex min-w-0 max-w-[40%] shrink gap-1">{(thumbs.length ? thumbs : [worldPreview(person.world, night)]).map((src, i) => <img key={i} src={src} alt="" className="w-12 min-w-0 aspect-square rounded-lg object-cover ring-1 ring-black/5" />)}</span>
             <I.Chevron className="h-4 w-4 shrink-0 text-muted" />
           </button>
           <div className="rounded-2xl glass-light divide-y divide-line overflow-hidden">
@@ -118,15 +121,15 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
       </div>
 
       {/* 顶部操作 */}
-      <div className="absolute inset-x-0 top-0 h-[var(--app-status-height)] pointer-events-none" style={{ background: 'var(--wb)' }} />
+      <div className="absolute inset-x-0 top-0 h-[var(--app-status-height)] pointer-events-none" style={{ background: 'var(--profile-base)' }} />
       <div className="absolute inset-x-0 top-0 pt-[calc(var(--app-status-height)+6px)] px-4 flex items-center justify-between text-ink pointer-events-none">
         <button onClick={onBack} aria-label={t('common.back')} className="pointer-events-auto h-11 w-11 flex items-center justify-center rounded-full bg-paper ring-1 ring-line active:scale-95 transition-transform"><I.Back className="h-5 w-5" /></button>
         <button onClick={() => setSheet('gear')} aria-label={t('profile.more')} className="pointer-events-auto h-11 w-11 flex items-center justify-center rounded-full bg-paper ring-1 ring-line active:scale-95 transition-transform"><I.More className="h-6 w-6" /></button>
       </div>
 
       {/* 底部：发消息 · 通话 */}
-      <div className="absolute inset-x-0 bottom-0 px-5 pt-6 pb-[30px] flex gap-2.5" style={{ background: 'linear-gradient(to bottom, transparent, var(--wb) 45%)' }}>
-        <button onClick={onChat} className="flex-1 h-14 rounded-full btn-dark text-[16.5px] font-semibold tracking-[0.08em] inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform shadow-[0_16px_36px_-18px_rgba(41,69,66,0.7)]"><I.Meet className="h-[22px] w-[22px]" weight="fill" />{t('profile.message')}</button>
+      <div className="profile-actions absolute inset-x-0 bottom-0 px-5 pt-6 flex gap-2.5" style={{ background: 'linear-gradient(to bottom, transparent, var(--profile-base) 36%)' }}>
+        <button onClick={onChat} className="flex-1 h-14 rounded-full btn-dark text-[16.5px] font-semibold tracking-[0.08em] inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform shadow-[0_16px_36px_-18px_rgba(52,66,122,0.7)]"><I.Meet className="h-[22px] w-[22px]" weight="fill" />{t('profile.message')}</button>
         <button onClick={() => onCall('voice')} aria-label={t(serviceAccount ? 'act.voiceReminder' : 'profile.call')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Phone className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{lang.startsWith('zh') ? '开通提醒' : 'Reminder'}</span>}</button>
         <button onClick={() => onCall('video')} aria-label={t(serviceAccount ? (person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder') : 'profile.video')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Video className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{person.avatar ? (lang.startsWith('zh') ? '照片与提醒' : 'Photo / alert') : (lang.startsWith('zh') ? '开通提醒' : 'Reminder')}</span>}</button>
       </div>
@@ -144,8 +147,8 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
                 onClick={memoryService ? () => setReadingMemoryId(m.id) : undefined}
                 onKeyDown={memoryService ? event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setReadingMemoryId(m.id) } } : undefined}
                 className="rounded-2xl glass-light px-4 py-3.5">
-                <h4 className="font-serif text-[18px] text-ink">{m.title}</h4>
-                <p className="mt-1 text-[14.5px] leading-relaxed text-ink-soft">{m.body}</p>
+                <h4 className="font-serif text-[18px] text-ink [overflow-wrap:anywhere]">{m.title}</h4>
+                <p className="mt-1 text-[14.5px] leading-relaxed text-ink-soft whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
               </div>
             ))}
           </div>

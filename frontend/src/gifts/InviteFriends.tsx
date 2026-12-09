@@ -135,7 +135,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
       {stored && !!(status?.rewardedCount??status?.rewards.length) && <button className="gg-secondary gi-reward-action" onClick={onUseReward}>{rewardActionLabel ?? (zh ? '查看我的赠礼券' : 'View my gift vouchers')}</button>}
       {failed && <div className="gg-error" role="status">{service?.pendingName ? (zh ? '邀请链接暂时还没生成完成，称呼已保留。请点「继续生成邀请」。' : 'The invitation is not finished. Your name is kept; select Continue creating invitation.') : (zh ? '邀请和赠礼券暂时更新不了，进度会保留。请刷新再试。' : 'Invitation and voucher updates are unavailable. Your progress is kept; refresh to try again.')}
         <button className="gg-secondary" onClick={() => setRefresh(n => n + 1)}>{zh ? '刷新' : 'Refresh'}</button></div>}
-      <p className="gg-caption">{service?(zh?'生成邀请后，只记录朋友是否首次加入、保存首段记忆和奖励到账进度。双方的故事不会公开。':'Creating an invitation records joining, first-memory and reward progress. Your stories stay private.'):(zh ? '本地体验：以首次使用的浏览器和演示登录身份记录邀请。' : 'Local preview: invitations use a new browser and its local demo login.')}</p>
+      <p className="gg-caption">{import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service ? (zh?'生成邀请后，只记录朋友是否首次加入、保存首段记忆和奖励到账进度。双方的故事不会公开。':'Creating an invitation records joining, first-memory and reward progress. Your stories stay private.'):(zh ? '本地体验：以首次使用的浏览器和演示登录身份记录邀请。' : 'Local preview: invitations use a new browser and its local demo login.')}</p>
     </main>
   </section>
   return sheet ? <ContextSheet label={title} onClose={onClose} closeDisabled={busy} className="gi-context-sheet">{content}</ContextSheet> : content

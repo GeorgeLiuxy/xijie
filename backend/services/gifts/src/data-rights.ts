@@ -41,6 +41,15 @@ export class GiftsDataRights {
         }
         const financialRetention=await financialRetentionPlan(db,account,request,this.store.options.financialRetention);
         const stamp = (await db.query('UPDATE gifts_account_write_gates SET erased_at=clock_timestamp(),request_id=$2,version=version+1,updated_at=clock_timestamp() WHERE account_id=$1 RETURNING erased_at', [account, request])).rows[0].erased_at;
+        await db.query('DELETE FROM play_commands WHERE account_id=$1',[account]);
+        await db.query(`UPDATE play_messages SET review_secret=NULL,order_digest=NULL
+          WHERE purchase_id IN (SELECT id FROM play_purchases WHERE account_id=$1)`,[account]);
+        // Retain a non-redeemable fingerprint tombstone against late notifications.
+        await db.query(`UPDATE play_purchases SET encrypted_token=NULL,account_id=NULL,intent_id=NULL,order_id=NULL,
+          store_order_id=NULL,money=NULL,price_minor=NULL,erased_at=clock_timestamp(),next_at=NULL
+          WHERE account_id=$1`,[account]);
+        await db.query('DELETE FROM play_intents WHERE account_id=$1',[account]);
+        await db.query('DELETE FROM play_accounts WHERE account_id=$1',[account]);
         await db.query('DELETE FROM referral_reward_awards WHERE inviter_account_id=$1 OR invitee_account_id=$1',[account]);
         for (const table of ['gift_received_projection_jobs','gift_notifications','gift_mutation_receipts','received_gifts','gift_return_jobs','gift_photo_commands','gift_delivery_photos','gifts_jobs', 'outbox_events', 'gift_deliveries', 'referral_reward_receipts', 'album_reward_receipts','commerce_operator_commands', 'commerce_reconciliation_jobs','commerce_commands','commerce_verified_evidence','commerce_refund_reservations','commerce_refunds','commerce_payment_attempts','commerce_orders','commerce_quotes','ledger_entries', 'asset_lots', 'ledger_transactions'])
             await db.query('DELETE FROM ' + table + ' WHERE account_id=$1', [account]);

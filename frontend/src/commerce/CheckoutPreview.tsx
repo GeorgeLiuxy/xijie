@@ -47,7 +47,7 @@ export function CheckoutPreview(props: {
 }) {
   return props.serviceContext
     ? <ServiceCheckout key={props.serviceContext.accountId + ':' + props.serviceContext.sessionId} context={props.serviceContext} initialView={props.initialView} onClose={props.onClose} onChanged={props.onChanged} />
-    : <PreviewCheckoutContent owner={props.owner} initialView={props.initialView} onClose={props.onClose} />
+    : import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' ? null : <PreviewCheckoutContent owner={props.owner} initialView={props.initialView} onClose={props.onClose} />
 }
 
 function PreviewCheckoutContent({ owner, initialView, onClose }: {

@@ -167,15 +167,17 @@ test('an unmounted profile and unknown or disabled worlds produce no mutation or
 })
 
 test('the initial people read can resolve shared retired current homes without inventing a destination',async()=>{
- const a=person('tide'),b=person('tide');let detailReads=0
+ const a=person('tide'),b=person('tide');let detailReads=0,directoryReads=0
  const h=await harness(async route=>{
   if(route.startsWith('/v1/persons?'))return json([a,b])
-  if(route.startsWith('/v1/worlds?'))return json([worlds[0]])
+  if(route.startsWith('/v1/worlds?')){directoryReads++;return json([worlds[0]])}
   if(route==='/v1/worlds/'+worldIds.tide){detailReads++;return json({...worlds[1],enabled:false})}
   throw new Error('Unexpected route')
  })
  const result=await h.api.readConfirmedPeople(randomUUID(),new AbortController().signal)
- assert.deepEqual(Array.from(result,row=>row.world),['tide','tide']);assert.equal(detailReads,1);h.unmount()
+ assert.deepEqual(Array.from(result.records,row=>row.world),['tide','tide'])
+ assert.equal(result.worlds[0].id,worlds[0].id)
+ assert.equal(directoryReads,1);assert.equal(detailReads,1);h.unmount()
 })
 
 

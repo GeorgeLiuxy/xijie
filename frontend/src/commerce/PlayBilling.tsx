@@ -1,0 +1,65 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { playStore } from './playCatalog'
+import { createPlayPayments, type PlayPayments, type PlayState } from './playPayments'
+import type { OrderServiceContext } from './serviceOrders'
+
+const Billing = createContext<PlayPayments | null>(null)
+const empty: PlayState = { phase: 'idle', busy: false }
+const inactive = () => empty
+const ignore = () => () => {}
+
+// Owned by the verified sign-in session, not the lifetime of a checkout sheet.
+export function PlayBilling({ context, onChanged, children }: {
+  context?: OrderServiceContext; onChanged: () => void; children: ReactNode
+}) {
+  const latest = useRef({ context, onChanged })
+  latest.current = { context, onChanged }
+  const client = useMemo(() => {
+    const store = context && playStore()
+    if (!context || !store) return null
+    return createPlayPayments({ ...context, onUnauthorized: () => latest.current.context?.onUnauthorized() },
+      store, () => latest.current.onChanged())
+  }, [context?.accountId, context?.sessionId])
+
+  useEffect(() => {
+    if (!client) return
+    client.activate()
+    let timer: number | undefined
+    let failures = 0
+    function sync() {
+      window.clearTimeout(timer)
+      if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void client?.sync()
+    }
+    const unsubscribe = client.subscribe(() => {
+      const { phase, busy } = client.snapshot()
+      window.clearTimeout(timer)
+      if (busy) return
+      failures = phase === 'retry' ? failures + 1 : 0
+      // The worker owns fulfillment even when this WebView goes away.
+      const wait = phase === 'retry' ? Math.min(120000, 2000 * 2 ** Math.min(failures, 6))
+        : phase === 'verifying' || phase === 'credited' ? 4000 : phase === 'pending' ? 30000 : 0
+      if (wait) timer = window.setTimeout(() => {
+        if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void client.poll()
+      }, wait)
+    })
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('online', sync)
+    window.addEventListener('elynearPlayChanged', sync)
+    sync()
+    return () => {
+      unsubscribe()
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('online', sync)
+      window.removeEventListener('elynearPlayChanged', sync)
+      client.dispose()
+    }
+  }, [client])
+  return <Billing.Provider value={client}>{children}</Billing.Provider>
+}
+
+export function usePlayBilling() {
+  const client = useContext(Billing)
+  const state = useSyncExternalStore(client?.subscribe ?? ignore, client?.snapshot ?? inactive)
+  return { client, state }
+}

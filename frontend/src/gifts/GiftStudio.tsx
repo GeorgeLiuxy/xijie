@@ -7,7 +7,7 @@ import {
   SparkleIcon, TicketIcon,
 } from '@phosphor-icons/react'
 import { isZh, useI18n } from '../i18n'
-import { WORLDS } from '../worlds'
+import { worldPreview } from '../worlds'
 import { NightCtx, chime, haptic, useStatusTone } from '../ui'
 import { categoryLabels, getGift, giftCatalog } from './catalog'
 import { acceptsPostage, hasArrived, receiptMatchesPerson, sendGift, targetMatchesPerson } from './store'
@@ -59,7 +59,8 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
   const { lang, t } = useI18n()
   const zh = isZh(lang)
   const text = (cn: string, en: string) => zh ? cn : en
-  useStatusTone(useContext(NightCtx) ? 'light' : 'dark')
+  const night = useContext(NightCtx)
+  useStatusTone(night ? 'light' : 'dark')
   const service = useGiftService()
   const state = useGiftState(owner)
   const pendingIntent = service?.pending(target.identity)
@@ -337,7 +338,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     const visitLabel = arrived ? text('去 TA 的空间看看', 'Visit their space') : text('查看 TA 的空间', 'View their space')
     content = <section className="gs-confirmation" aria-label={text('寄件回执', 'Parcel receipt')}>
       <div className="gs-confirm-details scroll-quiet">
-      <div className="gs-confirm-art" style={{ backgroundImage: `linear-gradient(0deg,#132827b0,#13282726),url(${WORLDS[confirmed.target.world].img})` }}>
+      <div className="gs-confirm-art" style={{ backgroundImage: `linear-gradient(0deg,#131935b0,#13193526),url(${worldPreview(confirmed.target.world, night)})` }}>
         {confirmed.deliveryPhoto
           ? <img className="gs-delivery-photo" src={confirmed.deliveryPhoto} alt={text('抵达时的投递留影', 'Photo of the arrival')} />
           : <div className={'gs-delivery-seal gs-tint-' + first.snapshot.category} aria-hidden="true">{arrived ? <GiftIcon id={first.giftId} /> : <PackageIcon className="gift-icon" weight="duotone" />}</div>}
@@ -418,7 +419,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           </button>
         </div>
         <div className="gs-form-status" role="status">{error || (!pendingIntent && gift.available && !goalGift && !affordable ? source === 'inventory' ? text(service?'背包数量不够，可减少数量或换用邮资。':'背包数量不够，可减少数量或换用试用邮资。', 'Not enough in your bag. Reduce the quantity or change source.') : text(service?'可用邮资不足，请减少数量。':'可用试用邮资不足，请减少数量。', service?'Not enough postage. Reduce the quantity.':'Not enough trial postage. Reduce the quantity.') : goalGift ? text('免费放入第一份，好友每人可添一份；不扣邮资或背包。', 'Your first contribution is free; friends can add one each. No postage or bag items used.') : '')}</div>
-        {onPurchase && gift.available && !goalGift && source === 'trial' && !affordable && !canUseReturn && stock < quantity && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={onPurchase}>{text(service?'购买邮资':'购买邮资（演示）',service?'Buy postage':'Buy postage (preview)')}<ArrowUpRightIcon aria-hidden /></button>}
+        {onPurchase && gift.available && !goalGift && source === 'trial' && !affordable && !canUseReturn && stock < quantity && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={onPurchase}>{import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service ? text('购买邮资', 'Buy postage') : text('购买邮资（演示）', 'Buy postage (preview)')}<ArrowUpRightIcon aria-hidden /></button>}
         {onInvite && !affordable && acceptsPostage(gift) && quantity === 1 && returnPostage === 0 && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={openInvite}><TicketIcon aria-hidden />{text('邀友领券', 'Invite for a voucher')}<ArrowUpRightIcon aria-hidden /></button>}
         </> : <div className="flex items-center gap-3"><p className="gs-outcome flex-1" role="status">{note ? text('附言已保留，选一件礼物后可继续。', 'Your note is saved. Choose a gift to continue.') : text('先选一件礼物。', 'Choose a gift to begin.')}</p>{(note || preferred) && <button className="min-h-11 shrink-0 px-1 text-[13px] text-ink-soft" onClick={discard}>{text('取消赠礼', 'Cancel gift')}</button>}</div>}
       </section>}
@@ -492,7 +493,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <b>{postageLabel}</b><small>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</small><span className="gs-credit-link"><span>{text(`券 ${voucherLabel} · 邀友领券`, `${voucherLabel} vouchers · Invite`)}</span><ArrowUpRightIcon aria-hidden /></span>
       </button> : <span className="gs-credit"><b>{postageLabel}</b><small>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</small></span>}
     </header>
-    {!confirmed && !compact && <div className="gs-context"><img src={WORLDS[target.world].thumb} alt="" /><span>{target.name}<small>{worldName}</small></span><em>{service ? text('虚拟寄送', 'Virtual delivery') : text('虚拟寄送 · 无真实扣费', 'Virtual gifts · No real charge')}</em></div>}
+    {!confirmed && !compact && <div className="gs-context"><img src={worldPreview(target.world, night)} alt="" /><span>{target.name}<small>{worldName}</small></span><em>{service ? text('虚拟寄送', 'Virtual delivery') : text('虚拟寄送 · 无真实扣费', 'Virtual gifts · No real charge')}</em></div>}
     <main className={'gs-main gs-view-' + tab}>{service && service.status !== 'ready' && <div className="gs-form-status" role="status">{service.status === 'loading' ? text('正在读取礼物与资产…', 'Loading gifts and assets…') : giftServiceMessage(service.error, zh)}{service.status === 'error' && <button className="min-h-11 px-3" onClick={() => void service.refresh()}>{text('重试', 'Retry')}</button>}</div>}{content}</main>
     {!confirmed && !compact && <nav className="gs-bottom-nav" aria-label={text('礼物中心', 'Gift centre')}>{tabs.map(item => <button key={item.id} disabled={busy || !!pendingIntent} aria-current={tab === item.id ? 'page' : undefined} onClick={() => openTab(item.id)}><item.icon weight={tab === item.id ? 'fill' : 'regular'} /><span>{zh ? item.cn : item.en}</span></button>)}</nav>}
   </div>

@@ -21,8 +21,8 @@
 .pgs-object svg,.pgs-object img { display:block; width:100%; height:auto; object-fit:contain; user-select:none; }
 .pgs-ball .pgs-object { width:calc(var(--pgs-width)*.79); }
 .pgs-courtyard .pgs-cloth .pgs-object { transform:rotate(3deg); }
-.pgs-courtyard .pgs-zone-seat { left:22px; top:calc(50% + 4.8cqw); }
-.pgs-courtyard .pgs-zone-flowers { left:max(66px,17%); top:calc(50% + 4.8cqw); }
+.pgs-courtyard .pgs-zone-seat { left:22px; top:calc(50% + 4.8vw); top:calc(50% + 4.8cqw); }
+.pgs-courtyard .pgs-zone-flowers { left:max(66px,17%); top:calc(50% + 4.8vw); top:calc(50% + 4.8cqw); }
 .pgs-courtyard .pgs-lantern .pgs-shadow { display:none; }
 .pgs-courtyard .pgs-lantern .pgs-object { filter:var(--pgs-grade) drop-shadow(2px 3px 1.5px #22312b48); }
 .pgs-tide .pgs-cloth .pgs-object { transform:rotate(7deg); }

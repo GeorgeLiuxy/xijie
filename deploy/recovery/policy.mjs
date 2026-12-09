@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { playColumns } from './play-commerce.mjs'
 
 const DOMAINS = new Set(['identity', 'people', 'conversations', 'memories', 'social', 'media', 'gifts', 'logto'])
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -132,11 +133,13 @@ function securityMetadata(domain, rowsByTable) {
   const operational = new Set(['chat_reply_speech','call_sessions','call_grants','person_voice_assets','person_voice_jobs','person_voice_upload_slots','model_executions','content_reports','person_reminder_settings','commerce_operator_commands','financial_retention_records','shared_album_adoptions','shared_album_rewards','shared_album_source_cleanup','referral_links','referral_join_intents','referral_auth_bindings','story_jobs','offline_life_plans','offline_life_runs','commerce_reconciliation_jobs','app_sessions','auth_attempts','app_session_slots','auth_sms_challenges','generation_jobs','photo_reply_jobs','letter_reply_jobs','gather_reply_jobs','gather_reply_slots','memory_generation_jobs','automatic_memory_jobs','social_generation_jobs','memory_candidates','data_exports','data_export_grants','data_request_receipts','data_requests','media_jobs','media_upload_slots','gifts_jobs','gift_return_jobs','gift_received_projection_jobs'])
   for(const name of ['encounter_plans','native_auth_handoffs','native_wechat_transactions','auth_password_logins','auth_password_challenges','auth_credential_fences'])operational.add(name)
   operational.add('media_moderation_cases')
+  operational.add('play_environment')
   const resourceKinds = { shared_albums:'shared_album',shared_album_contributions:'shared_album_contribution',shared_album_commands:'shared_album_command',shared_album_decisions:'shared_album_decision',shared_album_adoptions:'shared_album_adoption',shared_album_rewards:'shared_album_reward',shared_album_source_cleanup:'shared_album_source_cleanup',shared_memory_receipts:'shared_memory_receipt', referral_links:'referral_link',referral_commands:'referral_command',referral_join_intents:'referral_join_intent',referral_auth_bindings:'referral_auth_binding',referral_attributions:'referral_attribution',referral_reward_awards:'referral_reward_award',referral_reward_receipts:'referral_reward_receipt',album_reward_receipts:'album_reward_receipt',commerce_quotes:'commerce_quote',commerce_orders:'commerce_order',commerce_payment_attempts:'commerce_payment_attempt',commerce_refunds:'commerce_refund',commerce_refund_reservations:'commerce_refund_reservation',commerce_verified_evidence:'commerce_verified_evidence',commerce_commands:'commerce_command',commerce_reconciliation_jobs:'commerce_reconciliation_job',story_branches:'story_branch',story_messages:'story_message',story_jobs:'story_job',story_events:'story_event',offline_life_plans:'offline_life_plan',offline_life_runs:'offline_life_run', person_world_events:'person_world_event',persons:'person',person_drafts:'person_draft',person_world_movements:'person_world_movement',messages:'message',memories:'memory',memory_candidates:'memory_candidate',generation_jobs:'generation_job',memory_generation_jobs:'memory_generation_job',automatic_memory_sources:'automatic_memory_source',automatic_memory_entries:'automatic_memory_entry',automatic_memory_jobs:'automatic_memory_job',automatic_memory_receipts:'automatic_memory_receipt',data_requests:'data_request',auth_identities:'identity',account_erasure_fences:'erasure',memory_account_write_gates:'erasure',memory_erasure_receipts:'erasure_receipt',posts:'post',post_comments:'post_comment',post_reactions:'post_reaction',social_person_sync:'social_person_sync',social_account_write_gates:'erasure',social_generation_jobs:'social_generation_job',social_memory_sources:'social_memory_source',social_memory_receipts:'social_memory_receipt',social_memory_event_acks:'social_memory_event_ack' }
   Object.assign(resourceKinds,{call_sessions:'voice_call',call_grants:'voice_call_grant',person_draft_voice:'person_voice_binding',person_draft_voice_epochs:'person_voice_epoch',person_voice_assets:'person_voice',person_voice_jobs:'person_voice_job',person_voice_upload_slots:'person_voice_upload_slot',person_voice_grants:'person_voice_grant',person_voice_commands:'person_voice_command',memory_import_batches:'memory_import_batch',memory_import_items:'memory_import_item',account_profile_commands:'account_profile_command',model_execution_days:'model_execution_day',model_executions:'model_execution',content_reports:'content_report',content_report_commands:'content_report_command',content_report_audit:'content_report_audit',person_reminder_settings:'person_reminder_setting',person_reminder_notifications:'person_reminder_notification',person_reminder_commands:'person_reminder_command',commerce_operator_commands:'commerce_operator_command',financial_retention_records:'financial_retention',social_commands:'social_command'})
   Object.assign(resourceKinds,{media_moderation_cases:'media_moderation_case',media_moderation_commands:'media_moderation_command',media_moderation_audit:'media_moderation_audit'})
   for (const [name, records] of rowsByTable) {
     const table = name.split('.').at(-1)
+    if(table==='play_environment')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='chat_reply_speech')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='person_voice_assets')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='media_moderation_cases')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
@@ -196,7 +199,17 @@ function securityMetadata(domain, rowsByTable) {
 export async function capture(runtime, target) {
   const { tables, queues, schemas } = await catalog(runtime,target)
   const metadata = await schemaMetadata(runtime,target,tables,queues,schemas)
-  const selects = tables.map(t=>`SELECT ${literal(t.schema+'.'+t.name)} AS name,COALESCE((SELECT jsonb_agg(to_jsonb(r)::text) FROM ${qualified(t.schema,t.name)} r),'[]'::jsonb) AS records`)
+  const selects = tables.map(t=>{
+    // Compare Play ciphertext and bindings inside PostgreSQL. Only the row
+    // digest and the quarantine control cross the database boundary.
+    let row='to_jsonb(r)'
+    if(target.domain==='gifts'&&Object.hasOwn(playColumns,t.name)){
+      row=t.name==='play_environment'
+        ? "jsonb_build_object('recovery_blocked',r.recovery_blocked,'digest',encode(sha256(convert_to((to_jsonb(r)-'recovery_blocked')::text,'UTF8')),'hex'))"
+        : "jsonb_build_object('digest',encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex'))"
+    }
+    return `SELECT ${literal(t.schema+'.'+t.name)} AS name,COALESCE((SELECT jsonb_agg(${row}::text) FROM ${qualified(t.schema,t.name)} r),'[]'::jsonb) AS records`
+  })
   const rows = selects.length ? await runtime.query(target,selects.join(' UNION ALL ')) : []
   const rowsByTable = new Map(rows.map(row=>[row.name,row.records]))
   if (rows.some(row=>!Array.isArray(row.records)||row.records.some(record=>typeof record!=='string'))) throw new Error('Unexpected snapshot encoding')
@@ -344,6 +357,11 @@ export async function quarantine(runtime, target) {
       required(commerceTables)
       commands.push("UPDATE public.commerce_reconciliation_jobs SET state='blocked',attempt_id=NULL,lease_until=NULL,finished_at=GREATEST(created_at,clock_timestamp()),updated_at=GREATEST(updated_at,clock_timestamp()),failure_code='RESTORE_REVIEW_REQUIRED',version=version+1 WHERE state IN ('queued','running','failed')")
     }
+    const playTables=Object.keys(playColumns)
+    if(playTables.some(name=>available.has('public.'+name))){
+      required([...playTables,...commerceTables,'financial_retention_records','commerce_operator_commands'])
+      commands.push("UPDATE public.play_environment SET recovery_blocked=true WHERE NOT recovery_blocked")
+    }
     const financialTables=['financial_retention_records','commerce_operator_commands'];if(financialTables.some(n=>available.has('public.'+n))){required(financialTables);required(commerceTables);commands.push("UPDATE public.commerce_operator_commands SET state='blocked',lease_until=NULL,finished_at=GREATEST(created_at,clock_timestamp()),result_code='RESTORE_REVIEW_REQUIRED' WHERE state='running'","UPDATE public.commerce_reconciliation_jobs SET recovery_blocked=true WHERE state<>'succeeded' AND NOT recovery_blocked","UPDATE public.financial_retention_records SET recovery_blocked=true WHERE NOT recovery_blocked")}
     commands.push("UPDATE public.gifts_jobs SET state='blocked',attempt_id=NULL,lease_until=NULL,finished_at=GREATEST(created_at,clock_timestamp()),updated_at=GREATEST(updated_at,clock_timestamp()),failure_code='RESTORE_REVIEW_REQUIRED',version=version+1 WHERE state IN ('queued','running','failed')")
   }
@@ -450,6 +468,11 @@ export async function quarantine(runtime, target) {
     const pending=names.map(name=>`(SELECT count(*) FROM public.${name} WHERE state IN ('queued','running','failed') OR attempt_id IS NOT NULL OR lease_until IS NOT NULL)`).join('+')
     const rows=await runtime.query(target,`SELECT (${pending})::text AS executable_gift_jobs`)
     Object.assign(counts,rows[0]);assertions.giftJobsBlocked=rows[0].executable_gift_jobs==='0'||rows[0].executable_gift_jobs===0
+    if(available.has('public.play_environment')){
+      const [play]=await runtime.query(target,"SELECT count(*)::text AS executable_play_environments FROM public.play_environment WHERE NOT recovery_blocked")
+      Object.assign(counts,play)
+      assertions.playPaymentsBlocked=String(play?.executable_play_environments)==='0'
+    }
     if(available.has('public.commerce_operator_commands')){
       const rows=await runtime.query(target,"SELECT ((SELECT count(*) FROM public.commerce_operator_commands WHERE state='running' OR lease_until IS NOT NULL)+(SELECT count(*) FROM public.commerce_reconciliation_jobs WHERE state<>'succeeded' AND NOT recovery_blocked)+(SELECT count(*) FROM public.financial_retention_records WHERE NOT recovery_blocked))::text AS executable_financial_operations")
       Object.assign(counts,rows[0]);assertions.financialOperationsBlocked=rows[0].executable_financial_operations==='0'||rows[0].executable_financial_operations===0

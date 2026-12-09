@@ -15,7 +15,7 @@ async function functions(path, names) {
     const declaration = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)
     assert(declaration, `Missing actual function ${name}`)
     return declaration.getText(ast).replace(/^export /, '')
-  }).join('\n').replaceAll("import.meta.env.VITE_XIJIE_AUTH_MODE==='service'", 'true').replaceAll('import.meta.env.BASE_URL', JSON.stringify('/'))
+  }).join('\n').replaceAll('import.meta.env?.VITE_XIJIE_AUTH_MODE', "'service'").replaceAll("import.meta.env.VITE_XIJIE_AUTH_MODE==='service'", 'true').replaceAll('import.meta.env.BASE_URL', JSON.stringify('/'))
   return ts.transpileModule(selected, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText
 }
 function hooks() {
@@ -76,6 +76,8 @@ test('the world near-view sends the actual selected resident and receipt to the 
   ]
   const render = vm.runInNewContext(code + '\nWorldView', { React: { createElement: element }, ...h, useContext: () => false, useI18n: () => ({ lang: 'zh-CN', t: value => value }),
     isZh: () => true, NightCtx: {}, places: { tide: place }, useWorldMedia: () => ({}), useStatusTone() {}, useNativeBack() {}, I: icons,
+    useWorldTheme: () => ({}), useWorldClock: () => ({ hour: 12 }), useWorldAmbience: () => ({}), useMemo: create => create(),
+    useWorldHotspot: () => ({}), SpeakerSlash: 'SpeakerSlash',
     ArrowUpRight: 'ArrowUpRight', BookOpenText: 'BookOpenText', Eye: 'Eye', Lens: 'Lens', UsersThree: 'UsersThree', ResidenceGift: 'ResidenceGift',
   })
   const props = { world: 'tide', people, view: { near: true, personId: 8 }, giftOwner: 'owner',

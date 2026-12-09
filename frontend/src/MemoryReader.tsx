@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { fmtFullDate, isZh, useI18n } from './i18n'
 import type { Memory } from './model'
 import { ContextSheet } from './mobile/ContextSheet'
@@ -9,30 +9,41 @@ import './memory-reader.css'
 
 export function MemoryReader({ memory, personName, personId, service, onClose, onWriteLetter }: { memory: Memory; personName: string; personId?: string; service?: MemoryService; onClose: () => void; onWriteLetter?: (memory: Memory) => void }) {
   const { t, lang } = useI18n()
-  const zh = isZh(lang), remote = !!(service && personId && memory.serverId)
+  const zh = isZh(lang)
+  const local = !service && !personId && !memory.serverId && !memory.personServerId && memory.serverVersion === undefined
+  const remote = !!(service && personId && memory.serverId && (!memory.personServerId || memory.personServerId === personId))
+  // Scope actions to this opening, even if the same account reconnects. A
+  // version refresh of the same record must keep an in-progress edit intact.
+  const scope = useMemo(() => ({ service, personId, id: memory.serverId }),
+    [service, personId, memory.id, memory.serverId, memory.personServerId])
   const label = zh ? '回忆原文' : 'Original memory'
-  const [loaded, setLoaded] = useState<Memory | null>(remote ? null : memory)
-  const [loadedFor, setLoadedFor] = useState<{ service: MemoryService; personId: string; id: string; version: number } | null>(null)
+  const [loaded, setLoaded] = useState<{ scope: typeof scope; value: Memory } | null>(null)
   const [menu, setMenu] = useState(false), [editing, setEditing] = useState<Memory | null>(null), [deleting, setDeleting] = useState<Memory | null>(null), [busy, setBusy] = useState(false)
-  const [actionsFor, setActionsFor] = useState<{ service: MemoryService; personId: string; id: string } | null>(null)
-  const actionsCurrent = actionsFor?.service === service && actionsFor?.personId === personId && actionsFor?.id === memory.serverId
-  const close = useRef(onClose); close.current = onClose
+  const [actionsFor, setActionsFor] = useState<typeof scope | null>(null)
+  const actionsCurrent = remote && actionsFor === scope
+  const current = useRef({ scope, version: memory.serverVersion, onClose })
+  current.current = { scope, version: memory.serverVersion, onClose }
+  function matches(result: Memory | undefined): result is Memory {
+    return !!result && result.id === memory.id && result.serverId === memory.serverId &&
+      (!result.personServerId || result.personServerId === personId) && (result.serverVersion ?? 0) >= (memory.serverVersion ?? 0)
+  }
+  useEffect(() => {
+    setActionsFor(null); setMenu(false); setEditing(null); setDeleting(null); setBusy(false)
+  }, [scope])
   useEffect(() => {
     let live = true
-    if (!remote) { setLoaded(memory); return }
     setLoaded(null)
-    void service!.read(personId!, memory).then(result => {
-      if (!live) return
-      if (result) {
-        setLoaded(result)
-        setLoadedFor({ service: service!, personId: personId!, id: result.serverId!, version: result.serverVersion! })
-      }
-      else close.current()
-    })
+    if (local) return
+    if (!remote) { current.current.onClose(); return }
+    const finish = (result?: Memory) => {
+      if (!live || current.current.scope !== scope || current.current.version !== memory.serverVersion) return
+      if (matches(result)) setLoaded({ scope, value: result })
+      else current.current.onClose()
+    }
+    void service!.read(personId!, memory).then(finish, () => finish())
     return () => { live = false }
-  }, [remote, service, personId, memory.serverId, memory.serverVersion])
-  const value = remote ? loadedFor?.service === service && loadedFor?.personId === personId
-    && loadedFor?.id === memory.serverId && loadedFor?.version === memory.serverVersion ? loaded : null : memory
+  }, [scope, local, remote, memory.serverVersion])
+  const value = local ? memory : remote && loaded?.scope === scope && matches(loaded.value) ? loaded.value : null
   const source = value?.source
   const ownWords = source?.kind === 'local_message' || source?.kind === 'message' && source.authorKind === 'self'
   const earlierEdit = source?.kind === 'message' && source.authorKind === 'self' && source.originalBody !== undefined
@@ -44,7 +55,7 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
   const reader = <ContextSheet label={label} onClose={onClose} className="memory-reader-sheet">
     <header className="memory-reader-heading">
       <h2 className="mr-auto">{label}</h2>
-      {remote && value && <button onClick={() => { setActionsFor({ service: service!, personId: personId!, id: memory.serverId! }); setMenu(true) }} aria-label={zh ? '记忆操作' : 'Memory actions'}><I.More /></button>}
+      {remote && value && <button onClick={() => { setActionsFor(scope); setMenu(true) }} aria-label={zh ? '记忆操作' : 'Memory actions'}><I.More /></button>}
       <button data-context-close onClick={onClose} aria-label={t('common.close')}><I.X /></button>
     </header>
     {value ? <>
@@ -75,12 +86,15 @@ export function MemoryReader({ memory, personName, personId, service, onClose, o
       note={titleOnly ? (zh ? '这段聊天原话会保留。' : 'The original chat message is preserved.') : undefined}
       onClose={() => setEditing(null)} onConfirm={async draft => {
       const result = await service!.update(personId!, editing, draft)
-      if (!result) return false
-      setLoaded(result); setLoadedFor({ service: service!, personId: personId!, id: result.serverId!, version: result.serverVersion! }); setEditing(result); return true
+      if (current.current.scope !== scope || !matches(result)) return false
+      setLoaded({ scope, value: result }); setEditing(result); return true
     }} />}
     {actionsCurrent && deleting && <Sheet title={zh ? '删除这段记忆？' : 'Delete this memory?'} onClose={() => { if (!busy) setDeleting(null) }}
       footer={<div className="flex gap-2.5"><button disabled={busy} onClick={() => setDeleting(null)} className="flex-1 rounded-full ring-1 ring-line py-3 text-[16px] text-ink disabled:opacity-50">{t('del.cancel')}</button><button disabled={busy} aria-busy={busy} onClick={() => {
-        setBusy(true); void service!.remove(personId!, deleting).then(removed => { if (removed) close.current() }).finally(() => setBusy(false))
+        setBusy(true)
+        void service!.remove(personId!, deleting).then(removed => {
+          if (removed && current.current.scope === scope) current.current.onClose()
+        }).finally(() => { if (current.current.scope === scope) setBusy(false) })
       }} className="rounded-full bg-coral text-white px-7 py-3 text-[15px] font-semibold disabled:opacity-50">{t('del.confirm')}</button></div>}>
       <p className="text-[14px] leading-relaxed text-ink-soft">{deleting.title}</p>
       <p className="mt-3 text-[14px] leading-relaxed text-ink-soft">{zh ? '确认后，这段记忆会从 TA 的珍藏中删除。' : 'Confirming will remove this memory from their treasures.'}</p>

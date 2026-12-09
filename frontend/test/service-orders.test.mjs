@@ -9,7 +9,7 @@ const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES
 const envelope=(data,meta)=>new Response(JSON.stringify({data,...(meta?{meta}:{})}),{headers:{'Content-Type':'application/json'}})
 const context=()=>({accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}})
 const order=()=>({orderId:randomUUID(),productSnapshot:{id:'historical-item',version:1,name:'当时的商品名称',units:40,assetType:'postage',assetId:'postage',price:{amount:600,currency:'CNY'},channel:'server-channel'},pricingSource:'server_quote',price:{amount:600,currency:'CNY'},paidAmount:null,channel:'server-channel',status:'awaiting_payment',paymentState:'awaiting_payment',fulfillmentStatus:'not_eligible',refundStatus:'none',attemptSummary:null,refund:null,createdAt:'2026-11-15T00:00:00.000Z',updatedAt:'2026-11-15T00:00:00.000Z',version:1})
-async function harness(fetch){const sandbox=vm.createContext({fetch,URLSearchParams,AbortController,DOMException,localStorage:{getItem(){throw Error('Preview storage forbidden')}},sessionStorage:{getItem(){throw Error('Preview storage forbidden')}}});const module=new vm.SourceTextModule(code,{context:sandbox});await module.link(()=>{throw Error('Unexpected import')});await module.evaluate();return module.namespace}
+async function harness(fetch){const sandbox=vm.createContext({fetch,URLSearchParams,AbortController,DOMException,setTimeout,clearTimeout,localStorage:{getItem(){throw Error('Preview storage forbidden')}},sessionStorage:{getItem(){throw Error('Preview storage forbidden')}}});const module=new vm.SourceTextModule(code,{context:sandbox});await module.link(()=>{throw Error('Unexpected import')});await module.evaluate();return module.namespace}
 const deferred=()=>{let resolve;return{promise:new Promise(r=>resolve=r),resolve:value=>resolve(value)}}
 test('orders use only session-bound GETs, preserve server snapshots and page with the server cursor',async()=>{
  const first=order(),second=order(),calls=[],ctx=context(),api=await harness(async(path,init)=>{calls.push({path,init});return envelope([calls.length===1?first:second],{nextCursor:calls.length===1?first.orderId:null})}),client=api.createOrdersClient(ctx)
@@ -17,7 +17,7 @@ test('orders use only session-bound GETs, preserve server snapshots and page wit
  assert.equal(a.data[0].productSnapshot.name,first.productSnapshot.name);assert.equal(b.data[0].orderId,second.orderId);assert.equal(b.meta.nextCursor,null)
  assert.equal(calls[0].path,'/v1/orders?limit=20');assert.equal(calls[1].path,'/v1/orders?limit=20&cursor='+first.orderId)
  for(const {init}of calls){assert.equal(init.method,'GET');assert.equal(init.credentials,'same-origin');assert.equal(init.cache,'no-store');assert.equal(init.redirect,'error');assert.equal(init.headers['X-Xijie-Expected-Session'],ctx.sessionId);assert.equal(init.body,undefined)}
- assert.deepEqual(Object.keys(client).sort(),['activate','dispose','list','read'])
+ assert.deepEqual(Object.keys(client).sort(),['activate','dispose','list','playCatalog','read'])
 })
 test('server empty orders are valid while malformed, repeated and foreign detail identities fail without preview fallback',async()=>{
  let value={data:[],meta:{nextCursor:null}},api=await harness(async()=>new Response(JSON.stringify(value))),client=api.createOrdersClient(context())
@@ -55,17 +55,18 @@ const plain=node=>typeof node==='string'?node:node&&typeof node==='object'?(node
 test('service entry never calls the preview component and remounts on account or session change',async()=>{
  const src=await readFile(new URL('../src/commerce/CheckoutPreview.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('checkout.tsx',src,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX)
  const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='CheckoutPreview').getText(ast).replace('export ','')
- const compiled=ts.transpileModule(fn,{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText
- const render=vm.runInNewContext(compiled+'\nCheckoutPreview',{React:{createElement:element},ServiceCheckout:'ServiceCheckout',PreviewCheckoutContent:'PreviewCheckoutContent'})
+ const forMode=mode=>vm.runInNewContext(ts.transpileModule(fn.replaceAll('import.meta.env?.VITE_XIJIE_AUTH_MODE',JSON.stringify(mode)),{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText+'\nCheckoutPreview',{React:{createElement:element},ServiceCheckout:'ServiceCheckout',PreviewCheckoutContent:'PreviewCheckoutContent'})
+ const render=forMode('service')
  const ctx=context(),props={owner:'must-not-read-preview',initialView:'orders',onClose(){},onUnavailable(){},serviceContext:ctx},tree=render(props)
  assert.equal(tree.type,'ServiceCheckout');assert.equal(tree.props.initialView,'orders');assert.notEqual(render({...props,serviceContext:{...ctx,sessionId:randomUUID()}}).props.key,tree.props.key)
- assert.equal(render({...props,serviceContext:undefined}).type,'PreviewCheckoutContent')
+ assert.equal(render({...props,serviceContext:undefined}),null)
+ assert.equal(forMode('preview')({...props,serviceContext:undefined}).type,'PreviewCheckoutContent')
 })
 test('original order list separates loading and failure from a real empty result, and offers no simulated payment actions',async()=>{
  const src=await readFile(new URL('../src/commerce/ServiceOrderHistory.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('orders.tsx',src,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX)
  const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='ServiceOrderHistory').getText(ast).replace('export ','')
  const compiled=ts.transpileModule(fn,{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText
- let state=[],index=0;const scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[state[index++]??v,()=>{}],createOrdersClient:()=>({}),OrderServiceError:class extends Error{},ContextSheet:'ContextSheet',CaretRight:'CaretRight',Check:'Check',Clock:'Clock',Receipt:'Receipt',WarningCircle:'WarningCircle',X:'X'}
+ let state=[],index=0;const scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[state[index++]??v,()=>{}],createOrdersClient:()=>({}),playOrderNote:(await harness()).playOrderNote,OrderServiceError:class extends Error{},ContextSheet:'ContextSheet',CaretRight:'CaretRight',Check:'Check',Clock:'Clock',Receipt:'Receipt',WarningCircle:'WarningCircle',X:'X'}
  const render=vm.runInNewContext(compiled+'\nServiceOrderHistory',scope),props={context:context(),onClose(){},onUnavailable(){}}
  const tree=values=>{index=0;state=values;return render(props)}
  assert.match(plain(tree([[],null,false,null,null,true,false])),/正在查询/);assert.doesNotMatch(plain(tree([[],null,false,null,null,true,false])),/还没有订单/)
@@ -81,4 +82,33 @@ test('original order list separates loading and failure from a real empty result
  assert.match(plain(rows[1]), /73 邮资/)
  assert.equal(nodes(detail).filter(n=>n.type==='button'&&plain(n)==='查询订单进度').length,1)
  Object.assign(a,{status:'fulfilled',paymentState:'paid',paidAmount:a.price});const paid=plain(tree([[a],null,true,a.orderId,a,false,false]));assert.match(paid,/付款已确认/);assert.doesNotMatch(paid,/邮资已到账|邮资已发放/)
+})
+
+test('Play catalogue is read-only and carries the verified session, independent of hosted products',async()=>{
+  const ctx=context(), calls=[], product={id:'postage-40',productId:'postage_40',version:1,units:40,purchasable:false}
+  const api=await harness(async(path,init)=>{calls.push({path,init});return envelope([product])})
+  const client=api.createOrdersClient(ctx)
+  const data=await client.playCatalog(new AbortController().signal)
+  assert.equal(data[0].productId,product.productId)
+  assert.equal(calls.length,1)
+  const {path,init}=calls[0]
+  assert.equal(path,'/v1/play/products')
+  assert.equal(init.method,'GET');assert.equal(init.body,undefined)
+  assert.equal(init.headers['X-Xijie-Expected-Session'],ctx.sessionId)
+  assert.equal(init.redirect,'error');assert.equal(init.cache,'no-store')
+})
+
+
+test('Play order notices distinguish review, partial reversal and final refund and stay off other channels',async()=>{
+ const api=await harness(),v=order(),cn=zh=>zh
+ v.playStatus='refunded'
+ assert.throws(()=>api.validateOrder(v),e=>e.code==='INVALID_RESPONSE')
+ v.channel=v.productSnapshot.channel='google-play'
+ v.status=v.fulfillmentStatus='fulfilled';v.paymentState='paid';v.paidAmount=v.price
+ for (const [status,label] of Object.entries({review:'订单核对中',partial:'Google Play 已部分退款',refunded:'退款已确认',confirming:'邮资已到账，商店确认中'})) {
+  v.playStatus=status
+  assert.equal(api.playOrderNote(api.validateOrder(v),cn),label)
+ }
+ v.playStatus='unknown'
+ assert.throws(()=>api.validateOrder(v),e=>e.code==='INVALID_RESPONSE')
 })

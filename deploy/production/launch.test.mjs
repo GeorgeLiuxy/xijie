@@ -5,7 +5,56 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises'
 import {resolve,join,dirname} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {spawnSync} from 'node:child_process'
-import {plan} from './launch.mjs'
+import {plan, validatePlayWorkers, validatePlayDeployment} from './launch.mjs'
+
+test('Enabled Play payments require a matching settlement worker', () => {
+ const api={service:'gifts',entry:'main',env:{GIFTS_GOOGLE_PLAY_PAYMENTS_ENABLED:'true',GIFTS_GOOGLE_PLAY_VERIFICATION_MODE:'test'}}
+ const worker={...api,entry:'worker'}
+ assert.throws(()=>validatePlayWorkers([api]),/settlement worker/)
+ assert.throws(()=>validatePlayWorkers([api,{...worker,env:{...api.env,GIFTS_GOOGLE_PLAY_VERIFICATION_MODE:'live'}}]),/mismatch/)
+ assert.doesNotThrow(()=>validatePlayWorkers([api,worker]))
+})
+test('Play checks the packaged origin, all API origins, login handoff and web cashier isolation', () => {
+  const origin = 'https://app.links-fixture.com'
+  const items = ['identity','people','conversations','memories','social','media','gifts'].map(service => ({
+    service, entry: 'main', env: service === 'identity' ? {
+      OIDC_CALLBACK_URL: origin + '/v1/auth/callback', OIDC_GOOGLE_ENABLED: 'true', OIDC_NATIVE_HANDOFF_ENABLED: 'true'
+    } : { [service.toUpperCase() + '_WEB_ORIGIN']: origin }
+  }))
+  assert.throws(() => validatePlayDeployment(items.slice(0, -1), origin), /gifts/)
+  assert.throws(() => validatePlayDeployment(items, origin), /workers/)
+  const identity = items[0].env
+  Object.assign(identity, {
+    OIDC_ISSUER:'https://auth.links-fixture.com/oidc', DATA_RIGHTS_ENABLED:'true',
+    CONTENT_REPORTS_ENABLED:'true', DATA_EXPORT_ENCRYPTION_KEY:'key',
+    XIJIE_DATA_RIGHTS_SERVICE_TOKEN:'rights', XIJIE_CONTENT_REVIEW_SERVICE_TOKEN:'reports'
+  })
+  for (const {service,env} of items.slice(1)) {
+    const prefix = 'XIJIE_'+service.toUpperCase()
+    identity[prefix+'_URL'] = 'https://'+service+'.links-fixture.com'
+    env[prefix+'_SERVICE_TOKEN'] = identity[prefix+'_SERVICE_TOKEN'] = service
+    env.XIJIE_DATA_RIGHTS_SERVICE_TOKEN = 'rights'
+    if (['conversations','social'].includes(service)) env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN = 'reports'
+  }
+  items.push({service:'identity',entry:'reports-worker',env:{...identity}},
+    {service:'identity',entry:'rights-worker',env:{...identity,LOGTO_MANAGEMENT_DELETE_USERS:'true',
+      LOGTO_MANAGEMENT_CLIENT_ID:'fixture',LOGTO_MANAGEMENT_CLIENT_SECRET:'fixture'}})
+  validatePlayDeployment(items, origin)
+  for (const [index,key] of [[8,'LOGTO_MANAGEMENT_DELETE_USERS'],[8,'XIJIE_MEDIA_URL'],
+    [8,'DATA_EXPORT_ENCRYPTION_KEY'],[8,'DATA_RIGHTS_QUEUE_SCHEMA'],[7,'CONTENT_REPORTS_ENABLED'],
+    [1,'XIJIE_PEOPLE_SERVICE_TOKEN'],[2,'XIJIE_CONTENT_REVIEW_SERVICE_TOKEN'],[6,'XIJIE_DATA_RIGHTS_SERVICE_TOKEN']]) {
+    const invalid = structuredClone(items)
+    invalid[index].env[key] = 'different'
+    assert.throws(() => validatePlayDeployment(invalid, origin), /deletion|report|connection/)
+  }
+  assert.throws(() => validatePlayDeployment(items, 'https://other.links-fixture.com'), /login/)
+  assert.throws(() => validatePlayDeployment(items, 'https://app.example.test'))
+  assert.throws(() => validatePlayDeployment([...items, { service:'gifts', entry:'worker', env:{ GIFTS_COMMERCE_ENABLED:'true' } }], origin), /checkout/)
+  items[1].env.PEOPLE_WEB_ORIGIN = 'https://other.links-fixture.com'
+  assert.throws(() => validatePlayDeployment(items, origin), /people/)
+  items[0].env.OIDC_NATIVE_HANDOFF_ENABLED = 'false'
+  assert.throws(() => validatePlayDeployment(items, origin), /handoff/)
+})
 
 test('production planning rejects ambient secrets, public bind, shared databases and reused role tokens without starting any service',async()=>{
  const base=resolve(dirname(fileURLToPath(import.meta.url)),'../../.tmp'),dir=await mkdtemp(join(base,'production-plan-')),config=join(dir,'runtime.json'),env=join(dir,'people.env')

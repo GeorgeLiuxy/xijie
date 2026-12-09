@@ -2,7 +2,25 @@
 
 本轮同时提供两个独立自建网关的适配：JeePay 用于微信／支付宝等国内渠道，Hyperswitch v1 Payment Links 用于银行卡及 Apple Pay／Google Pay／PayPal 等国际渠道。西界继续拥有订单、报价、用户归属、邮资账本和退款预留。网关负责商户配置、付款页及与支付平台交互。当前没有真实商户凭据或已确认价格，功能默认关闭。
 
-这是可配置接线，不是已经开通上述平台。钱包的实际可用性由商户所在地、已接通 connector、币种、付款设备及域名验证共同决定；网关会按真实资格展示。Apple Pay／Google Pay 钱包支付与 App Store／Google Play 数字内容内购分别接入，本片不宣称完成商店内购。
+这是可配置接线，不是已经开通上述平台。钱包的实际可用性由商户所在地、已接通 connector、币种、付款设备及域名验证共同决定；网关会按真实资格展示。Apple Pay／Google Pay 钱包支付与 App Store／Google Play 数字内容内购分别接入，Google Play 一次性邮资内购使用独立的商店接口，真实联调待验收。
+
+## Google Play 商品和交易开关
+
+网页部署可使用下文的自建收银台。原生 Android、iOS 的订单记录不会打开网页付款链接。普通 Android 包与 USB 调试包不包含 Play Billing。通过 `mobile/build-release.ps1 -Play` 构建的商店变体包含 [Billing Library 9.1.0](https://developer.android.com/google/play/billing/release-notes) 和受来源限制的原生桥，支持商品查询、发起购买及恢复未完成的交易。
+
+商店商品核定前保持 `GIFTS_GOOGLE_PLAY_CATALOG_ENABLED=false`。若已确认一个 40 邮资的单次商品、一个购买选项且无折扣，可在独立的 Play 测试环境将 Gifts 配置设为以下值。普通网页收银与 Play 目录不能同时启用。
+
+```dotenv
+GIFTS_COMMERCE_ENABLED=false
+GIFTS_GOOGLE_PLAY_CATALOG_ENABLED=true
+GIFTS_GOOGLE_PLAY_PACKAGE=app.elysium.xijie
+GIFTS_GOOGLE_PLAY_PRODUCT_ID=postage_40
+GIFTS_GOOGLE_PLAY_PAYMENTS_ENABLED=false
+GIFTS_GOOGLE_PLAY_PURCHASES_ENABLED=false
+GIFTS_GOOGLE_PLAY_LIVE_APPROVED=false
+```
+
+登录后 `GET /v1/play/products` 返回当前映射和版本，不接受价格、数量或账号参数。目录关闭时返回空数组。仅在商店返回匹配商品时展示本地价格。上面的目录配置保持 `purchasable=false`。启用交易前按[联调部署与停购步骤](../docs/google-play-individual-rollout.md)配置验单、回调、财务留存和工作进程，先验证许可测试订单。停购时只关闭 `GIFTS_GOOGLE_PLAY_PURCHASES_ENABLED`，保留已收交易的验单、入账、消费确认和退款。退款审批与人工补偿见[支付运营手册](../backend/services/gifts/PLAY-ADMIN.md)。
 
 ## 1. 自建与渠道配置
 

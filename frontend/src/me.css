@@ -3,7 +3,7 @@
   inset: 0;
   overflow: hidden;
   color: var(--color-ink);
-  background: var(--color-canvas);
+  background: var(--ely-wash, var(--color-canvas));
 }
 .me-scroll {
   position: absolute;
@@ -17,20 +17,24 @@
   inset: 0 0 auto;
   height: var(--app-status-height);
   z-index: 20;
-  background: var(--color-canvas);
+  background: var(--ely-glass, var(--color-canvas));
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
   pointer-events: none;
 }
 .me-page button:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: -3px; }
-.me-account { display: flex; align-items: center; gap: 12px; margin-bottom: 19px; }
+.me-account { display: flex; align-items: center; gap: 14px; margin: 8px 0 24px; }
 .me-initial {
   display: grid;
   flex: none;
-  width: 54px;
-  height: 54px;
+  width: 60px;
+  height: 60px;
   place-items: center;
-  border: 1px solid color-mix(in srgb, var(--color-sun-deep) 48%, var(--color-line));
+  border: 1px solid var(--ely-stroke, var(--color-line));
   border-radius: 50%;
-  background: var(--color-paper);
+  color: var(--color-sky-deep);
+  background: linear-gradient(145deg, var(--color-paper), var(--color-sky-tint) 60%, var(--color-sun-tint));
+  box-shadow: var(--ely-shadow);
   font: 500 24px/1 var(--font-serif);
 }
 .me-identity { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -50,9 +54,10 @@
 .me-edit svg { width: 14px; height: 14px; flex: none; }
 .me-assets, .me-setting-list {
   overflow: hidden;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--ely-stroke, var(--color-line));
   border-radius: 18px;
-  background: var(--color-paper);
+  background: var(--ely-glass, var(--color-paper));
+  box-shadow: var(--ely-shadow);
 }
 .me-wallet {
   display: grid;
@@ -60,7 +65,9 @@
   gap: 11px;
   padding: 12px 15px;
   text-align: start;
-  background: color-mix(in srgb, var(--color-sky-tint) 70%, var(--color-paper));
+  background:
+    radial-gradient(ellipse at 100% 100%, color-mix(in srgb, var(--color-sun-tint) 76%, transparent), transparent 56%),
+    linear-gradient(112deg, var(--color-sky-tint), color-mix(in srgb, var(--color-sky-tint) 20%, var(--color-paper)));
 }
 .me-wallet-title, .me-invite-link { display: flex; align-items: center; gap: 9px; }
 .me-wallet-title > span, .me-invite-link > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -71,16 +78,17 @@
 .me-balances > span { display: grid; gap: 2px; min-width: 0; }
 .me-balances > span + span { border-inline-start: 1px solid var(--color-line); padding-inline-start: 14px; }
 .me-balances > span > span { color: var(--color-ink-soft); font-size: 12px; overflow-wrap: anywhere; }
-.me-balances b { font: 500 25px/1.1 var(--font-serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.me-balances b { color: var(--color-sky-deep); font: 500 25px/1.1 var(--font-serif); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .me-invite-link {
   width: 100%;
   min-height: 46px;
   padding: 7px 15px;
   border-top: 1px solid var(--color-line);
   text-align: start;
-  color: var(--color-ink-soft);
+  color: var(--color-ink);
   font-size: 13px;
 }
+.me-invite-link > svg:first-child { color: var(--color-coral); }
 .me-settings { margin-top: 21px; }
 .me-settings > h2, .me-preferences h3 {
   margin: 0 0 6px;
@@ -93,16 +101,28 @@
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: 48px;
-  gap: 9px;
+  min-height: 54px;
+  gap: 12px;
   padding: 8px 13px;
   text-align: start;
   font-size: 14px;
 }
 .me-setting-row + .me-setting-row { border-top: 1px solid var(--color-line); }
 .me-setting-icon { flex: none; }
+.me-setting-icon svg { width: 21px; height: 21px; }
+.me-setting-name { font-size: 15px; }
 .me-setting-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.me-setting-value { max-width: 42%; color: var(--color-ink-soft); font-size: 13px; text-align: end; overflow-wrap: anywhere; }
+.me-setting-value { max-width: 42%; color: var(--color-muted); font-size: 13px; text-align: end; overflow-wrap: anywhere; }
+@media (max-width: 370px) {
+  .me-setting-row:has(.me-setting-value) {
+    display: grid;
+    grid-template-columns: 21px 1fr 18px;
+    gap: 2px 10px;
+  }
+  .me-setting-row:has(.me-setting-value) .me-setting-icon { grid-row: 1 / 3; }
+  .me-setting-row:has(.me-setting-value) .me-setting-chevron { grid-area: 1 / 3 / 3 / 4; }
+  .me-setting-value { grid-column: 2; max-width: none; text-align: start; }
+}
 .me-wallet:active, .me-invite-link:active, .me-setting-row:active { background: var(--color-sky-tint); }
 .me-settings-sheet .context-sheet__panel { height: auto; padding-bottom: var(--app-safe-bottom); }
 .me-panel-heading {
@@ -146,9 +166,13 @@
 .me-account-actions .me-setting-row { padding-inline: 4px; }
 .me-confirm { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 14px; }
 .me-secondary { border: 1px solid var(--color-line); }
-.me-theme-options { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--color-line); border-radius: 15px; background: var(--color-paper); }
+.me-theme-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; padding: 6px; border: 1px solid var(--color-line); border-radius: 15px; background: var(--color-cloud); }
 .me-theme-options button { flex: 1; min-width: 0; min-height: 44px; padding: 5px 4px; border-radius: 11px; font-size: 14px; overflow-wrap: anywhere; }
-.me-theme-options button[aria-pressed='true'] { background: var(--color-sky-tint); box-shadow: inset 0 0 0 1px var(--color-sky-deep); }
+.me-theme-options button[aria-pressed='true'] {
+  color: var(--button-primary-text, var(--color-canvas));
+  background: var(--ely-primary, var(--button-primary, var(--color-ink)));
+}
+.me-theme-options button[aria-pressed='true']:focus-visible { outline-color: currentColor; }
 .me-preferences { display: grid; gap: 13px; }
 .me-preferences section > div { border: 1px solid var(--color-line); border-radius: 14px; background: var(--color-paper); }
 .me-preferences [role='switch'] + [role='switch'] { border-top: 1px solid var(--color-line); }
@@ -204,30 +228,3 @@
 .me-privacy-manage[open] > summary::after { content: '−'; }
 .me-privacy-manage > summary:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: -2px; }
 .me-privacy-manage fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-
-.app-device-frame:not(.night) .me-initial {
-  color: var(--color-sky-deep);
-  background: var(--color-sky-tint);
-  border-color: var(--color-paper);
-}
-.app-device-frame:not(.night) :is(.me-assets, .me-setting-list) {
-  box-shadow: 0 3px 10px -6px rgba(32, 56, 70, .15);
-}
-.app-device-frame:not(.night) .me-wallet {
-  background: var(--color-sky-tint);
-  background: linear-gradient(112deg, var(--color-sky-tint), color-mix(in srgb, var(--color-sky-tint) 35%, var(--color-paper)));
-}
-.app-device-frame:not(.night) .me-balances b { color: var(--color-sky-deep); }
-.app-device-frame:not(.night) .me-invite-link { color: var(--color-ink); }
-.app-device-frame:not(.night) .me-invite-link > svg:first-child { color: var(--color-sun-deep); }
-.app-device-frame:not(.night) .me-wallet:active { background: var(--color-sky-tint); }
-.app-device-frame:not(.night) .me-setting-value { color: var(--color-muted); }
-.app-device-frame:not(.night) .me-theme-options { background: var(--color-canvas); }
-.app-device-frame:not(.night) .me-theme-options button[aria-pressed=true] {
-  color: var(--color-paper);
-  background: var(--color-sky-deep);
-  box-shadow: none;
-}
-.app-device-frame:not(.night) .me-theme-options button[aria-pressed=true]:focus-visible {
-  outline-color: var(--color-paper);
-}

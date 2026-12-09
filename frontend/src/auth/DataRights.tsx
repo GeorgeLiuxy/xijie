@@ -264,7 +264,7 @@ export function DataRights({ context, mode, authentication }: { context: RightsC
     <p>{zh?'使用这个账号已绑定的登录方式确认是你本人。':'Confirm it is you using a sign-in method linked to this account.'}</p>
     {methodsLoading?<p role="status">{zh?'正在读取登录方式…':'Loading sign-in methods…'}</p>:<>
       {methods?.reauthenticationMethods.sms&&<button className="me-primary btn-dark" disabled={busy} onClick={()=>setStep('phone')}>{zh?'使用手机号验证码':'Use a phone verification code'}</button>}
-      {methods?.reauthenticationMethods.social.map(provider=><button key={provider} className="me-primary btn-dark" disabled={busy||!authentication.providers[provider]} onClick={()=>void socialReauth(provider)}>{zh?`使用 ${provider==='wechat'?'微信':provider==='apple'?'Apple': 'Google'} 验证`:`Verify with ${provider==='wechat'?'WeChat':provider==='apple'?'Apple':'Google'}`}{!authentication.providers[provider]?(zh?' · 暂未开通':' · Not available'):''}</button>)}
+      {methods?.reauthenticationMethods.social.filter(provider=>authentication.providers[provider]).map(provider=><button key={provider} className="me-primary btn-dark" disabled={busy} onClick={()=>void socialReauth(provider)}>{zh?`使用 ${provider==='wechat'?'微信':provider==='apple'?'Apple': 'Google'} 验证`:`Verify with ${provider==='wechat'?'WeChat':provider==='apple'?'Apple':'Google'}`}</button>)}
       {methods&&!methods.reauthenticationMethods.sms&&!methods.reauthenticationMethods.social.some(provider=>authentication.providers[provider])&&<p>{zh?'这个账号当前没有可用的验证方式。':'No verification method is currently available for this account.'}</p>}
     </>}
     {methodsError&&<><p role="status">{methodsError}</p><button className="me-secondary btn-ghost" onClick={()=>setMethodsRetry(value=>value+1)}>{zh?'重新读取':'Try again'}</button></>}

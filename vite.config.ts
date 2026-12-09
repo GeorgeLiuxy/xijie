@@ -5,6 +5,7 @@ import path from 'node:path'
 import { giftService } from './frontend/preview-server/gifts'
 import { relayService } from './frontend/preview-server/relay'
 import { inviteService } from './frontend/preview-server/invites'
+import { worldThemes } from './frontend/preview-server/world-themes'
 
 import siteConfiguration from './.figma/make/site.json'
 
@@ -16,11 +17,15 @@ export default defineConfig(({ mode }) => {
   const frontendRoot = path.resolve(__dirname, 'frontend')
   const defaultOutDir = path.resolve(__dirname, 'dist')
 
-  const { VITE_XIJIE_AUTH_MODE: authMode, XIJIE_IDENTITY_URL: identityUrl, XIJIE_PEOPLE_URL: peopleUrl, XIJIE_CONVERSATIONS_URL: conversationsUrl, XIJIE_MEMORIES_URL: memoriesUrl, XIJIE_SOCIAL_URL: socialUrl, XIJIE_MEDIA_URL: mediaUrl, XIJIE_GIFTS_URL: giftsUrl } = loadEnv(
+  const { VITE_XIJIE_AUTH_MODE: requestedMode, XIJIE_IDENTITY_URL: identityUrl, XIJIE_PEOPLE_URL: peopleUrl, XIJIE_CONVERSATIONS_URL: conversationsUrl, XIJIE_MEMORIES_URL: memoriesUrl, XIJIE_SOCIAL_URL: socialUrl, XIJIE_MEDIA_URL: mediaUrl, XIJIE_GIFTS_URL: giftsUrl } = loadEnv(
     mode, __dirname, ['VITE_XIJIE_AUTH_MODE', 'XIJIE_IDENTITY_URL', 'XIJIE_PEOPLE_URL', 'XIJIE_CONVERSATIONS_URL', 'XIJIE_MEMORIES_URL', 'XIJIE_SOCIAL_URL', 'XIJIE_MEDIA_URL', 'XIJIE_GIFTS_URL'],
   )
-  if ((authMode && authMode !== 'service' && authMode !== 'preview') || (authMode === 'service') !== !!identityUrl) {
-    throw new Error('Set VITE_XIJIE_AUTH_MODE=service and XIJIE_IDENTITY_URL together to enable the identity service.')
+  // A missing proxy is a same-origin deployment, never a local account.
+  // Test fixtures require an explicit opt-in and cannot enter a production build.
+  const authMode = requestedMode || 'service'
+  if (authMode !== 'service' && authMode !== 'preview') throw new Error('Unknown identity mode.')
+  if (authMode === 'preview' && (!['development', 'test'].includes(mode) || identityUrl)) {
+    throw new Error('Local account fixtures require an isolated development or test build without a service proxy.')
   }
   if (peopleUrl && authMode !== 'service') throw new Error('XIJIE_PEOPLE_URL requires service mode.')
   if (conversationsUrl && authMode !== 'service') throw new Error('XIJIE_CONVERSATIONS_URL requires service mode.')
@@ -36,7 +41,7 @@ export default defineConfig(({ mode }) => {
   const socialTarget = proxyOrigin('XIJIE_SOCIAL_URL', socialUrl)
   const mediaTarget = proxyOrigin('XIJIE_MEDIA_URL', mediaUrl)
   const serviceProxy = {
-    ...(giftsTarget ? { '^/v1/(gift-catalog|gift-deliveries|gift-delivery-photos|received-gifts|notifications|wallet|products|purchase-quotes|orders)([/?]|$)': { target: giftsTarget }, '^/v1/callbacks/(payments|refunds)/(jeepay|hyperswitch)([/?]|$)': {target:giftsTarget} } : {}),
+    ...(giftsTarget ? { '^/v1/play/(products|intents|purchases)([/?]|$)': { target: giftsTarget }, '^/v1/(gift-catalog|gift-deliveries|gift-delivery-photos|received-gifts|notifications|wallet|products|purchase-quotes|orders)([/?]|$)': { target: giftsTarget }, '^/v1/callbacks/payments/google-play([?]|$)': {target:giftsTarget}, '^/v1/callbacks/(payments|refunds)/(jeepay|hyperswitch)([/?]|$)': {target:giftsTarget} } : {}),
     ...(identityTarget ? { '^/v1/(auth|sessions|accounts|policies|data-request-receipts|referrals|content-reports)([/?]|$)': { target: identityTarget }, '^/v1/public/referrals([/?]|$)': {target:identityTarget} } : {}),
     ...(conversationsTarget ? {
       '^/v1/search\\?(?:[^&]*&)*scope=conversations(?:&|$)': { target: conversationsTarget },
@@ -59,10 +64,13 @@ export default defineConfig(({ mode }) => {
 
   return {
     root: frontendRoot,
+    define: { 'import.meta.env.VITE_XIJIE_AUTH_MODE': JSON.stringify(authMode) },
     envDir: __dirname,
     base: process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
     build: {
       outDir: defaultOutDir,
+      // The Android host still runs on Chromium 103. Keep its CSS fallbacks when minifying.
+      cssTarget: 'chrome103',
       sourcemap: emitSourcemaps ? 'inline' : false,
       minify: !emitSourcemaps,
     },
@@ -76,6 +84,7 @@ export default defineConfig(({ mode }) => {
           return { build: { outDir, emptyOutDir } }
         },
       },
+      worldThemes(),
       react(),
       ...(authMode === 'service' ? [] : [giftService(), relayService(), inviteService()]),
       tailwindcss(),

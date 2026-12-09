@@ -1,5 +1,7 @@
 apply plugin: 'com.android.application'
 def releaseRequested = providers.gradleProperty('xijieRelease').orElse('false').get() == 'true'
+def playCatalog = providers.gradleProperty('xijiePlay').orElse('false').get() == 'true'
+if (playCatalog && !releaseRequested) throw new GradleException('The Play catalog requires a release build.')
 def releaseCode = providers.gradleProperty('xijieVersionCode').orElse('0').get()
 def releaseName = providers.gradleProperty('xijieVersionName').orElse('').get()
 def releaseAssets = providers.gradleProperty('xijieReleaseAssetsDir').orElse('').get()
@@ -57,6 +59,8 @@ android {
         }
     }
     if (releaseRequested) sourceSets.release.assets.srcDirs = [releaseAssets]
+    sourceSets.release.java.srcDir(playCatalog ? 'src/play/java' : 'src/noPlay/java')
+    sourceSets.debug.java.srcDir('src/noPlay/java')
     if (!debugAssets.isBlank()) sourceSets.debug.assets.srcDirs = [debugAssets]
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
@@ -68,6 +72,7 @@ androidComponents {
     beforeVariants(selector().withBuildType('release')) { variant -> variant.enable = releaseRequested }
 }
 dependencies {
+    if (playCatalog) releaseImplementation 'com.android.billingclient:billing:9.1.0'
     implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"

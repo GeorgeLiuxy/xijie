@@ -4,7 +4,7 @@
   display: flex;
   flex-direction: column;
   color: var(--color-ink);
-  background: var(--color-canvas);
+  background: var(--ely-wash, var(--color-canvas));
 }
 .meet-page :where(button, input):focus-visible {
   outline: 2px solid var(--color-sky-deep);
@@ -21,9 +21,7 @@
   inset: 0;
   pointer-events: none;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse at 100% 0%, color-mix(in srgb, var(--color-sky-tint) 75%, transparent), transparent 68%),
-    linear-gradient(115deg, color-mix(in srgb, var(--color-sun-tint) 45%, var(--color-canvas)), var(--color-canvas) 82%);
+  background: radial-gradient(ellipse at 80% 0%, color-mix(in srgb, var(--color-lake) 15%, transparent), transparent 72%);
 }
 .meet-heading {
   position: relative;
@@ -36,8 +34,8 @@
 .meet-title h1 { overflow-wrap: anywhere; }
 .meet-tools { display: flex; align-items: center; flex: none; gap: 8px; }
 .meet-heading h1, .meet-picker-head h1 {
-  font: 500 30px/1.2 var(--font-serif);
-  letter-spacing: .08em;
+  font: 600 30px/1.2 var(--font-sans);
+  letter-spacing: .035em;
 }
 .meet-actions { position: relative; z-index: 2; }
 .meet-add, .meet-back, .meet-search-toggle {
@@ -51,13 +49,17 @@
 .meet-add svg, .meet-back svg { width: 19px; height: 19px; }
 .meet-search-toggle {
   color: var(--color-ink);
-  background: color-mix(in srgb, var(--color-paper) 58%, transparent);
-  border: 1px solid var(--color-line);
+  background: transparent;
 }
-.meet-add {
-  position: relative;
-  background: var(--color-ink);
-  color: var(--color-canvas);
+.meet-search-toggle[aria-pressed=true] {
+  background: var(--color-sky-tint);
+  color: var(--color-sky-deep);
+}
+.meet-add { position: relative; }
+.meet-add, .meet-cta {
+  color: var(--button-primary-text, var(--color-canvas));
+  background: var(--ely-primary, var(--button-primary, var(--color-ink)));
+  box-shadow: var(--ely-shadow);
 }
 .meet-invite-dot {
   position: absolute;
@@ -66,7 +68,7 @@
   height: 9px;
   border: 2px solid var(--color-canvas);
   border-radius: 50%;
-  background: var(--color-sun-deep);
+  background: var(--color-sun);
   pointer-events: none;
 }
 .meet-invite-tag {
@@ -85,15 +87,16 @@
   width: max-content;
   min-width: 165px;
   max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 155px);
   max-height: calc(100dvh - 155px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 5px;
-  border-radius: 17px;
+  padding: 6px;
+  border-radius: 19px;
   color: var(--color-ink);
   background: var(--color-paper);
   border: 1px solid var(--color-line);
-  box-shadow: 0 12px 24px -14px rgba(10, 23, 25, .45);
+  box-shadow: var(--ely-shadow);
   transform-origin: top right;
 }
 .meet-menu button {
@@ -116,7 +119,7 @@
   gap: 10px;
   min-height: 46px;
   padding: 0 14px;
-  border: 1px solid color-mix(in srgb, var(--color-sky) 28%, transparent);
+  border: 1px solid var(--ely-stroke, var(--color-line));
   border-radius: 16px;
   color: var(--color-sky-deep);
   background: var(--color-paper);
@@ -133,7 +136,7 @@
   font-size: 14px;
   font-weight: 600;
 }
-.meet-search:focus-within { outline: 2px solid var(--color-sky-deep); outline-offset: 2px; }
+.meet-search:focus-within { outline: 2px solid var(--color-sky-deep); outline-offset: 0; }
 .meet-search input {
   flex: 1;
   min-width: 0;
@@ -170,8 +173,16 @@
 .meet-count h2, .meet-label { font: 500 15px/1.5 var(--font-serif); letter-spacing: .06em; }
 .meet-count > span:last-child { font: 11px/1.5 var(--font-mono); color: var(--color-ink-soft); }
 .meet-rule { height: 1px; flex: 1; background: var(--color-line); }
-.meet-list { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 0 20px 108px; }
+.meet-list { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 0 20px calc(94px + var(--app-safe-bottom)); scroll-padding-block: 8px calc(94px + var(--app-safe-bottom)); }
 .meet-home-list > .meet-count { padding-inline: 0; }
+.meet-page::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: calc(104px + var(--app-safe-bottom));
+  background: linear-gradient(transparent, var(--color-canvas) 36px);
+  pointer-events: none;
+}
 .meet-home-list > .meet-activity { margin: 10px 0 0; }
 .meet-row {
   display: flex;
@@ -182,33 +193,36 @@
   padding-block: 10px;
   border-bottom: 1px solid var(--color-line);
   text-align: start;
-  transition: background .15s;
+  transition: background-color .15s ease-out;
 }
-.meet-row:active { background: color-mix(in srgb, var(--color-sky-tint) 72%, var(--color-canvas)); }
+.meet-row:active { background: var(--color-cloud); background: color-mix(in srgb, var(--color-sky-tint) 72%, var(--color-canvas)); transition-duration: 0s; }
 .meet-home-list > .meet-row { position: relative; border-bottom-color: transparent; }
 .meet-home-list > .meet-row::after {
   content: '';
   position: absolute;
   inset-block-end: -1px;
-  inset-inline: 61px 0;
+  inset-inline: 65px 0;
   height: 1px;
   background: var(--color-line);
   pointer-events: none;
 }
 .meet-copy { display: grid; min-width: 0; flex: 1; gap: 3px; }
 .meet-copy b, .meet-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.meet-copy b { font: 500 19px/1.35 var(--font-serif); }
+.meet-copy b { font: 600 17px/1.45 var(--font-sans); }
+.meet-conversation[data-unread] small { color: var(--color-ink); font-weight: 500; }
+.meet-home-list > .meet-row:last-child::after { display: none; }
 .meet-copy small, .meet-hint { font-size: 14px; color: var(--color-ink-soft); }
 .meet-copy mark { color: var(--color-ink); background: var(--color-sun-tint); }
-.meet-time { flex: none; align-self: start; margin-top: 10px; font: 12px/1.5 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--color-ink-soft); }
+.meet-time { display: flex; flex-direction: column; align-items: flex-end; align-self: center; gap: 9px; max-width: 32%; min-height: 43px; font: 12px/1.5 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--color-muted); overflow-wrap: anywhere; text-align: end; }
+.meet-time:has(.meet-unread) { color: var(--color-sky-deep); }
 .meet-circle {
   display: grid;
   place-items: center;
   flex: none;
-  width: 48px;
-  height: 48px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
-  border: 1px solid color-mix(in srgb, var(--color-sun) 63%, transparent);
+  border: 1px solid var(--ely-stroke, var(--color-line));
   color: var(--color-sky-deep);
   background: var(--color-sky-tint);
 }
@@ -257,32 +271,7 @@
   .meet-page *, .meet-page *::before { animation: none !important; transition: none !important; }
 }
 
-.meet-unread { display: inline-block; width: 8px; height: 8px; margin-inline-start: 7px; border-radius: 50%; vertical-align: middle; background: var(--color-sky-deep, #357888); }
-
-/* Let the contacts share one quiet reading surface below the blue morning light. */
-.app-device-frame:not(.night) .meet-page { background: var(--color-paper); }
-.app-device-frame:not(.night) .meet-wash {
-  background:
-    linear-gradient(to top, var(--color-paper), transparent 65%),
-    linear-gradient(108deg, var(--color-sky-tint), var(--color-canvas) 78%);
-}
-.app-device-frame:not(.night) .meet-home-list {
-  background: linear-gradient(180deg, var(--color-paper) 68%, var(--color-canvas));
-}
-.app-device-frame:not(.night) .meet-search-toggle {
-  background: var(--color-paper);
-  color: var(--color-sky-deep);
-}
-.app-device-frame:not(.night) .meet-search-toggle[aria-pressed=true] {
-  background: var(--color-sky-tint);
-  border-color: var(--color-sky);
-}
-.app-device-frame:not(.night) :is(.meet-add, .meet-cta) {
-  color: var(--color-paper);
-  background: var(--color-sky-deep);
-}
-.app-device-frame:not(.night) .meet-search { border-color: var(--color-sky); }
-.app-device-frame:not(.night) .meet-search:focus-within { border-color: transparent; outline-offset: 0; }
-.app-device-frame:not(.night) .meet-circle { border-color: var(--color-line); }
-.app-device-frame:not(.night) .meet-time { color: var(--color-muted); }
-.app-device-frame:not(.night) .meet-copy mark { background: var(--color-sky-tint); }
+.meet-unread { width: 9px; height: 9px; margin-inline-end: 3px; border-radius: 50%; background: var(--color-sky-deep); }
+.meet-search-toggle:active { background: var(--color-sky-tint); }
+.meet-home-list .meet-row:focus-visible { border-radius: 12px; }
+@media (hover: hover) { .meet-search-toggle:hover { background: var(--ely-glass); } }

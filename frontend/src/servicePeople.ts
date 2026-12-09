@@ -60,15 +60,16 @@ export async function readConversationWorlds(sessionId: string, signal: AbortSig
 export async function readConfirmedPeople(sessionId: string, signal: AbortSignal) {
   const [people, worlds] = await Promise.all([
     readList<ServicePerson>('/v1/persons', sessionId, signal),
-    readList<WorldCard>('/v1/worlds', sessionId, signal),
+    readConversationWorlds(sessionId, signal),
   ])
-  const worldById = new Map(worlds.filter(validWorld).map(world => [world.id, Promise.resolve(world.code)]))
-  return Promise.all(people.map(async person => {
+  const worldById = new Map(worlds.map(world => [world.id, Promise.resolve(world.code)]))
+  const records = await Promise.all(people.map(async person => {
     // A retired destination can still be the current home of an existing person.
     let world = worldById.get(person.worldId)
     if (!world) { world = readWorld(person.worldId, sessionId, signal).then(value => value.code); worldById.set(person.worldId, world) }
     return { person, world: await world }
   }))
+  return { records, worlds }
 }
 
 export function displayConfirmedPerson(person: ServicePerson, world: WorldId, id: number): Person {

@@ -8,6 +8,7 @@ import { GiftsDataRights } from './data-rights.js';
 import { GiftReturnsStore } from './returns.js';
 import { GiftPhotosStore } from './photos.js';
 import { AlbumRewardsStore } from './promotions.js';
+import { PlayStore } from './play-store.js';
 import { CommerceStore } from './commerce.js';
 import { GiftsError, missing, invalid, unavailable, identifier, object, sendInput } from './contracts.js';
 const CONFIG = Symbol('GiftsConfig');
@@ -37,7 +38,45 @@ class GiftsController {
     @Inject(GiftsStore)
     readonly store: GiftsStore,
     @Inject(CommerceStore)
-    readonly commerce: CommerceStore) { }
+    readonly commerce: CommerceStore,
+    @Inject(PlayStore) readonly play: PlayStore | null) { }
+    private payments() {
+        if (!this.play) throw new GiftsError(503,'GOOGLE_PLAY_UNAVAILABLE');
+        return this.play;
+    }
+    @Get('play/products')
+    async playProducts(@Req() r: Request, @Query() q: Record<string, unknown>) {
+        object(q, []);
+        const user = await this.session(r);
+        const config = this.play && await this.play.available(user.accountId) ? this.play.config : undefined;
+        return {data: (this.config.playCatalog ?? []).map(item => config?.purchasesEnabled
+            ? {...item, purchasable: true, currency: 'SGD', amount: config.amount} : item)};
+    }
+    @Post('play/intents')
+    async createPlayIntent(@Req() r:Request,@Body() body:unknown) {
+        const a = await this.write(r);
+        return {data:await this.payments().intent(a.accountId,identifier(r.get('Idempotency-Key')),body)};
+    }
+    @Get('play/intents/:id')
+    async getPlayIntent(@Req() r:Request,@Param('id') id:string,@Query() q:Record<string,unknown>) {
+        object(q,[]);
+        return {data:await this.payments().readIntent((await this.session(r)).accountId,identifier(id))};
+    }
+    @Post('play/purchases')
+    async submitPlayPurchase(@Req() r:Request,@Body() body:unknown) {
+        const a = await this.write(r);
+        return {data:await this.payments().purchase(a.accountId,identifier(r.get('Idempotency-Key')),body)};
+    }
+    @Get('play/purchases/:id')
+    async getPlayPurchase(@Req() r:Request,@Param('id') id:string,@Query() q:Record<string,unknown>) {
+        object(q,[]);
+        return {data:await this.payments().readPurchase((await this.session(r)).accountId,identifier(id))};
+    }
+    @Post('callbacks/payments/google-play')
+    @HttpCode(204)
+    async googlePlayNotification(@Req() r:Request,@Body() body:unknown) {
+        await this.payments().notification(r.get('Authorization'),body);
+    }
     @Get('products')
     async products(@Req() r:Request,@Query() q:Record<string,unknown>){object(q,[]);return this.commerce.products((await this.session(r)).accountId);}
     @Post('purchase-quotes')
@@ -54,7 +93,12 @@ class GiftsController {
     @HttpCode(200)
     async closeOrder(@Req() r:Request,@Param('id') id:string,@Body() body:unknown){object(body,[]);const a=await this.write(r);return{data:await this.commerce.close(a.accountId,identifier(id),identifier(r.get('Idempotency-Key')))};}
     @Post('orders/:id/refunds')
-    async refundOrder(@Req() r:Request,@Param('id') id:string,@Body() body:unknown){object(body,[]);const a=await this.write(r);return{data:await this.commerce.refund(a.accountId,identifier(id),identifier(r.get('Idempotency-Key')))};}
+    async refundOrder(@Req() r:Request,@Param('id') id:string,@Body() body:unknown){object(body,[]);const a=await this.write(r);const order=identifier(id), key=identifier(r.get('Idempotency-Key'));
+        if(this.play && (await this.commerce.get(a.accountId,order)).channel==='google-play'){
+            await this.play.requestRefund(a.accountId,order,key);
+            return {data:await this.commerce.get(a.accountId,order)};
+        }
+        return{data:await this.commerce.refund(a.accountId,order,key)};}
     @Post('callbacks/payments/jeepay')
     @HttpCode(200)
     async paymentNotification(@Body() body:unknown,@Res() res:Response){await this.commerce.notification('payment',body,'jeepay');res.type('text/plain').send('success');}
@@ -187,6 +231,8 @@ class InternalGiftsController {
 }
 @Module({})
 export class GiftsModule {
-    static register(config: GiftsConfig, store: GiftsStore, commerce:CommerceStore): DynamicModule { return { module: GiftsModule, controllers: [GiftsController, InternalGiftsController], providers: [{ provide: CONFIG, useValue: config }, { provide: GiftsStore, useValue: store },{provide:CommerceStore,useValue:commerce}] }; }
+    static register(config: GiftsConfig, store: GiftsStore, commerce:CommerceStore, play:PlayStore|null): DynamicModule { return { module: GiftsModule, controllers: [GiftsController, InternalGiftsController], providers: [{ provide: CONFIG, useValue: config }, { provide: GiftsStore, useValue: store },{provide:CommerceStore,useValue:commerce},{provide:PlayStore,useValue:play}] }; }
 }
-export async function createGiftsApp(config: GiftsConfig, store: GiftsStore, commerce=new CommerceStore(store)) { const app = await NestFactory.create(GiftsModule.register(config, store,commerce), { logger: ['error', 'warn'], abortOnError: false,bodyParser:false,rawBody:true }); app.getHttpAdapter().getInstance().disable('x-powered-by');app.use(giftsHeaders);app.use(json({limit:'32kb',verify(req,_res,bytes){(req as Request&{rawBody?:Buffer}).rawBody=Buffer.from(bytes)}}));app.use(urlencoded({extended:false,limit:'32kb',parameterLimit:100})); app.useGlobalFilters(new GiftsErrors()); return app; }
+export async function createGiftsApp(config: GiftsConfig, store: GiftsStore, commerce=new CommerceStore(store), play:PlayStore|null=config.play ? new PlayStore(store,config.play) : null) {
+    if(play)await play.initialize();
+    const app = await NestFactory.create(GiftsModule.register(config, store,commerce,play), { logger: ['error', 'warn'], abortOnError: false,bodyParser:false,rawBody:true }); app.getHttpAdapter().getInstance().disable('x-powered-by');app.use(giftsHeaders);app.use(json({limit:'32kb',verify(req,_res,bytes){(req as Request&{rawBody?:Buffer}).rawBody=Buffer.from(bytes)}}));app.use(urlencoded({extended:false,limit:'32kb',parameterLimit:100})); app.useGlobalFilters(new GiftsErrors()); return app; }

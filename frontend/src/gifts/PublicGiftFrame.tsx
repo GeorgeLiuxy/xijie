@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { STORE, isNight, type Theme } from '../model'
+import { useAppearance } from '../useAppearance'
+import { STORE, type Theme } from '../model'
 import { NightCtx, fxPrefs } from '../ui'
 import { isNativeRuntime, useNativeBack } from '../mobile/back'
 import { contentZoomStyle, hasLegacyZoomBounds } from '../mobile/layout'
@@ -8,7 +9,7 @@ import './goals.css'
 function preferences() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) ?? '{}')
-    const theme: Theme = saved.theme === 'day' || saved.theme === 'night' ? saved.theme : 'auto'
+    const theme: Theme = saved.theme === 'day' || saved.theme === 'night' || saved.theme === 'system' ? saved.theme : 'auto'
     return { theme, large: saved.large === true, calm: saved.calm === true, haptics: saved.haptics !== false, sound: saved.sound === true }
   } catch { return { theme: 'auto' as Theme, large: false, calm: false, haptics: true, sound: false } }
 }
@@ -18,7 +19,7 @@ export function PublicGiftFrame({ children }: { children: ReactNode }) {
   const [prefs, setPrefs] = useState(preferences)
   const [legacyZoom, setLegacyZoom] = useState(false)
   const frame = useRef<HTMLDivElement>(null)
-  const night = isNight(prefs.theme)
+  const night = useAppearance(prefs.theme)
   useLayoutEffect(() => { setLegacyZoom(hasLegacyZoomBounds()) }, [])
   useLayoutEffect(() => {
     const before = { ...fxPrefs }

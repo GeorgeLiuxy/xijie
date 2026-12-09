@@ -8,13 +8,14 @@ import { useI18n, isZh, type WorldId } from './i18n'
 import { accountOwner, loadUser, USER_STORE, type Author, type Person, type Post, type User } from './model'
 import { socialPhotoDataUrl } from './serviceMedia'
 import { PrivatePhoto, type ReadPrivatePhoto } from './PrivatePhoto'
-import { DAY_WORLD_SCENES, WORLDS, WorldScene } from './worlds'
+import { worldPreview, WORLDS, WorldScene } from './worlds'
 import { DeepField, Lens } from './fx'
 import { I, NightCtx, Sheet, Toast, haptic, useStatusTone } from './ui'
 import { PersonalGiftScene } from './gifts/PersonalGiftScene'
 import type { GiftOpenOptions } from './gifts/types'
 import { ReceivedGiftsShelf } from './gifts/ReceivedGiftsShelf'
 import { useBrowserBackStep, useNativeBack } from './mobile/back'
+import { postPhotoSource } from './postPhotoSource'
 import './moments-theme.css'
 
 /* ------------------------------------------------------------------ *
@@ -457,8 +458,8 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
             <p role="status">{readStatus === 'loading' ? (zh ? '正在读取动态…' : 'Loading posts…') : (zh ? '暂时无法读取动态。' : 'Your posts could not be loaded.')}</p>
             {readStatus === 'error' && onRetryRead && <button className="mt-2 min-h-11 rounded-full px-4 text-sky-deep" onClick={onRetryRead}>{zh ? '重新读取' : 'Try again'}</button>}
           </div>)}
-          {list.map((p, i) => (
-            <PostItem key={p.id} p={p} index={i} people={people} user={user} nameOf={nameOf} ago={ago} zh={zh} menuOpen={menu === p.id}
+          {list.map((p) => (
+            <PostItem key={p.id} p={p} people={people} user={user} nameOf={nameOf} ago={ago} zh={zh} menuOpen={menu === p.id}
               readPhoto={readPhoto} onPhoto={(index) => { setMenu(null); setViewing({ postId: p.id, index }) }} onRemove={onRemove && p.author === 'me' && p.kind === 'mine' ? () => { setMenu(null); setRemoving(p) } : undefined}
               onMenu={openMenu} onLike={() => onLike(p.id)} onComment={(to, replyToCommentId, toName) => setCommenting({ postId: p.id, to, replyToCommentId, toName: toName ?? (to != null ? nameOf(to) : undefined) })}
               onProfile={onProfile} onWorld={onWorld} />
@@ -522,14 +523,8 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
 }
 
 /* ------------------------------- 一条动态 ------------------------------- */
-function postPhotoSource(post: Post, src: string, night: boolean) {
-  const world = post.world
-  const stockScene = post.kind === 'world' || post.kind === 'echo'
-  return !night && !post.serverId && stockScene && world && src === WORLDS[world].img ? DAY_WORLD_SCENES[world] : src
-}
-
-function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, onComment, onProfile, onWorld, readPhoto, onPhoto, onRemove }: {
-  p: Post; index: number; people: Person[]; user: User; nameOf: (a: Author) => string; ago: (ts: number) => string; zh: boolean; menuOpen: boolean
+function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, onComment, onProfile, onWorld, readPhoto, onPhoto, onRemove }: {
+  p: Post; people: Person[]; user: User; nameOf: (a: Author) => string; ago: (ts: number) => string; zh: boolean; menuOpen: boolean
   onMenu: (id: number | null, anchor?: HTMLElement) => void; onLike: () => void | boolean | Promise<boolean>; onComment: (to?: Author, replyToCommentId?: string, toName?: string) => void; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
   readPhoto?: ReadPrivatePhoto; onPhoto: (index: number) => void; onRemove?: () => void
 }) {
@@ -556,9 +551,9 @@ function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, o
   const authorName = p.authorName ?? nameOf(p.author)
   const sep = zh ? '，' : ', '
   return (
-    <article className="flex gap-3 px-4 py-4 border-b border-line/70 rise-in" style={{ animationDelay: `${Math.min(index, 6) * 0.04}s` }}>
+    <article className="moments-post flex gap-3 px-5 py-5 border-b border-line/70">
       {openAuthor ? <button onClick={openAuthor} className="shrink-0 h-fit rounded-full active:scale-95 transition-transform" aria-label={authorName}>
-        {person ? <Lens world={historicalWorld ?? person.world} avatar={person.avatar} name={authorName} size={46} /> : world && <WorldBadge world={world} />}
+        {person ? <Lens world={historicalWorld ?? person.world} avatar={person.avatar} name={authorName} size={46} dark={night} /> : world && <WorldBadge world={world} />}
       </button> : <MeAvatar nick={authorName || user.nick} size={46} />}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2">
@@ -567,28 +562,28 @@ function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, o
           {code && <span className="shrink-0 font-mono text-[9.5px] tracking-[0.16em] text-muted">{code}</span>}
         </div>
         {p.kind === 'status'
-          ? <p className="mt-1 font-serif italic text-[19px] leading-relaxed text-ink [overflow-wrap:anywhere]">“{p.text}”</p>
+          ? <p className="mt-1 font-serif text-[18px] leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">“{p.text}”</p>
           : <p className="mt-1 text-[15.5px] leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{p.text}</p>}
         {p.quote && (
-          <div className="mt-2 rounded-xl bg-sun-tint px-3.5 py-2.5">
-            <div className="font-mono text-[9.5px] tracking-[0.18em] text-ink">{t('moments.memory')}</div>
+          <div className="moments-quote mt-2 rounded-xl px-3.5 py-2.5">
+            <div className="font-mono text-[9.5px] tracking-[0.18em]">{t('moments.memory')}</div>
             <p className="mt-1 font-serif text-[15.5px] leading-relaxed text-ink [overflow-wrap:anywhere]">{p.quote}</p>
           </div>
         )}
         {p.media?.length && readPhoto ? p.media.length === 1
-          ? <PrivatePhoto postId={p.id} photo={p.media[0]} read={readPhoto} label={zh ? '查看第 1 张照片' : 'View photo 1'} onOpen={() => onPhoto(0)} className="mt-2.5 h-52 w-[74%] rounded-xl ring-1 ring-black/5" />
-          : <div className="mt-2.5 grid w-[88%] grid-cols-3 gap-1.5">{p.media.slice(0, 9).map((photo, i) => <PrivatePhoto key={photo.id} postId={p.id} photo={photo} read={readPhoto} label={zh ? `查看第 ${i + 1} 张照片` : `View photo ${i + 1}`} onOpen={() => onPhoto(i)} className="aspect-square w-full rounded-lg" />)}</div>
-          : <>{p.images.length === 1 && <button onClick={() => onPhoto(0)} aria-label={zh ? '查看第 1 张照片' : 'View photo 1'} className="mt-2.5 block h-52 w-[74%] overflow-hidden rounded-xl ring-1 ring-black/5"><img src={postPhotoSource(p, p.images[0], night)} alt="" className="h-full w-full object-cover" /></button>}
-            {p.images.length > 1 && <div className="mt-2.5 grid w-[88%] grid-cols-3 gap-1.5">{p.images.slice(0, 9).map((s, i) => <button key={i} onClick={() => onPhoto(i)} aria-label={zh ? `查看第 ${i + 1} 张照片` : `View photo ${i + 1}`} className="aspect-square w-full overflow-hidden rounded-lg"><img src={postPhotoSource(p, s, night)} alt="" className="h-full w-full object-cover" /></button>)}</div>}</>}
+          ? <PrivatePhoto postId={p.id} photo={p.media[0]} read={readPhoto} label={zh ? '查看第 1 张照片' : 'View photo 1'} onOpen={() => onPhoto(0)} className="moments-post-photo mt-2.5 w-full rounded-2xl ring-1 ring-black/5" />
+          : <div className="moments-grid mt-2.5 grid grid-cols-3 gap-1.5" data-count={p.media.length}>{p.media.slice(0, 9).map((photo, i) => <PrivatePhoto key={photo.id} postId={p.id} photo={photo} read={readPhoto} label={zh ? `查看第 ${i + 1} 张照片` : `View photo ${i + 1}`} onOpen={() => onPhoto(i)} className="aspect-square w-full rounded-lg" />)}</div>
+          : <>{p.images.length === 1 && <button onClick={() => onPhoto(0)} aria-label={zh ? '查看第 1 张照片' : 'View photo 1'} className="moments-post-photo mt-2.5 block w-full overflow-hidden rounded-2xl ring-1 ring-black/5"><img src={postPhotoSource(p, p.images[0], night)} alt="" className="h-full w-full object-cover" /></button>}
+            {p.images.length > 1 && <div className="moments-grid mt-2.5 grid grid-cols-3 gap-1.5" data-count={p.images.length}>{p.images.slice(0, 9).map((s, i) => <button key={i} onClick={() => onPhoto(i)} aria-label={zh ? `查看第 ${i + 1} 张照片` : `View photo ${i + 1}`} className="aspect-square w-full overflow-hidden rounded-lg"><img src={postPhotoSource(p, s, night)} alt="" className="h-full w-full object-cover" /></button>)}</div>}</>}
 
-        <div className="mt-2.5 flex items-center gap-2">
+        <div className="moments-meta mt-2.5 flex items-center gap-2">
           <span className="text-[12px] text-muted shrink-0">{ago(p.at)}</span>
-          {label && <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-sky/10 px-2 py-[2px] text-[10.5px] text-sky-deep"><I.Spark className="h-3 w-3 shrink-0" /><span className="truncate">{label}</span></span>}
+          {label && <span className="moments-origin inline-flex min-w-0 items-center gap-1 text-[11.5px] leading-snug text-sky-deep"><I.Spark className="h-3 w-3 shrink-0" /><span>{label}</span></span>}
           <span className="flex-1" />
           <div className="relative shrink-0">
             {menuOpen && (
-              <div className="absolute right-12 top-1/2 z-10 -translate-y-1/2 flex items-center rounded-xl bg-paper text-ink ring-1 ring-line shadow-lg overflow-hidden pop-in origin-right" onClick={(e) => e.stopPropagation()}>
-                <button disabled={likePending} aria-busy={likePending} onClick={() => { void like() }} className="min-h-11 flex items-center gap-1.5 whitespace-nowrap px-3 text-[13.5px] active:bg-cloud disabled:opacity-60"><I.Heart className="h-[17px] w-[17px] text-sky-deep" weight={liked ? 'fill' : 'duotone'} />{liked ? t('moments.unlike') : t('moments.like')}</button>
+              <div className="moments-post-menu absolute right-12 top-1/2 z-10 -translate-y-1/2 flex items-center rounded-xl bg-paper text-ink ring-1 ring-line shadow-lg overflow-hidden pop-in origin-right" onClick={(e) => e.stopPropagation()}>
+                <button disabled={likePending} aria-busy={likePending} aria-pressed={liked} onClick={() => { void like() }} className="min-h-11 flex items-center gap-1.5 whitespace-nowrap px-3 text-[13.5px] active:bg-cloud disabled:opacity-60"><I.Heart className={`h-[17px] w-[17px] ${liked ? 'text-coral' : 'text-sky-deep'}`} weight={liked ? 'fill' : 'duotone'} />{liked ? t('moments.unlike') : t('moments.like')}</button>
                 <span className="h-5 w-px bg-line" />
                 <button onClick={() => { onComment(); onMenu(null) }} className="min-h-11 flex items-center gap-1.5 whitespace-nowrap px-3 text-[13.5px] active:bg-cloud"><I.Comment className="h-[17px] w-[17px]" />{t('moments.comment')}</button>
                 {onRemove && <><span className="h-5 w-px bg-line" /><button onClick={onRemove} className="min-h-11 whitespace-nowrap px-3 text-[13.5px] text-coral active:bg-cloud">{t('talk.delete')}</button></>}
@@ -600,8 +595,8 @@ function PostItem({ p, index, people, user, nameOf, ago, zh, menuOpen, onMenu, o
         </div>
 
         {(p.likes.length > 0 || p.comments.length > 0) && (
-          <div className="mt-2.5 overflow-hidden rounded-xl bg-paper text-[14px]">
-            {p.likes.length > 0 && <div className="flex items-start gap-1.5 px-3 py-2"><I.Heart className="mt-[3px] h-[15px] w-[15px] shrink-0 text-sky-deep" weight="fill" /><span className="min-w-0 text-sky-deep leading-relaxed [overflow-wrap:anywhere]">{p.likes.map(nameOf).join(sep)}</span></div>}
+          <div className="moments-reactions mt-2 overflow-hidden rounded-xl bg-paper text-[14px]">
+            {p.likes.length > 0 && <div className="flex items-start gap-1.5 px-3 py-2"><I.Heart className="mt-[3px] h-[15px] w-[15px] shrink-0 text-coral" weight="fill" /><span className="min-w-0 text-sky-deep leading-relaxed [overflow-wrap:anywhere]">{p.likes.map(nameOf).join(sep)}</span></div>}
             {p.likes.length > 0 && p.comments.length > 0 && <div className="h-px bg-line/80" />}
             {p.comments.length > 0 && (
               <div className="space-y-1 px-3 py-2">
@@ -727,14 +722,14 @@ function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, on
 /* ------------------------------- 头像 ------------------------------- */
 function MeAvatar({ nick, size }: { nick: string; size: number }) {
   return (
-    <span className="flex shrink-0 items-center justify-center rounded-2xl font-serif text-[#294542]" style={{ width: size, height: size, fontSize: size * 0.42, background: 'linear-gradient(145deg, #fff8ea 0%, #ecdcbc 100%)', boxShadow: 'inset 0 0 0 1px rgba(235,201,149,0.85), 0 12px 26px -14px rgba(0,0,0,0.55)' }}>{nick.slice(0, 1)}</span>
+    <span className="moments-initial flex shrink-0 items-center justify-center rounded-2xl font-serif" style={{ width: size, height: size, fontSize: size * 0.42 }}>{nick.slice(0, 1)}</span>
   )
 }
 function WorldBadge({ world }: { world: WorldId }) {
   const night = useContext(NightCtx)
   return (
-    <span className="relative block h-[46px] w-[46px] overflow-hidden rounded-full" style={{ boxShadow: `0 0 0 1px rgba(235,201,149,0.75), 0 0 16px -2px ${WORLDS[world].glow}` }}>
-      <img src={night ? WORLDS[world].thumb : DAY_WORLD_SCENES[world]} alt="" className="h-full w-full object-cover" />
+    <span className="relative block h-[46px] w-[46px] overflow-hidden rounded-full" style={{ boxShadow: `0 0 0 1px var(--ely-stroke, var(--color-line)), 0 0 16px -2px ${WORLDS[world].glow}` }}>
+      <img src={worldPreview(world, night)} alt="" className="h-full w-full object-cover" />
       <span className="absolute inset-0" style={{ background: 'radial-gradient(circle at 30% 25%, rgba(255,255,255,0.5), transparent 45%), radial-gradient(circle at 75% 80%, rgba(0,0,0,0.5), transparent 58%)' }} />
     </span>
   )

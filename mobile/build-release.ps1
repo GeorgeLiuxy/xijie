@@ -5,6 +5,7 @@ param(
     [string]$Jdk = $env:JAVA_HOME,
     [string]$Sdk = $env:ANDROID_HOME,
     [string]$WechatAppId = $env:XIJIE_WECHAT_ANDROID_APP_ID,
+    [switch]$Play,
     [switch]$Unsigned,
     [switch]$Offline
 )
@@ -14,6 +15,13 @@ $appOrigin = [Uri]$Origin
 if (-not $appOrigin.IsAbsoluteUri -or $appOrigin.Scheme -ne 'https' -or $appOrigin.UserInfo -or $appOrigin.Query -or $appOrigin.Fragment -or $appOrigin.AbsolutePath -ne '/' -or $appOrigin.IsLoopback) { throw 'Origin must be the public first-party HTTPS app origin, without a path or credentials.' }
 $mobileRoot = $PSScriptRoot
 $repoRoot = Split-Path -Parent $mobileRoot
+if (-not $Unsigned) {
+    # Use the same origin policy as the Play deployment and App Links checks.
+    $canonical = & node (Join-Path $repoRoot 'deploy/production/android-links.mjs') origin $Origin
+    if ($LASTEXITCODE -ne 0 -or $canonical -cne $appOrigin.GetLeftPart([UriPartial]::Authority)) {
+        throw 'Signing requires the public HTTPS origin used by the Play deployment.'
+    }
+}
 if (-not $Jdk) { throw 'Pass -Jdk with JDK 21.' }
 if (-not $Sdk) { $Sdk = $env:ANDROID_SDK_ROOT }
 if (-not $Sdk) { $Sdk = Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
@@ -46,11 +54,16 @@ try {
     Get-ChildItem -LiteralPath $webOutput -Force | Copy-Item -Destination $public -Recurse -Force
     @{'appId'='app.elysium.xijie';'appName'='西界';'webDir'='public';'loggingBehavior'='none';'android'=@{'allowMixedContent'=$false;'webContentsDebuggingEnabled'=$false};'includePlugins'=@();'server'=@{'url'=$appOrigin.GetLeftPart([UriPartial]::Authority);'errorPath'='release-offline.html'}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $assets 'capacitor.config.json') -Encoding utf8NoBOM
     '[]' | Set-Content -LiteralPath (Join-Path $assets 'capacitor.plugins.json') -Encoding utf8NoBOM
-    '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>西界</title><body style="font-family:system-ui;padding:48px 24px;background:#faf9f6;color:#24241e"><h1>暂时无法连接</h1><p>请检查网络连接后重新打开西界。你的已保存内容仍由账号安全保管。</p></body></html>' | Set-Content -LiteralPath (Join-Path $public 'release-offline.html') -Encoding utf8NoBOM
+    # The offline page is served from Capacitor's local origin. A relative retry
+    # would open local assets instead of reconnecting to the configured service.
+    $offlinePage = Get-Content -LiteralPath (Join-Path $mobileRoot 'android/release-offline.html') -Raw -Encoding utf8
+    $retry = [System.Net.WebUtility]::HtmlEncode($appOrigin.GetLeftPart([UriPartial]::Authority) + '/')
+    $offlinePage.Replace('{{APP_HOME}}', $retry) | Set-Content -LiteralPath (Join-Path $public 'release-offline.html') -Encoding utf8NoBOM
     ('sdk.dir=' + $Sdk.Replace('\','/')) | Set-Content -LiteralPath (Join-Path $mobileRoot 'android/local.properties') -Encoding utf8NoBOM
     Push-Location (Join-Path $mobileRoot 'android')
     try {
         $buildArgs=@('--no-daemon','--console=plain','--max-workers=2','-PxijieRelease=true',"-PxijieVersionCode=$VersionCode","-PxijieVersionName=$VersionName","-PxijieReleaseAssetsDir=$($assets.Replace('\','/'))",':app:assembleRelease',':app:bundleRelease')
+        if ($Play) { $buildArgs=@('-PxijiePlay=true')+$buildArgs }
         if ($WechatAppId) { $buildArgs=@("-PxijieWechatAppId=$WechatAppId")+$buildArgs }
         if ($Offline) { $buildArgs=@('--offline')+$buildArgs }
         & ./gradlew.bat @buildArgs 2>&1 | Tee-Object -FilePath (Join-Path $mobileRoot 'artifacts/build-release.log')
@@ -58,6 +71,7 @@ try {
     } finally { Pop-Location }
     $apkName=if($Unsigned){'app-release-unsigned.apk'}else{'app-release.apk'}
     $label=if($Unsigned){'unsigned'}else{'signed'}
+    if ($Play) { $label="play-$label" }
     Copy-Item -LiteralPath (Join-Path $mobileRoot "android/app/build/outputs/apk/release/$apkName") -Destination (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk") -Force
     Copy-Item -LiteralPath (Join-Path $mobileRoot 'android/app/build/outputs/bundle/release/app-release.aab') -Destination (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.aab") -Force
     Get-FileHash -LiteralPath (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk") -Algorithm SHA256

@@ -1,0 +1,155 @@
+"""Exercise the real payment sheet with a local fake bridge and intercepted HTTP.
+
+Run from the repository root: python -B frontend/test/visual/verify_play_checkout.py
+No production session, SDK, store or remote server is contacted.
+"""
+import json
+import subprocess
+from functools import partial
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from playwright.sync_api import expect, sync_playwright
+from verify_world import StaticApp
+
+
+BUILD = r"""
+import { build } from 'vite'
+import react from '@vitejs/plugin-react'
+import tailwind from '@tailwindcss/vite'
+await build({ root: process.argv[1], configFile: false, envFile: false, publicDir: false,
+  plugins: [react(), tailwind()], logLevel: 'error', define: {'import.meta.env.VITE_XIJIE_AUTH_MODE': '"service"'} })
+"""
+
+ENTRY = """
+import { createRoot } from 'react-dom/client'
+import { useState } from 'react'
+import { PlayBilling } from '../src/commerce/PlayBilling'
+import { ServiceCheckout } from '../src/commerce/ServiceCheckoutSheet'
+import { LangProvider } from '../src/i18n'
+import '../src/index.css'
+import '../src/commerce/checkout-preview.css'
+function App() {
+  const [open, set] = useState(true)
+  return <PlayBilling context={window.ctx} onChanged={() => window.credits++}>
+    {open ? <ServiceCheckout context={window.ctx} onClose={() => set(false)} initialView="purchase"/>
+      : <button onClick={() => set(true)}>Reopen</button>}
+  </PlayBilling>
+}
+createRoot(document.getElementById('root')).render(<LangProvider><App /></LangProvider>)
+"""
+
+
+def verify(browser, origin):
+    page = browser.new_page(locale="zh-CN", viewport={"width": 360, "height": 720}, has_touch=True,
+                            is_mobile=True, reduced_motion="reduce")
+    errors, posts = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    account, session, intent, receipt, order, refund = [str(uuid4()) for _ in range(6)]
+    ctx = {"accountId": account, "sessionId": session}
+    page.add_init_script("window.ctx=" + json.dumps(ctx) + ";" + """
+      window.credits = 0
+      window.launches = 0
+      window.Capacitor = {
+        getPlatform: () => 'android', isNativePlatform: () => true, isPluginAvailable: p => p === 'PlayCatalog',
+        nativePromise: async (plugin, method, data) => {
+          if (plugin !== 'PlayCatalog' || data.productId !== 'postage_40') throw Error('invalid product')
+          if (method === 'owned') return {purchases: []}
+          if (method === 'lookup') return {...data, currency: 'SGD', priceMicros: '3900000', formattedPrice: 'S$3.90'}
+          if (method !== 'buy' || data.priceMicros !== '3900000' || data.obfuscatedAccountId !== 'a'.repeat(43))
+            throw Error('invalid billing flow')
+          window.launches++
+          return {purchases: [{purchaseToken: 'fixture-receipt', pending: true}]}
+        }
+      }
+    """)
+    sku = {"id": "postage-40", "productId": "postage_40", "units": 40, "version": 1,
+           "purchasable": True, "amount": 390, "currency": "SGD"}
+    progress = {"purchaseId": receipt, "intentId": intent, "status": "pending"}
+    price = {"amount": 390, "currency": "SGD"}
+    item = dict(id=sku["id"], version=1, units=40, name="40 邮资", assetType="postage", assetId="postage",
+                price=price, channel="google-play")
+    row = dict(orderId=order, version=1, createdAt="2026-01-01T00:00:00Z", updatedAt="2026-01-01T00:00:00Z",
+               productSnapshot=item, pricingSource="server_quote", price=price, paidAmount=price, channel="google-play",
+               status="fulfilled", paymentState="paid", fulfillmentStatus="fulfilled", attemptSummary=None,
+               refundStatus="none", refund=None)
+
+    def intercept(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if not req.url.startswith(origin + "/"):
+            return route.abort()
+        if not path.startswith("/v1/"):
+            return route.continue_()
+        assert req.headers["x-xijie-expected-session"] == session
+        if req.method == "POST":
+            posts.append(path)
+            assert req.headers["idempotency-key"]
+        if path == "/v1/play/products":
+            data = [sku]
+        elif path == "/v1/play/intents":
+            assert req.post_data_json == dict(skuId=sku["id"], version=1)
+            data = dict(status="created", intentId=intent, productId="postage_40", amount=390, currency="SGD",
+                        obfuscatedAccountId="a" * 43)
+        elif path == "/v1/play/purchases":
+            assert req.post_data_json == dict(purchaseToken="fixture-receipt", intentId=intent)
+            data = progress
+        elif path == "/v1/play/purchases/" + receipt:
+            data = progress
+        elif path == "/v1/orders/" + order:
+            data = row
+        elif path == "/v1/orders/" + order + "/refunds":
+            assert req.post_data_json == {}
+            row.update(refundStatus="requested", refund=dict(status="review", refundId=refund, failureCode=None))
+            data = row
+        else:
+            errors.append(path)
+            return route.abort()
+        return route.fulfill(json={"data": data})
+
+    page.route("**/*", intercept)
+    page.goto(origin)
+    page.set_default_timeout(5000)
+    button = lambda label: page.get_by_role("button", name=label, exact=True)
+    expect(page.locator(".checkout-product")).to_contain_text("S$3.90")
+    button("通过 Google Play 购买").tap()
+    expect(page.locator(".play-checkout")).to_contain_text("正在等待付款")
+    assert page.evaluate("window.credits === 0 && window.launches === 1")
+    button("关闭").tap()
+    progress.update(status="consumed", orderId=order)
+    page.evaluate("window.dispatchEvent(new Event('elynearPlayChanged'))")
+    page.wait_for_function("window.credits === 1")
+    button("Reopen").tap()
+    expect(page.locator(".play-checkout")).to_contain_text("邮资已到账")
+    button("查看订单").tap()
+    expect(page.locator(".checkout-receipt")).to_contain_text("Google Play")
+    button("申请退款").tap()
+    expect(page.locator(".checkout-status")).to_contain_text("退款审核中")
+    assert page.evaluate("window.launches === 1 && !JSON.stringify([localStorage,sessionStorage]).includes('fixture-receipt')")
+    assert posts == ["/v1/play/intents", "/v1/play/purchases", "/v1/orders/" + order + "/refunds"]
+    assert not errors, errors
+    page.close()
+
+
+if __name__ == "__main__":
+    root = Path(__file__).resolve().parents[2]
+    with TemporaryDirectory(prefix="play-ui-", dir=root) as directory:
+        folder = Path(directory)
+        (folder / "index.html").write_text('<meta name="viewport" content="width=device-width, initial-scale=1">'
+                                           '<div id="root"></div><script type="module" src="/test.tsx"></script>', encoding="utf8")
+        (folder / "test.tsx").write_text(ENTRY, encoding="utf8")
+        subprocess.run(["node", "--input-type=module", "-e", BUILD, str(folder)], cwd=root.parent, check=True)
+        handler = partial(StaticApp, directory=str(folder / "dist"))
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:
+            Thread(target=server.serve_forever, daemon=True).start()
+            browser = pw.chromium.launch()
+            try:
+                verify(browser, f"http://127.0.0.1:{server.server_port}")
+                print("Play payment sheet, pending, closed-sheet recovery, order and refund request passed.")
+            finally:
+                browser.close()
+                server.shutdown()

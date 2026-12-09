@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { Pool } from 'pg';
+import { requireGiftsSchema } from './schema-readiness.js';
 import { readConfig } from './config.js';
 import { Dependencies } from './dependencies.js';
 import { GiftsStore } from './store.js';
@@ -9,9 +10,7 @@ import {createCommerceIntegration} from './jeepay-provider.js';
 const config = readConfig(), pool = new Pool({ connectionString: config.databaseUrl, connectionTimeoutMillis: 5000, statement_timeout: 10000 }), store = new GiftsStore(pool, new Dependencies(config),{returnEnabled:config.returnEnabled,financialRetention:config.financialRetention});
 pool.on('error', () => console.error('Gifts database interrupted.'));
 try {
-    await pool.query('SELECT 1 FROM gifts_schema_migrations LIMIT 1');
-    await pool.query('SELECT 1 FROM referral_reward_awards a FULL JOIN referral_reward_receipts r ON false LIMIT 0');
-    await pool.query('SELECT l.reserved_units FROM asset_lots l FULL JOIN album_reward_receipts a ON false FULL JOIN commerce_reconciliation_jobs j ON false LIMIT 0');
+    await requireGiftsSchema(pool);
     await store.seedCatalog();
     const commerce=new CommerceStore(store,createCommerceIntegration(config.commerce));
     const app = await createGiftsApp(config, store,commerce);

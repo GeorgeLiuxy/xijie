@@ -106,6 +106,8 @@ export function useIdentitySession(phoneOnly = false) {
   const activeAction = useRef<AbortController | null>(null)
   const smsRequest = useRef<{ phone: string; purpose: string; key: string; scope: object } | null>(null)
   const providerRequest = useRef<{provider:SocialProvider;purpose:AuthPurpose;acceptedTerms?:string;key:string;scope:object}|null>(null)
+  const [providerState,setProviderState]=useState<'loading'|'ready'|'failed'>('loading')
+  const [providerRetry,setProviderRetry]=useState(0)
   const [providers,setProviders]=useState<Record<SocialProvider,boolean>>({apple:false,wechat:false,google:false})
   const nativeTransports=useRef<Partial<Record<SocialProvider,'browser'|'wechat_sdk'>>>({})
   const nativeOperation=useRef<{startKey:string;attemptId?:string}|null>(null)
@@ -127,6 +129,7 @@ export function useIdentitySession(phoneOnly = false) {
   },[])
   useEffect(()=>{
     if (phoneOnly) return
+    setProviderState('loading')
     const controller=new AbortController()
     void readData<{id:string;enabled:boolean;nativeHandoffEnabled?:boolean;nativeSdkEnabled?:boolean}[]>('/v1/auth/providers',controller.signal).then(async items=>{
       if(!Array.isArray(items)||items.some(item=>!item||!['apple','wechat','google'].includes(item.id)||typeof item.enabled!=='boolean'||['nativeHandoffEnabled','nativeSdkEnabled'].some(key=>item[key as keyof typeof item]!==undefined&&typeof item[key as keyof typeof item]!=='boolean'))||new Set(items.map(item=>item.id)).size!==items.length)throw new Error('Invalid provider capabilities')
@@ -144,12 +147,12 @@ export function useIdentitySession(phoneOnly = false) {
         }
         if(controller.signal.aborted)return
         const transports:Partial<Record<SocialProvider,'browser'|'wechat_sdk'>>={}
-        for(const item of items){const id=item.id as SocialProvider;if(native&&id==='wechat'&&item.nativeSdkEnabled===true&&item.nativeHandoffEnabled===true&&wechatSdk){enabled[id]=true;transports[id]='wechat_sdk'}else{enabled[id]=item.enabled&&(!native||browser.includes(id)&&item.nativeHandoffEnabled===true);if(native&&enabled[id])transports[id]='browser'}}
-        nativeTransports.current=transports;setNativeEnabled(native&&Object.keys(transports).length>0);setProviders(enabled)
+        for(const item of items){const id=item.id as SocialProvider;if(native&&id==='wechat'&&item.enabled&&item.nativeSdkEnabled===true&&item.nativeHandoffEnabled===true&&wechatSdk){enabled[id]=true;transports[id]='wechat_sdk'}else{enabled[id]=item.enabled&&(!native||browser.includes(id)&&item.nativeHandoffEnabled===true);if(native&&enabled[id])transports[id]='browser'}}
+        nativeTransports.current=transports;setNativeEnabled(native&&Object.keys(transports).length>0);setProviders(enabled);setProviderState('ready')
       }
-    }).catch(()=>{if(!controller.signal.aborted)setProviders({apple:false,wechat:false,google:false})})
+    }).catch(()=>{if(!controller.signal.aborted){setProviders({apple:false,wechat:false,google:false});setProviderState('failed')}})
     return()=>controller.abort()
-  },[phoneOnly])
+  },[phoneOnly,providerRetry])
 
   const refresh = useCallback(async (keepForm = false) => {
     activeRead.current?.abort()
@@ -264,6 +267,7 @@ export function useIdentitySession(phoneOnly = false) {
     const currentScope=requestScope(signal)
     if(purpose!=='sign_in'&&view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED')
     if(providers[provider]!==true)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
+    setNotice(null)
     if(purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{})
     currentScope()
     if(isNativeRuntime()){
@@ -431,7 +435,7 @@ export function useIdentitySession(phoneOnly = false) {
 
   const playIntro = !hasSignedIn && !initialEntry.callback && !initialEntry.attempt
   const cancelProvider=async()=>{if(pending?.native)await perform('cancel');else if(isNativeRuntime()&&nativeOperation.current){const old=nativeOperation.current;await nativeAuth('clear',{...(old.attemptId?{attemptId:old.attemptId}:{}),startKey:old.startKey});if(nativeOperation.current===old)nativeOperation.current=null}}
-  return { view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,startProvider,cancelProvider,providerProgress,password,reauthenticated,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
+  return { view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,providerState,retryProviders:()=>setProviderRetry(n=>n+1),startProvider,cancelProvider,providerProgress,password,reauthenticated,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
 }
 
 export type IdentitySession = ReturnType<typeof useIdentitySession>

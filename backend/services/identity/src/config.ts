@@ -35,6 +35,8 @@ export function readConfig() {
   const socialFlag=(name:string)=>{const value=process.env[name]??'false';if(!['true','false'].includes(value))throw new Error('Invalid '+name);return value==='true'}
   const socialProviders={apple:socialFlag('OIDC_APPLE_ENABLED'),google:socialFlag('OIDC_GOOGLE_ENABLED'),wechat:socialFlag('OIDC_WECHAT_ENABLED')}
   const nativeHandoffEnabled=socialFlag('OIDC_NATIVE_HANDOFF_ENABLED')
+  // Logto may have a mock SMS connector even when phone verification is enabled.
+  const smsDeliveryEnabled=socialFlag('OIDC_SMS_DELIVERY_ENABLED')
   const readerId=process.env.LOGTO_ACCOUNT_READ_CLIENT_ID?.trim(),readerSecret=process.env.LOGTO_ACCOUNT_READ_CLIENT_SECRET?.trim(),readerResource=process.env.LOGTO_ACCOUNT_READ_RESOURCE?.trim()
   const readerDatabaseUrl=process.env.LOGTO_ACCOUNT_READ_DATABASE_URL?.trim()
   if(readerDatabaseUrl&&[readerId,readerSecret,readerResource].some(Boolean))throw new Error('Choose one Logto account reader mode')
@@ -61,7 +63,7 @@ export function readConfig() {
   if (giftsServiceToken && !/^[0-9a-f]{64}$/i.test(giftsServiceToken)) throw new Error('Invalid XIJIE_GIFTS_SERVICE_TOKEN')
 
   return {
-    socialProviders,nativeHandoffEnabled,accountReader,
+    socialProviders,nativeHandoffEnabled,smsDeliveryEnabled,accountReader,
     referrals: readReferralsConfig(callback.origin),
     firstPartyExperience: process.env.OIDC_FIRST_PARTY_EXPERIENCE === 'true' ||
       (process.env.NODE_ENV !== 'production' && process.env.OIDC_FIRST_PARTY_EXPERIENCE !== 'false'),

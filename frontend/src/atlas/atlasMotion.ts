@@ -6,11 +6,11 @@ export function clampAtlasIndex(index: number, count: number): number {
   return Math.max(0, Math.min(Math.max(0, count - 1), Math.round(index)))
 }
 
-/** Delta is in CSS pixels; scale converts stage/ruler distance to the shared step. */
+/** Delta is in CSS pixels; scale converts drag distance to the shared step. */
 export function atlasDragPosition(index: number, count: number, delta: number, step: number, scale = 1, visualStart = index): number {
   const position = visualStart - delta * scale / Math.max(1, step)
   const last = Math.max(0, count - 1)
-  // Stay near the adjacent worlds even on the ruler's amplified travel. Include
+  // Stay near the adjacent worlds even on a long swipe. Include
   // a still-animating starting position so interrupting it never jumps on down.
   const first = Math.min(visualStart, Math.max(0, index - 1))
   const final = Math.max(visualStart, Math.min(last, index + 1))

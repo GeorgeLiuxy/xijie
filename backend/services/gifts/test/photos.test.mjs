@@ -17,7 +17,7 @@ async function fixture(t){
  const schema='gift_photos_test_'+randomUUID().replaceAll('-',''),admin=new pg.Pool({connectionString}),pool=new pg.Pool({connectionString,options:'-c search_path='+schema,max:10})
  await admin.query('CREATE SCHEMA '+schema)
  t.after(async()=>{await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end()})
- for(const name of ['001_gifts.sql','002_person_gift_returns.sql','003_gift_delivery_photos.sql','004_referral_rewards.sql','005_album_rewards.sql','006_commerce_core.sql','007_jeepay_checkout.sql','008_financial_operations.sql'])await pool.query(await readFile(new URL('../db/'+name,import.meta.url),'utf8'))
+ for(const name of ['001_gifts.sql','002_person_gift_returns.sql','003_gift_delivery_photos.sql','004_referral_rewards.sql','005_album_rewards.sql','006_commerce_core.sql','007_jeepay_checkout.sql','008_financial_operations.sql','009_play_payments.sql'])await pool.query(await readFile(new URL('../db/'+name,import.meta.url),'utf8'))
  const account=randomUUID(),personId=randomUUID(),worldId=randomUUID(),conversationId=randomUUID(),sessionId=randomUUID(),requests=new Map()
  const state={photoAllowed:true,photoVersion:1,giftAllowed:true,giftVersion:1,person:true,bindCalls:0,modelCalls:0,projected:[]}
  const permissions=()=>({giftStorage:{allowed:state.giftAllowed,authorizationVersion:state.giftVersion},giftPhotoStorage:{allowed:state.photoAllowed,authorizationVersion:state.photoVersion},storyStorage:{allowed:true,authorizationVersion:1},giftReturns:{allowed:true,authorizationVersion:1}})

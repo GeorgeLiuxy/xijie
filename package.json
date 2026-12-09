@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "world:themes": "node deploy/world-themes/server.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "format": "oxfmt"

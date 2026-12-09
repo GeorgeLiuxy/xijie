@@ -9,16 +9,21 @@ import islesLanding from './study/assets/isles/landfall.webp'
  *  · 日光庭院：两轮柔和的太阳同在天上，第二道地平线横过天空
  *  · 潮汐回廊：潮水悬于天际，水光向上流
  *  · 折光星屿：岛屿悬浮于云海，棱镜光与光桥相连
- * 场景摄影来自 Unsplash（Brunxs / Clark Gu / Quentin Baret）。
+ * Unsplash 原图地址仅作为既有本地动态的素材标识。预览统一用内置昼夜画面。
  * ------------------------------------------------------------------ */
 
 const U = (id: string, w: number, h: number) => `https://images.unsplash.com/photo-${id}?w=${w}&h=${h}&fit=crop&auto=format&q=75`
 
-// The same places shown on arrival, available even without a photo CDN.
+// These flat images remain the fallback for the immersive viewer.
 export const DAY_WORLD_SCENES: Record<WorldId, string> = {
   courtyard: `${import.meta.env.BASE_URL}experience/courtyard-v2.jpg`,
   tide: tideLanding,
   isles: islesLanding,
+}
+
+// Non-interactive surfaces must work offline and must never replace a user's own photo.
+export function worldPreview(world: WorldId, night: boolean) {
+  return `${import.meta.env.BASE_URL}world-themes/builtin/${world}-${night ? 'night' : 'day'}.webp`
 }
 
 export type WorldDef = {
@@ -32,33 +37,29 @@ export type WorldDef = {
   shadow: string
   grade: string       // 调色层
   lensTint: string
-  atlas: { x: number; y: number; size: number; sky: string; horizon: string }
 }
 
 export const WORLDS: Record<WorldId, WorldDef> = {
   courtyard: {
     id: 'courtyard', code: 'ELY·01',
-    img: U('1765478212424-31ae078c7e9f', 900, 1500), thumb: U('1765478212424-31ae078c7e9f', 240, 240),
-    base: '#f5f0e6', glow: 'rgba(255,224,168,0.95)', accent: '#e3bf86', shadow: 'rgba(150,110,50,0.45)',
+    img: U('1765478212424-31ae078c7e9f', 900, 1500), thumb: worldPreview('courtyard', false),
+    base: '#f5f0e6', glow: 'rgba(255,186,142,0.95)', accent: '#ffb68c', shadow: 'rgba(150,110,50,0.45)',
     grade: 'linear-gradient(180deg, rgba(255,232,196,0.38) 0%, rgba(255,240,214,0.08) 42%, rgba(246,241,231,0) 70%)',
     lensTint: 'linear-gradient(160deg, rgba(255,236,200,0.28), rgba(90,64,28,0.18))',
-    atlas: { x: 26, y: 54, size: 104, sky: '#293c36', horizon: '#737554' },
   },
   tide: {
     id: 'tide', code: 'ELY·02',
-    img: U('1707489636403-c539c2cdc101', 900, 1500), thumb: U('1707489636403-c539c2cdc101', 240, 240),
-    base: '#edf3f1', glow: 'rgba(186,230,224,0.95)', accent: '#8fc3bd', shadow: 'rgba(40,96,100,0.45)',
-    grade: 'linear-gradient(180deg, rgba(246,214,224,0.22) 0%, rgba(214,236,232,0.08) 45%, rgba(20,60,64,0.12) 100%)',
-    lensTint: 'linear-gradient(160deg, rgba(246,220,230,0.22), rgba(20,70,74,0.22))',
-    atlas: { x: 74, y: 62, size: 92, sky: '#19384a', horizon: '#3a7883' },
+    img: U('1707489636403-c539c2cdc101', 900, 1500), thumb: worldPreview('tide', false),
+    base: '#edf3f1', glow: 'rgba(145,211,255,0.95)', accent: '#96ceff', shadow: 'rgba(51,82,176,0.38)',
+    grade: 'linear-gradient(180deg, rgba(246,214,224,0.22) 0%, rgba(201,225,255,0.08) 45%, rgba(17,44,99,0.12) 100%)',
+    lensTint: 'linear-gradient(160deg, rgba(246,220,230,0.22), rgba(20,58,145,0.22))',
   },
   isles: {
     id: 'isles', code: 'ELY·03',
-    img: U('1764181691924-24489524c938', 900, 1500), thumb: U('1764181691924-24489524c938', 240, 240),
+    img: U('1764181691924-24489524c938', 900, 1500), thumb: worldPreview('isles', false),
     base: '#f0eef4', glow: 'rgba(226,214,248,0.95)', accent: '#c9b9e6', shadow: 'rgba(84,70,130,0.45)',
     grade: 'linear-gradient(180deg, rgba(214,206,240,0.32) 0%, rgba(255,236,214,0.12) 45%, rgba(241,239,244,0) 100%)',
     lensTint: 'linear-gradient(160deg, rgba(226,214,248,0.26), rgba(60,50,100,0.2))',
-    atlas: { x: 52, y: 25, size: 78, sky: '#353450', horizon: '#80769b' },
   },
 }
 
@@ -72,7 +73,7 @@ export function wave(x0: number, x1: number, y: number, amp: number, period: num
 /* ------------------------------ 世界场景 ------------------------------ */
 export function WorldScene({ world, still, className = '' }: { world: WorldId; still?: boolean; className?: string }) {
   const w = WORLDS[world]
-  const img = useContext(NightCtx) ? w.img : DAY_WORLD_SCENES[world]
+  const img = worldPreview(world, useContext(NightCtx))
   return (
     <div className={`absolute inset-0 overflow-hidden ${className}`} aria-hidden>
       <img src={img} alt="" className={`absolute inset-0 h-full w-full object-cover ${still ? '' : 'fx world-breathe'}`} />

@@ -29,7 +29,7 @@ test('local replies survive reopening, stay in their conversation, and are deliv
 })
 
 async function load(path,imports={}) {
-  const source=await readFile(new URL(path,import.meta.url),'utf8')
+  const source=(await readFile(new URL(path,import.meta.url),'utf8')).replaceAll('import.meta.env?.VITE_XIJIE_AUTH_MODE', "'preview'")
   const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React}})
   const exports={}
   vm.runInNewContext(outputText,{exports,require:id=>imports[id]??require(id)})

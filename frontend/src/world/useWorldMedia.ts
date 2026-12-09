@@ -12,6 +12,7 @@ type Controller = {
   element: (track: Track) => HTMLMediaElement | null
   mayPlay: (track: Track) => boolean
   sync: () => void
+  pauseVideo: () => void
   toggleVideo: () => void
   toggleAudio: () => void
 }
@@ -20,11 +21,12 @@ const INITIAL: MediaState = {
 }
 
 /** A visit owns its media; returning from a conversation starts with sound off. */
-export function useWorldMedia({ src, calm = false, suspended = false, ducked = false }: {
+export function useWorldMedia({ src, calm = false, suspended = false, ducked = false, covered = false }: {
   src?: string
   calm?: boolean
   suspended?: boolean
   ducked?: boolean
+  covered?: boolean
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<HTMLAudioElement>(null)
@@ -42,7 +44,7 @@ export function useWorldMedia({ src, calm = false, suspended = false, ducked = f
     let alive = true
     let previousCalm = options.current.calm
     let previousReduced = motion.matches
-    const wanted = { video: !previousCalm && !previousReduced, audio: false }
+    const wanted = { video: !covered && !previousCalm && !previousReduced, audio: false }
     const failed = { video: false, audio: false }
     const pending = { video: false, audio: false }
     const sequence = { video: 0, audio: 0 }
@@ -152,6 +154,7 @@ export function useWorldMedia({ src, calm = false, suspended = false, ducked = f
 
     const engine: Controller = {
       element, mayPlay, sync,
+      pauseVideo: () => { wanted.video = false; stop('video') },
       toggleVideo: () => toggle('video'), toggleAudio: () => toggle('audio'),
     }
     controller.current = engine
@@ -204,6 +207,9 @@ export function useWorldMedia({ src, calm = false, suspended = false, ducked = f
   }, [src])
 
   useEffect(() => { controller.current?.sync() }, [calm, suspended, ducked])
+  // Returning to the panorama stops even a manually started film in reduced
+  // motion, without interrupting an independently selected ambient soundtrack.
+  useEffect(() => { if (covered) controller.current?.pauseVideo() }, [covered])
   const toggleVideo = useCallback(() => controller.current?.toggleVideo(), [])
   const toggleAudio = useCallback(() => controller.current?.toggleAudio(), [])
   return { videoRef, audioRef, ...state, toggleVideo, toggleAudio }

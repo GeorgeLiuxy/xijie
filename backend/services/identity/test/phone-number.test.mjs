@@ -5,10 +5,10 @@ import { NestFactory } from '@nestjs/core'
 import { IdentityErrors, IdentityModule } from '../dist/http.js'
 
 test('phone entry points reject malformed mainland mobile numbers before contacting a provider', async t => {
-  const config = { origin: 'http://127.0.0.1', secure: false }
+  const config = { origin: 'http://127.0.0.1', secure: false, smsDeliveryEnabled: true }
   const calls = []
   const challenge = async ({ phone }) => { calls.push(phone); return { id: randomUUID() } }
-  const passwords = { start: challenge, login: async ({ phone }) => { calls.push(phone); return 'test-session' } }
+  const passwords = { policy: async () => ({ smsEnabled: true }), start: challenge, login: async ({ phone }) => { calls.push(phone); return 'test-session' } }
   const module = IdentityModule.register(config, {}, {}, {}, { start: challenge }, undefined, undefined, undefined, undefined, passwords)
   const app = await NestFactory.create(module, { logger: false })
   t.after(() => app.close())

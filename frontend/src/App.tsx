@@ -1,12 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useAppearance } from './useAppearance'
 import { LangProvider, useI18n, isZh, fmtTime, letterReply, buildReply, type WorldId } from './i18n'
-import { accountOwner, accountStateKey, loadState, loadUser, withLocalIdentity, withPersonIdentity, isNight, nid, seedPosts, echoesFor, echoForMemory, STORE, USER_STORE, type Author, type Chats, type Msg, type Person, type Post, type Theme, type User } from './model'
+import { accountOwner, accountStateKey, loadState, loadUser, withLocalIdentity, withPersonIdentity, nid, seedPosts, echoesFor, echoForMemory, STORE, USER_STORE, type Author, type Chats, type Msg, type Person, type Post, type Theme, type User } from './model'
 import { I, Toast, ToneCtx, NightCtx, fxPrefs, type BarTone } from './ui'
 import { StatusBar, ReturnSplash, AuthFlow, BottomNav, MePage, type EmbeddedAuthControls, type NavKey } from './shell'
 import { useIdentitySession, type IdentitySession } from './auth/useIdentitySession'
 import { DeletionProgress } from './auth/DataRights'
 import { observeDeletionReceipt, readDeletionReceipt } from './auth/dataRightsClient'
 import { Atlas, WorldView, type AtlasView, type WorldPlaceView, type Rect } from './home'
+import { transitionAtlasWorld } from './atlas/worldTransition'
+import { GuestWorlds } from './world/GuestWorlds'
+import { PlayBilling } from './commerce/PlayBilling'
+import type { WorldVisit } from './world/worldTheme'
 import { contentZoomStyle, hasLegacyZoomBounds } from './mobile/layout'
 import { Home, ProductUpdates, type HomeRecommendation } from './Conversations'
 import { deferredPage } from './deferredPage'
@@ -96,7 +101,7 @@ type Route =
   | { s: 'person'; id: number; captureOperationId?: string; captureRequestId?: string; branch?:StoryBranch; origin?: Rect; landed?: boolean; focusMessageId?: number; anchor?: ConversationAnchor; memoryId?: number; letter?: boolean; call?: 'voice' | 'video'; from?: Route }
   | { s: 'profile'; id: number; letterId?: string; from?: Route }
   | { s: 'moments'; author: number; focusGiftId?: string; returnToGift?: { personId: number; options: GiftOpenOptions }; from?: Route }
-  | { s: 'world'; world: WorldId; view?: WorldPlaceView; from?: Route }
+  | { s: 'world'; world: WorldId; visit: WorldVisit; view?: WorldPlaceView; from?: Route }
   | { s: 'gather'; world: WorldId; worldId?: string; focusMessageId?: number; anchor?: ConversationAnchor; from?: Route }
 
 function hasGiftReturn(route: Route): boolean {
@@ -149,7 +154,7 @@ function ContextLoading({ label, onClose }: { label: string; onClose: () => void
 function AppInner({ identity, deletionOverlay, authEntry }: { identity?: IdentitySession; deletionOverlay?: React.ReactNode; authEntry?: {method:'sms'|'password';message:string;setMethod:(method:'sms'|'password')=>void;setMessage:(message:string)=>void} }) {
   const native = isNativeRuntime()
   const { lang, t } = useI18n()
-  const serviceMode = identity !== undefined
+  const serviceMode = import.meta.env.VITE_XIJIE_AUTH_MODE === 'service' || identity !== undefined
   const verified = identity?.view.kind === 'signed-in' ? identity.view : null
   const captureIdentity = verified ? { accountId: verified.account.id, sessionId: verified.session.id } : undefined
   setChatCaptureIdentity(captureIdentity)
@@ -188,7 +193,9 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', refresh)
     return () => { clearInterval(timer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh) }
   }, [memoryService, peopleRecords])
-  const [peopleLoad, setPeopleLoad] = useState<'loading' | 'ready' | 'error'>(serviceMode && canSeek ? 'loading' : 'ready')
+  const [peopleReadState, setPeopleLoad] = useState<'loading' | 'ready' | 'error'>(serviceMode ? 'loading' : 'ready')
+  // An unavailable People service is not an empty address book.
+  const peopleLoad = verified && !canSeek ? 'error' : peopleReadState
   const peopleRead = useRef<AbortController | null>(null)
   const peopleIds = useRef(new Map<string, number>())
   const [conversationWorlds, setConversationWorlds] = useState<WorldCard[]>([])
@@ -209,7 +216,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     peopleRead.current = controller
     setPeopleLoad('loading')
     try {
-      const [records, worlds] = await Promise.all([readConfirmedPeople(serviceSessionId, controller.signal), readConversationWorlds(serviceSessionId, controller.signal)])
+      const { records, worlds } = await readConfirmedPeople(serviceSessionId, controller.signal)
       if (!controller.signal.aborted) {
         setPeople(records.map(({ person, world }) => personView(person, world)))
         setConversationWorlds(worlds)
@@ -226,6 +233,10 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     void loadPeople()
     return () => peopleRead.current?.abort()
   }, [loadPeople])
+  function retryPeople() {
+    if (verified && !canSeek) void refreshIdentity?.()
+    else void loadPeople()
+  }
   const [chats, setChats] = useState<Chats>(() => withoutGiftMessages(boot?.chats))
   const [conversationSummaries, setConversationSummaries] = useState<ConversationSummary[]>([])
   const summariesRead = useRef<AbortController | null>(null)
@@ -244,6 +255,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   const [sound, setSound] = useState(boot?.sound ?? false)
   const [route, setRoute] = useState<Route>(() => identity?.arrival === 'same-account' ? { s: 'me' } : { s: 'home' })
   const [guestJourney, setGuestJourney] = useState(false)
+  const [guestWorlds, setGuestWorlds] = useState(false)
   const [guestTransfer, setGuestTransfer] = useState(false)
   const guestTransferAvailable = useGuestTransferAvailable(verified?.account.id)
   const [switchingAccount, setSwitchingAccount] = useState(false)
@@ -385,14 +397,14 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   const [intro, setIntro] = useState(() => !user && (identity?.playIntro ?? true))
   const frame = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
-  const night = isNight(theme)
+  const night = useAppearance(theme)
   const draftOwner = verified ? `account.${verified.account.id}` : user ? accountOwner(user) : 'login.undefined'
   usePreviewReplies(!serviceMode && user ? draftOwner : null, chats, setChats)
   const postDraft = useMomentsPostDraft(draftOwner, verified?.account.id, verified?.session.id ?? (previewUser ? previewUser.postDraftSession ?? 'preview' : undefined))
   const spaceProps = {
     postDraft,
     readStatus: serviceMode ? (peopleLoad === 'ready' ? socialStore.readStatus : peopleLoad) : undefined,
-    onRetryRead: () => { if (peopleLoad === 'error') void loadPeople(); else void socialService?.refresh(true) },
+    onRetryRead: () => { if (peopleLoad === 'error') retryPeople(); else void socialService?.refresh(true) },
   }
   const giftContext = verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh } : undefined
   const personReminders=useServiceReminders(giftContext)
@@ -524,6 +536,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     closeGift()
   }
   function seekForGift(options: GiftOpenOptions = {}) {
+    if (!canSeek) return unavailable('寻找 TA')
     setGiftResume(options)
     setGiftHub(false)
     setRoute({ s: 'seek', from: route })
@@ -725,15 +738,16 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     setTones((s) => [...s, { id, tone }])
     return () => setTones((s) => s.filter((x) => x.id !== id))
   }, [])
-  const barTone: BarTone = iris ? 'light' : tones.length ? tones[tones.length - 1].tone : 'dark'
+  const checkingSession = identity?.view.kind === 'checking'
+  const barTone: BarTone = iris || checkingSession || !tones.length ? (night ? 'light' : 'dark') : tones[tones.length - 1].tone
   useEffect(() => {
     if (!native) return
     const bridge = (window as Window & { Capacitor?: { nativePromise?: (plugin: string, method: string, options: object) => Promise<unknown> } }).Capacitor
     if (!bridge?.nativePromise) return
     let active = true
     const syncBars = () => {
-      const canvas = getComputedStyle(frame.current ?? document.documentElement).getPropertyValue('--color-canvas').trim()
-      const color = barTone === 'light' && !night ? '#0a1719' : canvas
+      const surface = barTone === 'light' && !night ? '--color-abyss' : '--color-canvas'
+      const color = getComputedStyle(frame.current ?? document.documentElement).getPropertyValue(surface).trim()
       // The OS owns the clock and navigation buttons; its inset surface needs
       // a matching background when an older WebView uses native safe-area padding.
       void bridge.nativePromise!('SystemBars', 'setStyle', { style: barTone === 'light' ? 'DARK' : 'LIGHT' })
@@ -748,10 +762,10 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   /* ----------------------- 开场：虹膜打开，进入此岸 ----------------------- */
   useLayoutEffect(() => {
     if (!iris || !content.current) return
-    if (fxPrefs.calm) { const id = window.setTimeout(() => setIris(null), 350); return () => clearTimeout(id) }
+    if (fxPrefs.calm) { const id = window.setTimeout(() => setIris(null), 100); return () => clearTimeout(id) }
     const a = content.current.animate(
       [{ clipPath: 'circle(0px at 50% 44%)' }, { clipPath: 'circle(150% at 50% 44%)' }],
-      { duration: 680, delay: iris === 'return' ? 720 : 60, easing: 'cubic-bezier(0.16,1,0.3,1)', fill: 'backwards' },
+      { duration: 420, delay: iris === 'return' ? 180 : 0, easing: 'cubic-bezier(0.16,1,0.3,1)', fill: 'backwards' },
     )
     a.onfinish = () => setIris(null)
     return () => a.cancel()
@@ -776,13 +790,27 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
 
   /* 倾斜视差：透镜高光随手机（或指针）移动 */
   useEffect(() => {
+    let pending = 0
+    let x = 0, y = 0
+    const draw = () => {
+      pending = 0
+      const el = frame.current
+      if (!el || fxPrefs.calm || document.hidden) return
+      const tx = x.toFixed(2), ty = y.toFixed(2)
+      if (el.style.getPropertyValue('--tx') !== tx) el.style.setProperty('--tx', tx)
+      if (el.style.getPropertyValue('--ty') !== ty) el.style.setProperty('--ty', ty)
+    }
     const onOrient = (e: DeviceOrientationEvent) => {
-      const el = frame.current; if (!el || fxPrefs.calm || e.gamma == null || e.beta == null) return
-      el.style.setProperty('--tx', Math.max(-1, Math.min(1, e.gamma / 35)).toFixed(3))
-      el.style.setProperty('--ty', Math.max(-1, Math.min(1, (e.beta - 45) / 35)).toFixed(3))
+      if (fxPrefs.calm || document.hidden || e.gamma == null || e.beta == null) return
+      x = Math.max(-1, Math.min(1, e.gamma / 35))
+      y = Math.max(-1, Math.min(1, (e.beta - 45) / 35))
+      if (!pending) pending = window.requestAnimationFrame(draw)
     }
     window.addEventListener('deviceorientation', onOrient)
-    return () => window.removeEventListener('deviceorientation', onOrient)
+    return () => {
+      window.removeEventListener('deviceorientation', onOrient)
+      if (pending) window.cancelAnimationFrame(pending)
+    }
   }, [])
   const onTilt = (e: React.PointerEvent) => {
     const el = frame.current; if (!el || fxPrefs.calm || e.pointerType !== 'mouse') return
@@ -837,12 +865,17 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   const openPerson = (id: number, focusMessageId?: number, anchor?: ConversationAnchor) => {
     setRoute({ s: 'person', id, focusMessageId, anchor, from: route })
   }
-  const openWorld = (world: WorldId, personId?: number) => setRoute({ s: 'world', world, view: personId === undefined ? undefined : { personId }, from: route })
+  const openWorld = (world: WorldId, personId?: number) => setRoute({ s: 'world', world, visit: {}, view: personId === undefined ? undefined : { personId }, from: route })
   const openGather = (world: WorldId, focusMessageId?: number, anchor?: ConversationAnchor, worldId?: string) => {
     setRoute({ s: 'gather', world, worldId, focusMessageId, anchor, from: route })
   }
   const openProfile = (id: number) => setRoute({ s: 'profile', id, from: route })
-  const backFrom = (r: Route) => setRoute(('from' in r && r.from) ? r.from : { s: 'home' })
+  const backFrom = (r: Route) => {
+    const target: Route = ('from' in r && r.from) ? r.from : { s: 'home' }
+    if (r.s === 'world' && target.s === 'atlas') {
+      transitionAtlasWorld('out', () => setRoute(current => current === r ? target : current))
+    } else setRoute(target)
+  }
   const updatePerson = (id: number, patch: Partial<Person>) => {
     if (serviceMode) return unavailable('此项资料保存')
     setPeople((ps) => ps.map((p) => (p.id === id ? { ...p, ...patch } : p)))
@@ -877,8 +910,16 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     cancelAccountSwitch()
   }
   function openSeek(clue?: string) {
-    if (canSeek) setRoute({ s: 'seek', clue, from: route })
+    if (!canSeek) return unavailable('寻找 TA')
+    setRoute({ s: 'seek', clue, from: route })
   }
+  useEffect(() => {
+    if (route.s === 'seek' && !canSeek) {
+      setGiftResume(null)
+      backFrom(route)
+      unavailable('寻找 TA')
+    }
+  }, [route, canSeek])
   const finishLogin = (signedIn: User) => {
     const account = withLocalIdentity(signedIn)
     const owner = accountOwner(account)
@@ -925,22 +966,24 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
   }, { client: personPhotoState.client, prepare: preparePhotos })
   useEffect(() => { if ((route.s === 'person' || route.s === 'profile') && !current) setRoute({ s: 'home' }) }, [route, current])
   const navKey: NavKey | null = route.s === 'home' || route.s === 'space' || route.s === 'atlas' || route.s === 'me' ? route.s : null
-  const overlayOpen = !!checkout || giftHub || systemInbox || invites || !!gift || !!incomingGiftId || mySpaceOpen || updatesOpen || guestJourney || guestTransfer
+  const overlayOpen = !!checkout || giftHub || systemInbox || invites || !!gift || !!incomingGiftId || mySpaceOpen || updatesOpen || guestJourney || guestWorlds || guestTransfer
   const canShowRecommendation = !serviceMode && !iris && !overlayOpen && !rewardNotice && !deliveryError
-  const checkingSession = identity?.view.kind === 'checking'
   const embedded: EmbeddedAuthControls | undefined = identity && {
     state: identity.view.kind === 'unavailable' ? 'unavailable' : 'ready',
     providers:identity.providers,
+    providerState:identity.providerState,
+    retryProviders:identity.retryProviders,
     startProvider:(provider,signal,acceptedTerms)=>identity.startProvider(provider,switchingAccount?'switch':'sign_in',signal,acceptedTerms),
     cancelProvider:identity.cancelProvider,
     requestCode: (dial, phone, signal, acceptedTerms) => identity.requestCode(switchingAccount ? 'switch' : 'sign_in', dial, phone, signal, acceptedTerms),
     verifyCode: identity.verifyCode,
     onComplete: identity.completeEmbedded,
-    onRetry: () => { void identity.refresh() },
+    onRetry: () => { void identity.refresh(true) },
     password: identity.password,
     purpose: switchingAccount ? 'switch' : 'sign_in',
     onPasswordComplete: identity.completePassword,
     providerPending: !!identity.pending?.native,
+    providerNotice: identity.notice,
     providerProgress: identity.providerProgress,
   }
 
@@ -962,21 +1005,22 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
     <GiftServiceContext.Provider value={giftService}>
     <ToneCtx.Provider value={pushTone}>
       <NightCtx.Provider value={night}>
-      <div data-tone={night ? 'night' : 'day'} className="app-shell min-h-screen w-full flex items-center justify-center py-0 sm:py-8">
+      <div data-tone={night ? 'night' : 'day'} data-world-view={route.s === 'world' || undefined} className="app-shell min-h-screen w-full flex items-center justify-center py-0 sm:py-8">
         <div ref={frame} onPointerMove={onTilt}
-          className={`app-device-frame ${night ? 'night' : ''} ${calm ? 'calm' : ''} relative w-full max-w-[393px] h-[852px] max-h-screen sm:max-h-[calc(100dvh-64px)] bg-abyss overflow-hidden shadow-[0_40px_100px_-30px_rgba(20,40,40,0.55)] ring-1 ring-black/10 sm:rounded-[46px] isolate`}>
+          className={`app-device-frame ${night ? 'night' : ''} ${calm ? 'calm' : ''} relative w-full max-w-[393px] h-[852px] max-h-screen sm:max-h-[calc(100dvh-64px)] bg-abyss overflow-hidden shadow-[0_40px_100px_-30px_rgba(35,37,83,0.48)] ring-1 ring-black/10 sm:rounded-[46px] isolate`}>
+          <PlayBilling context={giftContext} onChanged={() => void giftService?.refresh()}>
           <ContentReports context={giftContext}>
-          {(iris || checkingSession) && <ReturnSplash worlds={iris === 'return' ? [...new Set(people.map((p) => p.world))] : []} />}
-          <StatusBar tone={checkingSession ? 'light' : barTone} />
+          {(iris || checkingSession) && <ReturnSplash checking={checkingSession && !iris} worlds={iris === 'return' ? [...new Set(people.map((p) => p.world))] : []} />}
+          {route.s !== 'world' && <StatusBar tone={barTone} />}
 
           <div ref={content} className="absolute inset-0 z-10" style={contentZoomStyle(zoomed ? ZOOM : 1, legacyZoomBounds)}>
             <div className="absolute inset-0" hidden={switchingAccount} inert={overlayOpen || switchingAccount}>
             {checkingSession && <p role="status" className="sr-only">{isZh(lang) ? '正在确认会话…' : 'Checking your session…'}</p>}
-            {!user && !checkingSession && (embedded ? <AuthFlow intro={intro} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message} onGuest={() => setGuestJourney(true)} /> : <AuthFlow intro={intro} onDone={finishLogin} />)}
+            {!user && !checkingSession && (embedded ? <AuthFlow intro={intro} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message} onGuest={() => setGuestJourney(true)} onExplore={() => setGuestWorlds(true)} /> : <AuthFlow intro={intro} onTheme={setTheme} onDone={finishLogin} />)}
             {user && route.s === 'home' && (
-              <Home people={people} chats={visibleChats} query={route.query ?? ''} serviceAccount={serviceMode} canSeek={canSeek}
+              <Home returnKey={route} people={people} chats={visibleChats} query={route.query ?? ''} serviceAccount={serviceMode} canSeek={canSeek}
                 searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh } : undefined}
-                peopleLoad={peopleLoad} onRetryPeople={() => { void loadPeople() }}
+                peopleLoad={peopleLoad} onRetryPeople={retryPeople}
                 giftOwner={draftOwner} onGifts={openGiftHub} onInvite={openInvites}
                 onSystem={openSystemInbox} systemCount={giftService ? giftService.totalCount+personReminders.snapshot.notices.length : giftLedger.usedRewards.length}
                 systemPreview={giftService ? personReminders.snapshot.notices[0]&&(!giftService.notifications[0]||Date.parse(personReminders.snapshot.notices[0].createdAt)>Date.parse(giftService.notifications[0].createdAt))?reminderText(personReminders.snapshot.notices[0],isZh(lang)):giftService.notifications[0] ? giftNoticeText(giftService.notifications[0].type, isZh(lang)) : isZh(lang) ? '查看通知' : 'View notices' : undefined}
@@ -1025,7 +1069,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 onConnecting={startConversationPageLoad} onDone={finishSeeking} />
             )}
             {user && route.s === 'person' && current && (
-              <PersonSpace key={JSON.stringify([draftOwner, current.id,route.branch?.id])} serviceAccount={serviceMode} draftOwner={draftOwner} person={route.branch?{...currentWithLetters!,world:route.branch.scene.world.code}:currentWithLetters!} people={people} chat={route.branch?undefined:visibleChats[String(current.id)]}
+              <PersonSpace returnKey={route} key={JSON.stringify([draftOwner, current.id,route.branch?.id])} serviceAccount={serviceMode} draftOwner={draftOwner} person={route.branch?{...currentWithLetters!,world:route.branch.scene.world.code}:currentWithLetters!} people={people} chat={route.branch?undefined:visibleChats[String(current.id)]}
                 managed={managedPerson}
                 letterService={letterStore.service}
                 memoryService={memoryService}
@@ -1060,7 +1104,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 memoryService={memoryService}
                 giftOwner={draftOwner} onGift={(options) => openGift(current.id, options)}
                 onBack={() => backFrom(route)}
-                onChat={() => (route.from?.s === 'person' && route.from.id === current.id ? setRoute({ ...route.from, origin: undefined, landed: true }) : setRoute({ s: 'person', id: current.id, landed: true, from: route }))}
+                onChat={() => (route.from?.s === 'person' && route.from.id === current.id ? setRoute(route.from.origin ? { ...route.from, origin: undefined, landed: true } : route.from) : setRoute({ s: 'person', id: current.id, landed: true, from: route }))}
                 onCall={(mode) => setRoute({ s: 'person', id: current.id, landed: true, call: mode, from: route })}
                 onSpace={() => setRoute({ s: 'moments', author: current.id, from: route })} onWorld={() => openWorld(current.world, current.id)}
                 onUpdate={(patch) => updatePerson(current.id, patch)} onDelete={() => deletePerson(current.id)} managed={managedPerson}
@@ -1068,10 +1112,14 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 onToggleLarge={() => setLarge((v) => !v)} onToggleRead={() => setReadAloud((v) => !v)} />
             )}
             {user && route.s === 'world' && (
-              <WorldView key={route.world} world={route.world} people={people} memoryService={memoryService} calm={calm} serviceContext={giftContext}
+              <WorldView key={route.world} world={route.world} visit={route.visit} people={people} memoryService={memoryService} calm={calm} serviceContext={giftContext}
                 giftOwner={draftOwner} onGiftReceipt={(personId, receiptId) => openGift(personId, { tab: 'receipts', receiptId })}
                 onStory={(id,branch)=>setRoute({s:'person',id,branch,landed:true,from:route})}
                 view={route.view} onView={view => setRoute({ ...route, view })}
+                onAtlas={() => {
+                  const target: Route = route.from?.s === 'atlas' ? route.from : { s: 'atlas', view: { world: route.world } }
+                  transitionAtlasWorld('out', () => setRoute(current => current === route ? target : current))
+                }}
                 onBack={() => backFrom(route)} onOpen={openProfile}
                 onTalk={(id, memoryId) => setRoute({ s: 'person', id, memoryId, from: {
                   ...route, view: { ...route.view, personId: id, ...(memoryId === undefined ? {} : { near: true, memoryId }) },
@@ -1127,6 +1175,7 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
                 {serviceMode && !giftContext ? <ContextLoading label={isZh(lang) ? '订单记录' : 'Order history'} onClose={closeCheckout} /> : <CheckoutPreview owner={draftOwner} initialView={checkout} onClose={closeCheckout} serviceContext={giftContext} onChanged={() => void giftService?.refresh()} onUnavailable={() => unavailable('购买')} />}
               </Suspense>}
             </Suspense>
+            {!user && embedded && guestWorlds && <GuestWorlds onBack={() => setGuestWorlds(false)} onSignIn={() => { setIntro(false); setGuestWorlds(false) }} />}
             {!user && embedded && <GuestJourney open={guestJourney} onClose={() => setGuestJourney(false)} onSignIn={() => { setIntro(false); setGuestJourney(false) }} />}
             {verified && guestTransfer && memoryService && <GuestTransfer accountId={verified.account.id} accountLabel={user?.nick ?? verified.account.displayName}
               people={people} service={memoryService} onClose={() => setGuestTransfer(false)} onSeek={seed => {
@@ -1138,11 +1187,12 @@ function AppInner({ identity, deletionOverlay, authEntry }: { identity?: Identit
           </div>
 
           <GiftWishGlow owner={draftOwner} receipt={giftWish?.owner === draftOwner ? giftWish.receipt : undefined} calm={calm} />
-          {!native && <div data-preview-home-indicator className="absolute bottom-1.5 inset-x-0 z-[120] flex justify-center pointer-events-none">
+          {!native && route.s !== 'world' && <div data-preview-home-indicator className="absolute bottom-1.5 inset-x-0 z-[120] flex justify-center pointer-events-none">
             <div className={`h-1 w-32 rounded-full transition-colors duration-500 ${barTone === 'light' ? 'bg-pearl/45' : 'bg-ink/25'}`} />
           </div>}
           {(serviceNotice || memoryStore.notice || socialStore.notice) && <div className="pointer-events-none absolute inset-0 z-[150]"><Toast key={!serviceNotice && !memoryStore.notice ? socialStore.noticeId : undefined} text={serviceNotice ?? memoryStore.notice ?? socialStore.notice!} dark={night} action={!serviceNotice && !memoryStore.notice ? socialStore.noticeAction : undefined} /></div>}
           </ContentReports>
+          </PlayBilling>
         </div>
       </div>
       </NightCtx.Provider>

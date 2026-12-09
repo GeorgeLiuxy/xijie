@@ -4,6 +4,11 @@
 /mobile/ios/build.sh text eol=lf
 /backend/services/**/db/*.sql text eol=lf
 
+# Match the Android WebView bundle and HTTPS deployment across Windows and Linux.
+/frontend/index.html text eol=lf
+/frontend/public/legal/*.txt text eol=lf
+/frontend/public/world-themes/builtin.json text eol=lf
+
 # Source media and Gradle Wrapper are checked in as binaries.
 *.jpg binary
 *.mp4 binary

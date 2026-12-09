@@ -14,7 +14,7 @@
     {"id":"private-echoes","service":"social","entry":"echo-worker","envFile":"private/social.env","enabled":false},
     {"id":"shared-albums","service":"social","entry":"albums-worker","envFile":"private/social.env","enabled":false},
     {"id":"media-processing","service":"media","entry":"worker","envFile":"private/media.env","enabled":false},
-    {"id":"commerce-deliveries","service":"gifts","entry":"worker","envFile":"private/gifts.env","enabled":false},
+    {"id":"gifts-settlement-worker","service":"gifts","entry":"worker","envFile":"private/gifts.env","enabled":false},
     {"id":"character-gift-returns","service":"gifts","entry":"return-worker","envFile":"private/gifts.env","enabled":false},
     {"id":"data-rights","service":"identity","entry":"rights-worker","envFile":"private/identity.env","enabled":false},
     {"id":"public-reports","service":"identity","entry":"reports-worker","envFile":"private/identity.env","enabled":false}

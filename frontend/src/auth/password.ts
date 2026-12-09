@@ -1,7 +1,7 @@
 export type SocialProvider = 'apple' | 'google' | 'wechat'
 export type AuthPurpose = 'sign_in' | 'switch' | 'reauthenticate'
 export type PasswordPolicy = {
-  enabled: boolean; resetEnabled: boolean
+  enabled: boolean; resetEnabled: boolean; smsEnabled?: boolean
   policy: { minimumLength: number; maximumLength: number; minimumCharacterTypes: number; asciiOnly: boolean; rejectsPwned: boolean; rejectsRepetition: boolean; rejectsUserInfo: boolean }
 }
 export type AuthenticationMethods = { password: { canManage: boolean; phoneBound: boolean; maskedPhone: string | null }; reauthenticationMethods: { sms: boolean; social: SocialProvider[] } }
@@ -26,7 +26,7 @@ export const authUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9
 const record = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 const provider = (value: unknown): value is SocialProvider => ['apple', 'google', 'wechat'].includes(String(value))
 export function validPasswordPolicy(v: unknown): v is PasswordPolicy {
-  if (!record(v) || typeof v.enabled !== 'boolean' || typeof v.resetEnabled !== 'boolean' || !record(v.policy)) return false
+  if (!record(v) || typeof v.enabled !== 'boolean' || typeof v.resetEnabled !== 'boolean' || (v.smsEnabled !== undefined && typeof v.smsEnabled !== 'boolean') || !record(v.policy)) return false
   const p = v.policy
   return Number.isSafeInteger(p.minimumLength) && p.minimumLength > 0 && Number.isSafeInteger(p.maximumLength) && p.maximumLength >= p.minimumLength && p.maximumLength <= 4096
     && Number.isSafeInteger(p.minimumCharacterTypes) && p.minimumCharacterTypes >= 0 && p.minimumCharacterTypes <= 4
@@ -64,12 +64,12 @@ export function passwordRules(value: PasswordPolicy, zh: boolean) {
 export function socialFailure(error: unknown, zh: boolean) {
   if ((error as {code?:string})?.code === 'TERMS_CHANGED') return passwordFailure(error, zh)
   const code=(error as {code?:string})?.code
-  if(code==='WECHAT_NOT_INSTALLED')return zh?'手机上还没有安装微信，请先安装，或使用手机号登录。':'WeChat is not installed. Install it or sign in with your phone number.'
+  if(code==='WECHAT_NOT_INSTALLED')return zh?'手机上还没有安装微信，请先安装微信再试。':'Install WeChat on your phone and try again.'
   if(code==='WEBVIEW_OUTDATED')return zh?'请更新 Android System WebView 或 Chrome 后重试。':'Update Android System WebView or Chrome, then try again.'
   if(code==='AUTH_CANCELLED')return zh?'已取消这次授权，可以重新选择登录方式。':'Authorization was cancelled. You can choose a sign-in method again.'
-  if(code==='AUTH_DENIED')return zh?'授权未获允许，还没有登录。可以重新授权，或使用手机号。':'Authorization was denied; you have not signed in. Try again or use your phone number.'
+  if(code==='AUTH_DENIED')return zh?'授权未获允许，还没有登录。你可以重新授权。':'Authorization was denied. Try authorizing again.'
   if(code==='AUTH_RESTART_REQUIRED')return zh?'这次授权已无法继续，请取消后重新授权。':'This authorization cannot be continued. Cancel it and start again.'
   if(code==='AUTH_RESULT_UNKNOWN')return zh?'授权结果尚未确认，会继续检查这一次授权，请稍后回来查看。':'Authorization is not confirmed yet. This same attempt will be checked again; return shortly.'
-  if(code==='WECHAT_NOT_CONFIGURED'||code==='AUTH_PROVIDER_UNAVAILABLE')return zh?'这个登录方式暂未开通，请使用手机号登录。':'This sign-in method is not available yet. Use your phone number.'
-  return zh?'这次授权未能完成，请重试或使用手机号登录。':'Authorization did not complete. Try again or use your phone number.'
+  if(code==='WECHAT_NOT_CONFIGURED'||code==='AUTH_PROVIDER_UNAVAILABLE')return zh?'这个登录方式暂时不可用，请稍后重试。':'This sign-in method is currently unavailable. Try again later.'
+  return zh?'这次授权未能完成，请重试。':'Authorization did not complete. Try again.'
 }

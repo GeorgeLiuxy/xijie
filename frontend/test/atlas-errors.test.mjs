@@ -19,3 +19,26 @@ test('atlas failed search retains its clue, offers in-place retry and never labe
 test('old query and session failures cannot publish or report after a newer render even before effect cleanup',async()=>{
  for(const change of ['query','session']){const late=defer();let reports=0;const first={search:()=>late.promise,report:()=>reports++},second={search:async()=>[],report:()=>reports++},p=props(first),h=harness();h.render(p);h.timers();const next=change==='query'?{...p,query:'新线索'}:{...p,memoryService:second};h.render(next,false);late.reject(Error('old failure'));await settle();assert.equal(reports,0);let tree=h.render(next,false);assert(!text(tree).includes('暂时无法搜索记忆'));h.flush();h.close()}
 })
+
+test('a service search only opens matching ownership and never hands a stale record to the local reader', async () => {
+  const h = harness()
+  const service = { search: async () => [
+    { kind: 'memory', personId: 'owner', memoryId: 'right', title: 'This page' },
+    { kind: 'memory', personId: 'owner', memoryId: 'wrong', title: 'Other owner' },
+  ] }
+  const p = { ...props(service), people: [{ id: 5, serverId: 'owner', world: 'courtyard', name: '阿澄', memories: [
+    { id: 1, serverId: 'right', personServerId: 'owner' },
+    { id: 2, serverId: 'wrong', personServerId: 'other' },
+  ] }] }
+  h.render(p)
+  h.timers()
+  await settle()
+  const hits = all(h.render(p)).filter(node => node.props.className === 'atlas-clue-hit')
+  assert.equal(hits.length, 1)
+  hits[0].props.onClick({ currentTarget: { focus() {} } })
+  const reader = props => all(h.render(props)).find(node => node.type === 'Reader')
+  assert.equal(reader(p).props.memory.serverId, 'right')
+  assert.equal(reader({ ...p, memoryService: undefined }), undefined)
+  assert.equal(reader({ ...p, memoryService: { ...service } }), undefined)
+  h.close()
+})

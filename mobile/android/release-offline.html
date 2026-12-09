@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>西界 · 连接中断</title>
+  <style>
+    :root { color-scheme:light dark; --page:#fffdf9; --ink:#172440; --warm:#ffddd0; --cool:#dce6ff; --accent:#3758c8; }
+    @media (prefers-color-scheme:dark) {
+      :root { --page:#10162b; --ink:#f4f5ff; --warm:#482737; --cool:#26346a; --accent:#afbdff; }
+    }
+    body {
+      min-height:100vh; margin:0; display:grid; place-items:center; color:var(--ink);
+      background:radial-gradient(ellipse at top left,var(--warm),transparent 58%),
+        radial-gradient(ellipse at bottom right,var(--cool),transparent 64%),var(--page);
+      font:16px/1.7 system-ui,sans-serif;
+    }
+    main { max-width:22em; padding:48px 28px; padding-block:max(48px,env(safe-area-inset-top)) max(48px,env(safe-area-inset-bottom)); }
+    small { color:var(--accent); letter-spacing:.18em; }
+    h1 { margin:16px 0 6px; font-size:26px; }
+    p { margin:0 0 30px; }
+    a { display:inline-block; border-radius:16px; padding:12px 32px; font-weight:600;
+        background:linear-gradient(110deg,#305ecf,#604cc8); color:white; text-decoration:none; }
+    a:focus-visible { outline:3px solid var(--accent); outline-offset:4px; }
+  </style>
+</head>
+<body>
+  <main>
+    <small>西界 · ELYNEAR</small>
+    <h1>暂时无法连接</h1>
+    <p>请检查网络连接，或稍后再试。</p>
+    <a href="{{APP_HOME}}">重新连接</a>
+  </main>
+</body>
+</html>

@@ -17,7 +17,12 @@ const currentColumns=new Set(['account_id','purpose','authorization_version','up
 const dayColumns=new Set(['account_id','utc_day','attempts']),executionColumns=new Set(['id','account_id','job_id','service','purpose','authorizations','claimed_at','lease_until','finished_at','result_allowed','usage'])
 const operatorColumns=new Set(['id','account_id','order_id','kind','resource_id','deletion_request_id','action','reviewer','reason_code','request_hash','ordinal','state','lease_until','result_code','created_at','finished_at','applied_txid'])
 const authorizationNames=new Set(['productionModelExecution','voiceCalls','storyStorage','aiTextProcessing','directTextProcessing','photoStorage','giftStorage','giftReturns','personPhotoStorage','giftPhotoStorage','letterStorage','letterReplies','gatherReplies','chatPhotoStorage','worldActionProcessing','storyBranches','offlineLife','chatImageReplies','chatReplySpeech']),authorizationFields=new Set(['allowed','authorizationVersion','privateFeedAllowed','automaticMemoryAllowed','privateFeedProcessingAllowed','historicalWorldEventsAllowed'])
-const metadataTables=new Set(['financial_retention_records','model_execution_days','model_executions','commerce_operator_commands','auth_credential_fences'])
+const metadataTables=new Set(['financial_retention_records','model_execution_days','model_executions','commerce_operator_commands','auth_credential_fences','play_purchases','play_scan','play_actions'])
+// Only anonymous erasure fences may survive through safeRows. No purchase
+// token, push secret, account binding or store order may leave PostgreSQL.
+const playFenceColumns=new Set('id fingerprint mode package_name product_id status attempts last_error dirty consumed_at refund_requested_at refund_approved_at refund_sent_at void_hint shortfall_units review_resolution erased_at created_at updated_at'.split(' '))
+const playScanColumns=new Set('singleton through_at next_at lease_id lease_until last_error worker_at'.split(' '))
+const playActionColumns=new Set('id purchase_id action reviewer reason_code created_at'.split(' '))
 // Reviewed application schemas. A new table needs an explicit ownership review
 // before a checkpoint may authorize deletion or carry safe metadata from it.
 const knownTables=Object.fromEntries(Object.entries({
@@ -27,10 +32,26 @@ const knownTables=Object.fromEntries(Object.entries({
  memories:'automatic_memory_entries automatic_memory_jobs automatic_memory_receipts automatic_memory_sources candidate_commands memories memory_account_cursors memory_account_write_gates memory_candidates memory_commands memory_erasure_receipts memory_generation_jobs memory_import_batches memory_import_items outbox_events shared_memory_receipts social_memory_event_acks',
  social:'outbox_events post_comments post_media post_reactions posts shared_album_adoptions shared_album_commands shared_album_contributions shared_album_decisions shared_album_rewards shared_album_source_cleanup shared_albums social_account_write_gates social_commands social_generation_jobs social_memory_receipts social_memory_sources social_person_sync',
  media:'media_account_write_gates media_commands media_conversation_grants media_erase_receipts media_gift_grants media_jobs media_moderation_audit media_moderation_cases media_moderation_commands media_objects media_person_grants media_upload_slots media_use_grants person_voice_assets person_voice_upload_slots person_voice_jobs person_voice_grants person_voice_commands',
- gifts:'album_reward_receipts asset_lots commerce_commands commerce_operator_commands commerce_orders commerce_payment_attempts commerce_quotes commerce_reconciliation_jobs commerce_refund_reservations commerce_refunds commerce_verified_evidence financial_retention_records gift_catalog_items gift_deliveries gift_delivery_photos gift_mutation_receipts gift_notifications gift_photo_commands gift_received_projection_jobs gift_return_jobs gifts_account_write_gates gifts_erase_receipts gifts_jobs ledger_entries ledger_transactions outbox_events received_gifts referral_reward_awards referral_reward_receipts',
+ gifts:'album_reward_receipts asset_lots commerce_commands commerce_operator_commands commerce_orders commerce_payment_attempts commerce_quotes commerce_reconciliation_jobs commerce_refund_reservations commerce_refunds commerce_verified_evidence financial_retention_records gift_catalog_items gift_deliveries gift_delivery_photos gift_mutation_receipts gift_notifications gift_photo_commands gift_received_projection_jobs gift_return_jobs gifts_account_write_gates gifts_erase_receipts gifts_jobs ledger_entries ledger_transactions outbox_events received_gifts referral_reward_awards referral_reward_receipts play_environment play_accounts play_intents play_purchases play_commands play_messages play_actions play_scan',
 }).map(([domain,list])=>[domain,new Set([...list.split(' '),domain+'_schema_migrations'])]))
 const scalar=v=>v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number'&&Number.isSafeInteger(v)
 function validateSafe(t,r){
+ if(t.name==='play_actions'){
+  if(!r||Object.keys(r).some(k=>!playActionColumns.has(k)||!scalar(r[k]))||!uuid.test(r.id)||!uuid.test(r.purchase_id)
+   ||!['retry','refund','reject','resolve','clear_review'].includes(r.action)||!Number.isFinite(Date.parse(r.created_at))
+   ||!/^[a-zA-Z0-9._-]{3,64}$/.test(r.reviewer??'')||!/^[a-zA-Z0-9._-]{3,80}$/.test(r.reason_code??''))fail('Play operator audit differs')
+  return
+ }
+ if(t.name==='play_purchases'||t.name==='play_scan'){
+  const fence=t.name==='play_purchases',columns=fence?playFenceColumns:playScanColumns
+  if(!r||Object.keys(r).some(k=>!columns.has(k)||!scalar(r[k])||r[k]!=null&&/(?:_at|_until)$/.test(k)&&!Number.isFinite(Date.parse(r[k])))||r.last_error!=null&&!/^[A-Z0-9_]{1,96}$/.test(r.last_error))fail('Play checkpoint shape differs')
+  if(fence){
+   if(!uuid.test(r.id)||!digest.test(r.fingerprint)||!Number.isFinite(Date.parse(r.erased_at))||r.package_name!=='app.elysium.xijie'||r.product_id!=='postage_40'||!['test','live'].includes(r.mode)
+    ||!['verifying','pending','credited','consumed','cancelled','refunded','review'].includes(r.status)||r.review_resolution!=null&&!/^[a-zA-Z0-9._-]{3,80}$/.test(r.review_resolution)
+    ||r.void_hint!=null&&!['partial','voided','chargeback','refund_review'].includes(r.void_hint))fail('Play erasure fence differs')
+  }else if(r.singleton!==true||!Number.isFinite(Date.parse(r.next_at))||(r.lease_id==null)!==(r.lease_until==null)||r.lease_id!=null&&!uuid.test(r.lease_id))fail('Play reconciliation marker differs')
+  return
+ }
  if(t.name==='financial_retention_records'){verifyFinancialOperations({financial_retention_records:[r]});return}
  const allowed=t.name==='accounts'?accountColumns:t.name==='auth_credential_fences'?credentialColumns:t.name==='consent_events'?eventColumns:t.name==='current_consents'?currentColumns:t.name==='model_execution_days'?dayColumns:t.name==='model_executions'?executionColumns:t.name==='commerce_operator_commands'?operatorColumns:safeColumns
  if(!r||Object.keys(r).some(k=>!allowed.has(k)||!['financial_retention','authorizations','usage'].includes(k)&&!scalar(r[k])))fail('safe metadata shape is unsupported')
@@ -69,7 +90,8 @@ export async function captureSecurityReplay(runtime,target){
     t.rows=await runtime.query(target,`SELECT ${keySql(t)} AS key,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') AS hash,${owner} AS "accountId" FROM ${table(t)} r ORDER BY ${t.pk.map(k=>'r.'+ident(k)).join(',')}`)
     if(t.rows.length>100000)fail('row metadata exceeds supported bound')
     if(fences.has(t.name)||metadataTables.has(t.name)||target.domain==='identity'&&t.name==='accounts'){
-     const rows=await runtime.query(target,'SELECT to_jsonb(r) AS value FROM '+table(t)+' r'+(t.name==='accounts'?" WHERE status='deleted'":''))
+     const projection=t.name==='play_purchases'?'(SELECT '+[...playFenceColumns].map(ident).join(',')+' FROM '+table(t)+' WHERE erased_at IS NOT NULL)':table(t)
+     const rows=await runtime.query(target,'SELECT to_jsonb(r) AS value FROM '+projection+' r'+(t.name==='accounts'?" WHERE status='deleted'":''))
      t.safeRows=rows.map(r=>r.value);for(const r of t.safeRows)validateSafe(t,r)
     }
    }
@@ -101,6 +123,13 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  if(before.domain!==latest.domain||target.domain!==latest.domain||before.schemaHash!==latest.schemaHash)fail('schema changed since backup')
  const removed=new Set(deletedAccounts);if([...removed].some(id=>!uuid.test(id)))fail('deleted account metadata is invalid')
  if(!Number.isFinite(Date.parse(capturedAt)))fail('checkpoint capture time is invalid')
+ for(const t of before.tables)if(t.name==='play_purchases'||t.name==='play_actions'){
+  const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
+  const known=new Map(next.rows.map(r=>[key(r),r.hash]))
+  const erased=new Set(t.safeRows.map(r=>r.id))
+  for(const row of t.rows)if((t.name==='play_actions'||erased.has(row.key[0]))&&known.get(key(row))!==row.hash)
+    fail('Play audit or erasure fence moved backwards')
+ }
  for(const t of before.tables)if(t.name==='auth_credential_fences'){
   const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
   for(const old of t.safeRows){const current=next.safeRows.find(r=>r.issuer===old.issuer&&r.subject===old.subject),owner=t.rows.find(r=>r.key[0]===old.issuer&&r.key[1]===old.subject)?.accountId;if(!current&&(!owner||!removed.has(owner))||current&&Date.parse(current.fenced_at)<Date.parse(old.fenced_at))fail('credential fence moved backwards')}
@@ -144,6 +173,10 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  commands.push('DO $replay$ DECLARE changed bigint; n bigint; rounds integer:=0; BEGIN LOOP changed:=0;'+deletes.map(sql=>sql+';GET DIAGNOSTICS n=ROW_COUNT;changed:=changed+n;').join('')+'EXIT WHEN changed=0;rounds:=rounds+1;IF rounds>1000 THEN RAISE EXCEPTION \'Security replay reference closure exceeded bound\';END IF;END LOOP;END $replay$')
  commands.push('COMMIT');await runtime.sql(target,commands.join(';\n')+';')
  const after=await captureSecurityReplay(runtime,target),kept=new Map(after.tables.map(t=>[t.schema+'.'+t.name,t]));let invalidated=0,preserved=0
+ for(const t of latest.tables)if(t.name==='play_purchases'||t.name==='play_scan'){
+  const restored=kept.get(t.schema+'.'+t.name).safeRows
+  if(stable(restored.map(stable).sort())!==stable(t.safeRows.map(stable).sort()))fail('Play erasure fence or reconciliation marker missing')
+ }
  for(const t of before.tables){const got=kept.get(t.schema+'.'+t.name),allowed=expected.get(t.schema+'.'+t.name),previous=new Map(t.rows.map(r=>[key(r),r])),current=new Map(got.rows.map(r=>[key(r),r]));for(const r of got.rows){const a=allowed.get(key(r));if(!a||a.hash!==r.hash)fail('old or untrusted row survived');if(r.accountId&&removed.has(r.accountId)&&!fences.has(t.name)&&!['financial_retention_records','accounts'].includes(t.name))fail('deleted account private row survived');if(previous.has(key(r)))preserved++}invalidated+=t.rows.filter(r=>current.get(key(r))?.hash!==r.hash).length}
  const foreign=before.tables.flatMap(t=>t.skip?[]:t.foreignKeys.map(fk=>'(SELECT count(*) FROM '+table(t)+' r WHERE '+dangling(t,fk)+')')).join('+')||'0'
  const count=(await runtime.query(target,'SELECT ('+foreign+')::text AS dangling_references'))[0];if(!count||String(count.dangling_references)!=='0')fail('foreign reference closure is incomplete')

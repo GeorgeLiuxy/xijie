@@ -36,15 +36,48 @@ https://app.example.test:8443 {
         reverse_proxy @social 127.0.0.1:3105
         @media path /v1/person-voices /v1/person-voices/* /v1/media /v1/media/*
         reverse_proxy @media 127.0.0.1:3106
+        @play path /v1/play/products /v1/play/intents /v1/play/intents/* /v1/play/purchases /v1/play/purchases/*
+        reverse_proxy @play 127.0.0.1:3107
         @gifts path /v1/gift-catalog /v1/gift-catalog/* /v1/gift-deliveries /v1/gift-deliveries/* /v1/gift-delivery-photos /v1/gift-delivery-photos/* /v1/received-gifts /v1/received-gifts/* /v1/notifications /v1/notifications/* /v1/wallet /v1/wallet/* /v1/products /v1/products/* /v1/purchase-quotes /v1/purchase-quotes/* /v1/orders /v1/orders/* /v1/callbacks/payments/* /v1/callbacks/refunds/*
         reverse_proxy @gifts 127.0.0.1:3107
         @unknownApi path /v1/* /api/*
         respond @unknownApi 404
         root * /absolute/workspace/dist
+        # Mount the publisher's WORLD_THEMES_DIR read-only to retain versions across builds.
+        respond /world-themes 404
+        handle_path /world-themes/* {
+            root * "{$WORLD_THEMES_DIR:/absolute/workspace/dist/world-themes}"
+            # Public, credential-free static art only, including packaged WebView clients.
+            header Access-Control-Allow-Origin "*"
+            @themeManifest {
+                method GET HEAD
+                path_regexp themeManifest ^/(builtin|current)[.]json$
+            }
+            handle @themeManifest {
+                header Cache-Control "no-store"
+                try_files {path} /builtin.json
+                file_server
+            }
+            @themeImage {
+                method GET HEAD
+                path_regexp themeImage ^/(builtin|v[0-9]{13}-[a-f0-9]{12})/(courtyard|cabin|isles|tide)-(day|sunset|night)[.]webp$
+            }
+            handle @themeImage {
+                file_server
+            }
+            handle {
+                respond 404
+            }
+        }
+        handle /.well-known/assetlinks.json {
+            header Content-Type application/json
+            file_server
+        }
         handle /.well-known/apple-app-site-association {
             header Content-Type application/json
             file_server
         }
+        respond /.well-known/* 404
         try_files {path} /index.html
         file_server
     }

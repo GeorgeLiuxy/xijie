@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "revision": "builtin",
+  "scenes": {
+    "courtyard": {
+      "title": [
+        "雨后的旧院",
+        "The courtyard after rain"
+      ],
+      "hotspot": [
+        -17,
+        -20
+      ],
+      "images": {
+        "day": "builtin/courtyard-day.webp",
+        "sunset": "builtin/courtyard-sunset.webp",
+        "night": "builtin/courtyard-night.webp"
+      }
+    },
+    "tide": {
+      "title": [
+        "幽水渡口",
+        "Stillwater crossing"
+      ],
+      "hotspot": [
+        7,
+        12
+      ],
+      "images": {
+        "day": "builtin/tide-day.webp",
+        "sunset": "builtin/tide-sunset.webp",
+        "night": "builtin/tide-night.webp"
+      }
+    },
+    "isles": {
+      "title": [
+        "虹桥云站",
+        "Cloudbridge station"
+      ],
+      "hotspot": [
+        0,
+        -6
+      ],
+      "images": {
+        "day": "builtin/isles-day.webp",
+        "sunset": "builtin/isles-sunset.webp",
+        "night": "builtin/isles-night.webp"
+      }
+    },
+    "cabin": {
+      "title": [
+        "灯下 · 船舱",
+        "By the cabin lantern"
+      ],
+      "hotspot": [
+        8,
+        -41
+      ],
+      "images": {
+        "day": "builtin/cabin-day.webp",
+        "sunset": "builtin/cabin-sunset.webp",
+        "night": "builtin/cabin-night.webp"
+      }
+    }
+  }
+}

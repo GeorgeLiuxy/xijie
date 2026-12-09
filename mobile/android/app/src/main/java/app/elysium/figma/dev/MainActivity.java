@@ -11,6 +11,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeAuthPlugin.class);
         registerPlugin(DataExportPlugin.class);
         registerPlugin(ChatCapturePlugin.class);
+        StorePlugins.register(this);
         super.onCreate(savedInstanceState);
         // Android's IME handling retains priority; this only handles app-level back.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {

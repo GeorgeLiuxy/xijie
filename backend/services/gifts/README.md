@@ -78,6 +78,12 @@ Launch URLs stay private, expire, and are excluded from account exports. Restore
 
 See [complete private setup](../../../deploy/checkout-setup.md), [JeePay source/deployment pins](../../../deploy/jeepay/README.md), [Hyperswitch source/deployment pins](../../../deploy/hyperswitch/README.md), and [.env.example](./.env.example). These adapters and controlled PostgreSQL/HTTP/browser checks do not establish a deployed gateway, live merchant charge, wallet-device success, store billing or production release. No external payment stack was started by this slice.
 
+## Google Play one-time postage payments
+
+The [Play module](./src/play-store.ts) owns purchase intents, encrypted receipts, authenticated developer notifications, verification, retries, consumption and refunds. [Play ledger operations](./src/play-ledger.ts) use [the shared settlement transaction](./src/commerce-settlement.ts) for the original orders, postage lots, ledger and events. No client or operator can credit postage directly through this module.
+
+Apply [migration 009](./db/009_play_payments.sql) before updating any API or worker, including deployments with payments disabled. Follow the [release checklist and configuration sequence](../../../docs/google-play-individual-rollout.md) and the [operator and sales reconciliation manual](./PLAY-ADMIN.md). The API and worker share the same Gifts environment. Disable new intents with `GIFTS_GOOGLE_PLAY_PURCHASES_ENABLED=false` while keeping `GIFTS_GOOGLE_PLAY_PAYMENTS_ENABLED=true` for outstanding receipts and refunds. Keep licensed tests and live data in separate databases.
+
 ## Google Play purchase verification
 
 This operator command reads one approved, single-quantity, one-time product purchase. It checks the expected application-account binding against the [purchase lookup](https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.productsv2/getproductpurchasev2). The separate [order lookup](https://developers.google.com/android-publisher/api-ref/rest/v3/orders/get) checks the same token and product and supplies final buyer money. The output includes a token fingerprint, the store order reference and the purchase status. Only a consistently processed purchase provides a total and consumption state. The command has no wallet or Play write access in code.

@@ -174,8 +174,8 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
   const passwordInput = feedback.attributes('password', `${passwordId}-rules`), confirmationInput = feedback.attributes('confirmation')
   const feedbackClass = variant === 'auth' ? 'auth-feedback text-left!' : 'text-sm text-(--color-ink-soft)'
   const cooldown = challenge ? Math.max(0, Math.ceil((Date.parse(challenge.resendAt) - now) / 1000)) : 0
-  return <section className="space-y-4" aria-busy={busy || loading} aria-label={mode === 'manage' ? zh ? '设置或修改登录密码' : 'Set or change sign-in password' : zh ? '找回密码' : 'Reset password'}>
-    <h3 className="font-serif text-xl">{mode === 'manage' ? zh ? '设置或修改登录密码' : 'Set or change sign-in password' : zh ? '找回密码' : 'Reset password'}</h3>
+  return <section className={variant === 'auth' ? 'auth-recovery' : 'space-y-4'} aria-busy={busy || loading} aria-label={mode === 'manage' ? zh ? '设置或修改登录密码' : 'Set or change sign-in password' : zh ? '找回密码' : 'Reset password'}>
+    <h3 className={variant === 'auth' ? 'auth-step-heading' : 'font-serif text-xl'}>{mode === 'manage' ? zh ? '设置或修改登录密码' : 'Set or change sign-in password' : zh ? '找回密码' : 'Reset password'}</h3>
     {loading ? <p role="status">{zh ? '正在读取账号设置…' : 'Loading account settings…'}</p> : !policy ? <button className={secondary} onClick={() => setReload(v => v + 1)}>{zh ? '重新读取' : 'Try again'}</button>
       : !policy.resetEnabled ? <p>{zh ? '密码设置暂未开通，请使用原登录方式。' : 'Password setup is not available yet. Use your original sign-in method.'}</p>
       : mode === 'manage' && !account?.password.canManage ? <p>{account && !account.password.phoneBound ? zh ? '当前账号未绑定手机号，请使用原第三方方式登录。' : 'This account has no linked phone number. Use your original sign-in method.' : zh ? '暂时无法读取当前账号的登录方式，请返回后重试。' : 'Your sign-in methods could not be read. Go back and try again.'}</p>
@@ -221,17 +221,37 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
   </section>
 }
 
-export function PasswordLogin({ service, acceptedTerms, onTermsChanged, purpose, dial, phone, onPhone, onDial, agreement, canProceed, onSuccess, onBack, onBusyChange, registerBack }: { service: PasswordService; acceptedTerms?:string; onTermsChanged?:()=>void; purpose: 'sign_in' | 'switch'; dial: string; phone: string; onPhone: (value: string) => void; onDial: (value: string) => void; agreement: React.ReactNode; canProceed: () => boolean; onSuccess: () => void; onBack: () => void;onBusyChange?:(busy:boolean)=>void;registerBack?:(back:(()=>void)|undefined)=>void }) {
+export function PasswordLogin({ service, initialPolicy, smsDisabled = false, onResetChange, regionPicker, acceptedTerms, onTermsChanged, purpose, dial, phone, onPhone, onDial, agreement, canProceed, onSuccess, onBack, onBusyChange, registerBack }: { service: PasswordService; initialPolicy?: PasswordPolicy; smsDisabled?: boolean; onResetChange?: (active: boolean) => void; regionPicker?: React.ReactNode; acceptedTerms?:string; onTermsChanged?:()=>void; purpose: 'sign_in' | 'switch'; dial: string; phone: string; onPhone: (value: string) => void; onDial: (value: string) => void; agreement: React.ReactNode; canProceed: () => boolean; onSuccess: () => void; onBack: () => void;onBusyChange?:(busy:boolean)=>void;registerBack?:(back:(()=>void)|undefined)=>void }) {
   const { lang } = useI18n(), zh = isZh(lang)
   const feedback = useFieldFeedback()
-  const [policy, setPolicy] = useState<PasswordPolicy>(), [loading, setLoading] = useState(true), [retry, setRetry] = useState(0), [password, setPassword] = useState(''), [visible, setVisible] = useState(false), [busy, setBusy] = useState(false), [message, setMessage] = useState(''), [reset, setReset] = useState(false)
+  const [policy, setPolicy] = useState<PasswordPolicy | undefined>(initialPolicy), [loading, setLoading] = useState(!initialPolicy), [retry, setRetry] = useState(0), [password, setPassword] = useState(''), [visible, setVisible] = useState(false), [busy, setBusy] = useState(false), [message, setMessage] = useState(''), [reset, setReset] = useState(false)
   const current = useRef({ service, dial, phone,onBack,onBusyChange,registerBack }); current.current = { service, dial, phone,onBack,onBusyChange,registerBack }
   const resetCurrent=useRef(reset);resetCurrent.current=reset;const resetBack=useRef<(()=>void)|undefined>(undefined)
   const operation = useRef<{ password: string; dial: string; phone: string; key: string; acceptedTerms?:string } | undefined>(undefined), active = useRef<AbortController | null>(null), lifetime = useRef<AbortController | null>(null)
   useEffect(()=>{active.current?.abort();active.current=null;setBusy(false);setMessage('');feedback.clear();setPassword('');setVisible(false);setReset(false);operation.current=undefined},[service.scopeKey])
   function back(){if(active.current)return;if(resetCurrent.current){resetBack.current?.();return};setPassword('');operation.current=undefined;current.current.onBack()}
   useEffect(()=>{current.current.registerBack?.(back);return()=>{current.current.registerBack?.(undefined);current.current.onBusyChange?.(false)}},[service.scopeKey])
-  useEffect(() => { const controller = new AbortController(); lifetime.current = controller; setLoading(true); setMessage(''); void service.policy(controller.signal).then(value => { if (!controller.signal.aborted) setPolicy(value) }).catch(error => { if (!controller.signal.aborted) setMessage(operationFailure(error, zh)) }).finally(() => { if (!controller.signal.aborted) setLoading(false) }); return () => { controller.abort(); active.current?.abort(); operation.current = undefined } }, [service.scopeKey, retry])
+  useEffect(() => {
+    onResetChange?.(reset)
+    return () => onResetChange?.(false)
+  }, [reset, onResetChange])
+  useEffect(() => {
+    const controller = new AbortController()
+    lifetime.current = controller
+    setPolicy(initialPolicy)
+    setLoading(!initialPolicy)
+    setMessage('')
+    if (!initialPolicy) {
+      void service.policy(controller.signal).then(value => {
+        if (!controller.signal.aborted) setPolicy(value)
+      }).catch(error => {
+        if (!controller.signal.aborted) setMessage(operationFailure(error, zh))
+      }).finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    }
+    return () => { controller.abort(); active.current?.abort(); operation.current = undefined }
+  }, [service.scopeKey, retry, initialPolicy])
   async function signIn() {
     if (active.current || loading || !policy?.enabled) return
     setMessage('')
@@ -257,16 +277,17 @@ export function PasswordLogin({ service, acceptedTerms, onTermsChanged, purpose,
     }
     finally { if (active.current === controller) { active.current = null; if (!controller.signal.aborted) {current.current.onBusyChange?.(false);setBusy(false)} } }
   }
+  useEffect(() => { feedback.clear('dial', 'phone', 'password'); operation.current = undefined }, [dial])
   if (reset) return <PasswordSetup service={service} mode="reset" variant="auth" initial={{ dial, phone }} onBusyChange={value=>current.current.onBusyChange?.(value)} registerBack={value=>{resetBack.current=value}} onBack={() => setReset(false)} onComplete={async () => { setPassword(''); operation.current = undefined; setReset(false); setMessage(zh ? '密码已更新，请使用新密码登录。' : 'Password updated. Sign in with your new password.'); if(purpose==='switch')await service.refresh() }} />
   const dialField = feedback.attributes('dial'), phoneField = feedback.attributes('phone'), passwordInput = feedback.attributes('password')
   const phoneInvalid = feedback.invalid('dial') || feedback.invalid('phone')
-  return <section className="space-y-4" aria-label={zh ? '密码登录' : 'Sign in with password'} aria-busy={busy || loading}>
-    <h3 className="font-serif text-xl">{zh ? '密码登录' : 'Sign in with password'}</h3>
-    <form ref={feedback.form} className="space-y-4" onSubmit={event => { event.preventDefault(); void signIn() }}>
+  return <section className="auth-password" aria-label={zh ? '密码登录' : 'Sign in with password'} aria-busy={busy || loading}>
+    <h3 className="auth-step-heading">{zh ? '密码登录' : 'Sign in with password'}</h3>
+    {policy?.enabled && <form ref={feedback.form} className="auth-password-form" onSubmit={event => { event.preventDefault(); void signIn() }}>
       <div className="grid gap-1">
-        <div className={`flex items-center gap-3 border-b border-current/30 focus-within:border-(--auth-accent) ${phoneInvalid ? invalidBorder : ''}`}>
-          <label className="sr-only" htmlFor={dialField.id}>{zh ? '国家或地区代码' : 'Country calling code'}</label>
-          <input {...dialField} className="auth-phone min-h-12 w-16 bg-transparent outline-none" value={dial} onChange={e => { onDial(e.currentTarget.value); feedback.clear('dial', 'password'); operation.current = undefined }} inputMode="tel" autoComplete="tel-country-code" readOnly={busy} />
+        <div className={`auth-dial-line flex items-center gap-3 ${phoneInvalid ? invalidBorder : ''}`}>
+          {regionPicker ? <>{regionPicker}<span className="auth-divider h-5 w-px" aria-hidden /></> : <><label className="sr-only" htmlFor={dialField.id}>{zh ? '国家或地区代码' : 'Country calling code'}</label>
+          <input {...dialField} className="auth-phone min-h-12 w-16 bg-transparent outline-none" value={dial} onChange={e => { onDial(e.currentTarget.value); feedback.clear('dial', 'password'); operation.current = undefined }} inputMode="tel" autoComplete="tel-country-code" readOnly={busy} /></>}
           <label className="sr-only" htmlFor={phoneField.id}>{zh ? '手机号' : 'Phone number'}</label>
           <input {...phoneField} className="auth-phone min-h-12 min-w-0 flex-1 bg-transparent text-lg outline-none" value={phone} onChange={e => { onPhone(nationalPhoneInput(dial, e.currentTarget.value)); feedback.clear('phone', 'password'); operation.current = undefined }} placeholder={zh ? '手机号' : 'Phone number'} type="tel" autoComplete="username" readOnly={busy} />
         </div>
@@ -274,19 +295,22 @@ export function PasswordLogin({ service, acceptedTerms, onTermsChanged, purpose,
         {feedback.message('phone')}
       </div>
       <div className="grid gap-1">
-        <label className="text-left text-sm auth-secondary" htmlFor={passwordInput.id}>{zh ? '密码' : 'Password'}</label>
-        {passwordField({ ...passwordInput, className: `auth-phone min-h-12 w-full bg-transparent border-b border-current/30 text-lg outline-none focus:border-(--auth-accent) ${feedback.invalid('password') ? invalidBorder : ''}`, autoComplete: 'current-password', value: password, maxLength: policy?.policy.maximumLength ?? 256, onChange: e => { setPassword(e.currentTarget.value); feedback.clear('password'); operation.current = undefined }, readOnly: busy }, visible ? zh ? '隐藏密码' : 'Hide password' : zh ? '显示密码' : 'Show password', visible, () => setVisible(value => !value))}
+        <label className="sr-only" htmlFor={passwordInput.id}>{zh ? '密码' : 'Password'}</label>
+        {passwordField({ ...passwordInput, placeholder: zh ? '请输入密码' : 'Password', className: `auth-phone min-h-12 w-full bg-transparent border-b border-current/30 text-lg outline-none focus:border-(--auth-accent) ${feedback.invalid('password') ? invalidBorder : ''}`, autoComplete: 'current-password', value: password, maxLength: policy?.policy.maximumLength ?? 256, onChange: e => { setPassword(e.currentTarget.value); feedback.clear('password'); operation.current = undefined }, readOnly: busy }, visible ? zh ? '隐藏密码' : 'Hide password' : zh ? '显示密码' : 'Show password', visible, () => setVisible(value => !value))}
         {feedback.message('password')}
       </div>
-      <div className="flex justify-end"><button type="button" className="auth-accent auth-method-link me-0! ms-0!" disabled={busy || !policy?.resetEnabled} onClick={() => { if (!canProceed()) return; setPassword(''); setVisible(false); feedback.clear(); operation.current = undefined; setReset(true); setMessage('') }}>{zh ? '忘记密码' : 'Forgot password'}</button></div>
-      {agreement}
+      <div className="auth-password-help">
+        {!smsDisabled && <button type="button" className="auth-accent auth-method-link" disabled={busy} onClick={back}>{zh ? '使用验证码登录' : 'Use a verification code'}</button>}
+        {policy.resetEnabled && <button type="button" className="auth-accent auth-method-link auth-recover" disabled={busy} onClick={() => { if (!canProceed()) return; setPassword(''); setVisible(false); feedback.clear(); operation.current = undefined; setReset(true); setMessage('') }}>{zh ? '忘记密码' : 'Forgot password'}</button>}
+      </div>
       {message && policy && <p className="auth-feedback text-left!" role="status">{message}</p>}
-      <button className="auth-primary w-full min-h-[50px] rounded-full px-4 py-2 text-[16px] font-semibold" type="submit" disabled={busy || loading || !policy?.enabled}>{busy ? zh ? '正在登录…' : 'Signing in…' : zh ? '登录' : 'Sign in'}</button>
-    </form>
-    {!loading && policy && !policy.enabled && <p className="auth-feedback">{zh ? '密码登录暂未开通，请使用验证码登录。' : 'Password sign-in is not available yet. Use a verification code.'}</p>}
+      <button className="auth-primary w-full min-h-[54px] rounded-full px-4 py-2 text-[17px] font-semibold" type="submit" aria-busy={busy} disabled={busy || loading || !policy?.enabled}>{busy ? zh ? '正在登录…' : 'Signing in…' : zh ? '登录' : 'Sign in'}</button>
+    </form>}
+    {agreement}
+    {!loading && policy && !policy.enabled && <p className="auth-feedback">{smsDisabled ? (zh ? '密码登录暂不可用，请稍后重试。' : 'Password sign-in is temporarily unavailable. Try again later.') : (zh ? '密码登录暂未开通，请使用验证码登录。' : 'Password sign-in is not available yet. Use a verification code.')}</p>}
     {message && !policy && <p className="auth-feedback" role="status">{message}</p>}
     {!loading && !policy && <button className="auth-accent auth-method-link" onClick={() => setRetry(v => v + 1)}>{zh ? '重新读取' : 'Try again'}</button>}
-    <button type="button" className="auth-accent auth-method-link" disabled={busy} onClick={back}>{zh ? '使用验证码登录' : 'Use a verification code'}</button>
+    {!policy?.enabled && !smsDisabled && <button type="button" className="auth-accent auth-method-link" disabled={busy} onClick={back}>{zh ? '使用验证码登录' : 'Use a verification code'}</button>}
   </section>
 }
 
