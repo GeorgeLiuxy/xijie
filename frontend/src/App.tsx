@@ -17,6 +17,7 @@ import { MemorySheet } from './MemorySheet'
 import type { Memory } from './model'
 import { consentBundle } from './auth/consentBundle'
 import { StatusBar, ReturnSplash, AuthFlow, BottomNav, MePage, type EmbeddedAuthControls, type NavKey } from './shell'
+import { GlassWings } from './films/GlassWings'
 import { useIdentitySession, type IdentitySession } from './auth/useIdentitySession'
 import { useClientActivity } from './operations/activity'
 import { DeletionProgress } from './auth/DataRights'
@@ -1266,7 +1267,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     }
   }, [agreement, welcomeEligible, serviceSessionId, refreshIdentity, lang])
   const welcomeOpen = welcomeEligible && agreement === 'show' && !iris
-  const overlayOpen = otherOverlay || welcomeOpen
+  const [filmOpen, setFilmOpen] = useState(false)
+  const playFilm = () => setFilmOpen(true)
+  const overlayOpen = otherOverlay || welcomeOpen || filmOpen
   useEffect(() => {
     if (guestTransfer) offerPending.current = false
     if (!offerPending.current || agreement !== 'done' || !guestTransferAvailable || !memoryService || iris || overlayOpen || switchingAccount || route.s !== 'home') return
@@ -1346,8 +1349,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             <div className="absolute inset-0" hidden={switchingAccount} inert={overlayOpen || switchingAccount}>
             {checkingSession && <p role="status" className="sr-only">{isZh(lang) ? '正在确认会话…' : 'Checking your session…'}</p>}
             {!user && !checkingSession && !cachedHome && (embedded ? <AuthFlow intro={intro && !onLeaveDeletion} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message}
-              onCancelDeletion={onLeaveDeletion} onOpenReceipt={onOpenReceipt}
-              onGuest={() => {onLeaveDeletion?.(); setGuestJourney(true)}} onExplore={() => {onLeaveDeletion?.(); setGuestWorlds(true)}} /> : <AuthFlow intro={intro} onTheme={setTheme} onDone={finishLogin} />)}
+              onCancelDeletion={onLeaveDeletion} onOpenReceipt={onOpenReceipt} onPlayFilm={onLeaveDeletion ? undefined : playFilm}
+              onGuest={() => {onLeaveDeletion?.(); setGuestJourney(true)}} onExplore={() => {onLeaveDeletion?.(); setGuestWorlds(true)}} /> : <AuthFlow intro={intro} onTheme={setTheme} onDone={finishLogin} onPlayFilm={playFilm} />)}
             {cachedHome && route.s === 'home' && <Home cached={cachedHome} people={[]} chats={{}} serviceAccount giftOwner={draftOwner}
               query={route.query ?? ''} onQuery={query => setRoute({ s: 'home', query })}
               connection={offline ? 'offline' : identity?.view.kind === 'checking' || verified && peopleLoad === 'loading' ? 'retrying' : 'stale'}
@@ -1401,7 +1404,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {user && route.s === 'me' && (
               <MePage user={user} postage={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.credits} vouchers={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.entitlements['return-stamp'] ?? 0}
                 serviceAccount={serviceMode} accountBusy={!!identity?.action} accountNotice={identity?.notice}
-                onDays={openDays}
+                onDays={openDays} onPlayFilm={playFilm}
                 aiPermission={verified && identity ? { sessionId: verified.session.id, onUnauthorized: identity.refresh, onChanged: loadPeople } : undefined}
                 dataRights={verified && identity ? { sessionId: verified.session.id, accountId: verified.account.id, onUnauthorized: identity.refresh } : undefined}
                 authentication={verified&&identity?{service:{...identity.password,changed:async()=>{authEntry?.setMethod('password');authEntry?.setMessage(isZh(lang)?'密码已更新，请重新登录。':'Password updated. Please sign in again.');await identity.password.changed()}},providers:identity.reauthProviders,reauthenticate:(provider,signal)=>identity.startProvider(provider,'reauthenticate',signal),completed:identity.reauthenticated,
@@ -1562,6 +1565,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
               }} />}
             {deletionOverlay}
           </div>
+          {filmOpen && <GlassWings onClose={() => setFilmOpen(false)} />}
 
           <GiftWishGlow owner={draftOwner} receipt={giftWish?.owner === draftOwner ? giftWish.receipt : undefined} calm={calm} />
           {!native && route.s !== 'world' && <div data-preview-home-indicator className="absolute bottom-1.5 inset-x-0 z-[120] flex justify-center pointer-events-none">
