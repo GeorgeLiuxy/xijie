@@ -16,7 +16,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => resolve =
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)) }
 const actor = () => ({ session: { id: randomUUID(), accountId: randomUUID(), expiresAt: '2099-01-01T00:00:00Z' }, account: { id: '', displayName: 'Synthetic' } })
 
-async function harness({ native = false, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
+async function harness({ deletionEntry = false, native = false, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
   let si = 0, ri = 0, ei = 0, ci = 0, currentActor, last
   const states = [], refs = [], effects = [], callbacks = [], queued = [], storage = new Map(), requests = [], nativeCalls = [], assigned = [], listeners = new Map()
   const context = vm.createContext({ AbortController, AbortSignal, DOMException, TextEncoder, URLSearchParams, URL, Date, crypto: globalThis.crypto,
@@ -52,7 +52,7 @@ async function harness({ native = false, userAgent = 'Mozilla/5.0', webMarket = 
   imports[identifierPath]=identifierModule
   imports['../operations/platform'] = synthetic({platform: () => native ? 'android' : 'web'})
   const module = new vm.SourceTextModule(code, { context, initializeImportMeta(meta) { meta.env = { VITE_XIJIE_MARKET:webMarket } } }); await module.link(name => imports[name] ?? assert.fail('Unexpected import: ' + name)); await module.evaluate()
-  const render = () => { si = ri = ei = ci = 0; last = module.namespace.useIdentitySession(); while (queued.length) queued.shift()(); return last }
+  const render = () => { si = ri = ei = ci = 0; last = module.namespace.useIdentitySession(false, deletionEntry); while (queued.length) queued.shift()(); return last }
   render(); await settle(); render()
   return { render, storage, requests, nativeCalls, assigned, get current() { return last },setServerActor(next){if(next)next.account.id=next.session.accountId;currentActor=next},async focus(){for(const fn of listeners.get('focus')??[])fn();await settle();render()}, async useActor(next) { next.account.id = next.session.accountId; currentActor = next; await last.refresh(); render() }, unmount() { effects.forEach(effect => effect?.cleanup?.()) } }
 }
@@ -88,6 +88,40 @@ test('native logout retires the verified view on DELETE success without dependin
   assert.equal(deleted, true)
   assert.deepEqual(h.requests.filter(r => r.path === '/v1/sessions/current').map(r => r.init.method ?? 'GET'), ['GET', 'DELETE'])
   h.unmount()
+})
+
+test('the deletion page binds each authentication request to an existing account without changing ordinary sign-in',async()=>{
+ for(const deletionEntry of [true,false]){
+  const h=await harness({deletionEntry,fetcher:(path,init)=>{
+   const body=JSON.parse(init.body)
+   if(path==='/v1/auth/attempts'){
+    assert.equal(body.returnRouteKey,deletionEntry?'account_deletion':'home')
+    return data({attemptId:randomUUID(),expiresAt:'2099-01-01T00:00:00Z',authorizationUrl:'https://identity.example/auth'})
+   }
+   assert.equal(body.existingAccountOnly,deletionEntry?true:undefined)
+   if(path==='/v1/auth/sms-challenges') return data({id:randomUUID(),expiresAt:'2099-01-01T00:00:00Z',resendAt:'2098-01-01T00:00:00Z'})
+   assert.equal(path,'/v1/auth/password-attempts')
+   return data({status:'verified'})
+  }})
+  const {signal}=new AbortController()
+  await h.current.requestCode('sign_in','+1','6505550101',signal)
+  await h.current.password.signIn({purpose:'sign_in',dial:'+1',phone:'6505550101',password:'test'},randomUUID(),signal)
+  await h.current.startProvider('google','sign_in',signal)
+  if(deletionEntry) for(const action of ['register','email-create','email-link'])
+   await assert.rejects(h.current.password.account({action,body:{}},randomUUID(),signal),err=>err.code==='AUTH_EXISTING_ACCOUNT_REQUIRED')
+  h.unmount()
+ }
+})
+
+test('a deletion sign-in cannot start or resume an unrestricted native Google attempt',async()=>{
+ const caps={version:1,browserProviders:['google'],googleNative:true,wechatNative:{configured:false,installed:false}}
+ const h=await harness({native:true,deletionEntry:true,providers:[{id:'google',enabled:true,nativeHandoffEnabled:true,nativeSdkEnabled:true}],
+  nativeHandler:method=>method==='getCapabilities'?caps:assert.fail(method)})
+ assert.equal(h.current.providers.google,false)
+ assert.equal(h.current.reauthProviders.google,true)
+ await assert.rejects(h.current.startProvider('google','sign_in',new AbortController().signal),err=>err.code==='AUTH_PROVIDER_UNAVAILABLE')
+ assert(!h.nativeCalls.some(([name])=>['prepare','getPending','launch'].includes(name)))
+ h.unmount()
 })
 
 test('web capabilities accept Google without assuming exactly two providers and route the real attempt with its fixed selection', async () => {

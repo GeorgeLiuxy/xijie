@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { deliverPreviewReplies } from '../src/previewReplies.ts'
+import { deliverPreviewReplies, settleLocalReply } from '../src/previewReplies.ts'
 
 test('local replies survive reopening, stay in their conversation, and are delivered once', () => {
   const pending = (id, kind, at) => ({
@@ -20,4 +20,21 @@ test('local replies survive reopening, stay in their conversation, and are deliv
   assert.deepEqual(Array.from(final.two, msg => msg.id), [3, 103])
   assert.equal(final.legacy, restored.legacy)
   assert.equal(deliverPreviewReplies(final, 40), final)
+})
+
+test('an offline reply waits for inference and cannot reappear after deletion or duplicate completion', () => {
+  const request = { id: 71, kind: 'me', time: '10:01', text: 'Hello', pendingPreviewReply: { id: 72, localGeneration: true, at: 10, time: '10:01', text: '' } }
+  const initial = { a: [request], b: [] }
+  const result = { text: 'Hello there', time: '10:02', at: 20 }
+  assert.equal(deliverPreviewReplies(initial, 99), initial)
+  assert.equal(settleLocalReply(initial, 'b', 71, 72, result), initial)
+  assert.equal(settleLocalReply(initial, 'a', 71, 73, result), initial)
+  const done = settleLocalReply(initial, 'a', 71, 72, result)
+  assert.equal(done.a[0].pendingPreviewReply, undefined)
+  assert.equal(done.a[1].text, result.text)
+  assert.equal(settleLocalReply(done, 'a', 71, 72, result), done)
+  assert.deepEqual(settleLocalReply({}, 'a', 71, 72, result), {})
+  const failed = settleLocalReply(initial, 'a', 71, 72, { error: 'Unavailable' })
+  assert.equal(failed.a[0].text, 'Hello')
+  assert.equal(failed.a[1].kind, 'note')
 })

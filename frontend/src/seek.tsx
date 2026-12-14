@@ -1,3 +1,7 @@
+import { requestVoiceTranscription, startVoiceRecording } from './recordedVoiceInput'
+import { ReadingVoicePicker } from './mobile/ReadingVoicePicker'
+import { roleVoice, type ReadingVoice } from './mobile/roleVoice'
+import { offlineModels, localReader, localClone, localTranscription, readOffline, stopReading } from './mobile/offlineModels'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MaterialGuidance } from './auth/MaterialGuidance'
 import {
@@ -40,7 +44,7 @@ type Draft = { called: string; realName: string; faces: string[]; faceAge?: Age;
 const EMPTY: Draft = { called: '', realName: '', faces: [], voice: 0, story: '', birthday: '', years: '', place: '' }
 type Phase = 'console' | 'search' | 'reveal' | 'bond' | 'connect'
 type SeekDraft = {
-  d: Draft; tone: Tone; timbre: 'warm' | 'bright' | 'deep'; mainFace: number
+  d: Draft; tone: Tone; readingVoice?: ReadingVoice; timbre: Person['voiceTimbre']; mainFace: number
   relKey: RelKey | null; custom: string; calledMe: string; calledMeEdited?: boolean; world: WorldId; exclude: WorldId[]; sampleIdx: number
 }
 type SeekSample = ReturnType<typeof seekSamples>[number]
@@ -60,9 +64,10 @@ function updatePreviewUnloadGuard() {
   else window.removeEventListener('beforeunload', warnBeforeLosingPreviewDraft)
 }
 if (import.meta.hot) import.meta.hot.dispose(() => window.removeEventListener('beforeunload', warnBeforeLosingPreviewDraft))
-const hasSeekInput = ({ d, tone, timbre, relKey, custom, calledMe }: SeekDraft) =>
+const defaultTimbre = offlineModels ? null : 'warm'
+const hasSeekInput = ({ d, tone, timbre, readingVoice = 'auto', relKey, custom, calledMe }: SeekDraft) =>
   [d.called, d.realName, d.story, d.birthday, d.years, d.place, custom, calledMe].some(value => !!value.trim())
-  || d.faces.length > 0 || d.voice > 0 || tone !== 'gentle' || timbre !== 'warm' || relKey !== null
+  || d.faces.length > 0 || d.voice > 0 || tone !== 'gentle' || timbre !== defaultTimbre || readingVoice !== 'auto' || relKey !== null
 type SeekProps = {
   people: Person[]; nick: string; draftOwner?: string; large: boolean; initialName?: string; initialStory?: string; onClose: () => void; onDone?: (p: Person) => void; serviceDraft?: ServiceDraft
   onConnecting?: () => void
@@ -80,6 +85,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const night = useContext(NightCtx)
   const zh = lang.startsWith('zh')
   const searchDraft = useSearchDraft()
+  const localReading = offlineModels && !serviceDraft
   const draft = usePeopleDraft(serviceDraft, onClose, initialStory, startServicePreview, initialName, searchDraft)
   const [restored] = useState(() => {
     if (serviceDraft) return undefined
@@ -111,7 +117,8 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const [keywords, setKeywords] = useState<string[]>([])
   const [exclude, setExclude] = useState<WorldId[]>(restored?.exclude ?? [])
   const [tone, setTone] = useState<Tone>(restored?.tone ?? 'gentle')
-  const [timbre, setTimbre] = useState<'warm' | 'bright' | 'deep'>(restored?.timbre ?? 'warm')
+  const [readingVoice, setReadingVoice] = useState<ReadingVoice>(restored?.readingVoice ?? 'auto')
+  const [timbre, setTimbre] = useState<Person['voiceTimbre']>(restored?.timbre ?? defaultTimbre)
   const [mainFace, setMainFace] = useState(restored?.mainFace ?? 0)
   const [line, setLine] = useState('')
   const [typed, setTyped] = useState(0)
@@ -140,16 +147,16 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   }, [serviceDraft, draftKey])
   useLayoutEffect(() => {
     if (serviceDraft || completed.current) return
-    const value: SeekDraft = { d: prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx }
+    const value: SeekDraft = { d: prototypeDraft, tone, timbre, readingVoice, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx }
     if (hasSeekInput(value)) seekDrafts.set(draftKey, { session: draftSession.current, value })
     else seekDrafts.delete(draftKey)
     updatePreviewUnloadGuard()
-  }, [serviceDraft, draftKey, prototypeDraft, tone, timbre, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx])
+  }, [serviceDraft, draftKey, prototypeDraft, tone, timbre, readingVoice, mainFace, relKey, custom, calledMe, calledMeEdited, world, exclude, sampleIdx])
 
   const timers = useRef<number[]>([])
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
   const clearTimers = () => { timers.current.forEach(clearTimeout); timers.current = [] }
-  useEffect(() => () => { clearTimers(); window.speechSynthesis?.cancel() }, [])
+  useEffect(() => () => { clearTimers(); stopReading() }, [])
 
   const rootRef = useRef<HTMLDivElement>(null)
   const previousStep = () => {
@@ -175,7 +182,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     if (!pendingClue) return
     clearTimers()
     setD({ ...EMPTY, faces: [], story: pendingClue })
-    setTone('gentle'); setTimbre('warm'); setMainFace(0)
+    setTone('gentle'); setTimbre(defaultTimbre); setReadingVoice('auto'); setMainFace(0)
     setRelKey(null); setCustom(''); setCalledMe(''); setCalledMeEdited(false)
     setWorld('courtyard'); setExclude([]); setSampleIdx(0)
     setPhase('console'); setSub(0); setKeywords([]); setLine(''); setTyped(0); setFocusKey(0)
@@ -185,7 +192,8 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   }
 
   const filled: Record<NodeKey, boolean> = {
-    name: !!d.called.trim(), face: d.faces.length > 0, voice: d.voice > 0, story: !!d.story.trim(),
+    name: !!d.called.trim(), face: d.faces.length > 0, story: !!d.story.trim(),
+    voice: localReading ? readingVoice !== 'auto' || timbre != null : d.voice > 0,
     time: !!(d.birthday.trim() || d.years.trim()), place: !!d.place.trim(),
   }
   const lit = ORDER.map((k) => filled[k])
@@ -233,10 +241,11 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const fillSample = (s: SeekSample) => {
     setPendingSample(null)
     setSampleIdx((i) => i + 1)
-    setD({ called: s.called, realName: s.realName, faces: s.faces, faceAge: s.faceAge, voice: s.voice, story: s.story, birthday: s.birthday, years: s.years, place: s.place })
-    setTone(s.tone); setRelKey(s.rel); setMainFace(0); setExclude([]); setCalledMe(''); setCalledMeEdited(false); setCustom(''); setTimbre('warm')
+    const sampleSeconds = localReading ? 0 : s.voice
+    setD({ called: s.called, realName: s.realName, faces: s.faces, faceAge: s.faceAge, voice: sampleSeconds, story: s.story, birthday: s.birthday, years: s.years, place: s.place })
+    setTone(s.tone); setRelKey(s.rel); setMainFace(0); setExclude([]); setCalledMe(''); setCalledMeEdited(false); setCustom(''); setTimbre(defaultTimbre); setReadingVoice('auto')
     setWorld('courtyard'); setKeywords([]); setLine('')
-    setPulse(ORDER.filter((k) => k !== 'voice' || s.voice > 0)); haptic([8, 40, 8]); after(1500, () => setPulse([]))
+    setPulse(ORDER.filter((k) => k !== 'voice' || sampleSeconds > 0)); haptic([8, 40, 8]); after(1500, () => setPulse([]))
     requestAnimationFrame(() => sampleButton.current?.focus({ preventScroll: true }))
   }
   const requestSample = () => {
@@ -244,7 +253,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     const all = seekSamples(lang); const known = new Set(people.map((p) => p.name))
     const list = all.filter((x) => !known.has(x.called)).length ? all.filter((x) => !known.has(x.called)) : all
     const s = list[sampleIdx % list.length]
-    if (hasSeekInput({ d, tone, timbre, mainFace, relKey, custom, calledMe, world, exclude, sampleIdx })) setPendingSample(s)
+    if (hasSeekInput({ d, tone, timbre, readingVoice, mainFace, relKey, custom, calledMe, world, exclude, sampleIdx })) setPendingSample(s)
     else fillSample(s)
   }
   const cancelSample = () => {
@@ -362,7 +371,24 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     applyResonance(computeResonance(next))
     runSearch(2)
   }
+  const readingAge: Age = relKey && relKey !== 'custom' ? AGE_OF_REL[relKey] : d.faceAge ?? 'adult'
+  const readingProfile = {
+    readingVoice, voiceTimbre: timbre, name: d.called, years: d.years,
+    age: readingAge,
+    relation: relKey && relKey !== 'custom' ? t('rel.' + relKey) : custom,
+  }
+  const localVoiceEditor = localReading && (
+    <>
+      {localReader ? <ReadingVoicePicker profile={readingProfile} onChange={setReadingVoice} onTimbre={setTimbre} />
+        : <p className="text-[13px] text-ink-soft">{zh ? '朗读使用手机已安装的离线声音。' : 'Reading uses offline voices installed on this phone.'}</p>}
+      {localClone && localTranscription && <p className="text-[13px] leading-relaxed text-ink-soft">
+        {zh ? '创建后，可在「关于 TA」中录制或导入已获授权的声音，用于本机克隆朗读。'
+          : 'After creating this character, open their profile to record or import a voice you have permission to clone for on-device reading.'}
+      </p>}
+    </>
+  )
   const speakLine = () => {
+    if (localReading) return readOffline(line, speechLang(lang), undefined, roleVoice(readingProfile))
     try {
       const u = new SpeechSynthesisUtterance(line); u.lang = speechLang(lang)
       u.rate = 0.92; u.pitch = timbre === 'bright' ? 1.15 : timbre === 'deep' ? 0.8 : 1
@@ -381,10 +407,11 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     const parsed = parseStory(d.story)
     const rk = relKey ?? 'custom'
     const relation = rk === 'custom' ? (custom.trim() || d.called.trim()) : t(`rel.${rk}`)
-    const age: Age = rk === 'custom' ? (d.faceAge ?? 'adult') : AGE_OF_REL[rk]
+    const age: Age = readingAge
     return {
       id: nid(), name: d.called.trim(), realName: d.realName.trim() || undefined, relation, calledMe: calledMe.trim() || undefined,
-      age, avatar: face ?? '', photos: d.faces, accent: 'sun', hasVoice: d.voice > 0,
+      age, avatar: face ?? '', photos: d.faces, accent: 'sun', hasVoice: !localReading && d.voice > 0,
+      ...(localReading ? { readingVoice, voiceTimbre: timbre } : {}),
       greeting: line, personality: parsed.personality, catchphrase: parsed.catchphrase, conversationTone: tone,
       sourceStory: d.story, life: parsed.life, memories: parsed.memories.map((m) => ({ ...m, id: nid() })), unknowns: [], stories: [], lastLine: line,
       weather: worldWeather(lang, world), birthday: d.birthday.trim() || undefined, years: d.years.trim() || undefined,
@@ -634,7 +661,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
                   </ul>
                 </details>
               )}
-              {d.voice > 0 && (
+              {(d.voice > 0 || localReading) && (
                 <button onClick={speakLine} className="seek-chip mt-2 inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12.5px] active:scale-95 transition-transform">
                   <I.Play className="h-3 w-3 text-sky-deep" />{serviceDraft ? (zh ? '朗读这段回忆' : 'Read this excerpt aloud') : t('seek.listen')}<span className="text-ink-soft">· {t('seek.synth')}</span>
                 </button>
@@ -726,7 +753,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
       {sheet && sheet !== 'ai' && sheet !== 'refine' && (
         <Sheet dark={night} onClose={closeSheet} title={t(`seek.node.${sheet}`)}
           footer={<button onClick={()=>void completeNode()} disabled={serviceBusy || sheet === 'story' && storyExcess > 0} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-50">{t('common.done')}</button>}>
-          <NodeEditor k={sheet} d={d} setD={setD} storyExcess={storyExcess} mainFace={mainFace} setMainFace={setMainFace} service={serviceDraft ? draft : undefined} voiceOwner={serviceDraft} voiceSubmit={voiceSubmit} onVoiceBusy={value=>{voiceActive.current=value;setVoiceBusy(value)}} />
+          {sheet === 'voice' && localReading ? localVoiceEditor : <NodeEditor k={sheet} d={d} setD={setD} storyExcess={storyExcess} mainFace={mainFace} setMainFace={setMainFace} service={serviceDraft ? draft : undefined} voiceOwner={serviceDraft} voiceSubmit={voiceSubmit} onVoiceBusy={value=>{voiceActive.current=value;setVoiceBusy(value)}} />}
         </Sheet>
       )}
       {sheet === 'refine' && (
@@ -741,10 +768,10 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
             </div>
           </RefineBlock>
           <RefineBlock title={t('refine.voice')}>
-            <div className="flex flex-wrap gap-2">
+            {localReading ? localVoiceEditor : <div className="flex flex-wrap gap-2">
               {(['warm', 'bright', 'deep'] as const).map((k) => <Chip key={k} on={(serviceDraft?draft.voiceTimbre:timbre) === k} onClick={() => serviceDraft ? draft.setVoiceTimbre(k) : setTimbre(k)}>{t(`refine.timbre.${k}`)}</Chip>)}
               <Chip onClick={() => openSheet('voice')}>{t('refine.voice.more')}</Chip>
-            </div>
+            </div>}
           </RefineBlock>
           <RefineBlock title={t('refine.tone')}>
             <div className="flex flex-wrap gap-2">{TONES.map((k) => <Chip key={k} on={(serviceDraft?draft.conversationTone:tone) === k} onClick={() => serviceDraft ? draft.setConversationTone(k) : setTone(k)}>{t(`tone.${k}`)}</Chip>)}</div>
@@ -813,6 +840,25 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
   const [rec, setRec] = useState(0)
   const [recording, setRecording] = useState(false)
   const [listening, setListening] = useState(false)
+  const [dictationNotice, setDictationNotice] = useState('')
+  const [converting, setConverting] = useState(false)
+  const dictation = useRef<{ cancel: () => void; finish: () => void } | null>(null)
+  useEffect(() => {
+    if (!offlineModels || service || k !== 'story') return
+    const cancel = () => {
+      dictation.current?.cancel()
+      dictation.current = null
+      setListening(false)
+      setConverting(false)
+    }
+    const hidden = () => { if (document.hidden && dictation.current) cancel() }
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      document.removeEventListener('visibilitychange', hidden)
+      dictation.current?.cancel()
+      dictation.current = null
+    }
+  }, [k])
   const recT = useRef<number>(0)
   const recog = useRef<{ stop?: () => void } | null>(null)
   useEffect(() => () => { clearInterval(recT.current); try { recog.current?.stop?.() } catch { /* noop */ } }, [])
@@ -915,6 +961,46 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
       setD((x) => ({ ...x, story: `${x.story}${x.story && !x.story.endsWith('\n') ? '\n' : ''}${label}：` }))
     }
     const dictate = () => {
+      if (offlineModels && !service) {
+        if (!localTranscription) return
+        if (dictation.current) { dictation.current.finish(); return }
+        setDictationNotice('')
+        const controller = new AbortController()
+        let finishing = false
+        const done = (error?: string) => {
+          if (controller.signal.aborted) return
+          dictation.current = null
+          setListening(false)
+          setConverting(false)
+          if (error) setDictationNotice(error === 'NO_SPEECH'
+            ? (zh ? '没听清，请再说一次。' : 'No speech detected. Please try again.')
+            : (zh ? '暂时无法口述，请检查麦克风权限或直接输入。' : 'Check microphone access or type your story.'))
+        }
+        try {
+          const capture = startVoiceRecording({
+            mediaDevices: navigator.mediaDevices, Recorder: window.MediaRecorder,
+            onLimit: () => dictation.current?.finish(), onError: error => queueMicrotask(() => done(error)),
+          })
+          dictation.current = {
+            cancel: () => { controller.abort(); capture.cancel() },
+            async finish() {
+              if (finishing) return
+              finishing = true
+              setListening(false)
+              setConverting(true)
+              try {
+                const clip = await capture.finish()
+                const text = await requestVoiceTranscription(clip.audio, controller.signal)
+                if (controller.signal.aborted) return
+                setD(x => ({ ...x, story: x.story ? x.story + '\n' + text : text }))
+                done()
+              } catch (error) { done((error as { code?: string })?.code || 'UNAVAILABLE') }
+            },
+          }
+          setListening(true)
+        } catch { done('UNAVAILABLE') }
+        return
+      }
       const W = window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec }
       const SR = W.SpeechRecognition || W.webkitSpeechRecognition
       if (listening) { try { recog.current?.stop?.() } catch { /* noop */ } setListening(false); return }
@@ -945,11 +1031,12 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
         {storyExcess > 0 && <p id="seek-story-limit" role="status" className="mt-2 text-[13px] text-coral">
           {zh ? `故事最多可写 ${personStoryLimit.toLocaleString(lang)} 个字，请减少 ${storyExcess} 个字后继续。` : `Stories can have up to ${personStoryLimit.toLocaleString(lang)} characters. Shorten yours by ${storyExcess} to continue.`}
         </p>}
-        {service ? <p className="mt-3 flex items-center gap-2 text-[12px] text-ink-soft">
+        {service || (offlineModels && !localTranscription) ? <p className="mt-3 flex items-center gap-2 text-[12px] text-ink-soft">
           <I.MicOff className="h-4 w-4 shrink-0" />{zh ? '口述暂未开放，可以直接输入。' : 'Dictation is unavailable. You can type your story.'}
-        </p> : <button onClick={dictate} aria-pressed={listening} className="seek-chip mt-3 inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13.5px] transition-colors">
-          <I.Mic className="h-4 w-4" />{listening ? t('seek.story.listening') : t('seek.story.dictate')}
+        </p> : <button onClick={dictate} disabled={converting} aria-pressed={listening} className="seek-chip mt-3 inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13.5px] transition-colors">
+          <I.Mic className="h-4 w-4" />{converting ? (zh ? '转写中…' : 'Transcribing…') : listening ? t('seek.story.listening') : t('seek.story.dictate')}
         </button>}
+        {dictationNotice && <p role="status" className="mt-2 text-[13px] text-ink-soft">{dictationNotice}</p>}
       </div>
     )
   }

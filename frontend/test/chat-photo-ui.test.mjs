@@ -20,12 +20,35 @@ function harness(remote,lang='zh-CN',runEffects=false){
  const context=vm.createContext({...hooks,React:{createElement:element},useI18n:()=>({lang,t:k=>k}),isZh:()=>lang!=='en',quickReplies:()=>['今天有点想你。'],requestAnimationFrame(fn){fn()},useNativeBack(){},useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useServiceConversation:()=>remote,useConversationDraft:()=>[draft,(v,mode=false)=>{draft=v;dictated=mode},dictated],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),nid:()=>1,fmtTime:()=>'',fmtDuration:()=>'',fxPrefs:{calm:true},haptic(){},photoReply(){templateCalls++;throw Error('No service template')},fileToDataUrl(){throw Error('No local service photo')},I,Gift:'Gift',Lens:'Lens',PrivatePhoto:'PrivatePhoto',Act:'Act',HorizonSignal:'HorizonSignal',MessageRow:'MessageRow',GiftMessageCard:'GiftMessageCard',Toast:'Toast',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){}})
  context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
  context.useMemoryDraft=()=>({value:undefined,change(){},complete(){}})
+ context.serviceVoiceMessagesEnabled = remote.serviceVoiceMessagesEnabled === true
+ context.useServiceChatVoices = () => ({messages: []})
+ context.useDirectVoice = () => ({active: false, open: () => remote.openVoice?.()})
+ context.localChat = false
+ context.splitModels = false
  const component=vm.runInContext(code+'\n({TalkTab,Bubble})',context)
  context.EncounterChatTurn='EncounterChatTurn';context.useEncounterChat=()=>remote.encounterChat??{ask:()=> 'pass',canAsk:()=>false,close(){}}
  return {render(props){si=ri=ei=0;const tree=component.TalkTab(props);while(queued.length)queued.shift()();return tree},bubble(props){si=ri=ei=0;return component.Bubble(props)},get draft(){return draft},set draft(v){draft=v},get writes(){return writes},get templateCalls(){return templateCalls},timers}
 }
 const props=()=>({person:{id:1,serverId:'synthetic',name:'合成TA',world:'courtyard',memories:[]},neighbors:[],draftOwner:'account.synthetic',serviceAccount:true,serviceConversation:{},overlayRoot:{current:null},onUpdate(){throw Error('local person update')},onPersist(){throw Error('local transcript write')},onLetter(){},onGather(){},onGift(){},onProfile(){},onEcho(){}})
 const remoteState=()=>({conversationId:'bound-service-conversation',messages:[],loading:false,sending:false,typing:false,feedback:null,clearFeedback(){},readPhoto:async()=>{},sendPhoto:async()=>false})
+
+test('original recording is separate from dictation and limited to enabled direct chats', () => {
+ for (const state of ['disabled','branch','unbound','direct']) {
+  let opened = 0
+  const remote = { ...remoteState(), serviceVoiceMessagesEnabled: state !== 'disabled', openVoice: () => { opened++ } }
+  if (state === 'unbound') remote.conversationId = undefined
+  const p = props()
+  if (state === 'branch') p.serviceConversation.storyBranchId = 'story'
+  const h = harness(remote)
+  const nodes = all(h.render(p))
+  assert.ok(nodes.some(n => n.props?.['aria-label'] === 'talk.voiceMode'))
+  nodes.find(n => n.props?.['aria-label'] === 'talk.more').props.onClick()
+  const action = all(h.render(p)).find(n => n.type === 'button' && n.props.key === 'voiceMessage')
+  assert.equal(!!action, state === 'direct')
+  action?.props.onClick()
+  assert.equal(opened, state === 'direct' ? 1 : 0)
+ }
+})
 
 test('journal turns stay outside ordinary sends, including while a source is loading',async()=>{
  const sent=[],recalled=[]
@@ -72,14 +95,37 @@ test('the existing Photos action retries a pending intent without opening a new 
  const action=all(tree).find(n=>n.type==='button'&&n.props.key==='photo');assert(action);action.props.onClick();await settle();assert.equal(sent.length,1);assert.equal(sent[0],undefined);assert.equal(h.writes,0)
 })
 
-test('only a photo missing its original file shows recovery controls and neither control can act during sending',async()=>{
+test('only a missing original offers file selection and neither control can act during sending',async()=>{
  for(const lang of ['zh-CN','en']){
   let stopped=0;const remote={...remoteState(),pendingPhoto:true,photoNeedsSelection:true,stopPhotoRetry:async()=>{stopped++;return true}},h=harness(remote,lang),p=props()
   let tree=h.render(p),buttons=all(tree).filter(n=>n.type==='button'),retry=buttons.find(n=>(n.props.children??[]).join('')===(lang==='en'?'Choose original photo again':'重选原照片')),stop=buttons.find(n=>(n.props.children??[]).join('')===(lang==='en'?'Stop retrying this photo':'停止重试这张照片'))
   assert(retry&&stop);assert.equal(retry.props.disabled,false);assert.equal(stop.props.disabled,false)
   await stop.props.onClick();assert.equal(stopped,1);assert.equal(h.draft,'保留的文字草稿')
   remote.sending=true;tree=h.render(p);buttons=all(tree).filter(n=>n.type==='button');const disabled=buttons.filter(n=>[lang==='en'?'Choose original photo again':'重选原照片',lang==='en'?'Stop retrying this photo':'停止重试这张照片'].includes((n.props.children??[]).join('')));assert(disabled.every(n=>n.props.disabled));for(const control of disabled)await control.props.onClick();assert.equal(stopped,1)
-  remote.sending=false;remote.photoNeedsSelection=false;assert(!all(h.render(p)).some(n=>n.props?.className==='chat-photo-recovery'))
+  remote.sending=false;remote.photoNeedsSelection=false
+  assert(!all(h.render(p)).some(n=>[lang==='en'?'Choose original photo again':'重选原照片',lang==='en'?'Stop retrying this photo':'停止重试这张照片'].includes((n.props?.children??[]).join(''))))
+  remote.pendingPhoto=false;assert(!all(h.render(p)).some(n=>n.props?.className==='chat-photo-recovery'))
+ }
+})
+
+test('a reopened unconfirmed photo has an explicit retry without touching the text draft or bypassing moderation',async()=>{
+ for(const lang of ['zh-CN','en']){
+  let continued=0
+  const remote={...remoteState(),pendingPhoto:true,sendPhoto:async()=>{continued++;return false}}
+  const h=harness(remote,lang),p=props()
+  const find=label=>all(h.render(p)).find(n=>n.type==='button'&&(n.props.children??[]).join('')===label)
+  const label=lang==='en'?'Continue sending this photo':'继续发送这张照片'
+  const review=lang==='en'?'Check review and continue sending':'查看审核并继续发送'
+  const retry=find(label)
+  assert(retry);assert.equal(continued,0)
+  await retry.props.onClick();assert.equal(continued,1)
+  remote.sending=true;assert(!find(label))
+  remote.sending=false
+  for(const code of ['MEDIA_REVIEW_PENDING','CONTENT_REJECTED','AUTHORIZATION_CHANGED']){
+   remote.photoReviewCode=code;assert(!find(review));assert(!find(label))
+  }
+  remote.photoReviewCode='MEDIA_REVIEW_UNAVAILABLE';await find(review).props.onClick()
+  assert.equal(continued,2);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.writes,0)
  }
 })
 

@@ -1,4 +1,5 @@
 import {validateVoiceRuntime} from './voice-provider.js'
+import {voiceTranscriptionOrigin} from '../../../runtime/voice-transcription.mjs'
 const loopback = new Set(["127.0.0.1", "localhost", "[::1]"])
 export function requiredEnv(name: string) {
   const value = process.env[name]?.trim()
@@ -56,6 +57,8 @@ export function readConfig() {
     host,
     port,
     webOrigin,
+    voiceTranscriptionOrigin: voiceTranscriptionOrigin(process.env.XIJIE_VOICE_TRANSCRIPTION_ORIGIN),
+    chatVoiceMessagesEnabled: process.env.XIJIE_CHAT_VOICE_MESSAGES_ENABLED === 'true',
     serviceToken,
     dataRightsServiceToken,
     memoriesServiceToken,

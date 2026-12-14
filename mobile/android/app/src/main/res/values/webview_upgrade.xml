@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="webview_upgrade_title">Update your web component</string>
+    <string name="webview_upgrade_explanation">Xijie requires web component version %2$d or newer. This device has version %1$d. Update Android System WebView or Chrome in your app store, then return to Xijie and check again. If no update is available for this device, try another device.</string>
+    <string name="webview_update_open">Open update options</string>
+    <string name="webview_update_retry">Check again</string>
+    <string name="webview_update_open_failed">Open your phone’s app store and look for Android System WebView or Chrome.</string>
+</resources>

@@ -265,3 +265,12 @@ Identity027 与 Conversations015 增加独立 `person_voice_calls`、`voice_call
 ### 已读回复
 
 迁移 018 从升级后的新回复开始记录单聊和围坐的未读状态。旧回复沿用原有显示。会话摘要的 `firstUnreadReplyId` 指向最早一条可见的未读人物文字回复，消息读取只返回状态。前台真正看到气泡后，通过 `POST /v1/conversations/:id/read-replies` 提交最多 50 个 `messageIds`，沿用会话、同源和幂等请求头。服务端只更新当前账号与会话内仍存在的指定回复，跨设备共享，搜索、预加载和读到更新的一条均不会清空其他未读。
+
+### 私聊语音消息
+
+Conversations 026 增加私聊原声留存。服务端 `XIJIE_CHAT_VOICE_MESSAGES_ENABLED` 默认关闭。启用前先迁移数据库、验证历史读取和实际设备播放。现有 `/v1/conversations/*` 代理覆盖以下接口。请求都需要登录态和匹配的 `X-Xijie-Expected-Session`。写操作和转写校验同源。仅同一账号的有效私聊可以读写原声，需具备私聊保存许可，撤销许可后仍允许删除。保存原声不会自动转写、触发人物回复或写入记忆。
+
+- `POST /v1/conversations/{id}/voice-messages` 使用原音频请求体。依照首次使用告知发送 `X-Xijie-Voice-Storage: v1`，用 UUID `Idempotency-Key` 标识同一次发送。保留原压缩音频，限 1 MiB。`X-Xijie-Voice-Duration-Ms` 是客户端录音时长，服务端接受 250 至 22000 毫秒。成功提交返回 201，相同 UUID 和相同内容重试返回 200。
+- `GET /v1/conversations/{id}/voice-messages` 每页最多 50 条，从新到旧，下一页使用 `meta.nextCursor` 作为 `after`。用 `GET /v1/conversations/{id}/voice-messages/{voiceMessageId}/audio` 读取私有音频。
+- `DELETE /v1/conversations/{id}/voice-messages/{voiceMessageId}` 清除语音字节并返回 204，保留防止重复上传的记录。账号注销会清除所有语音字节及相关记录。账户导出包含仍可导出的语音，沿用会话导出 20 MiB 上限。还原旧备份后，恢复流程隔离历史语音，避免重新暴露备份之后已删除的内容。
+- `POST /v1/conversations/voice-transcriptions` 接受用户主动提交的录音，最多 3 MiB，解码后不超过 22 秒。服务端仅在设置 `XIJIE_VOICE_TRANSCRIPTION_ORIGIN` 且现有模型账号范围允许时转交[同机识别进程](../../../deploy/voice-transcription/README.md)。原声和转写分别启用。识别仅返回本次文本，不将音频、账号或识别结果发往外部模型。

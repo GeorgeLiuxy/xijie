@@ -5,6 +5,9 @@ import { clarity, fileToDataUrl, nid, type Person } from './model'
 import { I, Sheet, Switch, Toast, haptic } from './ui'
 import { MemoryImport } from './MemoryImport'
 import { PersonVoiceInput } from './PersonVoiceInput'
+import { ReadingVoicePicker } from './mobile/ReadingVoicePicker'
+import { ReferenceVoice } from './mobile/ReferenceVoice'
+import { offlineModels, localReader } from './mobile/offlineModels'
 import { PersonStoryReader, Row, type PersonManagement } from './person'
 import { MaterialGuidance } from './auth/MaterialGuidance'
 import { mediaReviewMessage, socialPhotoDataUrl } from './serviceMedia'
@@ -43,7 +46,8 @@ function managementFailure(error: unknown, zh: boolean, editing = true): Managem
     : zh ? '还没能确认是否移除成功，请检查网络后重试。' : 'We could not confirm whether it was removed. Check your connection and retry.' }
 }
 
-export function GearSheet({ person, people, large, readAloud, managed, serviceAccount = false, onClose, onUpdate, onDelete, onToggleLarge, onToggleRead,memoryImports }: {
+export function GearSheet({ voiceOwner, person, people, large, readAloud, managed, serviceAccount = false, onClose, onUpdate, onDelete, onToggleLarge, onToggleRead,memoryImports }: {
+  voiceOwner?: string
   person: Person; people: Person[]; large: boolean; readAloud: boolean; onClose: () => void; onUpdate: (p: Partial<Person>) => void
   managed?: PersonManagement; serviceAccount?: boolean
   memoryImports?:MemoryImportService
@@ -297,7 +301,12 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
             <button disabled={photoBusy} className="ml-4 min-h-11 text-sky-deep" onClick={() => { void managed?.reload().then(() => { photoPending.current = null; setPhotoFailure(null) }).catch(error => setPhotoFailure(managementFailure(error, zh))) }}>{zh ? '查看最新资料' : 'View latest profile'}</button>
           </div>}
         </div>
-        <Row k={t('gear.voice')} v={serviceMode ? person.hasVoice ? managed?.voiceContext && person.readyVoice ? (zh ? '原声已保存 · 可在此聆听' : 'Original recording saved · listen here') : (zh ? '原声已保存' : 'Original recording saved') : (zh ? '暂无保存的原声' : 'No original recording saved') : person.hasVoice ? t('gear.voice.on') : t('gear.voice.off')} />
+        {offlineModels && !serviceMode ? <div className="px-4 pb-2">
+          <ReferenceVoice owner={voiceOwner} localId={person.localId} />
+          {localReader ? <ReadingVoicePicker profile={person} onChange={readingVoice => onUpdate({ readingVoice })}
+            onTimbre={voiceTimbre => onUpdate({ voiceTimbre })} />
+            : <p className="py-2 text-[13px] text-ink-soft">{zh ? '朗读使用手机已安装的离线声音。' : 'Reading uses offline voices installed on this phone.'}</p>}
+        </div> : <Row k={t('gear.voice')} v={serviceMode ? person.hasVoice ? managed?.voiceContext && person.readyVoice ? (zh ? '原声已保存 · 可在此聆听' : 'Original recording saved · listen here') : (zh ? '原声已保存' : 'Original recording saved') : (zh ? '暂无保存的原声' : 'No original recording saved') : person.hasVoice ? t('gear.voice.on') : t('gear.voice.off')} />}
         {serviceMode&&managed?.voiceContext&&<details className="px-4 pb-4"><summary onClick={event=>{if(voiceBusy.current)event.preventDefault()}} className="cursor-pointer min-h-11 py-3 text-[13px] text-sky-deep">{zh?'保存或管理原声':'Save or manage original voice'}</summary><PersonVoiceInput context={managed.voiceContext} targetId={managed.voiceContext.draftId} readyVoice={person.readyVoice} ensureTarget={async()=>managed.voiceContext!} onBind={async id=>{await managed.save({voiceId:id})}} onBusy={busy=>{voiceBusy.current=busy}}/></details>}
       </GearGroup>
 

@@ -11,7 +11,7 @@ import { sendPublicPolicyPage } from './public-policy-page.js'
 import { EmbeddedAuth, EmbeddedError } from './embedded.js'
 import type { OidcProvider } from './oidc.js'
 import { termsReceipts } from './service-terms.js'
-import { IdentityStore, StoreError, type ClientPurpose } from './store.js'
+import { IdentityStore, StoreError, type ClientPurpose, type AuthReturnRoute } from './store.js'
 import { RightsError, RightsStore, type CreateRequest } from './rights.js'
 import { RightsDependencies } from './rights-provider.js'
 import { RightsEngine } from './rights-engine.js'
@@ -230,9 +230,10 @@ class IdentityController {
     if (!key || !UUID.test(key) || !body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
     const input = body as Record<string, unknown>
     const phone = accountPhoneNumber(input.dial, input.phone)
-    if (Object.keys(input).some(field => !['dial', 'phone', 'purpose', 'acceptedTerms'].includes(field)) ||
+    if (Object.keys(input).some(field => !['dial', 'phone', 'purpose', 'acceptedTerms', 'existingAccountOnly'].includes(field)) ||
         !phone ||
         !['sign_in','switch','reauthenticate'].includes(String(input.purpose))) throw invalid()
+    if (input.existingAccountOnly !== undefined && (input.existingAccountOnly !== true || input.purpose !== 'sign_in')) throw invalid()
     if (input.purpose==='reauthenticate'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if (request.get('X-Xijie-Expected-Session') !== undefined || input.purpose !== 'sign_in') await activeSession(this.config, this.store, request)
     await this.loginPolicy?.allow('sms', input.purpose)
@@ -244,6 +245,7 @@ class IdentityController {
     return { data: await this.embedded.start({
       browserHash: digest(browser), sessionHash: session ? digest(session) : null,
       key, acceptedTerms: acceptedTerms(input), phone, purpose: input.purpose as 'sign_in'|'switch'|'reauthenticate',
+      ...(input.existingAccountOnly === true ? { existingAccountOnly: true } : {}),
     }) }
   }
 
@@ -325,13 +327,14 @@ class IdentityController {
   }
   @Post('auth/password-attempts') @HttpCode(200)
   async passwordAttempt(@Req()request:Request,@Res({passthrough:true})response:Response,@Body()body:unknown){
-    this.assertOrigin(request);const input=this.passwordInput(body,['dial','phone','password','purpose','acceptedTerms']),phone=this.passwordPhone(input),password=this.passwordValue(input.password),key=this.referralKey(request)
+    this.assertOrigin(request);const input=this.passwordInput(body,['dial','phone','password','purpose','acceptedTerms','existingAccountOnly']),phone=this.passwordPhone(input),password=this.passwordValue(input.password),key=this.referralKey(request)
+    if (input.existingAccountOnly !== undefined && (input.existingAccountOnly !== true || input.purpose !== 'sign_in')) throw invalid()
     if(input.purpose!=='sign_in'&&input.purpose!=='switch')throw invalid()
     await this.loginPolicy?.allow('password', input.purpose)
     if(input.purpose==='switch'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if(input.purpose==='switch'||request.get('X-Xijie-Expected-Session')!==undefined)await activeSession(this.config,this.store,request)
     const browser=readCookie(this.config,request,'browser')??token();this.writeCookie(response,'browser',browser,86400)
-    const session=readCookie(this.config,request,'session'),result=await this.passwordService().login({browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:request.get('X-Xijie-Expected-Session'),phone,password,key,acceptedTerms:acceptedTerms(input),purpose:input.purpose,requestId:String(response.getHeader('X-Request-Id'))})
+    const session=readCookie(this.config,request,'session'),result=await this.passwordService().login({browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:request.get('X-Xijie-Expected-Session'),phone,password,key,acceptedTerms:acceptedTerms(input),purpose:input.purpose,requestId:String(response.getHeader('X-Request-Id')), ...(input.existingAccountOnly === true ? { existingAccountOnly: true } : {})})
     this.writeCookie(response,'session',result,SESSION_SECONDS);return{data:{status:'verified'}}
   }
   @Post('auth/password-challenges')
@@ -416,7 +419,8 @@ class IdentityController {
     if (Object.keys(input).some(field => !['client', 'purpose', 'clientRegistrationKey', 'returnRouteKey','provider','acceptedTerms'].includes(field))) throw invalid()
     if (input.client !== 'web' || !['sign_in','switch','reauthenticate'].includes(String(input.purpose))) throw invalid()
     if (input.clientRegistrationKey !== undefined && input.clientRegistrationKey !== this.config.clientRegistrationKey) throw invalid()
-    if (input.returnRouteKey !== undefined && input.returnRouteKey !== 'home') throw invalid()
+    if (input.returnRouteKey !== undefined && input.returnRouteKey !== 'home' && input.returnRouteKey !== 'account_deletion') throw invalid()
+    if (input.returnRouteKey === 'account_deletion' && (input.purpose === 'switch' || !input.provider)) throw invalid()
     if(input.provider!==undefined&&!['apple','google','wechat'].includes(String(input.provider)))throw invalid()
     if(input.provider!==undefined&&this.config.socialProviders?.[input.provider as 'apple'|'google'|'wechat']!==true)throw new ApiError(503,'AUTH_PROVIDER_UNAVAILABLE','This sign-in method is unavailable.')
     await this.loginPolicy?.allow(input.provider, input.purpose)
@@ -436,6 +440,7 @@ class IdentityController {
       id, acceptedTerms: acceptedTerms(input), browserHash: digest(browser), sessionHash: session ? digest(session) : null,
       clientRegistrationKey: this.config.clientRegistrationKey,
       key, purpose: input.purpose as 'sign_in'|'switch'|'reauthenticate', stateHash: digest(state), nonce, verifier, authorizationUrl, expiresAt,
+      ...(input.returnRouteKey === 'account_deletion' ? { returnRouteKey: input.returnRouteKey } : {}),
       ...(input.provider?{provider:input.provider as 'apple'|'google'|'wechat'}:{}),
     })
     this.writeCookie(response, 'browser', browser, 24 * 60 * 60)
@@ -444,7 +449,9 @@ class IdentityController {
 
   @Get('auth/callback')
   async callback(@Req() request: Request, @Res() response: Response) {
-    const redirect = (result: 'success' | 'cancelled' | 'failed') => response.redirect(303, '/?auth=' + result)
+    let returnRouteKey: AuthReturnRoute = 'home'
+    const redirect = (result: 'success' | 'cancelled' | 'failed') =>
+      response.redirect(303, (returnRouteKey === 'account_deletion' ? '/?action=delete-account&auth=' : '/?auth=') + result)
     const callback = new URL(this.config.callbackUrl)
     callback.search = new URL(request.originalUrl, this.config.origin).search
     const state = callback.searchParams.get('state')
@@ -460,7 +467,9 @@ class IdentityController {
     if (!browser || !state || !PROOF.test(state) || callback.searchParams.getAll('state').length !== 1) return redirect('failed')
     const browserHash = digest(browser)
     const claimId = randomUUID()
-    const attempt = await this.store.claim({ browserHash, stateHash: digest(state), claimId })
+    const claimed = await this.store.claimWeb({ browserHash, stateHash: digest(state), claimId })
+    returnRouteKey = claimed.returnRouteKey
+    const attempt = claimed.attempt
     if (attempt === 'completed') return redirect('success')
     if (!attempt) return redirect('failed')
 

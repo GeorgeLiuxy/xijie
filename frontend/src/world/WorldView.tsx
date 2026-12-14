@@ -21,25 +21,31 @@ import { WorldJournal } from './WorldJournal'
 import { useWorldTheme, type WorldVisit } from './worldTheme'
 import { WorldClock, useWorldClock } from './WorldClock'
 import { useWorldAmbience } from './useWorldAmbience'
+import { sceneTitles } from './sceneTitles'
+import courtyardScore from './music/courtyard.mp3'
+import tideScore from './music/tide.mp3'
+import islesScore from './music/isles.mp3'
 import { useWorldHotspot } from './useWorldHotspot'
 import './world-panorama.css'
+
+const scores = { courtyard: courtyardScore, tide: tideScore, isles: islesScore }
 
 const places = {
   courtyard: {
     far: DAY_WORLD_SCENES.courtyard, near: DAY_WORLD_SCENES.courtyard,
-    place: ['雨后的旧院', 'The courtyard after rain'], seat: ['檐下 · 茶桌', 'Under the eaves'],
+    place: sceneTitles.courtyard, seat: ['檐下 · 茶桌', 'Under the eaves'],
     invitation: ['坐到桌边', 'Sit by the table'],
     line: ['雨停了。\n在这儿坐一会儿。', 'The rain has stopped.\nStay for a while.'],
   },
   tide: {
     far: worldPreview('tide', false), backup: DAY_WORLD_SCENES.tide, near: tideNear,
-    place: ['幽水渡口', 'Stillwater crossing'], seat: ['灯下 · 船舱', 'By the cabin lantern'],
+    place: sceneTitles.tide, seat: sceneTitles.cabin,
     invitation: ['走进船舱', 'Step aboard'],
     line: ['渡口的灯亮着。\n这里不必赶路。', 'A lantern by the water.\nThere is no hurry.'],
   },
   isles: {
     far: worldPreview('isles', false), backup: DAY_WORLD_SCENES.isles, near: islesNear,
-    place: ['虹桥云站', 'Cloudbridge station'], seat: ['云间 · 长椅', 'The platform bench'],
+    place: sceneTitles.isles, seat: ['云间 · 长椅', 'The platform bench'],
     invitation: ['到长椅旁坐坐', 'Sit by the bench'],
     line: ['云从桥下经过。\n在这里，停一停。', 'Clouds pass beneath the bridge.\nRest here a moment.'],
   },
@@ -166,17 +172,21 @@ export function WorldView({ world, people, calm = false, visit, view, onView, on
   const backButton = useRef<HTMLButtonElement>(null)
   const sheetOpener = useRef<HTMLElement | null>(null)
   const source = world === 'courtyard' ? `${import.meta.env.BASE_URL}experience/courtyard-v2.mp4` : undefined
-  // A published soundtrack owns the existing sound button. The courtyard film
-  // remains muted and keeps its original video source in either mode.
-  const soundtrack = scenery?.music || source
+  // A visit starts with the original sound. Only an explicit choice can select
+  // a bundled score, and a published track always owns the single audio player.
+  const [scoreScene, setScoreScene] = useState<WorldId | null>(null)
+  const offersScore = scene !== 'cabin' && !!scenery && !scenery.music
+  const selectedScore = offersScore && scoreScene === scene ? scores[scene] : undefined
+  const music = scenery?.music || selectedScore
+  const soundtrack = music || source
   // Let the poster cover panorama startup. Fetch the film only on request or
   // if the published and bundled panoramas have both proved unavailable.
   const media = useWorldMedia({ src: soundtrack, calm, covered: immersive, autoVideo: film || panoramaUnavailable, suspended: !!sheet, ducked: !!memory })
-  const ambience = useWorldAmbience(scene, clock.hour, !!sheet || !!scenery?.music, !!memory)
+  const ambience = useWorldAmbience(scene, clock.hour, !!sheet, !!memory, !!soundtrack)
   const audio = soundtrack ? media : ambience
   const soundLabel = audio.audioFailed ? (zh ? '重试声音' : 'Retry sound')
     : audio.audioOn ? (zh ? '关闭声音' : 'Mute')
-    : scenery?.music ? (zh ? '播放背景音乐' : 'Play background music')
+    : music ? (zh ? '播放背景音乐' : 'Play background music')
     : immersive ? (zh ? '开启环境音' : 'Enable ambient sound') : (zh ? '听听这里' : 'Listen here')
   useStatusTone('light')
 
@@ -418,6 +428,15 @@ export function WorldView({ world, people, calm = false, visit, view, onView, on
       {sheet==='story'&&serviceContext&&active?.serverId&&<StoryControls key={active.serverId} context={{...serviceContext,personId:active.serverId}} name={active.name} onOpen={branch=>{closeSheet();onStory?.(active.id,branch)}}/>}
       {sheet === 'about' && <div className="visit-about">
         <p>{t(`world.${world}.law`)}</p><p>{t(`world.${world}.lore`)}</p>
+        {immersive && offersScore && <div className="visit-sound-choice" role="group" aria-label={zh ? '漫游声音' : 'World sound'}>
+          <button type="button" aria-pressed={!selectedScore} onClick={() => setScoreScene(null)}>
+            {zh ? '环境音' : 'Ambience'}
+          </button>
+          <button type="button" aria-pressed={!!selectedScore} onClick={() => setScoreScene(world)}>
+            {zh ? '配乐' : 'Music'}
+          </button>
+          <small>{zh ? '回到全景，点右上角的扬声器收听' : 'Tap the speaker in the panorama to listen.'}</small>
+        </div>}
         {(!immersive || !near) && <button className="visit-text-action" onClick={() => { closeSheet(); enter() }}>{immersive ? invitation : word(place.invitation)}<ArrowUpRight size={18} /></button>}
         {immersive && <div className="visit-scene-links">
           <button onClick={() => setSheet('people')}><UsersThree size={19}/>{t('world.together')}</button>

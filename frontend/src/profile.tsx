@@ -335,7 +335,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
           {serviceAccount?<PersonReminder personId={person.serverId} service={reminderService}/>:<div className="mt-3 rounded-2xl glass-light overflow-hidden"><Switch on={!!person.remind} onToggle={() => onUpdate({ remind: !person.remind })} label={t('space.time.remind')} desc={t('space.time.remind.desc')} /></div>}
         </Sheet>
       )}
-      {sheet === 'gear' && <GearSheet managed={serviceAccount ? managed : undefined} serviceAccount={serviceAccount} memoryImports={memoryImports} person={person} people={people} large={large} readAloud={readAloud} onClose={() => setSheet(null)} onUpdate={onUpdate} onDelete={onDelete} onToggleLarge={onToggleLarge} onToggleRead={onToggleRead} />}
+      {sheet === 'gear' && <GearSheet voiceOwner={giftOwner} managed={serviceAccount ? managed : undefined} serviceAccount={serviceAccount} memoryImports={memoryImports} person={person} people={people} large={large} readAloud={readAloud} onClose={() => setSheet(null)} onUpdate={onUpdate} onDelete={onDelete} onToggleLarge={onToggleLarge} onToggleRead={onToggleRead} />}
       </div>
       {sheet === 'story' && <PersonStoryReader person={person} managed={managed} serviceAccount={serviceAccount} onClose={() => setSheet(null)} />}
       {toast && <Toast text={toast} />}

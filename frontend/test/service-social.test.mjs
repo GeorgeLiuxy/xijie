@@ -1149,6 +1149,39 @@ test('a private photo post waits for safety approval and keeps its original cont
  decision=undefined;assert.equal(await state.service.post('需要保留的动态',photos),true);assert.equal(wire.savedPosts.size,1);assert.equal(wire.resources.size,1);h.unmount()
 })
 
+test('a saved draft recovers the same photo after losing session storage during review and after a lost publish response',async()=>{
+ const wire=photoWire({losePost:true}),context=makeContext(),photos=[photoSource('same-photo')]
+ let awaitingReview=true,upload,receipt
+ const fetcher=async(route,init={})=>{
+  const response=await wire.fetcher(route,init)
+  if(awaitingReview && (route.endsWith('/complete') || /^\/v1\/media\/[a-f0-9-]+$/.test(route))){
+   return json({...((await response.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+  }
+  return response
+ }
+ const journal={
+  rememberUpload:async next=>{upload=structuredClone(next);return true},
+  remember:async next=>{receipt=structuredClone(next);return true},
+ }
+ const first=await harness('serviceSocial.ts',fetcher,new Map())
+ const service=first.render(context,[]).service
+ assert.equal(await service.post('保留文字',photos,{...journal,rememberUpload:async()=>false}),false)
+ assert.equal(wire.resources.size,0)
+ assert.equal(await service.post('保留文字',photos,journal),false)
+ assert.equal(receipt,undefined);assert.equal(wire.savedPosts.size,0)
+ assert.deepEqual(Object.keys(upload).sort(),['clientId','fingerprint','key','keys'])
+ assert(!JSON.stringify(upload).includes('保留文字'))
+ assert.equal(upload.keys[0].allocateKey,wire.calls.find(call=>call.route==='/v1/media').key)
+ first.unmount();awaitingReview=false
+ const reopened=await harness('serviceSocial.ts',fetcher,new Map())
+ assert.equal(await reopened.render(context,[]).service.post('保留文字',photos,{...journal,photoUpload:upload}),false)
+ assert.equal(wire.savedPosts.size,1);assert.equal(receipt.key,upload.key)
+ assert.equal(await reopened.render(context,[]).service.post('保留文字',photos,{...journal,previous:receipt}),true)
+ assert.equal(wire.calls.filter(call=>call.method==='PUT').length,1)
+ assert.equal(wire.resources.size,1);assert.equal(wire.savedPosts.size,1)
+ reopened.unmount()
+})
+
 // Drive the actual composer, device journal, social adapter and media client together.
 async function reviewingPost(options = {}) {
  const wire = photoWire(options), ctx = makeContext(), review = { status: 'pending' }
@@ -1283,6 +1316,9 @@ test('leaving the feed keeps a confirmed post in the signed-in draft and an appr
 test('a real page exit leaves a saved photo draft editable on restart, without approval to publish it in the new lifetime', async () => {
  const {session, api, device, ctx, publish, close} = await reviewingPost()
  session.dispatch('pagehide'); close(); await settle()
+ const saved = await device.readDevicePost()
+ assert.equal(saved.sending, undefined); assert.equal(saved.photoUpload.keys.length, 2)
+ for (const keys of saved.photoUpload.keys) assert.deepEqual(Object.keys(keys).sort(), ['allocateKey', 'completeKey', 'uploadKey'])
  const restarted = await harness('moments.tsx', undefined, new Map(), {device})
  const draft = restarted.sessionDraft('account.' + ctx.accountId, ctx.accountId, ctx.sessionId)
  await settle(); api.fireTimers(1000); await settle()

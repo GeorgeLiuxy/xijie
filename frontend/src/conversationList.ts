@@ -77,6 +77,7 @@ export function serviceConversationRows(people: Person[], chats: Chats, query: s
 
 function visibleText(msg: Exchange, t: Translate) {
   if (msg.kind === 'photo') return t('talk.photo')
+  if (msg.kind === 'voice') return t('talk.voiceMessage')
   if (msg.kind === 'call') return t(msg.mode === 'voice' ? 'talk.call.voice' : 'talk.call.video', { d: fmtDuration(msg.secs) })
   return msg.text
 }

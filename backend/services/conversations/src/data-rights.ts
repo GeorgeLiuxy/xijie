@@ -79,6 +79,13 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
     )t`,[accountId,visible])).rows[0].bytes
     if(Number(estimated)+Number(letterEstimate)+Number(gatherEstimate)+Number(photoEstimate)+Number(worldEstimate)>LIMIT)throw new ConversationError(413,'EXPORT_TOO_LARGE','The export exceeds the supported size.')
     const conversations = (await db.query(`SELECT id,person_id AS "personId",world_id AS "worldId",kind,version,created_at AS "createdAt",updated_at AS "updatedAt" FROM conversations WHERE account_id=$1 AND(person_id=ANY($2::uuid[]) OR kind='gather') ORDER BY id`, [accountId, visible])).rows
+    const voiceMessagesAvailable = (await db.query("SELECT to_regclass('conversation_voice_messages') IS NOT NULL AS present")).rows[0].present
+    const voiceScope = [accountId, conversations.map(conversation => conversation.id)]
+    const voiceVisibility = 'account_id=$1 AND conversation_id=ANY($2::uuid[]) AND removed_at IS NULL AND NOT recovery_blocked'
+    const voiceEstimate = voiceMessagesAvailable ? Number((await db.query<{bytes:string}>(`SELECT COALESCE(sum(4*((octet_length(audio)+2)/3)+512),0) AS bytes
+      FROM conversation_voice_messages WHERE ${voiceVisibility}`, voiceScope)).rows[0].bytes) : 0
+    if (Number(estimated)+Number(letterEstimate)+Number(gatherEstimate)+Number(photoEstimate)+Number(worldEstimate)+voiceEstimate > LIMIT)
+      throw new ConversationError(413, 'EXPORT_TOO_LARGE', 'The export exceeds the supported size.')
     const messageRows = (await db.query(`SELECT m.id,m.kind,m.gift_delivery_id AS "giftDeliveryId",m.gift_received_id AS "receivedGiftId",m.gather_reply_job_id AS "gatherReplyJobId",m.photo_reply_job_id AS "photoReplyJobId",m.conversation_id AS "conversationId",m.sequence::text,m.author_kind AS "authorKind",CASE WHEN m.kind='text' AND m.author_kind='persona' THEN NOT m.reply_seen END AS "unreadReply",m.text,m.client_message_id AS "clientMessageId",m.reply_to_message_id AS "replyToMessageId",m.speaker_person_id AS "speakerPersonId",m.display_name AS "displayName",m.version,m.created_at AS "createdAt",j.world_context_ref AS "virtualWorld" FROM messages m LEFT JOIN generation_jobs j ON m.author_kind='persona' AND j.account_id=m.account_id AND j.id=m.generation_job_id WHERE m.account_id=$1 AND m.conversation_id=ANY($2::uuid[]) AND m.removed_at IS NULL ORDER BY m.conversation_id,m.sequence,m.id`, [accountId, conversations.map(conversation => conversation.id)])).rows
     const messages=messageRows.map(({virtualWorld,...message})=>virtualWorld?{...message,virtualWorld}:message)
     const letters=(await db.query('SELECT * FROM letters WHERE account_id=$1 AND person_id=ANY($2::uuid[]) AND removed_at IS NULL ORDER BY id',[accountId,visible])).rows
@@ -94,7 +101,7 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
     const worldEvents=(await db.query('SELECT e.*,e.sequence::text FROM person_world_events e WHERE e.account_id=$1 AND e.conversation_id=ANY($2::uuid[]) AND e.removed_at IS NULL ORDER BY e.conversation_id,e.sequence',[accountId,conversations.map(conversation=>conversation.id)])).rows
     const worldActionJobs=(await db.query('SELECT * FROM generation_jobs WHERE account_id=$1 AND conversation_id=ANY($2::uuid[]) AND world_action_authorization_version IS NOT NULL ORDER BY id',[accountId,conversations.map(conversation=>conversation.id)])).rows
     const storyBytes=(await db.query<{bytes:string}>(`SELECT COALESCE(sum(octet_length(value::text)),0)::text AS bytes FROM(SELECT to_jsonb(t) AS value FROM story_branches t WHERE account_id=$1 UNION ALL SELECT to_jsonb(t) FROM story_messages t WHERE account_id=$1 AND removed_at IS NULL UNION ALL SELECT to_jsonb(t) FROM story_jobs t WHERE account_id=$1 UNION ALL SELECT to_jsonb(t) FROM story_events t WHERE account_id=$1 AND removed_at IS NULL UNION ALL SELECT to_jsonb(t) FROM offline_life_plans t WHERE account_id=$1 UNION ALL SELECT to_jsonb(t) FROM offline_life_runs t WHERE account_id=$1)x`,[accountId])).rows[0].bytes
-    if(Number(estimated)+Number(letterEstimate)+Number(gatherEstimate)+Number(photoEstimate)+Number(worldEstimate)+Number(storyBytes)>LIMIT)throw new ConversationError(413,'EXPORT_TOO_LARGE','The export exceeds the supported size.')
+    if(Number(estimated)+Number(letterEstimate)+Number(gatherEstimate)+Number(photoEstimate)+Number(worldEstimate)+Number(storyBytes)+voiceEstimate>LIMIT)throw new ConversationError(413,'EXPORT_TOO_LARGE','The export exceeds the supported size.')
     const storyBranches=(await db.query('SELECT * FROM story_branches WHERE account_id=$1 AND person_id=ANY($2::uuid[]) ORDER BY id',[accountId,visible])).rows
     const branchIds=storyBranches.map(b=>b.id)
     const storyMessages=(await db.query('SELECT * FROM story_messages WHERE account_id=$1 AND branch_id=ANY($2::uuid[]) AND removed_at IS NULL ORDER BY branch_id,sequence',[accountId,branchIds])).rows
@@ -110,7 +117,10 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
       FROM chat_reply_speech s JOIN messages m ON m.account_id=s.account_id AND m.conversation_id=s.conversation_id AND m.id=s.message_id
       WHERE s.account_id=$1 AND s.message_id=ANY($2::uuid[]) AND s.source_version=m.version AND s.state='ready' ORDER BY s.id`,
       [accountId,messages.map(message => message.id)])).rows : undefined
-    const data = { ...(encounterHistory.length?{encounterHistory}:{}), callSessions, ...(replySpeech === undefined ? {} : { replySpeech }), storyBranches,storyMessages,storyJobs,storyEvents,offlineLifePlans,offlineLifeRuns,conversations, messages, messageMedia, photoReplyJobs, worldEvents, worldActionJobs, letters, letterReplies, letterReplyJobs, letterReadCursors,gatherReplyJobs,gatherReplyParticipants,gatherReplySlots }, serialized = JSON.stringify(data)
+    const voiceMessages = voiceMessagesAvailable ? (await db.query(`SELECT id,conversation_id AS "conversationId",duration_ms AS "durationMs",
+      created_at AS "createdAt",mime_type AS "contentType",replace(encode(audio,'base64'),chr(10),'') AS audio
+      FROM conversation_voice_messages WHERE ${voiceVisibility} ORDER BY conversation_id,sequence`, voiceScope)).rows : undefined
+    const data = { ...(encounterHistory.length?{encounterHistory}:{}), callSessions, ...(replySpeech === undefined ? {} : { replySpeech }), ...(voiceMessages === undefined ? {} : { voiceMessages }), storyBranches,storyMessages,storyJobs,storyEvents,offlineLifePlans,offlineLifeRuns,conversations, messages, messageMedia, photoReplyJobs, worldEvents, worldActionJobs, letters, letterReplies, letterReplyJobs, letterReadCursors,gatherReplyJobs,gatherReplyParticipants,gatherReplySlots }, serialized = JSON.stringify(data)
     if (Buffer.byteLength(serialized) > LIMIT) throw new ConversationError(413, 'EXPORT_TOO_LARGE', 'The export exceeds the supported size.')
     await db.query('COMMIT')
     const stillVisible = (await dependencies.persons(accountId)).map(person => person.id).sort()
@@ -140,6 +150,7 @@ export async function eraseConversations(pool: Pool, queueSchema: string, accoun
     if(queue)await db.query(`DELETE FROM "${queueSchema}".job WHERE name='photo.reply.v1' AND data->>'jobId' IN(SELECT id::text FROM photo_reply_jobs WHERE account_id=$1)`,[accountId])
     if(queue)await db.query(`DELETE FROM "${queueSchema}".job WHERE (name='story.reply.v1' AND data->>'jobId' IN(SELECT id::text FROM story_jobs WHERE account_id=$1)) OR(name='world.life.v1' AND data->>'jobId' IN(SELECT id::text FROM offline_life_runs WHERE account_id=$1))`,[accountId])
     await db.query('SET CONSTRAINTS ALL DEFERRED')
+    // The conversation FK cascades to all voice bytes, quarantined records and retry tombstones.
     await db.query('DELETE FROM encounter_plans WHERE account_id=$1',[accountId])
     for (const table of ['call_grants','call_sessions','story_events','story_messages','story_jobs','story_branches','person_world_events','offline_life_runs','offline_life_plans','message_media','photo_reply_jobs','conversation_commands', 'outbox_events', 'letter_read_cursors','letter_replies','letter_reply_jobs','letters','gather_reply_slots','gather_reply_participants','gather_reply_jobs','generation_jobs', 'messages', 'conversations']) await db.query('DELETE FROM ' + table + ' WHERE account_id=$1', [accountId])
     await db.query('COMMIT'); return { accountId, requestId, erasedAt, alreadyErased: false }

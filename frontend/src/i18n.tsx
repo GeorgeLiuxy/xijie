@@ -218,7 +218,7 @@ const ZH: Dict = {
   'talk.slideCancel': '上滑取消', 'talk.releaseCancel': '松开取消', 'talk.typing': '正在输入…', 'talk.voiceMode': '切换到语音输入',
   'talk.keyboardMode': '切换到键盘', 'talk.more': '更多', 'talk.send': '发送',
   'act.photo': '照片', 'act.camera': '拍摄', 'act.voice': '语音通话', 'act.video': '影像', 'act.letter': '写信', 'act.keep': '珍藏记忆', 'act.gather': '围坐',
-  'talk.speak': '朗读', 'talk.copy': '复制', 'talk.copied': '已复制', 'talk.remember': '珍藏', 'talk.delete': '删除', 'talk.kept': '已珍藏到 TA 的空间',
+  'talk.voiceMessage': '语音消息', 'talk.speak': '朗读', 'talk.copy': '复制', 'talk.copied': '已复制', 'talk.remember': '珍藏', 'talk.delete': '删除', 'talk.kept': '已珍藏到 TA 的空间',
   'talk.photo': '一张照片', 'talk.voiceMsg': '语音转文字', 'talk.call.voice': '语音通话 · {d}', 'talk.call.video': '影像 · {d}', 'talk.mentioned': 'TA 提起的事',
   /* space */
   'space.mem': '记忆', 'space.letters': '信匣', 'space.time': '时光', 'space.keep': '珍藏一段', 'space.postcard': 'AI 想象明信片',
@@ -350,7 +350,7 @@ const EN: Dict = {
   'talk.slideCancel': 'Slide up to cancel', 'talk.releaseCancel': 'Release to cancel', 'talk.typing': 'Typing…', 'talk.voiceMode': 'Voice input',
   'talk.keyboardMode': 'Keyboard', 'talk.more': 'More', 'talk.send': 'Send',
   'act.photo': 'Photo', 'act.camera': 'Camera', 'act.voice': 'Voice call', 'act.video': 'Moving photo', 'act.letter': 'Letter', 'act.keep': 'Keep a memory', 'act.gather': 'Gather',
-  'talk.speak': 'Read aloud', 'talk.copy': 'Copy', 'talk.copied': 'Copied', 'talk.remember': 'Keep', 'talk.delete': 'Delete', 'talk.kept': 'Kept in their space',
+  'talk.voiceMessage': 'Voice message', 'talk.speak': 'Read aloud', 'talk.copy': 'Copy', 'talk.copied': 'Copied', 'talk.remember': 'Keep', 'talk.delete': 'Delete', 'talk.kept': 'Kept in their space',
   'talk.photo': 'A photo', 'talk.voiceMsg': 'Voice to text', 'talk.call.voice': 'Voice call · {d}', 'talk.call.video': 'Moving photo · {d}', 'talk.mentioned': 'Something they mentioned',
   'space.mem': 'Memories', 'space.letters': 'Letterbox', 'space.time': 'Time', 'space.keep': 'Keep a memory', 'space.postcard': 'AI imagined postcard',
   'space.postcard.make': 'Create one', 'space.postcard.busy': 'Creating…', 'space.postcard.label': 'AI imagined · not a real event',

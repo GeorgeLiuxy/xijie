@@ -11,6 +11,7 @@ const token = () => randomBytes(32).toString('base64url')
 type Challenge = {
   accepted_terms_sha256: string | null
   id: string; browser_hash: string; phone_hash: string; purpose: ClientPurpose; phase: string;
+  existing_account_only?: boolean
   attempt_id: string | null; context_cipher: string | null; result_cipher: string | null;
   operation_key: string | null; code_hash: string | null; last_result: 'incorrect' | 'expired' | null;
   lease_until: Date | null; expires_at: Date; resend_at: Date;
@@ -21,6 +22,7 @@ export class EmbeddedError extends Error {
 }
 const gone = () => new EmbeddedError(410, 'AUTH_CHALLENGE_EXPIRED')
 const conflict = () => new EmbeddedError(409, 'CONFLICT')
+const notVerified = () => new EmbeddedError(401, 'AUTH_EXISTING_ACCOUNT_REQUIRED')
 
 /** Only the identity service sees provider cookies. They are encrypted at rest and never returned to the app. */
 export class EmbeddedAuth {
@@ -61,8 +63,9 @@ export class EmbeddedAuth {
     return { id: row.id, expiresAt: row.expires_at.toISOString(), resendAt: row.resend_at.toISOString() }
   }
 
-  async start(input: { browserHash: string; sessionHash: string | null; key: string; phone: string; acceptedTerms?: string; purpose: ClientPurpose }) {
+  async start(input: { browserHash: string; sessionHash: string | null; key: string; phone: string; acceptedTerms?: string; purpose: ClientPurpose; existingAccountOnly?: boolean }) {
     const phoneHash = this.proof('phone:' + input.phone)
+    const existingAccountOnly = input.existingAccountOnly === true
     const reserved = await this.transaction(async client => {
       // Lock in deterministic order. Rate limits apply across attempts, browser sessions and provider errors.
       for (const name of ['browser:' + input.browserHash, 'phone:' + phoneHash].sort()) {
@@ -72,7 +75,7 @@ export class EmbeddedAuth {
         "SELECT c.*, to_jsonb(a)->>'accepted_terms_sha256' AS accepted_terms_sha256 FROM auth_sms_challenges c LEFT JOIN auth_attempts a ON a.id=c.attempt_id WHERE c.browser_hash=$1 AND c.idempotency_key=$2", [input.browserHash, input.key],
       )).rows[0]
       if (prior) {
-        if (prior.phone_hash !== phoneHash || prior.purpose !== input.purpose) throw new EmbeddedError(409, 'IDEMPOTENCY_CONFLICT')
+        if (prior.phone_hash !== phoneHash || prior.purpose !== input.purpose || (prior.existing_account_only === true) !== existingAccountOnly) throw new EmbeddedError(409, 'IDEMPOTENCY_CONFLICT')
         if (prior.expires_at <= new Date() || prior.phase === 'failed' || prior.phase === 'expired') throw gone()
         if (prior.phase === 'preparing') throw conflict()
         if (prior.accepted_terms_sha256 !== (input.acceptedTerms ?? null)) throw new EmbeddedError(409, 'IDEMPOTENCY_CONFLICT')
@@ -88,6 +91,7 @@ export class EmbeddedAuth {
         `INSERT INTO auth_sms_challenges(id,browser_hash,idempotency_key,phone_hash,purpose)
          VALUES($1,$2,$3,$4,$5) RETURNING *`, [randomUUID(), input.browserHash, input.key, phoneHash, input.purpose],
       )).rows[0]
+      if (existingAccountOnly) await client.query('UPDATE auth_sms_challenges SET existing_account_only=true WHERE id=$1', [row.id])
       return { row, fresh: true }
     })
     if (!reserved.fresh) return this.dto(reserved.row)
@@ -98,11 +102,12 @@ export class EmbeddedAuth {
       const attempt = await this.store.begin({
         id: row.id, browserHash: input.browserHash, sessionHash: input.sessionHash, key: 'sms:' + input.key,
         purpose: input.purpose, acceptedTerms:input.acceptedTerms, clientRegistrationKey: this.config.clientRegistrationKey,
+        ...(existingAccountOnly ? { returnRouteKey: 'account_deletion' } : {}),
         stateHash: hash(state), nonce, verifier, authorizationUrl,
         expiresAt: new Date(Date.now() + ATTEMPT_SECONDS * 1000),
       })
       await this.pool.query('UPDATE auth_sms_challenges SET attempt_id=$2, updated_at=clock_timestamp() WHERE id=$1', [row.id, attempt.id])
-      const provider = await this.provider.start(attempt.authorizationUrl, input.phone, input.purpose !== 'reauthenticate')
+      const provider = await this.provider.start(attempt.authorizationUrl, input.phone, input.purpose !== 'reauthenticate' && !existingAccountOnly)
       await this.pool.query(
         `UPDATE auth_sms_challenges SET phase='ready',context_cipher=$2,updated_at=clock_timestamp() WHERE id=$1`,
         [row.id, this.seal(row.id, { provider, state } satisfies Context)],
@@ -176,6 +181,7 @@ export class EmbeddedAuth {
     try {
       context = this.open<Context>(row.id, row.context_cipher!)
       const result = await this.provider.verify(context.provider, input.code, async () => {
+        if (row.existing_account_only) throw notVerified()
         if (!row.attempt_id || !await this.store.canRegisterSms(input.browserHash, row.attempt_id)) {
           throw new EmbeddedError(403, 'AUTH_REGISTRATION_CLOSED')
         }
@@ -204,7 +210,7 @@ export class EmbeddedAuth {
         )
         if (updated.rowCount !== 1) throw conflict()
       })
-      if (!accepted) throw gone()
+      if (!accepted) throw row.existing_account_only ? notVerified() : gone()
       if(row.purpose==='reauthenticate')return reauthResult
       return { status: 'verified', session }
     } catch (error) {
@@ -223,6 +229,7 @@ export class EmbeddedAuth {
       )
       // A timeout after provider consumption has an unknown outcome. Never automatically issue a second session.
       if (error instanceof ExperienceError) {
+        if (row.existing_account_only && error.code === 'user.user_not_exist') throw notVerified()
         const mapped = this.providerError(error)
         throw mapped.code === 'AUTH_PROVIDER_UNAVAILABLE' ? new EmbeddedError(503, 'AUTH_RESTART_REQUIRED') : mapped
       }

@@ -130,7 +130,7 @@ async function schemaMetadata(runtime, target, tables, queues, namespacesInScope
 
 function securityMetadata(domain, rowsByTable) {
   const accounts = [], resources = [], migrations = [], core = []
-  const operational = new Set(['chat_reply_speech','call_sessions','call_grants','person_voice_assets','person_voice_jobs','person_voice_upload_slots','model_executions','content_reports','person_reminder_settings','commerce_operator_commands','financial_retention_records','shared_album_adoptions','shared_album_rewards','shared_album_source_cleanup','referral_links','referral_join_intents','referral_auth_bindings','story_jobs','offline_life_plans','offline_life_runs','commerce_reconciliation_jobs','app_sessions','auth_attempts','app_session_slots','auth_sms_challenges','generation_jobs','photo_reply_jobs','letter_reply_jobs','gather_reply_jobs','gather_reply_slots','memory_generation_jobs','automatic_memory_jobs','social_generation_jobs','memory_candidates','data_exports','data_export_grants','data_request_receipts','data_requests','media_jobs','media_upload_slots','gifts_jobs','gift_return_jobs','gift_received_projection_jobs'])
+  const operational = new Set(['chat_reply_speech','conversation_voice_messages','call_sessions','call_grants','person_voice_assets','person_voice_jobs','person_voice_upload_slots','model_executions','content_reports','person_reminder_settings','commerce_operator_commands','financial_retention_records','shared_album_adoptions','shared_album_rewards','shared_album_source_cleanup','referral_links','referral_join_intents','referral_auth_bindings','story_jobs','offline_life_plans','offline_life_runs','commerce_reconciliation_jobs','app_sessions','auth_attempts','app_session_slots','auth_sms_challenges','generation_jobs','photo_reply_jobs','letter_reply_jobs','gather_reply_jobs','gather_reply_slots','memory_generation_jobs','automatic_memory_jobs','social_generation_jobs','memory_candidates','data_exports','data_export_grants','data_request_receipts','data_requests','media_jobs','media_upload_slots','gifts_jobs','gift_return_jobs','gift_received_projection_jobs'])
   for(const name of ['encounter_plans','native_auth_handoffs','native_wechat_transactions','auth_password_logins','auth_password_challenges','auth_credential_fences'])operational.add(name)
   operational.add('media_moderation_cases')
   operational.add('person_photo_updates')
@@ -151,7 +151,7 @@ function securityMetadata(domain, rowsByTable) {
       return stable(row)
     }))})
     if(table==='play_environment')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
-    if(table==='chat_reply_speech')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
+    if(table==='chat_reply_speech'||table==='conversation_voice_messages')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='person_voice_assets')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='media_moderation_cases')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='call_sessions'){
@@ -315,6 +315,7 @@ export async function quarantine(runtime, target) {
     const calls=['call_sessions','call_grants'];if(calls.some(n=>available.has('public.'+n))){required(calls);commands.push('DELETE FROM public.call_grants',"UPDATE public.call_sessions SET state='failed',failure_code='RESTORE_RECONCILIATION_REQUIRED',version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state IN('created','connecting','connected','ending')",'UPDATE public.call_sessions SET provider_session_id=NULL,attempt_id=NULL,server_owner=NULL,lease_until=NULL WHERE provider_session_id IS NOT NULL OR attempt_id IS NOT NULL OR server_owner IS NOT NULL OR lease_until IS NOT NULL')}
     commands.push("UPDATE public.generation_jobs SET state='blocked',lease_until=NULL,attempt_id=NULL,failure_code='RESTORE_REVIEW_REQUIRED',retryable=false,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state IN ('queued','running','failed')")
     if(available.has('public.chat_reply_speech'))commands.push("UPDATE public.chat_reply_speech SET recovery_blocked=true WHERE NOT recovery_blocked")
+    if(available.has('public.conversation_voice_messages'))commands.push("UPDATE public.conversation_voice_messages SET recovery_blocked=true WHERE NOT recovery_blocked AND removed_at IS NULL")
     const chatPhotoTables=['photo_reply_jobs','message_media']
     if(chatPhotoTables.some(name=>available.has('public.'+name))){
       required(chatPhotoTables)
@@ -462,6 +463,10 @@ export async function quarantine(runtime, target) {
     Object.assign(counts,rows[0]);assertions.letterJobsBlocked=rows[0].executable_letter_jobs==='0'||rows[0].executable_letter_jobs===0
   }
   if(target.domain==='conversations'&&available.has('public.call_sessions')){const rows=await runtime.query(target,"SELECT ((SELECT count(*) FROM public.call_grants)+(SELECT count(*) FROM public.call_sessions WHERE state IN('created','connecting','connected','ending') OR provider_session_id IS NOT NULL OR attempt_id IS NOT NULL OR server_owner IS NOT NULL OR lease_until IS NOT NULL))::text AS executable_voice_calls");Object.assign(counts,rows[0]);assertions.voiceCallsBlocked=String(rows[0].executable_voice_calls)==='0'}
+  if(target.domain==='conversations'&&available.has('public.conversation_voice_messages')){
+    const rows=await runtime.query(target,"SELECT count(*)::text AS usable_voice_messages FROM public.conversation_voice_messages WHERE NOT recovery_blocked AND removed_at IS NULL")
+    Object.assign(counts,rows[0]);assertions.chatVoiceMessagesBlocked=String(rows[0].usable_voice_messages)==='0'
+  }
   if(target.domain==='conversations'&&available.has('public.chat_reply_speech')){
     const rows=await runtime.query(target,"SELECT count(*)::text AS usable_reply_speech FROM public.chat_reply_speech WHERE NOT recovery_blocked")
     Object.assign(counts,rows[0]);assertions.replySpeechBlocked=String(rows[0].usable_reply_speech)==='0'

@@ -1,5 +1,7 @@
 import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {ReportHistoryButton, useContentReports} from './ContentReports'
+import { splitModels } from './mobile/offlineModels'
+import { OfflinePackDetails } from './mobile/OfflinePackDetails'
 import {StandingNotice, useAccountStatus} from './Governance'
 import { ActivitySetting } from './operations/ActivitySetting'
 import { AppleLogo, ArrowRight, ArrowsLeftRight, GoogleLogo, Key, Compass, NotePencil, CircleNotch, MoonStars, Password as PasswordIcon, ShieldCheck, SignOut, Sun, Wallet, UserPlus, WechatLogo } from '@phosphor-icons/react'
@@ -239,7 +241,7 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
   }, [loginDocument, onGuest, guestAllowed])
   const [provider, setProvider] = useState<SocialProvider | null>(null)
   const [success, setSuccess] = useState(false)
-  const [notice, setNotice] = useState<'agreement' | 'unavailable' | 'session-check' | 'incorrect' | 'expired' | 'canceled' | 'rate-limited' | 'invalid-phone' | 'registration-closed' | null>(null)
+  const [notice, setNotice] = useState<'agreement' | 'unavailable' | 'session-check' | 'incorrect' | 'expired' | 'canceled' | 'rate-limited' | 'invalid-phone' | 'registration-closed' | 'existing-account' | null>(null)
   const [providerError, setProviderError] = useState<string | false>(false)
   const startedProvider = useRef(false)
   const [pending, setPending] = useState<'sms' | 'verify' | 'provider' | null>(null)
@@ -337,6 +339,12 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
         if (error instanceof IdentityRequestError && error.code === 'TERMS_CHANGED') {
           reloadChangedTerms()
           if (action === 'provider') setProviderError(socialFailure(error,isZh(lang)))
+        }
+        else if (error instanceof IdentityRequestError && error.code === 'AUTH_EXISTING_ACCOUNT_REQUIRED') {
+          setChallenge(null)
+          setCode('')
+          setStep('phone')
+          setNotice('existing-account')
         }
         else if (error instanceof IdentityRequestError && error.code === 'AUTH_REGISTRATION_CLOSED') {
           if (action === 'provider') setProviderError(registrationMessage)
@@ -564,6 +572,7 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
       : zh ? '登录已失效，请重新登录。' : 'Your session has expired. Please sign in again.'
     : unavailable || embedded && notice === 'unavailable'
     ? zh ? '账号服务暂时不可用，请稍后重试。' : 'The account service is unavailable. Please try again.'
+    : notice === 'existing-account' ? zh ? '未能验证已有账号。请使用最初的登录方式重试。' : 'We could not verify an existing account. Try the sign-in method you originally used.'
     : notice === 'registration-closed' ? registrationMessage
     : notice === 'rate-limited'
       ? retryIn > 0 ? zh ? `操作太频繁，请 ${retryIn} 秒后重试。` : `Too many attempts. Try again in ${retryIn} seconds.` : zh ? '现在可以重新尝试。' : 'You can try again now.'
@@ -1364,6 +1373,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
                 <Switch on={sound} onToggle={onToggleSound} label={t('me.sound')} desc={t('me.sound.desc')} />
               </div>
             </section>
+            {!serviceAccount && splitModels && <OfflinePackDetails zh={zh} />}
           </div>}
           {panel === 'privacy' && <div className="me-reading">
             <TermsDisclosure key={aiPermission?.sessionId ?? 'local'} sessionId={serviceAccount ? aiPermission?.sessionId : undefined} />

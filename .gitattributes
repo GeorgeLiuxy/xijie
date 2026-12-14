@@ -8,10 +8,14 @@
 /frontend/index.html text eol=lf
 /frontend/public/legal/*.txt text eol=lf
 /frontend/public/world-themes/builtin.json text eol=lf
+/frontend/public/experience/courtyard-v2.html text eol=lf
 
 # Source media and Gradle Wrapper are checked in as binaries.
 *.jpg binary
 *.mp4 binary
+*.mp3 binary
+*.sh text eol=lf
+/deploy/production/android-internal/native-return.html text eol=lf
 *.png binary
 *.webp binary
 *.jar binary

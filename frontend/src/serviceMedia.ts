@@ -14,6 +14,12 @@ export type MediaPurpose = 'post_attachment' | 'person_photo' | 'gift_delivery_p
 export type MediaDTO = { id: string; purpose: MediaPurpose; status: 'awaiting_upload' | 'verifying' | 'ready' | 'rejected' | 'revoked' | 'deleted'; mimeType: string; byteSize: number; version: number; authorizationVersion: number; width?: number; height?: number; createdAt: string; updatedAt: string; failureCode?: string }
 type Upload = { id: string; method: 'PUT'; url: string; requiredHeaders: Record<string, string>; expiresAt: string }
 export type UploadIntent = { allocateKey: string; uploadKey: string; completeKey: string; mediaId?: string; uploadSlotId?: string; renewal?: { key: string; version: number; uploadKey: string; completeKey: string } }
+export type MediaUploadKeys = Pick<UploadIntent, 'allocateKey' | 'uploadKey' | 'completeKey'>
+export type PostMediaJournal = {
+  keys: MediaUploadKeys[]
+  replaceKey: (index: number, keys: MediaUploadKeys) => Promise<boolean>
+}
+const newUploadKeys = (): MediaUploadKeys => ({ allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() })
 export type CaptureUploadJournal = { operationId: string; read: () => UploadIntent | undefined; write: (value: UploadIntent) => Promise<void>; key: (label: string) => Promise<string> }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0
@@ -137,7 +143,7 @@ export class MediaClient {
     this.current()
     return 'xijie.media.intent.' + this.context.accountId + '.' + hash
   }
-  private async identity(clientPostId: string, index: number, photo: PhotoUploadMetadata, operationKey?: string) {
+  private async identity(clientPostId: string, index: number, photo: PhotoUploadMetadata, operationKey?: string, planned?: MediaUploadKeys) {
     if (this.capture && (clientPostId !== this.capture.operationId || operationKey !== this.capture.operationId || index !== 0)) throw new MediaError(409, 'PHOTO_INTENT_PENDING')
     const storageKey = await this.journalKey(clientPostId, index, photo, operationKey)
     let value = this.intents.get(storageKey)
@@ -150,7 +156,11 @@ export class MediaClient {
       } catch { /* Corrupt metadata never grants access. */ }
       if (this.capture?.read()) value = this.capture.read()
       if (!value) value = this.capture ? { allocateKey: await this.capture.key('allocate'), uploadKey: await this.capture.key('upload'), completeKey: await this.capture.key('complete') }
-        : { allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() }
+        : (planned ?? newUploadKeys())
+      await this.save(storageKey, value)
+    }
+    if (planned && (value.allocateKey !== planned.allocateKey || value.uploadKey !== planned.uploadKey || value.completeKey !== planned.completeKey)) {
+      value = planned
       await this.save(storageKey, value)
     }
     const keys = this.keys.get(clientPostId) ?? new Set<string>(); keys.add(storageKey); this.keys.set(clientPostId, keys)
@@ -237,9 +247,26 @@ export class MediaClient {
       return []
     }
   }
-  async uploadPost(photos: PreparedPhoto[], clientPostId: string, review: PostPhotoReview) {
+  // Persist only the three request identities before a saved draft's first
+  // allocation. Replaying allocation recovers the current resource on Media.
+  async postUploadKeys(photos: PreparedPhoto[], clientId: string) {
     if (this.purpose !== 'post_attachment') throw new MediaError(400, 'INVALID_PHOTO_INPUT')
-    return this.uploadOrResume(photos, clientPostId, undefined, review)
+    const keys: MediaUploadKeys[] = []
+    for (const [index, photo] of photos.entries()) {
+      const { value: { allocateKey, uploadKey, completeKey } } = await this.identity(clientId, index, photo)
+      keys.push({ allocateKey, uploadKey, completeKey })
+    }
+    return keys
+  }
+  private async replaceUploadKeys(storageKey: string, index: number, journal?: PostMediaJournal) {
+    const keys = newUploadKeys()
+    if (journal && !await journal.replaceKey(index, keys)) throw new MediaError(409, 'DEVICE_DRAFT_UNCONFIRMED')
+    await this.save(storageKey, keys)
+    return keys
+  }
+  async uploadPost(photos: PreparedPhoto[], clientPostId: string, review?: PostPhotoReview, journal?: PostMediaJournal) {
+    if (this.purpose !== 'post_attachment') throw new MediaError(400, 'INVALID_PHOTO_INPUT')
+    return this.uploadOrResume(photos, clientPostId, undefined, review, journal)
   }
   private async awaitPostReview(id: string, index: number, review: PostPhotoReview) {
     const { signal } = review
@@ -279,9 +306,9 @@ export class MediaClient {
       body: JSON.stringify({ uploadSlotId }),
     }, signal), id, this.purpose)
   }
-  private async expireSlot(storageKey: string, intent: UploadIntent, version: number, hasBytes: boolean) {
+  private async expireSlot(storageKey: string, intent: UploadIntent, version: number, hasBytes: boolean, index: number, journal?: PostMediaJournal) {
     if (this.purpose !== 'conversation_attachment') {
-      if (hasBytes) await this.save(storageKey, { allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() })
+      if (hasBytes) await this.replaceUploadKeys(storageKey, index, journal)
       return
     }
     const key = (label: string) => this.capture ? this.capture.key(label + ':' + version) : crypto.randomUUID()
@@ -289,9 +316,10 @@ export class MediaClient {
       key: await key('renewal'), version, uploadKey: await key('renewal-upload'), completeKey: await key('renewal-complete'),
     } })
   }
-  private async uploadOrResume(photos: (PhotoUploadMetadata & { blob?: Blob })[], clientPostId: string, operationKey?: string, review?: PostPhotoReview) {
+  private async uploadOrResume(photos: (PhotoUploadMetadata & { blob?: Blob })[], clientPostId: string, operationKey?: string, review?: PostPhotoReview, journal?: PostMediaJournal) {
     if (!uuid.test(clientPostId) || photos.length < 1 || photos.length > (['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose) ? 1 : this.purpose === 'person_photo' ? 6 : 9)
       || operationKey !== undefined && !uuid.test(operationKey)
+      || journal && (this.purpose !== 'post_attachment' || journal.keys.length !== photos.length)
       || photos.some(photo => !inputTypes.includes(photo.mimeType) || !positive(photo.byteSize) || photo.byteSize > MAX_INPUT || !/^[a-f0-9]{64}$/.test(photo.sha256))) throw new MediaError(400, 'INVALID_PHOTO_INPUT')
     const ids: string[] = []
     let continuingReview = false
@@ -299,7 +327,7 @@ export class MediaClient {
     for (const [index, photo] of photos.entries()) {
       this.current(); checkDraft()
       review?.processing?.(index)
-      const identity = await this.identity(clientPostId, index, photo, operationKey)
+      const identity = await this.identity(clientPostId, index, photo, operationKey, journal?.keys[index])
       checkDraft()
       try {
       let intent = identity.value
@@ -319,7 +347,7 @@ export class MediaClient {
           try { accepted = await this.complete(current.id, intent.uploadSlotId, intent.completeKey, review?.signal) }
           catch (error) {
             checkDraft()
-            if (error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.expireSlot(identity.storageKey, intent, current.version, !!photo.blob)
+            if (error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.expireSlot(identity.storageKey, intent, current.version, !!photo.blob, index, journal)
             if (!photo.blob || !(error instanceof MediaError) || error.code !== 'MEDIA_UPLOAD_NOT_COMPLETE') throw error
           }
           if (accepted) { ids.push(await this.ready(current.id, accepted, review?.signal)); continue }
@@ -327,7 +355,7 @@ export class MediaClient {
         if ((continuingReview || ['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose)) && current && ['rejected', 'revoked', 'deleted'].includes(current.status)) throw new MediaError(409, 'PHOTO_NOT_READY')
         if (!current || ['rejected', 'revoked', 'deleted'].includes(current.status)) {
           if (this.capture) throw new MediaError(409, 'PHOTO_NOT_READY')
-          intent = { allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() }; await this.save(identity.storageKey, intent)
+          intent = await this.replaceUploadKeys(identity.storageKey, index, journal)
         }
       }
       checkDraft()
@@ -360,7 +388,7 @@ export class MediaClient {
       } catch (error) {
         // A confirmed expired slot cannot accept this operation. Its next manual
         // attempt uses a fresh allocation, unlike an unknown transport result.
-        if (error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.expireSlot(identity.storageKey, intent, resource.version, !!photo.blob)
+        if (error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.expireSlot(identity.storageKey, intent, resource.version, !!photo.blob, index, journal)
         throw error
       }
       } catch (error) {
@@ -378,7 +406,7 @@ export class MediaClient {
         // This method is used only before Social submission. A confirmed
         // changed upload authorization retires this allocation, while keeping
         // its parent post identity. Submitted posts replay their fixed IDs.
-        if (!['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose) && error instanceof MediaError && error.code === 'AUTHORIZATION_CHANGED') await this.save(identity.storageKey, { allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() })
+        if (!['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose) && error instanceof MediaError && error.code === 'AUTHORIZATION_CHANGED') await this.replaceUploadKeys(identity.storageKey, index, journal)
         throw error
       }
     }

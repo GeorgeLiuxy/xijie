@@ -44,6 +44,8 @@ export type Person = {
   voiceTarget?:{kind:'person_draft';id:string}
   conversationTone?:ConversationTone|null
   voiceTimbre?:VoiceTimbre|null
+  // Local synthesis preference, independent of recorded voice and service profile.
+  readingVoice?: 'auto' | 'female' | 'male'
   greeting: string
   personality: string[]
   catchphrase: string
@@ -74,11 +76,12 @@ export function withPersonIdentity(person: Person): Person {
   return person.localId ? person : { ...person, localId: crypto.randomUUID() }
 }
 
-export type PreviewReply = { id: number; at: number; time: string; text: string; canRemember?: Memory }
+export type PreviewReply = { localGeneration?: boolean; id: number; at: number; time: string; text: string; canRemember?: Memory }
 export type Msg = (
   | { id: number; kind: 'note'; text: string }
   | { id: number; kind: 'him'; text: string; time: string; canRemember?: Memory; who?: number; speakerDisplayName?: string; speakerPersonId?: string }
   | { id: number; kind: 'me'; text: string; time: string; voice?: boolean; pendingPreviewReply?: PreviewReply }
+  | { id: number; kind: 'voice'; time: string; voiceId: string; durationMs: number; direction?: 'incoming' | 'outgoing' }
   | { id: number; kind: 'photo'; time: string; src?: string; photo?: PostPhoto; pendingPreviewReply?: PreviewReply }
   | { id: number; kind: 'call'; time: string; mode: 'voice' | 'video'; secs: number }
   | { id: number; kind: 'gift'; owner: string; time: string; direction: 'sent' | 'received'; giftId: string; text: string }
@@ -182,7 +185,7 @@ export const lastPreview = (msgs?: Msg[]): string | null => {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i]
     if (m.kind === 'him' || m.kind === 'me') return m.text
-    if (m.kind === 'photo' || m.kind === 'call') return null
+    if (m.kind === 'photo' || m.kind === 'call' || m.kind === 'voice') return null
   }
   return null
 }

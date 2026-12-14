@@ -8,6 +8,17 @@ def releaseAssets = providers.gradleProperty('xijieReleaseAssetsDir').orElse('')
 def debugAssets = providers.gradleProperty('xijieDebugAssetsDir').orElse('').get()
 def internalAssets = providers.gradleProperty('xijieInternalAssetsDir').orElse('').get()
 def internalRequested = !internalAssets.isBlank()
+def bundledPreview = providers.gradleProperty('xijieBundledPreview').orElse('false').get() == 'true'
+def offlineModels = providers.gradleProperty('xijieOfflineModels').orElse('false').get() == 'true'
+def localChat = providers.gradleProperty('xijieLocalChat').orElse('false').get() == 'true'
+def splitModels = providers.gradleProperty('xijieSplitModels').orElse('false').get() == 'true'
+if ((releaseRequested || internalRequested) && (bundledPreview || offlineModels || localChat || splitModels || !debugAssets.isBlank())) {
+    throw new GradleException('Debug previews cannot be combined with a service build.')
+}
+if (bundledPreview && debugAssets.isBlank()) throw new GradleException('A bundled debug preview requires staged local assets.')
+if (offlineModels && !bundledPreview) throw new GradleException('Local models require an explicit bundled debug preview.')
+if (localChat && !offlineModels) throw new GradleException('Local chat requires the offline debug preview.')
+if (splitModels && !localChat) throw new GradleException('Split models require all preview bridges.')
 if (providers.gradleProperty('xijieGoogleTrial').orElse('false').get() == 'true') {
     throw new GradleException('The standalone Google trial is retired. Use the main HTTPS internal build.')
 }
@@ -38,8 +49,14 @@ if (!wechatAppId.isEmpty() && !(wechatAppId ==~ /wx[0-9a-fA-F]{16}/)) throw new 
 if (!debugAssets.isBlank()) {
     if (!file(debugAssets + '/capacitor.config.json').isFile()) throw new GradleException('Debug assets require capacitor.config.json.')
     def cap = new groovy.json.JsonSlurper().parse(file(debugAssets + '/capacitor.config.json'))
-    def origin = new URI(cap.server.url)
-    if (!(cap.server.url ==~ /http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}/) || origin.port > 65535 || cap.android.webContentsDebuggingEnabled != true || cap.android.allowMixedContent != false) throw new GradleException('Debug assets require an explicit HTTP 127.0.0.1 port with WebView debugging enabled and mixed content disabled.')
+    def origin = bundledPreview ? (cap.server?.androidScheme + '://' + cap.server?.hostname) : cap.server?.url
+    if (!(origin ==~ /http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}/) || new URI(origin).port > 65535 || cap.android.webContentsDebuggingEnabled != true || cap.android.allowMixedContent != false) throw new GradleException('Debug assets require an explicit HTTP 127.0.0.1 port with WebView debugging enabled and mixed content disabled.')
+    if (bundledPreview && (cap.server.url != null || cap.loggingBehavior != 'none' || !file(debugAssets + '/public/index.html').isFile())) {
+        throw new GradleException('A bundled preview needs local, non-logging assets without a remote server URL.')
+    }
+    if (file(debugAssets + '/offline').exists() != (offlineModels && !splitModels)) {
+        throw new GradleException('Unexpected or missing bundled model assets.')
+    }
 }
 def signingValues = ['XIJIE_ANDROID_KEYSTORE','XIJIE_ANDROID_KEY_ALIAS','XIJIE_ANDROID_STORE_PASSWORD','XIJIE_ANDROID_KEY_PASSWORD'].collect { System.getenv(it) }
 if (releaseRequested) {
@@ -62,7 +79,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode releaseRequested ? releaseCode.toInteger() : (internalRequested ? internalVersion.versionCode : 1)
-        versionName releaseRequested ? releaseName : (internalRequested ? internalVersion.versionName : '0.1-usb-debug')
+        versionName releaseRequested ? releaseName : (internalRequested ? internalVersion.versionName : (bundledPreview ? '0.1-experience' : '0.1-usb-debug'))
         aaptOptions { ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~' }
     }
     signingConfigs {
@@ -76,7 +93,12 @@ android {
         }
     }
     buildTypes {
-        debug { debuggable true }
+        debug {
+            debuggable true
+            buildConfigField 'boolean', 'BUNDLED_PREVIEW', bundledPreview.toString()
+            buildConfigField 'boolean', 'OFFLINE_MODELS', offlineModels.toString()
+            buildConfigField 'boolean', 'LOCAL_CHAT', localChat.toString()
+        }
         if (internalRequested) {
             internal {
                 // Update the USB test app in place without exposing remote web debugging.
@@ -97,13 +119,23 @@ android {
     }
     if (releaseRequested) sourceSets.release.assets.srcDirs = [releaseAssets]
     sourceSets.release.java.srcDir(playCatalog ? 'src/play/java' : 'src/noPlay/java')
+    sourceSets.release.java.srcDir('src/noPreview/java')
     sourceSets.debug.java.srcDir('src/noPlay/java')
+    sourceSets.debug.java.srcDir(bundledPreview ? 'src/bundledPreview/java' : 'src/noPreview/java')
     if (internalRequested) {
         sourceSets.internal.assets.srcDirs = [internalAssets]
         sourceSets.internal.java.srcDir('src/noPlay/java')
+        sourceSets.internal.java.srcDir('src/noPreview/java')
         sourceSets.internal.res.srcDir('src/release/res')
     }
     if (!debugAssets.isBlank()) sourceSets.debug.assets.srcDirs = [debugAssets]
+    if (offlineModels) {
+        defaultConfig.ndk.abiFilters 'arm64-v8a'
+        androidResources.noCompress += ['onnx', 'gguf', 'bin']
+        sourceSets.debug.manifest.srcFile 'src/offline/AndroidManifest.xml'
+        sourceSets.debug.java.srcDir 'src/offline/java'
+        if (!localChat) sourceSets.debug.java.exclude '**/LocalChatPlugin.java'
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
@@ -115,6 +147,14 @@ androidComponents {
     if (internalRequested) beforeVariants(selector().withBuildType('debug')) { variant -> variant.enable = false }
 }
 dependencies {
+    if (offlineModels) {
+        debugImplementation files(rootProject.file('../../.tmp/voice-transcription/android/sherpa-onnx-1.13.3.aar'))
+        debugImplementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.0'
+        if (localChat) {
+            debugImplementation files(rootProject.file('../../.tmp/offline-chat/llama-android-0.1.1.aar'))
+            debugImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'
+        }
+    }
     implementation 'com.google.android.gms:play-services-basement:18.9.0'
     implementation 'androidx.credentials:credentials:1.6.0'
     implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'

@@ -1,3 +1,8 @@
+import { useDirectVoice, serviceVoiceMessagesEnabled } from './useDirectVoice'
+import { useServiceChatVoices } from './serviceChatVoices'
+import { offlineModels, localChat, splitModels, stopReading, readOffline, referenceKey } from './mobile/offlineModels'
+import { roleVoice, type VoiceProfile } from './mobile/roleVoice'
+import { isChatRecording } from './mobile/audioFocus'
 import { MemorySheet, type MemoryConfirmation } from './MemorySheet'
 import { useMemoryDraft } from './sessionDrafts'
 import { mediaReviewMessage } from './serviceMedia'
@@ -43,15 +48,16 @@ export { MemorySheet }
  * 人物页：说话 / 空间 是同一个世界的两种镜头距离
  * ------------------------------------------------------------------ */
 
-export function speak(text: string, lang: Lang, pitch = 1) {
+export function speak(text: string, lang: Lang, profile?: VoiceProfile & { localId?: string }, onError?: () => void, owner?: string) {
+  if (isChatRecording()) return
+  if (offlineModels) return readOffline(text, speechLang(lang), onError, { ...roleVoice(profile), referenceKey: referenceKey(owner, profile?.localId) })
   try {
     const synth = window.speechSynthesis; if (!synth) return
-    synth.cancel()
-    const u = new SpeechSynthesisUtterance(text); u.lang = speechLang(lang); u.rate = 0.95; u.pitch = pitch
+    stopReading()
+    const u = new SpeechSynthesisUtterance(text); u.lang = speechLang(lang); u.rate = 0.95
     synth.speak(u)
   } catch { /* 原型环境可能不支持 */ }
 }
-
 export function PersonSpace({ returnKey, person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, backdrop, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService, managed }: {
   returnKey?: object
   person: Person; people: Person[]; chat?: Msg[]; draftOwner: string; origin?: Rect; landed?: boolean; startLetter?: boolean; startCall?: 'voice' | 'video'; focusMessageId?: number; readAloud: boolean
@@ -59,7 +65,7 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
   managed?: PersonManagement
   backdrop?: string
   captureOperationId?: string; captureRequestId?: string; onCaptureConsumed?: (requestId: string) => void
-  onBack: () => void; onUpdate: (p: Partial<Person>) => void; onPersistChat: (m: Msg[]) => void
+  onBack: () => void; onUpdate: (p: Partial<Person>) => void; onPersistChat: (m: Msg[], saveNow?: boolean) => boolean | void
   onGather: () => void; onGift: (options?: GiftOpenOptions) => void; onReceivedGift: (id: string) => void; onProfile: () => void; onEcho: (m: Memory) => void
 }) {
   const { t, lang } = useI18n()
@@ -113,7 +119,7 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
       </header>
 
       <div inert={!!letter || storyOpen} className="absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)]">
-        <TalkTab returnKey={returnKey} serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
+        <TalkTab voiceSuspended={!!letter || storyOpen} returnKey={returnKey} serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
           memoryContext={memoryContext} onDismissMemoryContext={onDismissMemoryContext} captureOperationId={captureOperationId} captureRequestId={captureRequestId} onCaptureConsumed={onCaptureConsumed}
           onLetter={memory => setLetter(memory ?? true)} onGather={onGather} onGift={onGift} onReceivedGift={onReceivedGift} onProfile={onProfile} onEcho={onEcho} startCall={startCall} enter={enter} />
       </div>
@@ -164,10 +170,11 @@ function useProfileReturn(key: object | undefined, owner: string, person: number
   }, [key, owner, person, listRef, thread])
 }
 
-function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onUpdate, onPersist, onLetter, onGather, onGift, onReceivedGift, onProfile, onEcho, startCall, captureOperationId, captureRequestId, onCaptureConsumed, enter, overlayRoot, serviceAccount = false, serviceConversation, memoryService }: {
+function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftOwner, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onUpdate, onPersist, onLetter, onGather, onGift, onReceivedGift, onProfile, onEcho, startCall, captureOperationId, captureRequestId, onCaptureConsumed, enter, overlayRoot, serviceAccount = false, serviceConversation, memoryService }: {
   returnKey?: object
-  person: Person; neighbors: Person[]; initial?: Msg[]; draftOwner: string; focusMessageId?: number; readAloud: boolean; onUpdate: (p: Partial<Person>) => void; onPersist: (m: Msg[]) => void
+  person: Person; neighbors: Person[]; initial?: Msg[]; draftOwner: string; focusMessageId?: number; readAloud: boolean; onUpdate: (p: Partial<Person>) => void; onPersist: (m: Msg[], saveNow?: boolean) => boolean | void
   onLetter: (memory?: Memory) => void; onGather: () => void; onGift: (options?: GiftOpenOptions) => void; onReceivedGift: (id: string) => void; onProfile: () => void; onEcho: (m: Memory) => void; startCall?: 'voice' | 'video'; enter: string
+  voiceSuspended?: boolean
   overlayRoot: React.RefObject<HTMLDivElement | null>
   memoryContext?: Memory; onDismissMemoryContext?: () => void; serviceAccount?: boolean; serviceConversation?: ServiceConversation; memoryService?: MemoryService
   captureOperationId?: string; captureRequestId?: string; onCaptureConsumed?: (requestId: string) => void
@@ -180,7 +187,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   ])
   const [draft, storeDraft, dictatedDraft] = useConversationDraft(draftOwner, serviceConversation?.storyBranchId?'story:'+serviceConversation.storyBranchId:serviceAccount ? person.serverId ?? person.id : person.id, serviceAccount)
   const remote = useServiceConversation(serviceConversation, message => {
-    if (readAloud && message.kind === 'him') speak(message.text, lang)
+    if (readAloud && !voiceSuspended && message.kind === 'him') speak(message.text, lang, person, undefined, draftOwner)
   }, text => {
     if (draft.trim() === text) storeDraft('')
   })
@@ -193,9 +200,11 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   }, [captureOperationId, captureRequestId, serviceConversation?.accountId, serviceConversation?.sessionId, serviceConversation?.personId, remote.conversationId, remote.loading, remote.sending])
   const voiceService=useMemo<VoiceCallContext|undefined>(()=>serviceConversation&&!serviceConversation.storyBranchId&&person.serverId?{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,conversationId:remote.conversationId,onUnauthorized:serviceConversation.onUnauthorized}:undefined,[serviceConversation?.accountId,serviceConversation?.sessionId,serviceConversation?.storyBranchId,person.serverId,remote.conversationId])
   const callHistory=useVoiceCallRecords(voiceService,remote.conversationId),callRecords=callHistory.messages
+  const voiceContext = serviceVoiceMessagesEnabled && voiceService && remote.conversationId ? { ...voiceService, conversationId: remote.conversationId } : undefined
+  const voiceHistory = useServiceChatVoices(voiceContext, lang), voiceRecords = voiceHistory.messages
   const [note] = useState<Msg>(() => ({ id: nid(), kind: 'note', text: t('talk.note') }))
   const remoteEnabled = !!serviceConversation
-  const thread = useMemo(() => remoteEnabled ? [note, ...[...remote.messages,...callRecords].sort((a,b)=>(a.at??0)-(b.at??0))] : demoThread, [remoteEnabled, note, remote.messages,callRecords, demoThread])
+  const thread = useMemo(() => remoteEnabled ? [note, ...[...remote.messages,...callRecords,...voiceRecords].sort((a,b)=>(a.at??0)-(b.at??0))] : demoThread, [remoteEnabled, note, remote.messages,callRecords, voiceRecords, demoThread])
   const displayedDraft = serviceConversation ? remote.pendingText ?? draft : draft
   const draftOnly = remote.replyNotice?.draftOnly(displayedDraft) &&
     !(remote.pendingText === undefined && encounterChat.canAsk(displayedDraft.trim()))
@@ -227,7 +236,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
       if (message.kind === 'me' && pending) pendingIds.add(pending.id)
       if (message.kind === 'him' && expectedReplies.current.has(message.id)) {
         haptic(6)
-        if (readAloud) speak(message.text, lang)
+        if (readAloud && !voiceSuspended) speak(message.text, lang, person, undefined, draftOwner)
       }
     }
     expectedReplies.current = pendingIds
@@ -292,8 +301,8 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
     const list = scroller.current
     if (!list || !serviceConversation) return
     const scroll = () => {
-      if (remote.loading || callHistory.loading || paging.current) return
-      const load = list.scrollTop <= 24 && (remote.hasOlder||callHistory.hasOlder) ? ()=>Promise.all([remote.hasOlder?remote.loadOlder():Promise.resolve(),callHistory.hasOlder?callHistory.loadOlder():Promise.resolve()]).then(()=>{})
+      if (remote.loading || callHistory.loading || voiceHistory.loading || paging.current) return
+      const load = list.scrollTop <= 24 && (remote.hasOlder||callHistory.hasOlder||voiceHistory.hasOlder) ? ()=>Promise.all([remote.hasOlder?remote.loadOlder():Promise.resolve(),callHistory.hasOlder?callHistory.loadOlder():Promise.resolve(),voiceHistory.hasOlder?voiceHistory.loadOlder():Promise.resolve()]).then(()=>{})
         : list.scrollHeight - list.scrollTop - list.clientHeight < 90 && remote.hasNewer ? remote.loadNewer : undefined
       if (!load) return
       paging.current = true
@@ -301,7 +310,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
     }
     list.addEventListener('scroll', scroll, { passive: true })
     return () => list.removeEventListener('scroll', scroll)
-  }, [serviceConversation, remote.hasOlder,callHistory.hasOlder,callHistory.loading,callHistory.loadOlder,remote.hasNewer, remote.loading, remote.loadOlder, remote.loadNewer, scroller])
+  }, [serviceConversation, voiceHistory.hasOlder, voiceHistory.loading, voiceHistory.loadOlder, remote.hasOlder,callHistory.hasOlder,callHistory.loading,callHistory.loadOlder,remote.hasNewer, remote.loading, remote.loadOlder, remote.loadNewer, scroller])
   const photoInput = useRef<HTMLInputElement>(null)
   const camInput = useRef<HTMLInputElement>(null)
   const entryInput = useRef<HTMLTextAreaElement>(null)
@@ -426,6 +435,17 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
     if (serviceAccount) { unavailable(); return }
     const voice = dictatedDraft
     setDraft(''); setPanel(false)
+    if (localChat) {
+      const pendingPreviewReply = { ...previewReply('', 0), localGeneration: true }
+      push({ kind: 'me', time: nowT(), text: tx, voice, pendingPreviewReply } as Msg)
+      beam(); haptic(6)
+      return
+    }
+    if (splitModels) {
+      push({ kind: 'me', time: nowT(), text: tx, voice } as Msg)
+      flash(isZh(lang) ? '消息已保存在本机。离线回复包尚未安装。' : 'Saved on this device. The offline reply pack is not installed.')
+      return
+    }
     const res = buildReply(lang, person, tx)
     push({ kind: 'me', time: nowT(), text: tx, voice,
       pendingPreviewReply: previewReply(res.text, 1900, res.remember ? { id: 0, ...res.remember } : undefined) } as Msg)
@@ -585,9 +605,27 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
     setPanel(false)
     setCall(mode)
   }
+  const photoNeedsHelp = !!remote.photoReviewCode || remote.photoNeedsSelection || remote.photoCaptureMissing
+  const canContinuePhoto = !!serviceConversation && !serviceConversation.storyBranchId && remote.pendingPhoto &&
+    !remote.photoCaptureMissing && !remote.photoNeedsSelection && (!remote.photoReviewCode || remote.photoReviewCode === 'MEDIA_REVIEW_UNAVAILABLE')
+  const continuePhoto = async () => {
+    if (remote.sending || !canContinuePhoto) return
+    setComposerStatus(null)
+    if (await remote.sendPhoto()) { setPanel(false); beam() }
+  }
+  const directVoice = useDirectVoice({
+    voiceHistory, voiceContext, serviceAccount, draftOwner, person, demoThread, setThread, remote, beam, setComposerStatus,
+    voiceSuspended: !!(voiceSuspended || call || memDraft || voiceMode),
+  })
   const actions = [
-    { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void remote.sendPhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
-    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void remote.sendPhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
+    ...(!serviceAccount || voiceContext ? [{ key: 'voiceMessage', icon: I.Mic, run: () => {
+      if (holdSession.current) cancelHold()
+      setVoiceMode(false)
+      setPanel(false)
+      directVoice.open()
+    } }] : []),
+    { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
+    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
     { key: 'letter', icon: I.Mail, run: () => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onLetter() } },
     { key: 'keep', icon: I.Keep, run: () => { setPanel(false); memorySource.current = undefined; setKeep(true) } },
     ...(neighbors.length ? [{ key: 'gather', icon: I.Gather, run: () => { setPanel(false); onGather() } }] : []),
@@ -640,10 +678,10 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
           style={{ maskImage: historyMask, WebkitMaskImage: historyMask }}>
           {thread.map((m) => (
             <MessageRow key={m.id} id={m.id} serverId={'serverId' in m ? m.serverId : undefined} highlighted={highlighted === m.id}>
-              {m.kind === 'gift' ? <GiftMessageCard owner={draftOwner} person={person} direction={m.direction} giftId={m.giftId}
+              {m.kind === 'voice' ? directVoice.render(m) : m.kind === 'gift' ? <GiftMessageCard owner={draftOwner} person={person} direction={m.direction} giftId={m.giftId}
                 onOpen={() => m.direction === 'received' ? onReceivedGift(m.giftId) : onGift({ tab: 'receipts', receiptId: m.giftId })} /> : <Bubble m={m} who={person} selected={selected === m.id} onAvatar={onProfile} readPhoto={serviceConversation ? remote.readPhoto : undefined}
                 onSelect={() => setSelected((s) => (s === m.id ? null : m.id))}
-                onSpeak={(tx) => { setSelected(null); speak(tx, lang) }}
+                onSpeak={(tx) => { setSelected(null); speak(tx, lang, person, () => flash(isZh(lang) ? '暂时无法朗读。' : 'Unable to read aloud.'), draftOwner) }}
                 onCopy={copy}
                 onKeepOriginal={serviceConversation?.storyBranchId ? undefined : keepOriginal}
                 onRemember={(mem) => {
@@ -692,7 +730,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
         )}
       </div>
 
-      {!panel && !voiceMode && shortThread && !displayedDraft && !remote.sending && (
+      {!panel && !voiceMode && !directVoice.active && shortThread && !displayedDraft && !remote.sending && (
         <div className="px-3 pb-2 flex gap-2 overflow-x-auto scroll-quiet">
           {quickReplies(lang).map((q) => <button key={q} onClick={() => insertDraft(q)} className="shrink-0 rounded-full glass-light text-ink-soft text-[13.5px] px-3.5 py-2 active:scale-95 transition-transform">{q}</button>)}
         </div>
@@ -711,7 +749,8 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
           </button>
         </div>}
         {(!remote.replyNotice || remote.retryText) && composerStatus && <p id="chat-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
-        <div className="chat-entry-row flex items-end gap-2" data-writing={showSend || undefined}>
+        {directVoice.status}
+        {directVoice.control || <div className="chat-entry-row flex items-end gap-2" data-writing={showSend || undefined}>
           <button onClick={toggleVoice} disabled={!voiceMode && remote.pendingText !== undefined && !remote.editRejectedText} aria-label={voiceMode ? t('talk.keyboardMode') : t('talk.voiceMode')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 ring-line bg-paper/70 text-ink-soft active:scale-90 transition-transform disabled:opacity-50">
             {voiceMode ? <I.Keyboard className="h-[22px] w-[22px]" /> : <I.Mic className="h-[21px] w-[21px]" />}
           </button>
@@ -752,32 +791,38 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
           </div>
           {showSend && <button onClick={() => send(displayedDraft)} disabled={!!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform pop-in">{remote.retryText ? <span className="px-2 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>}
           <button onClick={() => { if (holdSession.current) cancelHold(); setPanel(v => !v); haptic(6) }} aria-label={t('talk.more')} aria-expanded={panel} aria-controls={panel ? 'chat-actions' : undefined} className="chat-more h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft active:scale-90"><I.Plus className="h-6 w-6" /></button>
-        </div>
+        </div>}
+        {directVoice.notice}
         {panel && (
           <div id="chat-actions" className="chat-action-grid relative mt-4 mb-1 grid grid-cols-4 gap-x-1 gap-y-3 animate-rise">
             {actions.map((a, i) => (
               <button key={a.key} onClick={a.run} disabled={['photo', 'camera'].includes(a.key) && (remote.sending || !!remote.photoReviewCode && remote.photoReviewCode !== 'MEDIA_REVIEW_UNAVAILABLE')} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in disabled:opacity-50" style={{ animationDelay: `${i * 0.024}s` }}>
                 <span className="w-full max-w-[60px] aspect-square flex items-center justify-center rounded-[20px] bg-paper/80 ring-1 ring-paper text-ink shadow-[0_10px_24px_-16px_rgba(52,66,122,0.6)]"><a.icon className="h-[25px] w-[25px]" /></span>
-                <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'reminders' ? (isZh(lang) ? '通话提醒' : 'Call reminders')
+                <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'voiceMessage' ? t('talk.voiceMessage') : a.key === 'reminders' ? (isZh(lang) ? '通话提醒' : 'Call reminders')
                   : t(`act.${a.key}`)}</span>
               </button>
             ))}
           </div>
         )}
-        {serviceConversation && remote.pendingPhoto && (remote.photoReviewCode || remote.photoNeedsSelection || remote.photoCaptureMissing) && <div className="chat-photo-recovery" role="status">
-          <div className={remote.photoReviewCode ? 'flex items-center justify-between gap-3 px-2' : ''}>
+        {serviceConversation && remote.pendingPhoto && (photoNeedsHelp || canContinuePhoto && !remote.sending) && <div className="chat-photo-recovery" role="status">
+          <div className={remote.photoReviewCode && !canContinuePhoto ? 'flex items-center justify-between gap-3 px-2' : ''}>
           <p className="mt-2 text-[12px] leading-relaxed text-muted">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING'
             ? isZh(lang) ? '照片审核通过后会在这里自动发送。' : 'Your photo will send here once approved.'
             : remote.photoReviewCode === 'AUTHORIZATION_CHANGED'
             ? isZh(lang) ? '照片权限已变更，发送已暂停。请移除后重新选择。' : 'Photo access changed. Remove this photo and select it again.'
             : remote.photoReviewCode === 'CONTENT_REJECTED'
             ? isZh(lang) ? '这张照片未通过审核。移除后可以换一张。' : 'This photo was not approved. Remove it to choose another.'
-            : remote.photoReviewCode ? mediaReviewMessage(remote.photoReviewCode, isZh(lang)) : remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
+            : remote.photoReviewCode ? mediaReviewMessage(remote.photoReviewCode, isZh(lang)) : remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : canContinuePhoto
+            ? isZh(lang) ? '这张照片的发送结果还没确认。' : 'Sending this photo is still unconfirmed.'
+            : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
           <div className="mt-2 flex shrink-0 flex-wrap gap-3 text-[13px] text-sky-deep">
-            {!remote.photoCaptureMissing && !remote.photoReviewCode && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
-            <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING' ? isZh(lang) ? '取消发送' : 'Cancel sending'
+            {canContinuePhoto && <button disabled={remote.sending} onClick={continuePhoto} className="min-h-11 disabled:opacity-50">
+              {remote.photoReviewCode ? isZh(lang) ? '查看审核并继续发送' : 'Check review and continue sending' : isZh(lang) ? '继续发送这张照片' : 'Continue sending this photo'}
+            </button>}
+            {remote.photoNeedsSelection && !remote.photoCaptureMissing && !remote.photoReviewCode && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
+            {photoNeedsHelp && <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING' ? isZh(lang) ? '取消发送' : 'Cancel sending'
               : remote.photoReviewCode === 'CONTENT_REJECTED' || remote.photoReviewCode === 'AUTHORIZATION_CHANGED' ? isZh(lang) ? '移除照片' : 'Remove photo'
-              : isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>
+              : isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>}
           </div>
           </div>
         </div>}
@@ -838,6 +883,7 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
   if (m.kind === 'call') return (
     <div className="flex justify-center animate-fade"><span className="inline-flex items-center gap-1.5 rounded-full glass-light px-3 py-1.5 text-[12px] text-ink-soft">{m.mode === 'voice' ? <I.Phone className="h-3.5 w-3.5" /> : <I.Video className="h-3.5 w-3.5" />}{t(m.mode === 'voice' ? 'talk.call.voice' : 'talk.call.video', { d: fmtDuration(m.secs) })}</span></div>
   )
+  if (m.kind === 'voice') return null // Direct clips have their own player.
   if (m.kind === 'photo') return (
     <div className="flex flex-col items-end animate-rise" onClick={event => event.stopPropagation()}>
       {m.photo && readPhoto ? <PrivatePhoto postId={m.id} photo={m.photo} read={readPhoto} label={t('talk.photo')} onOpen={onSelect}
@@ -1133,7 +1179,7 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
     const tick = () => { i++; setCap(full.slice(0, i)); if (i < full.length) timers.current.push(window.setTimeout(tick, 42)); else done?.() }
     timers.current.push(window.setTimeout(tick, 120))
   }
-  const say = (line: string) => { setSt('replying'); if ((person.hasVoice || video) && loud) speak(line, lang); type(line, () => after(500, () => setSt('listening'))) }
+  const say = (line: string) => { setSt('replying'); if ((person.hasVoice || video) && loud) speak(line, lang, person); type(line, () => after(500, () => setSt('listening'))) }
   const start = () => {
     if(preview){setSt('listening');return}
     if(serviceAccount){if(realVoice)void voice.start();else onServiceFeedback?.(zh?'语音通话暂时不可用。':'Voice calling is currently unavailable.');return}

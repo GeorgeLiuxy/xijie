@@ -14,6 +14,10 @@ Google Play 的两个链接使用正式应用的同一 HTTPS 源。英文可直�
 
 ## 内测部署与复查
 
+先按顺序应用 Identity 迁移至 [051](../../backend/services/identity/db/051_account_deletion_entry.sql)，再更新身份服务，最后发布同版本的网页和移动客户端。用未注册的测试身份检查自助注销登录不会创建账号，用已有测试身份检查网页登录后仍回到注销入口。原生应用请从常规登录进入「我 → 账号管理 → 注销账号」验证。
+
+网页与移动端使用同一市场、同一修订的服务模式产物。按[移动端验证说明](../../mobile/README.md)核对包内资源与服务域名。若两个平台均有构建产物，在仓库根目录执行 `python3 mobile/verify-shared-ui.py /path/to/android-release.apk /path/to/App.app`。站点发布后加 `--check-deployed` 比对首页、注销入口和静态文件。资源一致仍需分别验收登录、重验和注销。
+
 1. 从 Identity 工作目录执行 `node rights-ready.mjs prepare-queue`，随后执行 `node rights-ready.mjs check-db`。脚本来自同目录下的 [rights-ready.mjs](./rights-ready.mjs)，使用与运行进程相同的受限数据库角色和环境。首次初始化前由数据库管理员建立该角色拥有的专用队列 schema。先查明任何已存在的未完成请求，避免误执行历史任务。
 2. 保证身份 API 与独立的 `dist/rights-worker.js` 使用同一数据库、队列、服务令牌和独立的导出加密密钥。两者都需要六个业务服务的内部 HTTPS 地址与受信 CA。保留共享运行模块 `backend/runtime`。在新身份 API 就绪后执行 `node rights-ready.mjs check-routes`，验证匿名访问拒绝、受信请求参数校验和回调。该命令不会调用删除接口。核实任务进程开机自启，再用授权的虚构账号端到端验收。
 3. 将 [公开工单路由](../operations/app-operations.caddy) 放在通用 API 拒绝规则之前。仅放行页面及脚本、样式的 GET 和 `/v1/operations/privacy-requests` 的 POST。网关过滤 Cookie 和 Authorization。运营端仅在管理站开放 `/admin/privacy-cases`，要求主管理员会话和 CSRF 校验。共用 Caddy 安全头时使用 `+Content-Security-Policy` 追加基线，保留上游页面自己的严格策略。重载后核实政策页样式哈希、工单页同源脚本和 `Cache-Control: no-store`。

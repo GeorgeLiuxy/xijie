@@ -10,19 +10,20 @@ export function exchanges(history: Msg[] = [], greeting?: string): Exchange[] {
   return history.filter((msg): msg is Exchange => msg.kind !== 'note' && msg !== initial)
 }
 
-export function useConversationHistory(initial: Msg[] | undefined, persist: (messages: Msg[]) => void, intro: () => Msg[]) {
+export function useConversationHistory(initial: Msg[] | undefined, persist: (messages: Msg[], saveNow?: boolean) => void | boolean, intro: () => Msg[]) {
   const [fallback, setFallback] = useState<Msg[]>(() => initial?.length ? initial : intro())
   const messages = initial ?? fallback
   const current = useRef(messages)
   const save = useRef(persist)
   current.current = messages
   save.current = persist
-  const setMessages = useCallback((update: SetStateAction<Msg[]>) => {
+  const setMessages = useCallback((update: SetStateAction<Msg[]>, saveNow?: boolean) => {
     const next = typeof update === 'function' ? update(current.current) : update
-    if (next === current.current) return
+    if (next === current.current) return true
+    if (save.current(next, saveNow) === false) return false
     current.current = next
     setFallback(next)
-    save.current(next)
+    return true
   }, [])
   return [messages, setMessages] as const
 }

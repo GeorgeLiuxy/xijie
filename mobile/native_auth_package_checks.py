@@ -163,7 +163,18 @@ def verify_auth_manifest(manifest, application_id, play=False):
             'wechatCallbackExported': True, 'otherVariantWechatCallbackDeclared': False}
 
 
-def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False):
+def reject_preview_models(names, defined):
+    """Keep offline prototypes out of service builds, including AAB modules."""
+    forbidden = (b'Lapp/elysium/figma/dev/LocalVoicePlugin;', b'Lapp/elysium/figma/dev/LocalSpeechPlugin;',
+                 b'Lapp/elysium/figma/dev/LocalChatPlugin;', b'Ldev/ffmpegkit/llama/', b'Lcom/k2fsa/sherpa/')
+    if any(name.startswith(forbidden) for name in defined):
+        raise ValueError('Offline preview bridge or runtime found in this build.')
+    if any('/assets/offline/' in '/' + name or name.endswith(('.onnx', '.gguf', '/libonnxruntime.so',
+            '/libsherpa-onnx-jni.so', '/libllama.so', '/libllama_jni.so')) for name in names):
+        raise ValueError('Offline preview asset or native library found in this build.')
+
+
+def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False):
     names = sorted(n for n in package.namelist() if n.startswith(prefix) and re.fullmatch(r'classes(?:(?:[2-9]|[1-9][0-9]+))?\.dex', n[len(prefix):]))
     assert names, 'Missing packaged DEX.'
     descriptors = [b'Lcom/tencent/mm/opensdk/openapi/WXAPIFactory;', b'Lcom/tencent/mm/opensdk/modelmsg/SendAuth$Req;',
@@ -189,6 +200,8 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
             end = data.find(b'\0', start)
             assert end >= start, 'Truncated DEX descriptor.'
             defined.add(data[start:end])
+    if not offline_preview:
+        reject_preview_models(package.namelist(), defined)
     assert all(value in defined for value in descriptors), 'Official SDK/native private callback classes are not defined in DEX.'
     for cls in (b'Lapp/elysium/figma/dev/PlayCatalogPlugin;', b'Lcom/android/billingclient/api/BillingClient;'):
         assert (cls in defined) == play, 'Play catalog SDK and native bridge must match the selected distribution.'

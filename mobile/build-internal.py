@@ -21,6 +21,7 @@ args.add_argument('--revision', help='Optional expected web revision for the con
 args.add_argument('--jdk', type=Path, required=True)
 args.add_argument('--sdk', type=Path, default=Path(os.environ.get('ANDROID_HOME') or Path.home()/'AppData/Local/Android/Sdk'))
 args.add_argument('--offline', action='store_true')
+args.add_argument('--verify-only', action='store_true', help='Build and validate without replacing the last distributed APK.')
 args.add_argument('--market', choices=['global','mainland'], default='global')
 opts = args.parse_args()
 if not __debug__:
@@ -167,13 +168,17 @@ with build_lock(base/'.tmp/internal-build.lock'), TemporaryDirectory(prefix='int
         args.error(str(error))
     # An identical rebuild can have different ZIP metadata. Keep the exact
     # signed file already installed on devices and referenced in release records.
-    if target.exists() and previous_code(target) == code:
+    if opts.verify_only:
+        print('Checked candidate without replacing the distributed APK:', sha256(apk.read_bytes()).hexdigest())
+    elif target.exists() and previous_code(target) == code:
         print('Verified identical APK contents. Keeping original signed artifact.')
     else:
         staged = Path(tmp)/target.name
         copyfile(apk, staged)
         staged.replace(target)
     print('Android', name, 'build', code, 'web revision', revision)
-    print(target, sha256(target.read_bytes()).hexdigest())
+    if not opts.verify_only:
+        print(target, sha256(target.read_bytes()).hexdigest())
     print('Web entry SHA-256',sha256((web/'index.html').read_bytes()).hexdigest())
-    print('After release, record as published:', json.dumps(record, sort_keys=True))
+    if not opts.verify_only:
+        print('After release, record as published:', json.dumps(record, sort_keys=True))

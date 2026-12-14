@@ -30,6 +30,7 @@ try {
   await pool.query('SELECT m.conversation_kind,s.memory_context_refs FROM messages m LEFT JOIN gather_reply_slots s ON s.job_id=m.gather_reply_job_id LIMIT 0')
   await pool.query('SELECT l.storage_authorization_version,l.source_memory_id,l.source_memory_version,j.provider_provenance,r.sequence,c.last_read_sequence FROM letters l LEFT JOIN letter_reply_jobs j ON j.letter_id=l.id LEFT JOIN letter_replies r ON r.letter_id=l.id LEFT JOIN letter_read_cursors c ON c.account_id=l.account_id AND c.person_id=l.person_id LIMIT 0')
   await pool.query('SELECT m.photo_reply_job_id,p.media_version FROM messages m LEFT JOIN message_media p ON p.message_id=m.id LIMIT 0')
+  if (config.chatVoiceMessagesEnabled) await pool.query('SELECT sequence,audio,recovery_blocked FROM conversation_voice_messages LIMIT 0')
   await queue.start()
   const store = new ConversationStore(pool, new Dependencies(config), queue)
   const voiceSettings=voiceConfig(),voice=new VoiceHub(new VoiceCallStore(store,voiceSettings,config.serviceToken),new OpenAIRealtimeVoice(voiceSettings),config)

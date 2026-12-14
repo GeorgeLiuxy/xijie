@@ -77,7 +77,7 @@ test('password operations use Logto policy, original subjects, durable unknown r
  const admin=new Pool({connectionString}),schema='password_'+randomUUID().replaceAll('-',''),p=await fixture();let pool,app
  t.after(async()=>{await app?.close();await p.close();await pool?.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end()})
  await admin.query('CREATE SCHEMA '+schema);pool=new Pool({connectionString,options:'-c search_path='+schema})
- for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','022_account_profile.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','030_password_auth.sql','038_service_terms.sql','039_elynear_terms.sql','041_account_credentials.sql','049_google_account_link.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
+ for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','022_account_profile.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','030_password_auth.sql','038_service_terms.sql','039_elynear_terms.sql','041_account_credentials.sql','049_google_account_link.sql','051_account_deletion_entry.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
  const config={smsDeliveryEnabled:true,issuer:p.issuer,callbackUrl:p.callbackUrl,origin:'http://127.0.0.1:5184',secure:false,clientId:p.clientId,clientSecret:'synthetic-password-secret-'+randomUUID(),clientRegistrationKey:'password-test',accountReader:{clientId:'readonly-client',clientSecret:'synthetic-reader-secret',resource:'https://default.logto.app/api'},socialProviders:{apple:true,google:true,wechat:true}},store=new IdentityStore(pool),sms=new EmbeddedAuth(pool,config,store,p.oidc),passwords=new PasswordAuth(pool,config,store,p.oidc)
  const clearRate=()=>pool.query("UPDATE auth_password_challenges SET resend_at=clock_timestamp()-interval '1 second'")
  const scope=(browser,session=null,expectedSessionId)=>({browserHash:browser,sessionHash:session?digest(session):null,expectedSessionId})
@@ -102,6 +102,19 @@ test('password operations use Logto policy, original subjects, durable unknown r
   const logged=await login('password-a',a.phone,'Nv$1cafe-Strong');assert.equal((await store.current(digest(logged))).accountId,a.current.accountId)
   await rejects(login('wrong-password',a.phone,'wrong'),'AUTH_INVALID_CREDENTIALS');await rejects(login('absent-password','+16505550999','wrong'),'AUTH_INVALID_CREDENTIALS')
  })
+ await t.test('deletion password sign-in only accepts a credential bound to an existing Xijie account',async()=>{
+  const password='Nv$1cafe-Strong',unlinked='+16505550193'
+  p.users.set(unlinked.slice(1),password)
+  const existing=(browser,phone)=>({...scope(browser),key:randomUUID(),phone,password,purpose:'sign_in',requestId:randomUUID(),existingAccountOnly:true})
+  const before=(await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n
+  await rejects(passwords.login(existing('deletion-unlinked',unlinked)),'AUTH_INVALID_CREDENTIALS')
+  const input=existing('deletion-existing',a.phone),session=await passwords.login(input)
+  assert.equal((await store.current(digest(session))).accountId,a.current.accountId)
+  assert.equal(await passwords.login(input),session)
+  await rejects(passwords.login({...input,existingAccountOnly:false}),'IDEMPOTENCY_CONFLICT')
+  assert.equal((await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n,before)
+ })
+
  await t.test('reset in a switch context changes its verified target, never the initiating account, and never auto signs in',async()=>{
   await clearRate();const s=scope(b.browser,b.session,b.current.id),c=await passwords.start({...s,purpose:'reset',phone:a.phone,key:randomUUID()});await passwords.verify({...s,id:c.id,key:randomUUID(),code:goodCode})
   const before=(await pool.query('SELECT count(*)::int n FROM app_sessions')).rows[0].n

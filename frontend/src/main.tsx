@@ -10,7 +10,13 @@ const native = isNativeRuntime()
 if (native) document.documentElement.classList.add('native-app')
 if (native && location.pathname === '/') startNativeLaunch()
 
-const App = React.lazy(() => import('./App'))
+const App = React.lazy(async () => {
+  if (import.meta.env.VITE_XIJIE_AUTH_MODE === 'preview' && import.meta.env.VITE_XIJIE_SPLIT_MODELS === 'true') {
+    const { detectModelPacks } = await import('./mobile/offlineModels')
+    await detectModelPacks()
+  }
+  return import('./App')
+})
 const MiniRecords = React.lazy(() => import('./mini/MiniRecords'))
 const GiftGoalEntry = React.lazy(() => import('./gifts/GiftGoals').then(module => ({ default: module.GiftGoalEntry })))
 const InviteEntry = React.lazy(() => import('./gifts/InviteFriends').then(module => ({ default: module.InviteEntry })))

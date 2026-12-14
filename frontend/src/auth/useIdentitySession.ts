@@ -96,12 +96,14 @@ function storeAttempt(attempt: PendingAttempt | null) {
   } catch { /* Server state is still authoritative. */ }
 }
 
-export function useIdentitySession(phoneOnly = false) {
+export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   const [initialEntry] = useState<Entry>(() => phoneOnly ? { callback: null, attempt: null } : readEntry())
   const [view, setView] = useState<View>({ kind: 'checking' })
   const verifiedView=useRef<View>(view);verifiedView.current=view
-  const authScope = useRef({ key: identityScope(view) })
-  if (authScope.current.key !== identityScope(view)) authScope.current = { key: identityScope(view) }
+  const authScope = useRef({ key: identityScope(view), deletionEntry })
+  if (authScope.current.key !== identityScope(view) || authScope.current.deletionEntry !== deletionEntry) {
+    authScope.current = { key: identityScope(view), deletionEntry }
+  }
   const renderedScope = authScope.current
   const requestScope = (signal: AbortSignal) => {
     const check = () => { if (signal.aborted || authScope.current !== renderedScope || identityScope(verifiedView.current) !== renderedScope.key) throw cancelled() }
@@ -191,7 +193,9 @@ export function useIdentitySession(phoneOnly = false) {
           // endpoint. A sign-in promotion must not remove an existing proof of ownership.
           const supported = !native || !!transports[id]
           reauth[id] = supported && (item.enabled || !!policy)
-          enabled[id] = supported && item.enabled && (!policy || policy.channels.includes(id))
+          // Native sign-in cannot carry the existing-account-only restriction.
+          // Keep bound native reauthentication available to signed-in owners.
+          enabled[id] = !(deletionEntry && native) && supported && item.enabled && (!policy || policy.channels.includes(id))
         }
         rememberGuestAvailability(policy)
         setLoginPolicy(policy)
@@ -201,7 +205,7 @@ export function useIdentitySession(phoneOnly = false) {
       }
     }).catch(()=>{if(!controller.signal.aborted){setProviders({apple:false,wechat:false,google:false});setProviderState('failed')}})
     return()=>controller.abort()
-  },[phoneOnly,providerRetry,hasSignedIn && view.kind === 'signed-out'])
+  },[phoneOnly,deletionEntry,providerRetry,hasSignedIn && view.kind === 'signed-out'])
 
   const refresh = useCallback(async (keepForm = false) => {
     reconnectRead.current = false
@@ -286,7 +290,7 @@ export function useIdentitySession(phoneOnly = false) {
   }, [refresh, view.kind, view.kind === 'unavailable' && view.retryable])
 
   useEffect(()=>{
-    if(!isNativeRuntime()||!nativeEnabled)return
+    if(!isNativeRuntime()||!nativeEnabled||deletionEntry && view.kind!=='signed-in')return
     const controller=new AbortController()
     const poll=async()=>{
       if(nativeReading.current||controller.signal.aborted)return;nativeReading.current=true
@@ -333,7 +337,7 @@ export function useIdentitySession(phoneOnly = false) {
     }
     void poll();const timer=window.setInterval(()=>{void poll()},1000),focus=()=>{void poll()};window.addEventListener('focus',focus);document.addEventListener('visibilitychange',focus)
     return()=>{controller.abort();window.clearInterval(timer);window.removeEventListener('focus',focus);document.removeEventListener('visibilitychange',focus)}
-  },[nativeEnabled,refresh])
+  },[nativeEnabled,refresh,deletionEntry && view.kind!=='signed-in'])
 
   useEffect(() => {
     function restore(opening: Entry) {
@@ -382,6 +386,7 @@ export function useIdentitySession(phoneOnly = false) {
 
   async function startProvider(provider:SocialProvider,purpose:AuthPurpose,signal:AbortSignal,acceptedTerms?:string,useBrowser=false){
     const currentScope=requestScope(signal)
+    if (deletionEntry && purpose !== 'reauthenticate' && (isNativeRuntime() || purpose !== 'sign_in')) throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
     if(purpose!=='sign_in'&&view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED')
     if(purpose==='link_google' && !(provider==='google' && isNativeRuntime() && googleLinkAvailable))throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
     if((purpose === 'reauthenticate' ? reauthProviders : providers)[provider]!==true)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
@@ -418,7 +423,7 @@ export function useIdentitySession(phoneOnly = false) {
       await nativeAuth('launch',{...result,...(transport!=='browser'?{transport}:{}),startKey:saved.startKey,expiresAt:Date.parse(result.expiresAt)});currentScope();return
     }
     if(!providerRequest.current||providerRequest.current.provider!==provider||providerRequest.current.purpose!==purpose||providerRequest.current.acceptedTerms!==acceptedTerms||providerRequest.current.scope!==renderedScope)providerRequest.current={provider,purpose,acceptedTerms,key:crypto.randomUUID(),scope:renderedScope}
-    const result=await readData<{attemptId:string;expiresAt:string;authorizationUrl:string}>('/v1/auth/attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':providerRequest.current.key,...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{})},body:JSON.stringify({client:'web',purpose,provider,acceptedTerms,returnRouteKey:'home'})})
+    const result=await readData<{attemptId:string;expiresAt:string;authorizationUrl:string}>('/v1/auth/attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':providerRequest.current.key,...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{})},body:JSON.stringify({client:'web',purpose,provider,acceptedTerms,returnRouteKey:deletionEntry?'account_deletion':'home'})})
     currentScope()
     const target=new URL(result.authorizationUrl)
     if(!/^[0-9a-f-]{36}$/i.test(result.attemptId)||!Number.isFinite(Date.parse(result.expiresAt))||Date.parse(result.expiresAt)<=Date.now()||target.username||target.password||target.hash||target.protocol!=='https:'&&!(target.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(target.hostname)))throw new Error('Invalid provider attempt')
@@ -442,7 +447,7 @@ export function useIdentitySession(phoneOnly = false) {
         method: 'POST', headers: {
           'Content-Type': 'application/json', 'Idempotency-Key': current.key,
           ...(view.kind === 'signed-in' ? { [EXPECTED_SESSION_HEADER]: view.session.id } : {}),
-        }, body: JSON.stringify({ dial, phone, purpose, acceptedTerms }),
+        }, body: JSON.stringify({ dial, phone, purpose, acceptedTerms, ...(deletionEntry && purpose === 'sign_in' ? { existingAccountOnly: true } : {}) }),
       })
       currentScope()
       const details: PendingAttempt = {
@@ -507,6 +512,7 @@ export function useIdentitySession(phoneOnly = false) {
     scopeKey:renderedScope.key,
     account:async(input,key,signal)=>{
       const check=requestScope(signal)
+      if (deletionEntry && ['register','email-create','email-link'].includes(input.action)) throw new IdentityRequestError(403,'AUTH_EXISTING_ACCOUNT_REQUIRED')
       if (['bind','bind-code','change','reauthenticate','email-set-code','email-set-password','email-reauth-code','email-reauthenticate'].includes(input.action) && view.kind!=='signed-in') throw new IdentityRequestError(401,'UNAUTHENTICATED')
       const purpose=input.action==='register' ? 'sign_in'
         : input.action==='login' || input.action==='email-login' || input.action==='email-create' || input.action==='email-link' ? input.body.purpose : undefined
@@ -537,7 +543,7 @@ export function useIdentitySession(phoneOnly = false) {
     },
     policy:async signal=>{const value=await passwordData<unknown>('/v1/auth/password-policy',signal);if(!validPasswordPolicy(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     authentication:async signal=>{if(view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED');const value=await passwordData<unknown>('/v1/accounts/me/authentication',signal);if(!validAuthentication(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
-    signIn:async(input,key,signal)=>{const check=requestScope(signal);if(input.purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();const value=await passwordData<{status:string}>('/v1/auth/password-attempts',signal,'POST',input,key);if(value.status!=='verified')throw new IdentityRequestError(502,'INVALID_RESPONSE');passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose:input.purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})};return{status:'verified'}},
+    signIn:async(input,key,signal)=>{const check=requestScope(signal);if(input.purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();const value=await passwordData<{status:string}>('/v1/auth/password-attempts',signal,'POST',deletionEntry && input.purpose==='sign_in'?{...input,existingAccountOnly:true}:input,key);if(value.status!=='verified')throw new IdentityRequestError(502,'INVALID_RESPONSE');passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose:input.purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})};return{status:'verified'}},
     challenge:async(input,key,signal)=>{const value=await passwordData<unknown>('/v1/auth/password-challenges',signal,'POST',input,key);if(!validChallenge(value)||value.purpose!==input.purpose)throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     verify:async(id,code,key,signal)=>{if(!authUuid.test(id))throw new IdentityRequestError(400,'INVALID_ARGUMENT');const value=await passwordData<{status:string}>('/v1/auth/password-challenges/'+id+'/verify',signal,'POST',{code},key);if(!['verified','incorrect','expired'].includes(value.status))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value as {status:'verified'|'incorrect'|'expired'}},
     save:async(id,value,key,signal)=>{if(!authUuid.test(id))throw new IdentityRequestError(400,'INVALID_ARGUMENT');const result=await passwordData<{status:string;requiresSignIn:boolean}>('/v1/auth/password-challenges/'+id+'/password',signal,'PUT',{password:value},key);if(result.status!=='completed'||result.requiresSignIn!==true)throw new IdentityRequestError(502,'INVALID_RESPONSE');return{status:'completed',requiresSignIn:true}},

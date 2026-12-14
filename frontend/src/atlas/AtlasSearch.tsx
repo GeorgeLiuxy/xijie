@@ -11,6 +11,7 @@ import { searchContacts, suggestClues } from './memorySearch'
 import type { ContactMatch } from './memorySearch'
 import type { MemorySearchHit, MemoryService } from '../serviceMemories'
 import { resultPage, searchWorlds } from './worldSearch'
+import { worldPlaces } from '../world/sceneTitles'
 import './atlas-search.css'
 
 type Props = {
@@ -63,7 +64,8 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
     return () => { clearTimeout(timer); controller.abort() }
   }, [memoryService, clue, lang, searchKey, zh,retry])
   const pageKey = JSON.stringify([clue, connectedOnly, lang])
-  const worlds = useMemo(() => WORLD_IDS.map(id => ({ id, name: t(`world.${id}`), law: t(`world.${id}.law`), code: WORLDS[id].code, thumb: worldImages?.[id] ?? WORLDS[id].thumb })), [t, worldImages])
+  const worlds = useMemo(() => WORLD_IDS.map(id => ({ id, name: t(`world.${id}`), law: t(`world.${id}.law`), code: WORLDS[id].code,
+    places: worldPlaces[id], thumb: worldImages?.[id] ?? WORLDS[id].thumb })), [t, worldImages])
   const connectedCount = useMemo(() => {
     const inhabited = new Set(people.map(person => person.world))
     return worlds.filter(world => inhabited.has(world.id)).length
@@ -122,8 +124,8 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
         <div className="atlas-clue-field">
           <MagnifyingGlass size={18} weight="regular" aria-hidden />
           <input ref={field} type="search" enterKeyHint="search" value={query} onChange={event => onQuery(event.currentTarget.value)}
-            aria-label={memoriesOnly ? title : zh ? '搜索世界、编号、人物或记忆' : 'Search worlds, codes, people or memories'}
-            placeholder={memoriesOnly ? title : zh ? '世界、编号、人物或记忆' : 'World, code, person or memory'} />
+            aria-label={memoriesOnly ? title : zh ? '搜索世界、地点、编号、人物或记忆' : 'Search worlds, places, codes, people or memories'}
+            placeholder={memoriesOnly ? title : zh ? '世界、地点、编号、人物或记忆' : 'World, place, code, person or memory'} />
           {query && <button type="button" onClick={() => { onQuery(''); field.current?.focus() }} aria-label={zh ? '清除搜索' : 'Clear search'}><I.X /></button>}
         </div>
       </form>
@@ -136,11 +138,11 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
         {!memoriesOnly && clue && <p className="atlas-directory-count" role="status">{memoryService&&(remote.key!==searchKey||remote.service!==memoryService||remote.loading||searchFailed)?(zh?`${worldMatches.length} 个世界 · ${searchFailed?'联系人暂未确认':'正在搜索联系人…'}`:`${worldMatches.length} worlds · ${searchFailed?'Contacts not confirmed':'Searching contacts…'}`):(zh ? `${worldMatches.length} 个世界 · ${matches.length} 条人物或记忆结果` : `${worldMatches.length} worlds · ${matches.length} people or memory results`)}</p>}
         {!memoriesOnly && <section className="atlas-directory-group" aria-labelledby="atlas-world-results">
           <h3 ref={worldHeading} tabIndex={-1} id="atlas-world-results">{zh ? '世界' : 'Worlds'}</h3>
-          {worldPage.items.map(({ world, residentCount }) => <button className="atlas-world-row" key={world.id} onClick={() => selectWorld(world.id)} aria-current={world.id === currentWorld ? 'location' : undefined}>
+          {worldPage.items.map(({ world, residentCount, place }) => <button className="atlas-world-row" key={world.id} onClick={() => selectWorld(world.id)} aria-current={world.id === currentWorld ? 'location' : undefined}>
             <img className="atlas-world-thumb" data-orb={worldImages ? world.id : undefined} src={world.thumb} alt="" loading="lazy" decoding="async" />
             <span className="atlas-world-copy">
               <span className="atlas-world-name"><strong>{world.name}</strong><small>{world.code}</small></span>
-              <span className="atlas-world-law">{world.law}</span>
+              <span className="atlas-world-law">{place ? place[zh ? 0 : 1] : world.law}</span>
               <span className="atlas-world-meta">{zh ? `${residentCount} 位联系人` : `${residentCount} ${residentCount === 1 ? 'contact' : 'contacts'}`}{world.id === currentWorld && <b>{zh ? '当前世界' : 'Current world'}</b>}</span>
             </span>
             <span className="atlas-directory-chevron" aria-hidden><I.Chevron /></span>

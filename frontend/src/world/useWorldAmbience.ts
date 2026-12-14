@@ -62,16 +62,18 @@ type Controller = { sync: () => void; toggle: () => void }
 const off = { audioOn: false, audioFailed: false }
 
 /** Sound belongs to this visit. Only a tap may allocate or unlock a new context. */
-export function useWorldAmbience(scene: PanoramaScene, hour: number, suspended: boolean, ducked: boolean) {
+export function useWorldAmbience(scene: PanoramaScene, hour: number, suspended: boolean, ducked: boolean, hasSoundtrack = false) {
   const [state, setState] = useState(off)
   const controller = useRef<Controller | null>(null)
   const options = useRef({ scene, hour, suspended, ducked })
   options.current = { scene, hour, suspended, ducked }
-  const courtyard = scene === 'courtyard'
+  // Changing audio sources relinquishes the old playback request, unlike a
+  // temporary pause for a sheet. Returning to ambience requires a fresh tap.
+  const disabled = scene === 'courtyard' || hasSoundtrack
 
   useEffect(() => {
     setState(off)
-    if (courtyard) return
+    if (disabled) return
     let sound: ReturnType<typeof createSound> | undefined
     let leaving = false
     let fade: ReturnType<typeof setTimeout> | undefined
@@ -177,7 +179,7 @@ export function useWorldAmbience(scene: PanoramaScene, hour: number, suspended: 
       window.removeEventListener('pageshow', show)
       release()
     }
-  }, [courtyard])
+  }, [disabled])
 
   useEffect(() => { controller.current?.sync() }, [scene, hour, suspended, ducked])
   const toggleAudio = useCallback(() => controller.current?.toggle(), [])

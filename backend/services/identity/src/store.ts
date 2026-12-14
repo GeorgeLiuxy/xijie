@@ -5,7 +5,9 @@ import { currentLoginPlatform, type LoginPolicyStore } from './login-policy.js'
 
 export type ClientPurpose = 'sign_in' | 'switch' | 'reauthenticate' | 'link_google'
 export type StorePrincipal = { issuer: string; subject: string; authenticatedAt: Date;authenticationTimeVerified?:boolean; google?:GoogleProof }
+export type AuthReturnRoute = 'home' | 'account_deletion'
 export type AttemptDraft = {
+  returnRouteKey?: AuthReturnRoute
   accountMethod?: 'account' | 'email'
   acceptedTerms?: string
   password?:boolean
@@ -33,6 +35,7 @@ export class StoreError extends Error {
 type Slot = { id: string; generation: number }
 type AttemptState = 'pending' | 'completed' | 'cancelled' | 'expired'
 type Attempt = {
+  return_route_key: AuthReturnRoute
   account_method: 'account' | 'email' | null
   login_platform: ReturnType<typeof currentLoginPlatform> | null
   sms: boolean
@@ -82,6 +85,7 @@ export interface RegistrationReferrals {
 type LoginPolicyReader = Pick<LoginPolicyStore, 'current'>
 
 const attemptColumns = `id, purpose, client_registration_key, initiating_session_id, expected_generation, state, nonce,
+  COALESCE(to_jsonb(auth_attempts)->>'return_route_key','home') AS return_route_key,
   to_jsonb(auth_attempts)->>'account_method' AS account_method,
   to_jsonb(auth_attempts)->>'login_platform' AS login_platform,
   idempotency_key LIKE 'sms:%' AS sms,
@@ -175,6 +179,7 @@ export class IdentityStore {
   }
 
   async begin(draft: AttemptDraft,onAccepted?:(client:PoolClient,attemptId:string)=>Promise<void>): Promise<{ id: string; expiresAt: Date; authorizationUrl: string }> {
+    if (draft.returnRouteKey === 'account_deletion' && (draft.nativeHandoff || draft.purpose === 'switch' || draft.purpose === 'link_google')) throw new StoreError('CONFLICT')
     return this.transaction(async client => {
       await client.query('INSERT INTO app_session_slots (binding_hash) VALUES ($1) ON CONFLICT DO NOTHING', [draft.browserHash])
       const slot = await this.lockSlot(client, draft.browserHash)
@@ -200,7 +205,7 @@ export class IdentityStore {
       const prior = attempts.rows[0]
       const registration = draft.clientRegistrationKey ?? 'web-local'
       if (prior) {
-        if (prior.account_method !== (draft.accountMethod ?? null) || prior.purpose !== draft.purpose || prior.credential_kind!==(draft.password?'password':null)||prior.client_registration_key !== registration || prior.social_provider!==(draft.provider??null)||prior.native_handoff!==(draft.nativeHandoff===true)||
+        if (prior.return_route_key !== (draft.returnRouteKey ?? 'home') || prior.account_method !== (draft.accountMethod ?? null) || prior.purpose !== draft.purpose || prior.credential_kind!==(draft.password?'password':null)||prior.client_registration_key !== registration || prior.social_provider!==(draft.provider??null)||prior.native_handoff!==(draft.nativeHandoff===true)||
             prior.initiating_session_id !== initiatingSessionId || prior.accepted_terms_sha256 !== (draft.acceptedTerms ?? null)) {
           throw new StoreError('IDEMPOTENCY_CONFLICT')
         }
@@ -228,6 +233,7 @@ export class IdentityStore {
           draft.stateHash, draft.nonce, draft.verifier, draft.authorizationUrl, now, draft.expiresAt],
       )
       if (this.loginPolicy) await client.query('UPDATE auth_attempts SET login_platform=$2 WHERE id=$1', [draft.id, currentLoginPlatform()])
+      if (draft.returnRouteKey === 'account_deletion') await client.query("UPDATE auth_attempts SET return_route_key='account_deletion' WHERE id=$1", [draft.id])
       if (draft.accountMethod) await client.query('UPDATE auth_attempts SET account_method=$2 WHERE id=$1', [draft.id, draft.accountMethod])
       if(draft.provider)await client.query('UPDATE auth_attempts SET social_provider=$2 WHERE id=$1',[draft.id,draft.provider])
       if(draft.password)await client.query("UPDATE auth_attempts SET credential_kind='password' WHERE id=$1",[draft.id])
@@ -242,45 +248,52 @@ export class IdentityStore {
         if (!bound.rowCount) throw new StoreError('TERMS_CHANGED')
       }
       await onAccepted?.(client,draft.id)
-      if (draft.purpose !== 'link_google') await this.referrals?.capture(client,draft.browserHash,draft.id,draft.purpose)
+      if (draft.purpose !== 'link_google' && draft.returnRouteKey !== 'account_deletion') await this.referrals?.capture(client,draft.browserHash,draft.id,draft.purpose)
       return { id: draft.id, expiresAt: draft.expiresAt, authorizationUrl: draft.authorizationUrl }
     })
   }
 
   async claim(input: { browserHash: string; stateHash: string; claimId: string }): Promise<Claim | 'completed' | null> {
+    return (await this.claimWeb(input)).attempt
+  }
+
+  async claimWeb(input: { browserHash: string; stateHash: string; claimId: string }): Promise<{
+    returnRouteKey: AuthReturnRoute; attempt: Claim | 'completed' | null
+  }> {
     return this.transaction(async client => {
       const slot = await this.lockSlot(client, input.browserHash)
-      if (!slot) return null
+      if (!slot) return { returnRouteKey: 'home', attempt: null }
       const result = await client.query<Attempt>(
         `SELECT ${attemptColumns} FROM auth_attempts WHERE slot_id = $1 AND state_hash = $2 FOR UPDATE`,
         [slot.id, input.stateHash],
       )
       const attempt = result.rows[0]
-      if (attempt?.state === 'completed') return 'completed'
-      if (!attempt || attempt.state !== 'pending' || !attempt.nonce || !attempt.pkce_verifier) return null
+      const returnRouteKey = attempt?.return_route_key ?? 'home'
+      if (attempt?.state === 'completed') return { returnRouteKey, attempt: 'completed' }
+      if (!attempt || attempt.state !== 'pending' || !attempt.nonce || !attempt.pkce_verifier) return { returnRouteKey, attempt: null }
 
       const now = await this.now(client)
       if (attempt.expires_at <= now) {
         await this.closeAttempt(client, attempt.id, 'expired', now)
-        return null
+        return { returnRouteKey, attempt: null }
       }
       if (attempt.expected_generation !== slot.generation ||
           !await this.initiatingSessionIsCurrent(client, attempt, now)) {
         await this.closeAttempt(client, attempt.id, 'cancelled', now)
-        return null
+        return { returnRouteKey, attempt: null }
       }
-      if (attempt.exchange_lease_until && attempt.exchange_lease_until > now) return null
+      if (attempt.exchange_lease_until && attempt.exchange_lease_until > now) return { returnRouteKey, attempt: null }
 
       await client.query(
         `UPDATE auth_attempts SET exchange_claim_id = $2,
           exchange_lease_until = LEAST(expires_at, $3::timestamptz + interval '30 seconds')
          WHERE id = $1`, [attempt.id, input.claimId, now],
       )
-      return {
+      return { returnRouteKey, attempt: {
         id: attempt.id, purpose: attempt.purpose, clientRegistrationKey: attempt.client_registration_key, google:attempt.social_provider==='google',
         nonce: attempt.nonce,
         verifier: attempt.pkce_verifier, createdAt: attempt.created_at,
-      }
+      } }
     })
   }
 
@@ -386,7 +399,8 @@ export class IdentityStore {
         return false
       }
 
-      if (attempt.purpose === 'reauthenticate' && (!identity || identity.account_id !== startingSessions.rows[0]?.account_id)) {
+      if ((!identity && attempt.return_route_key === 'account_deletion') ||
+          (attempt.purpose === 'reauthenticate' && (!identity || identity.account_id !== startingSessions.rows[0]?.account_id))) {
         await this.closeAttempt(client, attempt.id, 'cancelled', now)
         return false
       }
@@ -498,7 +512,7 @@ export class IdentityStore {
         if (googleIndex) await client.query('INSERT INTO account_google_emails(identifier_hash,identity_id) VALUES($1,$2)',[googleIndex,identity.id])
       }
       // A fresh independent SMS/social proof restores access, without declaring the older password write successful.
-      if(!isNew)await this.referrals?.registered(client,{browserHash:input.browserHash,attemptId:attempt.id,accountId:identity.account_id,purpose:attempt.purpose,isNew:false,now})
+      if (!isNew && attempt.return_route_key !== 'account_deletion') await this.referrals?.registered(client,{browserHash:input.browserHash,attemptId:attempt.id,accountId:identity.account_id,purpose:attempt.purpose,isNew:false,now})
 
       if (attempt.purpose === 'reauthenticate') {
         if (!Number.isFinite(authenticatedAt.getTime()) || authenticatedAt < new Date(Math.floor(attempt.created_at.getTime()/1000)*1000) || authenticatedAt.getTime()>now.getTime()+30000) return false

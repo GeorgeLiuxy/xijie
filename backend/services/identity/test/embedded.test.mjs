@@ -157,7 +157,7 @@ test('embedded authentication keeps provider verification and application-sessio
   })
   await admin.query('CREATE SCHEMA ' + schema)
   pool = new Pool({ connectionString, options: '-c search_path=' + schema })
-  for (const migration of ['001_identity.sql', '003_embedded_auth.sql', '005_data_rights.sql','038_service_terms.sql','040_login_policy.sql']) {
+  for (const migration of ['001_identity.sql', '003_embedded_auth.sql', '005_data_rights.sql','038_service_terms.sql','040_login_policy.sql','051_account_deletion_entry.sql']) {
     await pool.query(await readFile(new URL('../db/' + migration, import.meta.url), 'utf8'))
   }
   const store = new IdentityStore(pool)
@@ -207,6 +207,25 @@ test('embedded authentication keeps provider verification and application-sessio
     await start(browser, phone)
     await rejectsCode(start(browser, '+16505550104'), 'AUTH_RATE_LIMITED')
     await rejectsCode(start('other-limit-browser', phone), 'AUTH_RATE_LIMITED')
+  })
+
+  await t.test('the deletion page sends a real challenge without registering a new account', async () => {
+    const unknown='+16505550190',key=randomUUID(),browser='deletion-sms-new'
+    const before=(await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n
+    const challenge=await start(browser,unknown,{key,existingAccountOnly:true})
+    assert.deepEqual(await start(browser,unknown,{key,existingAccountOnly:true}),challenge)
+    await rejectsCode(start(browser,unknown,{key}),'IDEMPOTENCY_CONFLICT')
+    assert.deepEqual(await verify(challenge,browser,{code:'000000'}),{status:'incorrect'})
+    await rejectsCode(verify(challenge,browser),'AUTH_EXISTING_ACCOUNT_REQUIRED')
+    assert.equal((await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n,before)
+
+    const known='+16505550101'
+    await clearCooldown('browser-a')
+    const knownBrowser='deletion-sms-known',knownChallenge=await start(knownBrowser,known,{existingAccountOnly:true})
+    const verified=await verify(knownChallenge,knownBrowser)
+    assert.equal(verified.status,'verified')
+    assert.equal((await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n,before)
+    assert.ok(await store.current(digest(verified.session)))
   })
 
   await t.test('SMS operation keys are isolated from the former hosted flow', async () => {

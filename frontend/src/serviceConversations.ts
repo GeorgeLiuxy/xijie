@@ -395,7 +395,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   function publish(scope: Scope, loading = false) {
     if (!live(scope)) return
     const messages = [...scope.messages.values()].filter(message => !scope.removed.has(message.id))
-      .sort((a, b) => compareSequence(a.sequence, b.sequence)).map<Msg>(message => {
+      .sort((a, b) => compareSequence(a.sequence, b.sequence)).map<Msg>((message): Msg => {
         let id = scope.ids.get(message.id)
         if (id === undefined) { id = nid(); scope.ids.set(message.id, id) }
         if (message.kind === 'gift' && message.gift) return { id, kind: 'gift', owner: 'account.' + scope.service.accountId, direction: message.gift.direction === 'received' ? 'received' : 'sent', giftId: message.gift.direction === 'received' ? message.gift.receivedGiftId : message.gift.deliveryId,

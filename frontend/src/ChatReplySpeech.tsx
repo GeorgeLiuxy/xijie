@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from './i18n'
 import { ChatReplySpeechPermission } from './auth/AiTextPermission'
+import { isChatRecording, registerOriginalVoice, releaseOriginalVoice } from './mobile/audioFocus'
+import { stopReading } from './mobile/offlineModels'
 
 type Props = {
   conversationId: string
@@ -11,6 +13,20 @@ type Props = {
 }
 type SpeechState = 'queued' | 'running' | 'ready' | 'failed' | 'blocked'
 const maximumBytes = 2_160_044
+const pollingBudget = 27_300
+
+function waitForPoll(delay: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    function finish() {
+      window.clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = window.setTimeout(finish, delay)
+    signal.addEventListener('abort', finish, { once: true })
+  })
+}
+
 class SpeechError extends Error {
   constructor(readonly status: number, readonly code?: string) { super('Reply speech request failed') }
 }
@@ -32,28 +48,56 @@ function SpeechControl({ conversationId, messageId, messageVersion, sessionId, o
   const player = useRef<HTMLAudioElement>(null)
   const key = useRef<string | undefined>(undefined)
 
-  function clearAudio() {
+  const pause = useCallback(function stop() {
+    releaseOriginalVoice(stop)
     player.current?.pause()
+  }, [])
+
+  const clearAudio = useCallback(() => {
+    pause()
+    player.current?.removeAttribute('src')
+    player.current?.load()
     if (audioUrl.current) URL.revokeObjectURL(audioUrl.current)
     audioUrl.current = undefined
-  }
-  useEffect(() => {
-    const changed = () => {
-      request.current?.abort()
-      request.current = undefined
-      clearAudio(); setUrl(undefined); setNotice(''); setBusy(false); setPermissionRequired(false)
-    }
-    window.addEventListener('xijie:consents-changed', changed)
-    return () => {
-      window.removeEventListener('xijie:consents-changed', changed)
+  }, [pause])
+
+  useLayoutEffect(() => {
+    const dispose = () => {
       request.current?.abort()
       request.current = undefined
       clearAudio()
     }
-  }, [])
+    const changed = () => {
+      dispose()
+      setUrl(undefined); setNotice(''); setBusy(false); setPermissionRequired(false)
+    }
+    const hidden = () => { if (document.hidden) changed() }
+    document.addEventListener('visibilitychange', hidden)
+    window.addEventListener('pagehide', changed)
+    window.addEventListener('xijie:consents-changed', changed)
+    window.addEventListener('xijie:private-drafts-erased', changed)
+    return () => {
+      document.removeEventListener('visibilitychange', hidden)
+      window.removeEventListener('pagehide', changed)
+      window.removeEventListener('xijie:consents-changed', changed)
+      window.removeEventListener('xijie:private-drafts-erased', changed)
+      dispose()
+    }
+  }, [clearAudio])
+
+  function play(element: HTMLAudioElement) {
+    if (element.paused) return
+    if (document.hidden || isChatRecording() || element !== player.current || !audioUrl.current || element.getAttribute('src') !== audioUrl.current) {
+      element.pause()
+      return
+    }
+    releaseOriginalVoice(pause)
+    stopReading()
+    registerOriginalVoice(pause)
+  }
 
   async function generate() {
-    if (request.current) return
+    if (request.current || document.hidden || audioUrl.current) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true); setNotice(''); setPermissionRequired(false)
@@ -81,15 +125,21 @@ function SpeechControl({ conversationId, messageId, messageVersion, sessionId, o
     }
     try {
       let current = await state(await fetchSpeech())
+      if (!scope()) return
       if (current === null) {
         key.current ??= crypto.randomUUID()
         current = await state(await fetchSpeech('', { method: 'POST', headers: {
           'Content-Type': 'application/json', 'Idempotency-Key': key.current,
         }, body: '{}' }))
       }
-      for (let i = 0; scope() && i < 21 && (current === 'queued' || current === 'running'); i++) {
-        await new Promise(resolve => window.setTimeout(resolve, 1300))
+      // Check short replies early, then ease off while the existing server job runs.
+      const deadline = performance.now() + pollingBudget
+      for (let i = 0; scope() && i < 17 && (current === 'queued' || current === 'running'); i++) {
+        const delay = Math.min(250 * 2 ** i, 1800)
+        if (performance.now() + delay > deadline) break
+        await waitForPoll(delay, controller.signal)
         if (!scope()) return
+        if (performance.now() > deadline) break
         current = await state(await fetchSpeech())
       }
       if (!scope()) return
@@ -129,6 +179,9 @@ function SpeechControl({ conversationId, messageId, messageVersion, sessionId, o
     {url ? <>
       <p className="mb-1">{zh ? 'AI 合成语音' : 'AI-generated speech'}</p>
       <audio ref={player} controls preload="metadata" className="h-10 w-full max-w-[240px]" src={url}
+        onPlay={event => play(event.currentTarget)}
+        onPause={event => { if (event.currentTarget.paused) releaseOriginalVoice(pause) }}
+        onEnded={event => { if (event.currentTarget.ended) releaseOriginalVoice(pause) }}
         aria-label={zh ? 'AI 合成朗读播放器' : 'AI speech player'}/>
     </> : <button type="button" disabled={busy} onClick={() => void generate()} className="min-h-11 px-1 text-left text-sky-deep disabled:text-ink-soft">
       {busy ? (zh ? '正在准备语音…' : 'Preparing speech…') : (zh ? '听 AI 朗读' : 'Listen to AI speech')}

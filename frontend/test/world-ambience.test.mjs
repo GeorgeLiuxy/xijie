@@ -9,7 +9,7 @@ const { outputText } = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 })
 
-function harness() {
+function harness(hasSoundtrack = false) {
   const document = Object.assign(new EventTarget(), { hidden: false })
   const contexts = [], timers = new Set(), cleanups = []
   const param = () => ({
@@ -51,7 +51,7 @@ function harness() {
     exports, require: () => react, window, document,
     setTimeout(fn) { timers.add(fn); return fn }, clearTimeout(fn) { timers.delete(fn) },
   })
-  const { toggleAudio } = exports.useWorldAmbience('tide', 12, false, false)
+  const { toggleAudio } = exports.useWorldAmbience('tide', 12, false, false, hasSoundtrack)
   return {
     contexts, toggleAudio, state: () => state, unmount: () => cleanups.forEach(fn => fn()),
     hide(hidden) { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')) },
@@ -60,6 +60,16 @@ function harness() {
 }
 
 const settled = () => new Promise(resolve => setImmediate(resolve))
+
+test('a soundtrack never unlocks a second ambient audio context', () => {
+  const h = harness(true)
+  h.toggleAudio()
+  h.hide(true)
+  h.hide(false)
+  assert.equal(h.contexts.length, 0)
+  assert.equal(h.state().audioOn, false)
+  h.unmount()
+})
 
 test('visibility wins over a pending resume and a stale rejection cannot stop the next attempt', async () => {
   const h = harness()

@@ -6,7 +6,7 @@
 
 | 构建 | 版本与签名 | 使用范围 |
 | --- | --- | --- |
-| 主站内测 `internal` | 当前为 `1.0.0-internal.2`，`versionCode=2`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
+| 主站内测 `internal` | 已发 `1.0.0-internal.2`，下一构建 `1.0.0-internal.3`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
 | USB 联调 `debug` | `0.1-usb-debug`，`versionCode=1`，与内测同包名、同测试签名 | 本地开发服务器，需要 USB 反向转发。与主站内测占用同一安装位置 |
 | 商店发行 `release` | 包名 `app.elysium.xijie`，独立版本序列与发行签名 | 使用 `build-release.ps1`。仅 Play 变体带购买能力，内测 APK 不用于上架 |
 
@@ -18,9 +18,9 @@
 python -B mobile/build-internal.py --jdk "$env:JAVA_HOME" --sdk "$env:ANDROID_HOME"
 ```
 
-默认构建 `global` 市场的服务模式网页，开启运营统计与投放，随后组装并核验 APK。脚本仅在核验通过后替换同名产物，打印 APK 和网页入口的 SHA-256，不连接手机或部署主站。Gradle 缓存齐全时可加 `--offline`。保留 Python 断言，不使用 `-O`。
+默认构建 `global` 市场的服务模式网页，开启运营统计与投放，随后组装并核验 APK。脚本仅在核验通过后替换同名产物，打印 APK 和网页入口的 SHA-256，不连接手机或部署主站。Gradle 缓存齐全时可加 `--offline`。合并验收时加 `--verify-only`，构建并校验候选包，保留 artifacts 里的已发 APK。保留 Python 断言，不使用 `-O`。
 
-- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.0`，`versionCode` 为 `2`，网页修订号自动生成为 `v1.0.0-b2`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
+- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.0`，下一候选 `versionCode` 为 `3`，网页修订号自动生成为 `v1.0.0-b3`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
 - 如需复用已构建的网页，用 `--web-root` 指向同一市场、同一修订号的完整服务模式产物。核对打包入口与待部署网页的哈希。单独更新线上网页不会更新已安装的首屏。
 - 仅在明确需要大陆市场时使用 `--market mainland`，输出 `elynear-v1-mainland-internal.apk`。该变体不写入 Google Web 客户端 ID，与默认包共用包名和签名，无法作为另一款应用并装。
 
@@ -50,7 +50,7 @@ python -B mobile/test_internal_version.py -v
 
 默认内测包只嵌入公开 Web 客户端 ID。系统账号选择还需同项目的 Android OAuth 客户端登记主包包名与实际测试签名 SHA-1，服务端启用 Google 和原生回流，设备具备 Google Play 服务。普通登录和切换账号可使用系统面板，账号关联和敏感操作的重新验证继续使用系统浏览器。
 
-核对 `https://app.reunion.chat/.well-known/assetlinks.json` 中主包及安装证书的 SHA-256，确认 `/native-auth/complete` 能回到主包。发行包和 Play App Signing 的登记单独维护，保留原有域名关联。使用合成测试账号验证取消、冷启动恢复、原密码与 Google 登录后的账号一致性，以及免登录入口。包内静态检查无法证明实际授权成功。
+主站不在 `assetlinks.json` 发布内测调试签名。请验证浏览器到达 `https://app.reunion.chat/native-auth/complete` 后，用户主动点击返回按钮才能唤起 `app.elysium.figma.dev`。发行包和 Play App Signing 的登记单独维护，保留原有域名关联。使用合成测试账号验证取消、冷启动恢复、原密码与 Google 登录后的账号一致性，以及免登录入口。包内静态检查无法证明实际授权成功。
 
 ## 登录渠道与联调
 
@@ -67,6 +67,10 @@ python -B mobile/test_internal_version.py -v
 ```sh
 python3 mobile/verify-shared-ui.py /path/to/android-release.apk /path/to/App.app
 ```
+
+可选参数 `--check-deployed` 会在两个包的网页资源一致后访问共同的 HTTPS 域名，核对首页、`/?action=delete-account` 注销入口和静态资源的实际内容，并检查脚本、样式和 HTML 的响应类型。默认只比较本地文件。
+
+Android 宿主和网页构建将 Chromium 103 作为兼容下限。识别到更旧的内核时显示中英文更新提示，可查看更新方式后重新检查。无法识别版本时沿用原启动流程。安装包的 Android API 级别与 WebView 内核版本需分别验证。
 
 Android HTTPS 内测版、正式版和 iOS 从应用包启动首页，保留配置域名的 HTTPS 来源和会话 Cookie。Android 读取包内 Vite 资源，iOS 由同一份源码另构建内联入口。仅发布网页不会更新已安装版本的首屏，更新前端需重新打包。服务端需保持已安装版本的 API 兼容性。USB 调试版继续从开发服务器加载。
 
@@ -99,6 +103,29 @@ Android HTTPS 内测版、正式版和 iOS 从应用包启动首页，保留配�
 运行 `python verify-apk.py` 可重新核验 APK 包名、名称、debug 标记、launcher、API 级别、adjustResize、实际打包的 loopback 网络策略及 v2 签名；结果保存为 `artifacts/verification.json`。它不连接设备。
 
 2026-11-06 本机结果：正常官方依赖解析后构建成功（71 tasks），上述 APK 核验 PASS。首次纯离线尝试缺少部分 Maven 元数据，不能称为首次离线构建成功；过程日志保存在 `artifacts/`。
+
+## 可选本机语音与离线模型调试
+
+仅用于独立的 ARM64 调试设备。此预览和主站内测共用 `app.elysium.figma.dev`，版本为 `0.1-experience`、构建号 1。不要替换已安装的主站或 USB 包，也不要降级、卸载或清理其数据。此模式使用预览身份，禁止导入真实账号资料。只使用本人或已获明确授权的声音。参考声音用到的 ZipVoice 和 Vocos 组合仅供非商用试验，模型、运行库缓存、录音及产物均不得入库或随正式版本分发。
+
+从仓库根目录运行，需已安装项目依赖、Python 3.11+、JDK 21 和 Android SDK 36。以下准备命令会下载并校验各自的固定依赖，保存在仓库根目录的 `.tmp/`。构建时只从本机校验过的缓存暂存模型。已缓存 Gradle 依赖时可加 `-Offline`。
+
+```powershell
+./mobile/prepare-local-voice.ps1
+python -B mobile/prepare-local-tts.py
+python -B mobile/prepare-local-clone.py
+python -B mobile/prepare-local-chat.py
+./mobile/build-debug.ps1 -BundledPreview -OfflineModels -LocalChat
+```
+
+完整预览输出到 `mobile/artifacts/xijie-local-arm64.apk`。仅需语音时可跳过聊天准备并省略 `-LocalChat`。如需分包，请先生成含聊天模型的完整预览，再用相同的调试签名生成轻量主包及四个可选包。脚本检查资源摘要、签名与主包大小，不会自动安装。
+
+```powershell
+./mobile/build-debug.ps1 -BundledPreview -OfflineModels -LocalChat -SplitModels
+python -B mobile/verify-apk.py --bundled-preview --split-models
+```
+
+分包保存在 `mobile/artifacts/split-models/`。只在获授权且没有其他同包名应用的测试设备上运行 `./mobile/install-model-packs.ps1 -Serial $env:ANDROID_SERIAL -Packs voice,tts,clone,chat`。可按需选择，`clone` 自动带上 `voice` 与 `tts`，默认保留已装的可选包。安装后可在「我」的偏好设置核对可用功能。主站内测及发行构建不包含这些插件、权重或运行库。
 
 ## USB 体验边界
 

@@ -153,7 +153,7 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
     return transaction
   }
   function save(autoSave = value.autoSave) {
-    return change({ body: draftBody(value), autoSave, retry: value.saved?.retry })
+    return change({ body: draftBody(value), autoSave, retry: value.saved?.retry, photoUpload: value.saved?.photoUpload })
   }
   function canAutoSave() {
     return active && value.autoSave && value.device === 'idle' && !value.posting && !value.reading && !value.saved?.sending && (!matchesSaved(value) || !value.saved?.autoSave)
@@ -206,9 +206,9 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
       return save(false)
     },
     forget: () => { cancelAutoSave(); update({ autoSave: false }); return change({}) },
-    releaseUnpublished: () => value.saved?.body && value.saved.sending ? change({ body: value.saved.body, autoSave: value.autoSave, retry: value.saved.retry }) : undefined,
+    releaseUnpublished: () => value.saved?.body && value.saved.sending ? change({ body: value.saved.body, autoSave: value.autoSave, retry: value.saved.retry, photoUpload: value.saved.photoUpload }) : undefined,
     // Reviewed photos cannot reach Social until retryJournal.remember marks this exact post as sending.
-    beforePosting: (deferSubmission = false) => value.saved?.body ? change({ body: value.autoSave ? draftBody(value) : value.saved.body, autoSave: value.autoSave, ...(!deferSubmission || value.saved.sending ? { sending: true } : {}), retry: value.saved.retry }) : undefined,
+    beforePosting: (deferSubmission = false) => value.saved?.body ? change({ body: value.autoSave ? draftBody(value) : value.saved.body, autoSave: value.autoSave, ...(!deferSubmission || value.saved.sending ? { sending: true } : {}), retry: value.saved.retry, photoUpload: value.saved.photoUpload }) : undefined,
     cancelReview,
     beginReview(before: PostDraft, onWaiting: () => void) {
       if (!accountId || !before.images.length) return
@@ -257,6 +257,11 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
       if (!value.saved?.body || !value.posting || !allowed(generation)) return
       return {
         previous: value.saved.retry,
+        photoUpload: value.saved.photoUpload,
+        rememberUpload: photoUpload => {
+          if (!value.posting || !value.saved?.body || !allowed(generation) || value.device === 'conflict') return Promise.resolve(false)
+          return change({ body: value.saved.body, autoSave: value.autoSave, ...(value.saved.sending ? { sending: true } : {}), retry: value.saved.retry, photoUpload })
+        },
         remember: intent => {
           if (!value.posting || !value.saved?.body || !allowed(generation) || value.device === 'conflict') return Promise.resolve(false)
           return change({ body: value.saved.body, autoSave: value.autoSave, sending: true, retry: intent })

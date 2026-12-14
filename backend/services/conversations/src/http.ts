@@ -45,6 +45,8 @@ import type {VoiceHub} from './voice-hub.js'
 import { ReplySpeechStore } from './reply-speech.js'
 import { replySpeechConfig } from './reply-speech-provider.js'
 import { modelAccountAllowed } from '../../../runtime/model-execution.mjs'
+import { TranscriptionProblem, voiceTranscriber } from '../../../runtime/voice-transcription.mjs'
+import { ChatVoiceMessages, readChatVoiceAudio } from './chat-voice-messages.js'
 const CONFIG = Symbol("ConversationConfig")
 const identifier = (value: string) => {
   if (!uuid.test(value)) throw invalid()
@@ -148,10 +150,15 @@ function tagged<T extends { version: number }>(response: Response, data: T) {
 }
 @Controller("v1")
 class ConversationsController {
+  private readonly transcribeVoice: ReturnType<typeof voiceTranscriber>
+  private readonly chatVoiceMessages: ChatVoiceMessages
   constructor(
     @Inject(CONFIG) private readonly config: ConversationConfig,
     @Inject(ConversationStore) private readonly store: ConversationStore,
-  ) {}
+  ) {
+    this.transcribeVoice = voiceTranscriber(config.voiceTranscriptionOrigin)
+    this.chatVoiceMessages = new ChatVoiceMessages(store.pool, store.dependencies)
+  }
   private session(request: Request) {
     return this.store.dependencies.session(
       request.get("cookie") || "",
@@ -178,6 +185,87 @@ class ConversationsController {
     if (Object.keys(request.query).length || !uuid.test(request.get('X-Xijie-Expected-Session') ?? '')) throw invalid()
     if (!replySpeechConfig().enabled) throw new ConversationError(503, 'REPLY_SPEECH_DISABLED', 'Reply speech is not available.')
     return new ReplySpeechStore(this.store)
+  }
+  private voiceMessageSession(request: Request, changing = false) {
+    if (!this.config.chatVoiceMessagesEnabled) throw notFound()
+    if (changing && request.get('origin') !== this.config.webOrigin)
+      throw new ConversationError(403, 'FORBIDDEN', 'The request did not come from the registered application.')
+    if (!uuid.test(request.get('X-Xijie-Expected-Session') ?? '')) throw invalid()
+    return this.session(request)
+  }
+  @Post('conversations/:id/voice-messages')
+  async sendChatVoice(@Param('id') id: string, @Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    const session = await this.voiceMessageSession(request, true)
+    const conversationId = identifier(id)
+    if (Object.keys(request.query).length || request.get('X-Xijie-Voice-Storage') !== 'v1') throw invalid()
+    const messageId = identifier(request.get('Idempotency-Key') ?? '')
+    const duration = request.get('X-Xijie-Voice-Duration-Ms') ?? ''
+    if (!/^[1-9][0-9]{2,4}$/.test(duration) || Number(duration) < 250 || Number(duration) > 22000) throw invalid()
+    const before = await this.chatVoiceMessages.access(session.accountId, conversationId)
+    if (response.destroyed) return
+    const content = await readChatVoiceAudio(request)
+    await this.voiceMessageSession(request, true)
+    if (response.destroyed) return
+    const result = await this.chatVoiceMessages.save(session.accountId, conversationId, messageId, Number(duration), content, before)
+    response.status(result.created ? 201 : 200)
+    return { data: result.message }
+  }
+  @Get('conversations/:id/voice-messages')
+  async listChatVoice(@Param('id') id: string, @Req() request: Request) {
+    const session = await this.voiceMessageSession(request)
+    if (Object.keys(request.query).some(key => key !== 'after')) throw invalid()
+    const after = request.query.after
+    if (after !== undefined && typeof after !== 'string') throw invalid()
+    const result = await this.chatVoiceMessages.list(session.accountId, identifier(id), after === undefined ? undefined : identifier(after))
+    await this.voiceMessageSession(request)
+    return result
+  }
+  @Get('conversations/:id/voice-messages/:voiceMessageId/audio')
+  async readChatVoice(@Param('id') id: string, @Param('voiceMessageId') voiceMessageId: string, @Req() request: Request, @Res() response: Response) {
+    const session = await this.voiceMessageSession(request)
+    if (Object.keys(request.query).length) throw invalid()
+    const result = await this.chatVoiceMessages.read(session.accountId, identifier(id), identifier(voiceMessageId), () => this.voiceMessageSession(request))
+    response.set({
+      'Content-Type': result.mime_type,
+      'Content-Length': String(result.audio.length),
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    })
+    response.status(200).end(result.audio)
+  }
+  @Delete('conversations/:id/voice-messages/:voiceMessageId')
+  @HttpCode(204)
+  async deleteChatVoice(@Param('id') id: string, @Param('voiceMessageId') voiceMessageId: string, @Req() request: Request) {
+    const session = await this.voiceMessageSession(request, true)
+    if (Object.keys(request.query).length) throw invalid()
+    await this.chatVoiceMessages.remove(session.accountId, identifier(id), identifier(voiceMessageId))
+  }
+  @Post('conversations/voice-transcriptions')
+  @HttpCode(200)
+  async voiceTranscription(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    if (request.get('origin') !== this.config.webOrigin)
+      throw new ConversationError(403, 'FORBIDDEN', 'The request did not come from the registered application.')
+    if (Object.keys(request.query).length || !uuid.test(request.get('X-Xijie-Expected-Session') ?? '')) throw invalid()
+    const session = await this.session(request)
+    try {
+      const checkScope = () => {
+        if (!modelAccountAllowed(session.accountId)) throw new TranscriptionProblem(503)
+      }
+      const reauthorize = async () => {
+        const current = await this.session(request)
+        if (current.accountId !== session.accountId || current.sessionId !== session.sessionId)
+          throw new ConversationError(401, 'UNAUTHENTICATED', 'Sign in again.')
+        checkScope()
+      }
+      checkScope()
+      const text = await this.transcribeVoice(request, response, session.accountId, reauthorize)
+      await reauthorize()
+      return { data: { text } }
+    } catch (error) {
+      if (error instanceof TranscriptionProblem) throw new ConversationError(error.status, error.code, error.message)
+      throw error
+    }
   }
   @Post('conversations/:id/messages/:messageId/speech')
   @HttpCode(202)

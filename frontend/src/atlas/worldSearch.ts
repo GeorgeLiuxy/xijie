@@ -1,6 +1,7 @@
-export type SearchableWorld = { id: string; name: string; code: string; law: string }
+type Place = readonly [string, string]
+export type SearchableWorld = { id: string; name: string; code: string; law: string; places?: readonly Place[] }
 export type WorldResident = { world: string; name: string; realName?: string; relation?: string }
-export type WorldMatch<T extends SearchableWorld> = { world: T; residentCount: number }
+export type WorldMatch<T extends SearchableWorld> = { world: T; residentCount: number; place?: Place }
 
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 const codeKey = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -25,9 +26,11 @@ export function searchWorlds<T extends SearchableWorld>(
     if (options.connectedOnly && !living.length) return []
     const fields = [world.name, world.law, ...living.flatMap(person => [person.name, person.realName ?? '', person.relation ?? ''])].map(normalize)
     const code = codeKey(world.code)
-    const matched = terms.every(term => fields.some(field => field.includes(term))
-      || (/^ely\d+$/.test(term) ? code === term : !!codeKey(term) && code.includes(codeKey(term))))
-    return matched ? [{ world, residentCount: living.length }] : []
+    const placeTerms = terms.filter(term => !fields.some(field => field.includes(term))
+      && !(/^ely\d+$/.test(term) ? code === term : !!codeKey(term) && code.includes(codeKey(term))))
+    if (!placeTerms.length) return [{ world, residentCount: living.length }]
+    const place = world.places?.find(names => placeTerms.every(term => names.some(name => normalize(name).includes(term))))
+    return place ? [{ world, residentCount: living.length, place }] : []
   })
   // A query keeps registry order; the resting directory starts with the current world.
   if (!text && options.currentWorld) {

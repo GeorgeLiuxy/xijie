@@ -43,14 +43,14 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
  })().catch(error=>{fixtureFailure={name:error.name,message:error.message};json(res,500,{error:'synthetic_fixture_failed'})})})
  try{
   process.env.NODE_ENV='test';await new Promise(r=>provider.listen(0,'127.0.0.1',r));providerOrigin='http://127.0.0.1:'+provider.address().port
-  await admin.query('CREATE SCHEMA '+schema);for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','038_service_terms.sql','039_elynear_terms.sql','041_account_credentials.sql','049_google_account_link.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
+  await admin.query('CREATE SCHEMA '+schema);for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','038_service_terms.sql','039_elynear_terms.sql','041_account_credentials.sql','049_google_account_link.sql','051_account_deletion_entry.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
   const config={issuer:new URL(providerOrigin+'/oidc'),clientId,clientSecret,callbackUrl:'http://127.0.0.1:5184/v1/auth/callback',origin:'http://127.0.0.1:5184',clientRegistrationKey:'web-social-test',secure:false,socialProviders:{apple:true,google:true,wechat:true},nativeHandoffEnabled:false}
   const store=new IdentityStore(pool),oidc=await createOidcProvider(config),exchange=oidc.exchange.bind(oidc);oidc.exchange=async(...args)=>{try{return await exchange(...args)}catch(error){exchangeFailure={name:error.name,code:error.code,message:error.message,cause:error.cause?.code};throw error}};app=await NestFactory.create(IdentityModule.register(config,store,oidc,new ConsentStore(pool,store),undefined,undefined,undefined,undefined,new NativeAuthStore(pool,store,oidc,config)),{logger:false,abortOnError:false});app.use(identityHeaders);app.useGlobalFilters(new IdentityErrors());await app.listen(0,'127.0.0.1');origin=await app.getUrl()
   const caps=await(await fetch(origin+'/v1/auth/providers')).json();assert.deepEqual(caps.data,[{id:'apple',enabled:true,nativeHandoffEnabled:false},{id:'google',enabled:true,nativeHandoffEnabled:false},{id:'wechat',enabled:true,nativeHandoffEnabled:false}])
   const headers={Origin:config.origin,'Content-Type':'application/json'}
   const body=(await readFile(new URL('../../../../frontend/public/legal/terms.en.txt',import.meta.url),'utf8')).replace(/\r\n?/g,'\n')
   const acceptedTerms=createHash('sha256').update(body).digest('hex')
-  async function begin(method,key=randomUUID(),cookie,purpose='sign_in',expected,terms){const res=await fetch(origin+'/v1/auth/attempts',{method:'POST',headers:{...headers,'Idempotency-Key':key,...(cookie?{Cookie:cookie}:{}),...(expected?{'X-Xijie-Expected-Session':expected}:{})},body:JSON.stringify({client:'web',purpose,provider:method,acceptedTerms:terms})});return{res,body:await res.json(),cookie:res.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_browser='))?.split(';')[0]??cookie}}
+  async function begin(method,key=randomUUID(),cookie,purpose='sign_in',expected,terms,returnRouteKey){const res=await fetch(origin+'/v1/auth/attempts',{method:'POST',headers:{...headers,'Idempotency-Key':key,...(cookie?{Cookie:cookie}:{}),...(expected?{'X-Xijie-Expected-Session':expected}:{})},body:JSON.stringify({client:'web',purpose,provider:method,acceptedTerms:terms,returnRouteKey})});return{res,body:await res.json(),cookie:res.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_browser='))?.split(';')[0]??cookie}}
   assert.equal((await begin('apple',randomUUID(),undefined,'sign_in',undefined,'f'.repeat(64))).res.status,412)
   const apple=await begin('apple',randomUUID(),undefined,'sign_in',undefined,acceptedTerms);assert.equal(apple.res.status,201);assert.equal(new URL(apple.body.data.authorizationUrl).searchParams.get('direct_sign_in'),'social:apple')
   const replayKey=randomUUID(),first=await begin('apple',replayKey),replay=await begin('apple',replayKey,first.cookie);assert.equal(replay.body.data.attemptId,first.body.data.attemptId);assert.equal((await begin('wechat',replayKey,first.cookie)).res.status,409)
@@ -58,6 +58,19 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   config.socialProviders.google=false;assert.equal((await begin('google')).res.status,503);config.socialProviders.google=true
   assert.equal((await begin('arbitrary-provider')).res.status,400)
   async function complete(attempt){const upstream=await fetch(attempt.body.data.authorizationUrl,{redirect:'manual'});assert.equal(upstream.status,302);const target=new URL(upstream.headers.get('location'));return fetch(origin+target.pathname+target.search,{headers:{Cookie:attempt.cookie},redirect:'manual'})}
+  const deletionRoute='account_deletion'
+  const beginDeletion=(method,key,cookie,purpose='sign_in',expected)=>begin(method,key,cookie,purpose,expected,undefined,deletionRoute)
+  const unknownDeletion=await beginDeletion('apple')
+  const deniedDeletion=await complete(unknownDeletion)
+  assert.equal(deniedDeletion.headers.get('location'),'/?action=delete-account&auth=failed');assert.ok(!deniedDeletion.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
+  assert.equal((await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n,0)
+  assert.equal((await begin('apple',undefined,undefined,undefined,undefined,undefined,'https://outside.test')).res.status,400)
+  const deletionKey=randomUUID(),cancelDeletion=await beginDeletion('apple',deletionKey)
+  assert.equal((await begin('apple',deletionKey,cancelDeletion.cookie)).res.status,409,'flow is bound to the idempotency key')
+  const deletionState=new URL(cancelDeletion.body.data.authorizationUrl).searchParams.get('state')
+  const cancelPath=origin+'/v1/auth/callback?state='+deletionState+'&error=access_denied'
+  assert.equal((await fetch(cancelPath,{headers:{Cookie:unknownDeletion.cookie},redirect:'manual'})).headers.get('location'),'/?auth=failed')
+  assert.equal((await fetch(cancelPath,{headers:{Cookie:cancelDeletion.cookie},redirect:'manual'})).headers.get('location'),'/?action=delete-account&auth=cancelled')
   const signed=await complete(apple);assert.equal(signed.headers.get('location'),'/?auth=success',JSON.stringify({fixtureFailure,exchangeFailure}));assert.ok(signed.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
   assert.equal((await complete(await begin('wechat'))).headers.get('location'),'/?auth=success');assert.equal((await complete(await begin('google'))).headers.get('location'),'/?auth=success');assert.equal((await pool.query('SELECT count(*)::integer AS n FROM accounts')).rows[0].n,3,'same email never merges verified subjects')
   for (const missingProof of ['unverified','multiple','sso','password','other-sub']) {
@@ -70,9 +83,17 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   const originalSession=signed.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0],originalCookies=apple.cookie+'; '+originalSession,originalCurrent=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:originalCookies}})).json()).data
   const history=await fetch(origin+'/v1/accounts/me/terms-receipts',{headers:{Cookie:originalCookies,'X-Xijie-Expected-Session':originalCurrent.id}})
   assert.equal(history.status,200);assert.equal((await history.json()).data[0].body,body)
-  const sessionCountBefore=(await pool.query('SELECT count(*)::integer n FROM app_sessions')).rows[0].n
   assert.equal((await begin('apple',randomUUID(),originalCookies,'reauthenticate')).res.status,401,'reauth requires an explicit expected session')
   assert.equal((await begin('apple',randomUUID(),originalCookies,'switch')).res.status,401,'a social account switch also requires the explicit original session')
+  const knownDeletion=await beginDeletion('apple'),existingDeletion=await complete(knownDeletion)
+  assert.equal(existingDeletion.headers.get('location'),'/?action=delete-account&auth=success')
+  const deletionCookie=existingDeletion.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0]
+  const deletionCurrent=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:knownDeletion.cookie+'; '+deletionCookie}})).json()).data
+  assert.equal(deletionCurrent.accountId,originalCurrent.accountId)
+  const sessionCountBefore=(await pool.query('SELECT count(*)::integer n FROM app_sessions')).rows[0].n
+  const deletionReauth=await complete(await beginDeletion('apple',undefined,originalCookies,'reauthenticate',originalCurrent.id))
+  assert.equal(deletionReauth.headers.get('location'),'/?action=delete-account&auth=success')
+  assert.ok(!deletionReauth.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
   const refreshOwn=await begin('apple',randomUUID(),originalCookies,'reauthenticate',originalCurrent.id);assert.equal(refreshOwn.res.status,201)
   const refreshed=await complete(refreshOwn);assert.equal(refreshed.headers.get('location'),'/?auth=success');assert.ok(!refreshed.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
   const afterReauth=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:originalCookies}})).json()).data;assert.equal(afterReauth.id,originalCurrent.id);assert.equal(afterReauth.accountId,originalCurrent.accountId);assert(afterReauth.reauthenticatedAt)

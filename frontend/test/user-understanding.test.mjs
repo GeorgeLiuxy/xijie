@@ -55,7 +55,7 @@ test('editing a long story keeps its final paragraphs in both person editors', a
     React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
     useI18n: () => ({ lang: 'zh-CN', t: key => key }),
     useState: value => [value, () => {}], useRef: () => ({}), useEffect() {},
-    I: { Mic: 'Mic', MicOff: 'MicOff' }, Chip: 'Chip', MaterialGuidance:'MaterialGuidance', field: '', personStoryLimit: 20_000,
+    I: { Mic: 'Mic', MicOff: 'MicOff' }, Chip: 'Chip', MaterialGuidance:'MaterialGuidance', field: '', personStoryLimit: 20_000, offlineModels:false,
   })
   vm.runInContext(compile(await functionSource('../src/seek.tsx', 'NodeEditor') + '\nglobalThis.editor = NodeEditor'), context)
   for (const mode of ['preview', 'service']) {
@@ -70,6 +70,38 @@ test('editing a long story keeps its final paragraphs in both person editors', a
   }
 })
 
+test('offline dictation appends to the latest long draft and drops late words when the sheet closes', async () => {
+  const source = await functionSource('../src/seek.tsx','NodeEditor')
+  for (const mode of ['append', 'closed', 'service', 'missing pack']) {
+    const pending=deferred(), cleanup=[]
+    let signal
+    let draft={story:'老街'.repeat(600)}
+    const context=vm.createContext({
+      React:{createElement:(type,props,...children)=>({type,props:{...props,children}})},
+      useI18n:()=>({lang:'zh-CN',t:key=>key}), I:{ Mic:'Mic',MicOff:'MicOff' },
+      useState:value=>[value,()=>{}], useRef:value=>({current:value}), useEffect(fn){cleanup.push(fn())},
+      offlineModels:true,localTranscription:mode!=='missing pack',Chip:'Chip',MaterialGuidance:'MaterialGuidance',field:'',
+      document:{addEventListener(){},removeEventListener(){}}, navigator:{},window:{},AbortController,clearInterval(){},
+      startVoiceRecording:()=>({finish:async()=>({audio:'clip'}),cancel(){}}),
+      requestVoiceTranscription(audio,controller){assert.equal(audio,'clip');signal=controller;return pending.promise},
+    })
+    vm.runInContext(compile(source+'\nglobalThis.editor=NodeEditor'),context)
+    const editor=context.editor({k:'story', d:draft, setD:fn=>{draft=fn(draft)},service:mode==='service'?{}:undefined,storyExcess:0})
+    const mic=nodes(editor).find(n=>n.type==='button' && text(n)==='seek.story.dictate')
+    if(mode==='service'||mode==='missing pack'){assert.equal(mic,undefined);continue}
+    mic.props.onClick()
+    mic.props.onClick()
+    await settle()
+    const revised=draft.story+'，补一个字。'
+    draft={story:revised}
+    if(mode==='closed')cleanup.forEach(fn=>fn?.())
+    assert.equal(signal.aborted,mode==='closed')
+    pending.resolve('我回来了。')
+    await settle()
+    assert.equal(draft.story,mode==='closed'?revised:revised+'\n我回来了。')
+  }
+})
+
 test('returning to a character puts the right material scope before each editable service field', async () => {
   const componentSource = await Promise.all(['GearSheet','EditProfile','AddInline'].map(name =>
     functionSource('../src/PersonSettings.tsx', name).then(source => source.replace(/^export\s+/, ''))))
@@ -80,7 +112,7 @@ test('returning to a character puts the right material scope before each editabl
     useState(value) { const i=cursor++; if (!(i in states)) states[i]=value; return [states[i], v=>{states[i]=v}] },
     useRef: value=>({current:value}), useEffect() {}, clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
     MaterialGuidance:'MaterialGuidance', Sheet:'Sheet', Lens:'Lens', ArcRing:'ArcRing', TONES,
-    GearGroup:'GearGroup', Row:'Row', I:{}, Switch:'Switch',
+    GearGroup:'GearGroup', Row:'Row', I:{}, Switch:'Switch', offlineModels:false,
   })
   vm.runInContext(compile(componentSource.join('\n') + '\nglobalThis.components = {GearSheet,EditProfile,AddInline}'), context)
   const {GearSheet, EditProfile, AddInline} = context.components
@@ -113,7 +145,7 @@ test('returning to a character puts the right material scope before each editabl
     assertScope(parts,parts.filter(node=>node.type==='input'),'story',serviceMode)
   }
 })
-async function characterSettings(person, managed, lang='en', other={}) {
+async function characterSettings(person, managed, lang='en', other={}, offlineModels=false) {
   const states=[]; let cursor=0
   const context=vm.createContext({
     React:{Fragment:'Fragment',createElement:(type,props,...children)=>({type,props:{...props,children}})},
@@ -122,11 +154,28 @@ async function characterSettings(person, managed, lang='en', other={}) {
     useRef:value=>({current:value}),useEffect(){},clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
     Sheet:'Sheet',Lens:'Lens',ArcRing:'ArcRing',GearGroup:'GearGroup',Row:'Row',I:{},Switch:'Switch',
     Toast:'Toast',AddInline:'AddInline',MaterialGuidance:'MaterialGuidance',window:{setTimeout(){}},mediaReviewMessage:()=>null,
+    offlineModels,localReader:true,ReferenceVoice:'ReferenceVoice',ReadingVoicePicker:'ReadingVoicePicker',
   })
   const src = await Promise.all(['managementFailure', 'GearSheet'].map(name => functionSource('../src/PersonSettings.tsx',name)))
   vm.runInContext(compile(src.join('\n').replace(/^export\s+/m,''))+'\nglobalThis.gear=GearSheet',context)
   return ()=>{cursor=0;return nodes(context.gear({person,managed,people:[],serviceAccount:true,...other}))}
 }
+
+test('offline voice controls bind the preview identity and disappear on any service profile', async () => {
+  const person={name:'Kai',localId:'role-a',relation:'Friend',world:'courtyard',personality:[],life:[],unknowns:[]}
+  const patches=[]
+  for(const [offline,serviceAccount,managed] of [[true,false,undefined],[true,true,undefined],[true,false,{}],[false,false,undefined]]){
+    const gear=await characterSettings(person,managed,'en',{serviceAccount,voiceOwner:'owner-a',onUpdate:patch=>patches.push(patch)},offline)
+    const reference=gear().find(n=>n.type==='ReferenceVoice')
+    const picker=gear().find(n=>n.type==='ReadingVoicePicker')
+    if(!offline||serviceAccount||managed){assert.equal(reference,undefined);assert.equal(picker,undefined);continue}
+    assert.equal(reference.props.owner,'owner-a')
+    assert.equal(reference.props.localId,person.localId)
+    picker.props.onChange('male')
+    picker.props.onTimbre('deep')
+    assert.deepEqual(JSON.parse(JSON.stringify(patches)),[{readingVoice:'male'},{voiceTimbre:'deep'}])
+  }
+})
 
 test('a saved habit can be corrected, retried after a failed save, and removed without changing its neighbors', async () => {
   let fail=true

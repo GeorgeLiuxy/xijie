@@ -1,3 +1,7 @@
+import { useOfflineReplies } from './mobile/useOfflineReplies'
+import { manageReference, referenceKey, stopReading } from './mobile/offlineModels'
+import { removePreviewChatVoice } from './chatVoiceStorage'
+import { erasePendingChatVoice } from './chatVoiceOutbox'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAppearance } from './useAppearance'
 import { LangProvider, useI18n, isZh, fmtTime, letterReply, buildReply, type WorldId } from './i18n'
@@ -145,11 +149,11 @@ function withoutGiftMessages(chats: Chats = {}): Chats {
 }
 
 function ServiceApplication() {
-  const identity = useIdentitySession()
   const [deletionEntry, setDeletionEntry] = useState(() => {
     const actions = new URLSearchParams(location.search).getAll('action')
     return location.pathname === '/' && actions.length === 1 && actions[0] === 'delete-account'
   })
+  const identity = useIdentitySession(false, deletionEntry)
   const leaveDeletionEntry = useCallback(() => {
     setDeletionEntry(false)
     const url = new URL(location.href)
@@ -616,6 +620,11 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const content = useRef<HTMLDivElement>(null)
   const night = useAppearance(theme)
   const draftOwner = verified ? `account.${verified.account.id}` : user ? accountOwner(user) : 'login.undefined'
+  useOfflineReplies(!serviceMode && user ? draftOwner : null, chats, people, lang, setChats)
+  useEffect(() => () => {
+    stopReading()
+    window.dispatchEvent(new Event('xijie:voice-transcripts-cleared'))
+  }, [draftOwner, serviceSessionId])
   usePreviewReplies(!serviceMode && user ? draftOwner : null, chats, setChats)
   const postDraft = useMomentsPostDraft(draftOwner, verified?.account.id, verified?.session.id ?? (previewUser ? previewUser.postDraftSession ?? 'preview' : undefined))
   const feedStatus = offline ? 'error' as const : socialStore.readStatus !== 'ready' || mySpaceOpen ? socialStore.readStatus
@@ -1120,6 +1129,16 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setPeople((ps) => ps.map((p) => (p.id === id ? { ...p, ...patch } : p)))
   }
   const deletePerson = (id: number) => {
+    const target = people.find(person => person.id === id)
+    const personId = serviceMode ? target?.serverId : String(id)
+    if (personId) void erasePendingChatVoice({mode: serviceMode ? 'service' : 'preview', owner: draftOwner, personId}).catch(() => {})
+    if (!serviceMode) {
+      const key = referenceKey(draftOwner, target?.localId)
+      if (key) void manageReference(key, 'forget').catch(() => setServiceNotice(isZh(lang) ? '本机声音未能移除，请检查设备存储。' : 'Could not remove the voice from this device.'))
+      for (const message of chats[String(id)] ?? []) {
+        if (message.kind === 'voice') void removePreviewChatVoice(draftOwner, message.voiceId).catch(() => {})
+      }
+    }
     if (serviceMode) forgetHome()
     if (gift?.personId === id) setGift(null)
     clearConversationDraft(draftOwner, serviceMode ? people.find(person => person.id === id)?.serverId ?? id : id)
@@ -1128,9 +1147,12 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setPosts((ps) => ps.filter((x) => x.author !== id).map((x) => ({ ...x, likes: x.likes.filter((a) => a !== id), comments: x.comments.filter((c) => c.author !== id) })))
     setRoute({ s: 'home' })
   }
-  const persistChat = (key: string, msgs: Msg[]) => {
-    if (serviceMode) return
-    setChats((c) => ({ ...c, [key]: msgs.filter(message => message.kind !== 'gift') }))
+  const persistChat = (key: string, msgs: Msg[], saveNow?: boolean) => {
+    if (serviceMode) return false
+    const entries = msgs.filter(message => message.kind !== 'gift')
+    if (saveNow && (!user || savePreviewAccount(accountStateKey(draftOwner), { people, chats: { ...chats, [key]: entries }, posts, nickname: user.nick }))) return false
+    setChats((c) => ({ ...c, [key]: entries }))
+    return true
   }
   function openAccountSwitch(trigger: HTMLButtonElement | null) {
     accountSwitchTrigger.current = trigger
@@ -1422,7 +1444,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 backdrop={route.from?.s === 'world' && route.from.world === current.world ? route.backdrop : undefined}
                 onDismissMemoryContext={() => setRoute({ ...route, memoryId: undefined })}
                 onBack={() => backFrom(route)} onUpdate={(patch) => updatePerson(current.id, patch)}
-                onPersistChat={(m) => persistChat(String(current.id), m)} onGather={() => openGather(current.world)}
+                onPersistChat={(m, saveNow) => persistChat(String(current.id), m, saveNow)} onGather={() => openGather(current.world)}
                 onProfile={() => (route.from?.s === 'profile' && route.from.id === current.id ? setRoute(route.from) : openProfile(current.id))}
                 onEcho={(m) => { if (serviceMode) { unavailable('珍藏记忆'); return }; setPosts((ps) => [echoForMemory(current, m, lang), ...ps]) }} />
             )}

@@ -40,11 +40,12 @@ test('preview creation uses authored traits at every age, and local replies resp
   const {parseStory,buildReply,AGE_OF_REL,worldWeather}=await load('../src/i18n.tsx',{[shared]:await load(shared+'.ts')})
   const source=await readFile(new URL('../src/seek.tsx',import.meta.url),'utf8')
   const ast=ts.createSourceFile('seek.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX)
-  const search=node=>ts.isVariableDeclaration(node)&&node.name.getText(ast)==='finish' ? node.initializer : ts.forEachChild(node,search)
-  const finish=search(ast);assert(finish)
-  const js=ts.transpileModule('('+finish.getText(ast)+')()', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText
-  const buildPerson=(story,faceAge)=>vm.runInNewContext(js,{
-    d:{story,called:'Test',realName:'',faceAge,faces:[],voice:0,birthday:'',years:'',place:''},tone:'quiet',relKey:'custom',custom:'',calledMe:'',
+  const search=(node,key)=>ts.isVariableDeclaration(node)&&node.name.getText(ast)===key ? node.initializer : ts.forEachChild(node,child=>search(child,key))
+  const finish=search(ast,'finish'), age=search(ast,'readingAge');assert(finish && age)
+  const js=ts.transpileModule('const readingAge = '+age.getText(ast)+'; ('+finish.getText(ast)+')()', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText
+  const buildPerson=(story,faceAge,localReading=false)=>vm.runInNewContext(js,{
+    d:{story,called:'Test',realName:'',faceAge,faces:[],voice:localReading?6:0,birthday:'',years:'',place:''},tone:'quiet',relKey:'custom',custom:'',calledMe:'',
+    localReading,readingVoice:'female',timbre:'bright',
     nid:()=>1,line:'',face:'',keywords:[],lang:'zh-CN',world:'courtyard',AGE_OF_REL,worldWeather,parseStory,
   })
   for(const age of ['child','elder']){
@@ -52,6 +53,12 @@ test('preview creation uses authored traits at every age, and local replies resp
     assert.deepEqual(Array.from(person.personality),['他通常先听我说完'])
     assert.equal(person.catchphrase,'慢慢来')
     assert.equal(person.conversationTone,'quiet')
+    assert.equal(person.age,age)
+    assert.equal('readingVoice' in person,false)
+    const offline=buildPerson('自己的文字。',age,true)
+    assert.equal(offline.readingVoice,'female')
+    assert.equal(offline.voiceTimbre,'bright')
+    assert.equal(offline.hasVoice,false)
     assert.deepEqual(Array.from(buildPerson('他来看过我一次。',age).personality),[])
   }
   const person={...buildPerson('只有一次经历。','adult'),memories:[{title:'PRIVATE MEMORY SENTINEL'}]}

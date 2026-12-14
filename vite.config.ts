@@ -5,6 +5,8 @@ import path from 'node:path'
 import { giftService } from './frontend/preview-server/gifts'
 import { relayService } from './frontend/preview-server/relay'
 import { inviteService } from './frontend/preview-server/invites'
+import { voiceTranscriptionPreview } from './frontend/preview-server/voiceTranscription'
+import { voiceTranscriptionOrigin } from './backend/runtime/voice-transcription.mjs'
 import { worldThemes } from './frontend/preview-server/world-themes'
 
 import siteConfiguration from './.figma/make/site.json'
@@ -23,6 +25,10 @@ export default defineConfig(({ mode, command }) => {
   // A missing proxy is a same-origin deployment, never a local account.
   // Test fixtures require an explicit opt-in and cannot enter a production build.
   const authMode = requestedMode || 'service'
+  const voicePreview = loadEnv(mode, __dirname, ['VITE_XIJIE_VOICE_TRANSCRIPTION_ENABLED', 'XIJIE_VOICE_TRANSCRIPTION_PREVIEW_ORIGIN'])
+  const localVoiceOrigin = command === 'serve' && authMode === 'preview' && voicePreview.VITE_XIJIE_VOICE_TRANSCRIPTION_ENABLED === 'true'
+    ? voiceTranscriptionOrigin(voicePreview.XIJIE_VOICE_TRANSCRIPTION_PREVIEW_ORIGIN)
+    : undefined
   const market = loadEnv(mode, __dirname, 'VITE_XIJIE_MARKET').VITE_XIJIE_MARKET || 'global'
   if (market !== 'global' && market !== 'mainland') throw new Error('VITE_XIJIE_MARKET must be global or mainland.')
   if (authMode !== 'service' && authMode !== 'preview') throw new Error('Unknown identity mode.')
@@ -88,7 +94,8 @@ export default defineConfig(({ mode, command }) => {
     base: process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
     build: {
       outDir: defaultOutDir,
-      // The Android host still runs on Chromium 103. Keep its CSS fallbacks when minifying.
+      // Keep Android's Chromium 103 floor in MainActivity. Preserve Vite's other targets.
+      target: ['chrome103', 'edge111', 'firefox114', 'safari16.4', 'ios16.4'],
       cssTarget: 'chrome103',
       sourcemap: emitSourcemaps ? 'inline' : false,
       minify: !emitSourcemaps,
@@ -105,6 +112,7 @@ export default defineConfig(({ mode, command }) => {
       },
       worldThemes(),
       react(),
+      ...(localVoiceOrigin ? [voiceTranscriptionPreview(localVoiceOrigin)] : []),
       ...(authMode === 'service' ? [] : [giftService(), relayService(), inviteService()]),
       tailwindcss(),
       figmaSiteConfiguration(siteConfiguration),

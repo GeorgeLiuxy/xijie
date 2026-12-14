@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import { nid, type Person, type Post, type PostComment, type PostPhoto } from './model'
-import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto, type PostPhotoReview } from './serviceMedia'
+import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto, type PostPhotoReview, type PostMediaJournal, type MediaUploadKeys } from './serviceMedia'
 
 type Self = { kind: 'self' }
 type Persona = { kind: 'persona'; personId: string; displayName: string; aiGenerated: true }
@@ -17,7 +17,13 @@ type RemotePost = {
 type CompletePost = { post: RemotePost; comments: RemoteComment[] }
 type Intent = { key: string; clientId: string; storageKey: string; mediaIds?: string[] }
 export type PostRetryIdentity = { fingerprint: string; key: string; clientId: string; mediaIds: string[] }
-export type PostRetryJournal = { previous?: PostRetryIdentity; remember: (intent: PostRetryIdentity) => Promise<boolean> }
+export type PostPhotoUpload = Omit<PostRetryIdentity, 'mediaIds'> & { keys: MediaUploadKeys[] }
+export type PostRetryJournal = {
+  previous?: PostRetryIdentity
+  remember: (intent: PostRetryIdentity) => Promise<boolean>
+  photoUpload?: PostPhotoUpload
+  rememberUpload?: (upload: PostPhotoUpload) => Promise<boolean>
+}
 export type PostReview = PostPhotoReview & { submitting: () => void; permissionRequired?: () => void; interrupted?: () => boolean }
 async function fingerprintHash(fingerprint: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint))
@@ -296,7 +302,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         if (live() && turn === scope!.refreshId && revision === scope!.revision) { scope!.cache.clear(); scope!.readStatus = 'error'; publish(); clearGeneration(); fail(error) }
       }
     }
-    async function intent(fingerprint: string, knownHash?: string): Promise<Intent> {
+    async function intent(fingerprint: string, knownHash?: string, previousUpload?: PostPhotoUpload): Promise<Intent> {
       let waiting = scope!.intents.get(fingerprint)
       if (!waiting) {
         waiting = (async () => {
@@ -305,13 +311,21 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
           let value: { key: string; clientId: string; mediaIds?: string[] } | undefined
           try { const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null'); if (saved && uuid.test(saved.key) && uuid.test(saved.clientId)
             && (saved.mediaIds === undefined || Array.isArray(saved.mediaIds) && saved.mediaIds.length <= 9 && saved.mediaIds.every((id: unknown) => typeof id === 'string' && uuid.test(id)) && new Set(saved.mediaIds).size === saved.mediaIds.length)) value = { key: saved.key, clientId: saved.clientId, ...(saved.mediaIds ? { mediaIds: saved.mediaIds } : {}) } } catch { /* A live retry retains its identity. */ }
+          if (previousUpload) value = { key: previousUpload.key, clientId: previousUpload.clientId }
           value ??= { key: crypto.randomUUID(), clientId: crypto.randomUUID() }
           try { sessionStorage.setItem(storageKey, JSON.stringify(value)) } catch { /* The live scope retains its intent. */ }
           return { ...value, storageKey }
         })()
         scope!.intents.set(fingerprint, waiting)
       }
-      return waiting
+      const value = await waiting
+      if (previousUpload && (value.key !== previousUpload.key || value.clientId !== previousUpload.clientId)) {
+        value.key = previousUpload.key
+        value.clientId = previousUpload.clientId
+        value.mediaIds = undefined
+        try { sessionStorage.setItem(value.storageKey, JSON.stringify({ key: value.key, clientId: value.clientId })) } catch { /* The device draft holds the intent. */ }
+      }
+      return value
     }
     function finish(fingerprint: string, value: Intent) {
       scope!.intents.delete(fingerprint)
@@ -400,12 +414,31 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         const fingerprint = prepared.length ? JSON.stringify(['post', body, prepared.map(photo => [photo.sha256, photo.mimeType, photo.byteSize])]) : JSON.stringify(['post', body])
         const digest = journal ? await fingerprintHash(fingerprint) : undefined
         const recovered = journal?.previous && journal.previous.fingerprint === digest ? journal.previous : undefined
-        const operation = recovered ?? await intent(fingerprint, digest)
+        const previousUpload = journal?.photoUpload && journal.photoUpload.fingerprint === digest ? journal.photoUpload : undefined
+        const operation = recovered ?? await intent(fingerprint, digest, previousUpload)
         check()
         if (operation.mediaIds !== undefined && operation.mediaIds.length !== prepared.length) throw invalid()
-        const mediaIds = operation.mediaIds ?? (!prepared.length ? [] : review
-          ? await scope!.media.uploadPost(prepared, operation.clientId, review)
-          : await scope!.media.upload(prepared, operation.clientId))
+        let uploads: PostMediaJournal | undefined
+        if (!operation.mediaIds && prepared.length && journal?.rememberUpload && digest) {
+          const rememberUpload = journal.rememberUpload
+          let upload = previousUpload ?? { fingerprint: digest, key: operation.key, clientId: operation.clientId,
+            keys: await scope!.media.postUploadKeys(prepared, operation.clientId) }
+          check()
+          if (!previousUpload && !await rememberUpload(upload)) throw new SocialError(409, 'DEVICE_DRAFT_UNCONFIRMED')
+          check()
+          uploads = {
+            keys: upload.keys,
+            replaceKey: async (index, keys) => {
+              check()
+              const next = { ...upload, keys: upload.keys.map((old, position) => position === index ? keys : old) }
+              if (!await rememberUpload(next)) return false
+              check()
+              upload = next
+              return true
+            },
+          }
+        }
+        const mediaIds = operation.mediaIds ?? (!prepared.length ? [] : await scope!.media.uploadPost(prepared, operation.clientId, review, uploads))
         check()
         // Once submission can have reached Social, its exact attachment list is
         // part of that immutable intent. Retry Social directly even if Media
