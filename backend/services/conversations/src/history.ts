@@ -40,6 +40,15 @@ class ReadScope{
  readonly gathers=new Map<string,GatherContext>()
  scanned=0;useStory=false;useGift=false;useReturns=false;usePhoto=false
  constructor(readonly owner:ConversationHistory,readonly account:AccountContext,public all:boolean){}
+ get readableKinds(){
+  const kinds:string[]=[]
+  if(this.account.storyStorage.allowed){
+   kinds.push('text')
+   if(this.account.chatPhotoStorage?.allowed===true)kinds.push('photo')
+  }
+  if(this.account.giftStorage?.allowed===true)kinds.push('gift')
+  return kinds
+ }
  async observe(row:MessageRow):Promise<Message|undefined>{
   const cached=this.observed.get(row.id);if(cached)return cached.value
   if(++this.scanned>MAX_SCAN)throw tooLarge()
@@ -129,7 +138,7 @@ export class ConversationHistory{
  private async scan(scope:ReadScope,id:string,direction:'older'|'newer',boundary:string|undefined,limit:number){
   const result:Message[]=[];let position=boundary
   while(result.length<limit){
-   const batch=Math.min(100,limit-result.length),rows=(await this.pool.query<MessageRow>(`SELECT * FROM messages WHERE account_id=$1 AND conversation_id=$2 AND removed_at IS NULL AND ((kind='text' AND $5) OR(kind='gift' AND $6) OR(kind='photo' AND $5 AND $7)) AND($3::bigint IS NULL OR sequence ${direction==='older'?'<':'>'} $3) ORDER BY sequence ${direction==='older'?'DESC':'ASC'} LIMIT $4`,[scope.account.accountId,id,position??null,batch,scope.account.storyStorage.allowed,scope.account.giftStorage?.allowed===true,scope.account.chatPhotoStorage?.allowed===true])).rows
+   const batch=Math.min(100,limit-result.length),rows=(await this.pool.query<MessageRow>(`SELECT * FROM messages WHERE account_id=$1 AND conversation_id=$2 AND removed_at IS NULL AND kind=ANY($5::text[]) AND($3::bigint IS NULL OR sequence ${direction==='older'?'<':'>'} $3) ORDER BY sequence ${direction==='older'?'DESC':'ASC'} LIMIT $4`,[scope.account.accountId,id,position??null,batch,scope.readableKinds])).rows
    for(const row of rows){position=row.sequence;const value=await scope.observe(row);if(value)result.push(value)}
    if(rows.length<batch)break
   }
@@ -141,9 +150,26 @@ export class ConversationHistory{
  }
  async summaries(accountId:string):Promise<Summary[]>{
   const scope=await this.start(accountId),byPerson=new Map([...scope.conversations.values()].filter(r=>r.kind==='direct').map(row=>[row.person_id,row])),items:Summary[]=[]
+  // One index seek per conversation in a single round trip. The latest local
+  // row is only a candidate: an external gift or photo may no longer be visible.
+  const candidates=scope.conversations.size?(await this.pool.query<MessageRow>(`
+   SELECT latest.* FROM unnest($2::uuid[]) AS requested(id)
+   CROSS JOIN LATERAL (
+    SELECT m.* FROM messages m
+    WHERE m.account_id=$1 AND m.conversation_id=requested.id AND m.removed_at IS NULL
+      AND m.kind=ANY($3::text[])
+    ORDER BY m.sequence DESC LIMIT 1
+   ) AS latest`,[accountId,[...scope.conversations.keys()],scope.readableKinds])).rows:[]
+  const newest=new Map(candidates.map(row=>[row.conversation_id,row]))
+  const lastVisible=async(id:string)=>{
+   const row=newest.get(id)
+   if(!row)return undefined
+   const visible=await scope.observe(row)
+   return visible??(await this.scan(scope,id,'older',row.sequence,1))[0]
+  }
   const callRows=scope.account.storyStorage.allowed?(await this.pool.query<{id:string;conversation_id:string;version:number;started_at:Date;ended_at:Date}>("SELECT DISTINCT ON(conversation_id) id,conversation_id,version,started_at,ended_at FROM call_sessions WHERE account_id=$1 AND conversation_id=ANY($2::uuid[]) AND state='ended' AND started_at IS NOT NULL AND ended_at IS NOT NULL ORDER BY conversation_id,ended_at DESC,id DESC",[accountId,[...byPerson.values()].map(c=>c.id)])).rows:[],calls=new Map(callRows.map(c=>[c.conversation_id,c]))
   for(const person of scope.people.values()){
-   const conversation=byPerson.get(person.id),latest=conversation?(await this.scan(scope,conversation.id,'older',undefined,1))[0]:undefined
+   const conversation=byPerson.get(person.id),latest=conversation?await lastVisible(conversation.id):undefined
    let lastMessage:Summary['lastMessage']=null
    if(latest){const names=latest.gift?.giftSnapshot.name,preview=latest.kind==='photo'?'一张照片':latest.kind==='text'?[...latest.text].slice(0,120).join(''):typeof names==='string'?names:Array.isArray(names)&&typeof names[0]==='string'?names[0]:'礼物';lastMessage={id:latest.id,kind:latest.kind,preview,createdAt:latest.createdAt,author:latest.author}}
    const call=conversation?calls.get(conversation.id):undefined,lastCall=call?{id:call.id,mode:'voice' as const,endedAt:call.ended_at.toISOString(),durationSeconds:Math.floor((call.ended_at.getTime()-call.started_at.getTime())/1000)}:undefined
@@ -151,7 +177,7 @@ export class ConversationHistory{
    items.push({kind:'direct',conversationId:conversation?.id??null,personId:person.id,worldId:person.worldId,title:person.displayName,lastMessage,...(lastCall?{lastCall}:{}),lastActivityAt:lastCall&&(!lastMessage||lastCall.endedAt>lastMessage.createdAt)?lastCall.endedAt:lastMessage?.createdAt??null})
   }
   for(const conversation of scope.conversations.values())if(conversation.kind==='gather'){
-   const latest=(await this.scan(scope,conversation.id,'older',undefined,1))[0],world=scope.gathers.get(conversation.world_id!)!
+   const latest=await lastVisible(conversation.id),world=scope.gathers.get(conversation.world_id!)!
    items.push({kind:'gather',conversationId:conversation.id,personId:null,worldId:conversation.world_id!,title:world.world.displayName,lastMessage:latest?{id:latest.id,kind:'text',preview:[...latest.text].slice(0,120).join(''),createdAt:latest.createdAt,author:latest.author}:null,lastActivityAt:latest?.createdAt??null})
   }
   if (scope.account.storyStorage.allowed && scope.conversations.size) {

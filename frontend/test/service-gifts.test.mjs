@@ -15,11 +15,12 @@ const fixture=()=>{const personId=randomUUID(),worldId=randomUUID();return {pers
 const wallet=(units=1)=>({version:1,asOf:new Date().toISOString(),balances:[{assetType:'voucher',assetId:'return-stamp',source:'trial',availableUnits:units,nearestExpiryAt:null}]})
 const receivedFixture=f=>({id:randomUUID(),personId:f.personId,conversationId:f.delivery.conversationId,sourceDeliveryId:f.delivery.id,personSnapshot:f.delivery.personSnapshot,giftSnapshot:definition,quantity:1,note:'真实来源合成附言',version:1,createdAt:'2026-11-13T00:00:09.000Z',openedAt:null,placement:null,displayable:true,origin:{kind:'persona_return',contentOrigin:'ai_generated',policyVersion:'person-gift-returns-v1',generationJobId:randomUUID()}})
 const notificationFixture=(f,r)=>({id:randomUUID(),version:1,type:'gift_received',createdAt:r.createdAt,readAt:null,sourceEventId:randomUUID(),objectId:r.id,personId:f.personId,target:{kind:'received_gift',id:r.id}})
-async function harness(fetcher,storage=new Map()){
+async function harness(fetcher,storage=new Map(),now=Date.now){
  let si=0,ri=0,mi=0,ei=0,unmounted=false,afterUnmount=0,uid=200
  const states=[],refs=[],memos=[],effects=[],pending=[],listeners=new Map()
  const add=(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},remove=(name,fn)=>listeners.get(name)?.delete(fn)
  const runtime=vm.createContext({fetch:fetcher,crypto:globalThis.crypto,Headers,Response,AbortController,DOMException,URLSearchParams,setTimeout,clearTimeout,
+  Date:class extends Date {static now(){return now()}},
   document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove},window:{setInterval(fn,ms){assert.equal(ms,5000);add('tick',fn);return fn},clearInterval(fn){remove('tick',fn)},addEventListener:add,removeEventListener:remove},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
  const synthetic=(names,values)=>new vm.SyntheticModule(names,function(){for(const name of names)this.setExport(name,values[name])},{context:runtime})
  const react=synthetic(['useState','useRef','useMemo','useEffect'],{
@@ -126,6 +127,82 @@ test('quick tab switches reuse an in-flight wallet, but a new recipient requests
  assert.equal(calls.length,2);assert(calls[1].includes('personId='+f.personId))
  gate.resolve(json([]));await settle()
  assert.equal(h.render(ctx,[f.person],f.personId).catalog[0].id,definition.id)
+ h.unmount()
+})
+
+test('recent activity spans tab switches and a pending wallet upgrade, but balance, ledger and recipient catalogue stay live',async()=>{
+ const f=fixture(),ctx=context(),gate=defer(),calls=[]
+ let clock=10_000,balance=2
+ const base=transport(f,{balance:()=>balance})
+ const h=await harness((path,init)=>{
+  calls.push(path.split('?')[0])
+  return path.startsWith('/v1/gift-deliveries?')?gate.promise.then(()=>json([])):base(path,init)
+ },new Map(),()=>clock)
+ const tab=(assets=false,records=true)=>h.render(ctx,[f.person],undefined,true,assets,records)
+ const count=path=>calls.filter(entry=>entry==='/v1/'+path).length
+ const activity=()=>['gift-deliveries','received-gifts','notifications'].map(count)
+ tab();tab(true)
+ assert.deepEqual(activity(),[1,1,1])
+ gate.resolve();await settle()
+ assert.equal(tab(true).state.entitlements['return-stamp'],2)
+ clock+=4999
+ tab();tab(false,false);tab();balance=7;tab(true);await settle()
+ assert.deepEqual(activity(),[1,1,1])
+ assert.equal(tab(true).state.entitlements['return-stamp'],7)
+ assert.deepEqual(['wallet','wallet/ledger','gift-catalog'].map(count),[2,2,2])
+ clock++
+ tab();await settle()
+ assert.deepEqual(activity(),[2,2,2])
+ await tab().refresh()
+ assert.deepEqual(activity(),[3,3,3])
+ h.unmount()
+})
+
+test('activity reuse stops on arrival, denied reads, access changes, offline or foreground refresh',async()=>{
+ const f=fixture(),ctx=context(),due=Date.parse(f.delivery.scheduledArrivalAt)
+ let reads=0,clock=due-1,denied=false
+ const base=transport(f,{deliveries:()=>clock<=due?[f.delivery]:[]})
+ const h=await harness((path,init)=>{
+  if(path.startsWith('/v1/received-gifts?')){reads++;if(denied)return deny(403,'GIFT_RETURN_PERMISSION_REQUIRED')}
+  return base(path,init)
+ },new Map(),()=>clock)
+ const tab=assets=>h.render(ctx,[f.person],undefined,true,assets)
+ tab(false);await settle()
+ assert.equal(reads,1)
+ clock=due;denied=true;tab(true);await settle()
+ assert.equal(reads,2)
+ assert.equal(tab(true).receivedStatus,'error')
+ clock++;denied=false;tab(false);await settle()
+ assert.equal(reads,3)
+ assert.equal(tab(false).receivedStatus,'ready')
+ h.dispatch('xijie:consents-changed');await settle()
+ h.dispatch('offline');h.dispatch('online');await settle()
+ h.dispatch('focus');await settle()
+ assert.equal(reads,6)
+ h.unmount()
+})
+
+test('opening a received gift and changing people or sessions invalidate reusable lists',async()=>{
+ const f=fixture(),ctx=context()
+ let current=receivedFixture(f),reads=0
+ const h=await harness(transport(f,{
+  received:()=>{reads++;return [current]},
+  receivedAction:async()=>{current={...current,version:2,openedAt:current.createdAt,placement:'record'};return json(current)},
+ }))
+ const tab=(assets,person=f.person,session=ctx)=>h.render(session,[person],undefined,true,assets)
+ tab(false);await settle()
+ await tab(false).openReceived(current.id)
+ tab(true);await settle()
+ assert.equal(reads,2)
+ assert.equal(tab(true).state.received[0].serverVersion,2)
+ const changed={...f.person,id:101}
+ tab(false,changed);await settle()
+ assert.equal(reads,3)
+ assert.equal(tab(false,changed).state.received[0].from.id,101)
+ const nextSession={...ctx,sessionId:randomUUID()}
+ assert.equal(tab(false,changed,nextSession).state.received.length,0)
+ await settle()
+ assert.equal(reads,4)
  h.unmount()
 })
 

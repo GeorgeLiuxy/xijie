@@ -36,7 +36,7 @@ type Envelope<T> = { data: T; meta?: { nextCursor?: string | null; generationSta
 export type FeedReadStatus = 'loading' | 'ready' | 'error'
 export type SocialService = {
   invalidateVisibility: () => void
-  refresh: (announceFailures?: boolean) => Promise<void>
+  refresh: (announceFailures?: boolean, reuseRecent?: boolean) => Promise<void>
   retryFailed: () => Promise<void>
   post: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => Promise<boolean>
   remove: (postId: number, expectedVersion?: number) => Promise<boolean>
@@ -48,6 +48,7 @@ type Scope = {
   readStatus: FeedReadStatus
   key: string; context: Context; stopped: boolean; requests: Set<AbortController>; ids: Map<string, number>
   cache: Map<string, CompletePost>; intents: Map<string, Promise<Intent>>; busy: Set<string>; revision: number; refreshId: number; lastReadFailure: string
+  recent?: { revision: number; started: number; zh: boolean; task: Promise<void> }
   retryableJobs: Set<string>; notifiedFailures: string
   media: MediaClient; deleteTargets: Map<number, { id: string; version: number }>
 }
@@ -61,6 +62,7 @@ const self = (value: unknown): value is Self => !!value && typeof value === 'obj
 const persona = (value: unknown): value is Persona => !!value && typeof value === 'object' && (value as Persona).kind === 'persona' && uuid.test((value as Persona).personId) && text((value as Persona).displayName, 500) && !!(value as Persona).displayName.trim() && (value as Persona).aiGenerated === true
 const invalid = () => new SocialError(502, 'INVALID_RESPONSE')
 const MAX_PAGES = 100, MAX_ITEMS = 10000
+const REVISIT_MS = 10_000
 type ReadBudget = { requests: number; expiresAt: number; current?: () => boolean }
 const readBudget = (): ReadBudget => ({ requests: 0, expiresAt: Date.now() + 45000 })
 function world(value: WorldCard) {
@@ -133,7 +135,15 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
   useEffect(() => {
     if (!scope) return
     scope.stopped = false
-    return () => { scope.stopped = true; for (const request of scope.requests) request.abort(); scope.requests.clear(); scope.media.dispose() }
+    const invalidate = () => { scope.recent = undefined }
+    const events = ['visibilitychange', 'focus', 'pagehide', 'online', 'offline', 'xijie:consents-changed', 'xijie:governance-change', 'xijie:private-drafts-erased']
+    for (const event of events) window.addEventListener(event, invalidate, event === 'visibilitychange')
+    return () => {
+      for (const event of events) window.removeEventListener(event, invalidate, event === 'visibilitychange')
+      scope.stopped = true; invalidate()
+      for (const request of scope.requests) request.abort()
+      scope.requests.clear(); scope.media.dispose()
+    }
   }, [scope])
   const implementation = useMemo(() => {
     if (!scope) return
@@ -147,9 +157,10 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       if (!live()) return
       const posts: Post[] = []
       const owners = new Set<string>()
+      const byPerson = new Map(callbacks.current.people.map(person => [person.serverId, person]))
       for (const { post: item, comments } of scope!.cache.values()) {
         const movement = item.worldMovement, echo = item.kind === 'memory_echo'
-        const person = item.personId ? callbacks.current.people.find(person => person.serverId === item.personId) : undefined
+        const person = item.personId ? byPerson.get(item.personId) : undefined
         // Current People visibility also governs the local view while a new read is pending.
         if ((movement || echo) && !person) continue
         if (echo) {
@@ -181,12 +192,14 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
     const report = (message: string) => { if (live()) setNotice({ key: scope!.key, id: ++noticeSequence.current, text: message }) }
     function clearGeneration() {
       if (!live()) return
+      scope!.recent = undefined
       scope!.retryableJobs.clear()
       setRetryState({ key: scope!.key, available: false, busy: scope!.busy.has('retry') })
       setNotice(previous => previous?.key === scope!.key && previous.generation ? null : previous)
     }
     function showGeneration(status: GenerationStatus, announce: boolean) {
       if (!live()) return
+      if (status.pending || status.failed) scope!.recent = undefined
       scope!.retryableJobs = new Set(status.retryableJobIds)
       setRetryState({ key: scope!.key, available: status.retryableJobIds.length > 0, busy: scope!.busy.has('retry') })
       if (!status.failed) { scope!.notifiedFailures = ''; setNotice(previous => previous?.key === scope!.key && previous.generation ? null : previous); return }
@@ -281,7 +294,18 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       if (feed === 'own-text' && (item.kind !== 'user' || !self(item.author))) throw invalid()
       return { post: item, comments: item.commentCount && feed === 'all' ? await commentsFor(item, budget) : [] }
     }
-    async function refresh(announceFailures = false) {
+    // Only navigation opts in. Reuse the current scoped read (including its
+    // comment pages), never photo bytes. Revisits don't extend its lifetime.
+    function refresh(announceFailures = false, reuseRecent = false) {
+      if (!live()) return Promise.resolve()
+      const previous = scope!.recent, started = Date.now()
+      if (reuseRecent && previous && previous.revision === scope!.revision && previous.zh === zh &&
+        !scope!.busy.size && started >= previous.started && started - previous.started < REVISIT_MS) return previous.task
+      const task = readFeed(announceFailures)
+      scope!.recent = scope!.busy.size ? undefined : { revision: scope!.revision, started, zh, task }
+      return task
+    }
+    async function readFeed(announceFailures: boolean) {
       const turn = ++scope!.refreshId, revision = scope!.revision
       if (announceFailures && scope!.readStatus === 'error') {
         scope!.readStatus = 'loading'
@@ -352,6 +376,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
     }
     async function mutate(lock: string, execute: () => Promise<void>, review?: PostReview) {
       if (!live() || scope!.busy.has(lock)) return false
+      scope!.recent = undefined
       scope!.busy.add(lock)
       try { await execute(); return live() } catch (error) {
         if (live() && (error instanceof SocialError || error instanceof MediaError) && [401, 403, 404].includes(error.status) && error.code !== 'PHOTO_STORAGE_PERMISSION_REQUIRED') { scope!.cache.clear(); scope!.revision++; scope!.readStatus = 'error'; publish(); clearGeneration() }
@@ -379,6 +404,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       },
       async retryFailed() {
         if (!live() || scope!.busy.has('retry') || !scope!.retryableJobs.size) return
+        scope!.recent = undefined
         scope!.busy.add('retry'); setRetryState({ key: scope!.key, available: true, busy: true })
         try {
           for (const id of [...scope!.retryableJobs]) {
@@ -480,7 +506,11 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         const actual = current.post.media?.find(item => item.id === photo.id)
         if (!actual || ['id', 'version', 'mimeType', 'byteSize', 'width', 'height'].some(key => actual[key as keyof PostPhoto] !== photo[key as keyof PostPhoto])) throw new SocialError(404, 'NOT_FOUND')
         try { return await scope!.media.read(actual, current.post.id, signal) }
-        catch (error) { if (error instanceof MediaError && error.status === 403) fail(error); throw error }
+        catch (error) {
+          if (error instanceof MediaError && [401, 403, 404].includes(error.status)) scope!.recent = undefined
+          if (error instanceof MediaError && error.status === 403) fail(error)
+          throw error
+        }
       },
       like: id => mutate('like:' + id, async () => {
         const current = existing(id), active = !current.post.reactedByMe, fingerprint = JSON.stringify(['like', current.post.id, active]), operation = await intent(fingerprint)

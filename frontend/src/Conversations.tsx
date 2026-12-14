@@ -46,7 +46,7 @@ type HomeProps = {
   serviceAccount?: boolean
   conversationSummaries?: ConversationSummary[]
   conversationWorlds?: WorldCard[]
-  searchSession?: SearchSession
+  searchSession?: SearchSession & { emptyChecks?: Map<string, number> }
   peopleLoad?: 'loading' | 'ready' | 'error'
   onRetryPeople?: () => void
   connection?: 'offline' | 'stale' | 'retrying'
@@ -180,7 +180,7 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
     }
     return ids
   }, [people, giftOwner, serviceAccount, hidePreviews, searchOpen])
-  const unreadLetter = useUnreadLetterReply(serviceAccount && onReadLetterReply && peopleLoad === 'ready' && people.length ? searchSession?.sessionId : undefined, searchSession?.onUnauthorized)
+  const unreadLetter = useUnreadLetterReply(serviceAccount && onReadLetterReply && peopleLoad === 'ready' && people.length ? searchSession?.sessionId : undefined, searchSession?.onUnauthorized, searchSession?.emptyChecks)
   const letterWriter = unreadLetter ? people.find(person => person.serverId === unreadLetter.personId) : undefined
   const searchReady = !!cached || !serviceAccount || !searching || search.status === 'ready' && worldsReady
   const titleFor = (row: HomeRow) => row.group ? t('gather.title', { world: t('world.' + row.world) }) : row.name

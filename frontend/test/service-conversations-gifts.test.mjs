@@ -233,6 +233,9 @@ async function harness(fetcher,storage=new Map(),nativeBridge,network={onLine:tr
  context.navigator=network
  context.URL=URL
  if(clock){
+  let elapsed=0
+  context.Date=class extends Date{static now(){return Date.now()+elapsed}}
+  clock.advance=ms=>{elapsed+=ms}
   context.window.setTimeout=(fn,ms)=>{clock.set(fn,ms);return fn}
   context.window.clearTimeout=fn=>clock.delete(fn)
   clock.setVisibility=value=>{context.document.visibilityState=value;for(const fn of listeners.get('visibilitychange')??[])fn()}
@@ -1198,7 +1201,134 @@ test('UUID context expands both directions with limit 50 and polls the same boun
  h.render(service);await settle();let view=h.render(service);assert.equal(view.messages.length,50);assert.equal(view.focusServerId,anchor.id);assert(view.hasOlder&&view.hasNewer)
  await view.loadOlder();view=h.render(service);assert.equal(view.messages.length,100);assert.equal(view.messages[0].sequence,'16')
  await view.loadNewer();view=h.render(service);assert.equal(view.messages.length,150);assert.equal(view.messages.at(-1).sequence,'165');const numericId=view.messages.find(m=>m.serverId===anchor.id).id
- h.dispatch('focus');await settle();view=h.render(service);assert.equal(view.messages.length,150);assert.equal(view.messages.find(m=>m.serverId===anchor.id).id,numericId);assert.equal(view.messages.at(-1).sequence,'165');assert(paths.filter(p=>p.includes('/context?limit=50')).length>=4);h.unmount()
+ assert.equal(paths.filter(p=>p.includes('/context?limit=50')).length,1)
+ assert.equal(paths.filter(p=>p.includes('/messages?')).length,2)
+ h.dispatch('focus');await settle();view=h.render(service);assert.equal(view.messages.length,150);assert.equal(view.messages.find(m=>m.serverId===anchor.id).id,numericId);assert.equal(view.messages.at(-1).sequence,'165')
+ assert.equal(paths.filter(p=>p.includes('/context?limit=50')).length,2)
+ assert.equal(paths.filter(p=>p.includes('/messages?')).length,4)
+ h.unmount()
+})
+
+test('rapid return shows confirmed text on first render without reopening, replaying old jobs or reading the same pages',async()=>{
+ const f=fixture(),paths=[],clock=new Map(),rows=Array.from({length:150},(_,i)=>({...f.text,id:randomUUID(),sequence:String(i+1)}))
+ const fetcher=async path=>{
+  if(path.includes('consents'))return response([])
+  paths.push(path)
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  const u=new URL(path,'http://synthetic'),cursor=u.searchParams.get('cursor')
+  assert.equal(u.searchParams.get('limit'),'50')
+  if(!cursor)return page(rows.slice(100),'old100','tail')
+  if(cursor==='old100')return page(rows.slice(50,100),'old50','not-the-tail')
+  if(cursor==='old50')return page(rows.slice(0,50),null,'not-the-tail')
+  if(cursor==='tail')return page([{...f.text,sequence:'151'}],null,'next')
+  throw Error('Unexpected page')
+ }
+ const a=await harness(fetcher),recentThreads=new a.api.RecentThreads(),service={...f.context,recentThreads,historyHint:f.conversationId}
+ a.render(service);await settle();await a.render(service).loadOlder();await a.render(service).loadOlder()
+ const visible=a.render(service).messages
+ assert.equal(visible.length,150);assert.equal(paths.length,4);a.unmount()
+ const b=await harness(fetcher,new Map(),undefined,{onLine:true},clock)
+ assert.equal(b.render(service).messages,visible)
+ await settle();assert.equal(paths.length,4)
+ const timer=[...clock].find(([,ms])=>ms>0&&ms<=5000)
+ assert.ok(timer);clock.delete(timer[0]);timer[0]();await settle()
+ assert.equal(paths.length,5);assert.match(paths.at(-1),/direction=newer&limit=50&cursor=tail$/)
+ assert.equal(b.render(service).messages.at(-1).sequence,'151')
+ b.unmount()
+})
+
+test('cached text never crosses a session, person, stale binding or consent boundary and deleted rows do not reappear',async()=>{
+ const f=fixture()
+ for(const mode of ['session','account','person','binding','consent','report','preview','delete','offline']){
+  const next=defer()
+  const network={onLine:true}
+  const h=await harness(async(path,init)=>{
+   if(path.includes('consents'))return response([])
+   if(init?.method==='DELETE')return response({id:f.text.id,removedAt:f.text.createdAt,version:2})
+   if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+   return page([f.text],null,'after')
+  },new Map(),undefined,network)
+  const recentThreads=new h.api.RecentThreads(),ctx={...f.context,recentThreads}
+  h.render(ctx);await settle();assert.equal(h.render(ctx).messages.length,1)
+  if(mode==='consent')h.dispatch('xijie:consents-changed')
+  if(mode==='report')h.dispatch('xijie:reported-message-hidden')
+  if(mode==='delete')assert.equal(await h.render(ctx).remove(h.render(ctx).messages[0]),true)
+  h.unmount()
+  if(mode==='preview')recentThreads.reconcile([{conversationId:f.conversationId,lastMessage:{id:f.text.id,preview:'changed'}}])
+  const service={...ctx}
+  if(mode==='session')service.sessionId=randomUUID()
+  if(mode==='account')service.accountId=randomUUID()
+  if(mode==='person')service.personId=randomUUID()
+  if(mode==='binding')service.historyHint=randomUUID()
+  network.onLine=mode!=='offline'
+  const b=await harness(()=>next.promise,new Map(),undefined,network)
+  assert.equal(b.render(service).messages.length,0,mode);assert.equal(b.render(service).messages.length,0,mode);b.unmount()
+ }
+})
+
+test('periodic sync advances only the newer edge then reconciles removals; navigation cannot extend a 30 second lease',async()=>{
+ const clock=new Map(),f=fixture(),reads=[]
+ const h=await harness(async path=>{
+  if(path.includes('consents'))return response([])
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  reads.push(path)
+  if(path.includes('direction=newer'))return page([],null,'later')
+  return page(reads.length===1?[f.text]:[],null,'tail')
+ },new Map(),undefined,{onLine:true},clock)
+ const service={...f.context,recentThreads:new h.api.RecentThreads()}
+ h.render(service);await settle()
+ const poll=async ms=>{
+  const [fn]=[...clock].find(([,delay])=>delay<=5000)
+  clock.delete(fn);clock.advance(ms);fn();await settle()
+ }
+ await poll(5000)
+ assert.match(reads[1],/direction=newer&limit=50&cursor=tail$/)
+ assert.equal(h.render(service).messages.length,1)
+ h.render(undefined);h.render(service);await settle()
+ assert.equal(h.render(service).messages.length,1);assert.equal(reads.length,2)
+ await poll(26000)
+ assert.match(reads[2],/direction=older&limit=50$/)
+ assert.equal(h.render(service).messages.length,0)
+ h.render(undefined);clock.advance(31000);h.render(service);await settle()
+ assert.equal(reads.length,4);h.unmount()
+})
+
+test('after paging past the retained window, reopen keeps the real latest page and its original older edge',async()=>{
+ const f=fixture(),paths=[]
+ const h=await harness(async path=>{
+  if(path.includes('consents'))return response([])
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  const cursor=new URL(path,'http://fixture').searchParams.get('cursor')
+  paths.push(cursor)
+  const end=Number(cursor||200)
+  return page(Array.from({length:50},(_,i)=>({...f.text,id:randomUUID(),sequence:String(end-i)})),end>50?String(end-50):null,'tail')
+ })
+ const ctx={...f.context,recentThreads:new h.api.RecentThreads()}
+ h.render(ctx);await settle()
+ for(let i=0;i<3;i++)await h.render(ctx).loadOlder()
+ assert.equal(h.render(ctx).messages.length,200)
+ h.render(undefined);h.render(ctx);await settle()
+ const reopened=h.render(ctx)
+ assert.equal(reopened.messages.length,50);assert.equal(reopened.messages[0].sequence,'151')
+ await reopened.loadOlder()
+ assert.deepEqual(paths,[null,'150','100','50','150'])
+ assert.equal(h.render(ctx).messages.length,100);h.unmount()
+})
+
+test('a failed expansion preserves the cursor, and a permission change defeats an outstanding page',async()=>{
+ const f=fixture(),old=defer(),requests=[]
+ const h=await harness(async path=>{
+  if(path.includes('consents'))return response([])
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.includes('cursor=')){requests.push(path);return requests.length===1?error(503,'UNAVAILABLE'):old.promise}
+  return requests.length?page([]):page([f.text],'older','after')
+ })
+ h.render(f.context);await settle();await h.render(f.context).loadOlder()
+ assert.equal(h.render(f.context).hasOlder,true);assert.equal(h.render(f.context).messages.length,1)
+ const expanding=h.render(f.context).loadOlder()
+ h.dispatch('xijie:consents-changed');old.resolve(page([f.text]));await expanding;await settle()
+ assert.equal(requests.length,2);assert.equal(requests[0],requests[1])
+ assert.equal(h.render(f.context).messages.length,0);h.unmount()
 })
 
 test('missing context falls back to recent without treating the person as missing; cross-person anchors never read their context',async()=>{

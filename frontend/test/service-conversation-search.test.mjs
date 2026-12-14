@@ -101,6 +101,10 @@ test('the actual Home summary effect clears cached previews on server denial and
  const listeners=new Map(),add=(n,f)=>listeners.set(n,f),remove=n=>listeners.delete(n)
  const context=vm.createContext({AbortController,AbortSignal,offline:false,setSummaryStatus(){},Date,serviceSessionId:'synthetic',peopleLoad:'ready',route:{s:'home'},lang:'zh-CN',summariesRead:{current:null},peopleIds:{current:new Map()},readConversationSummaries:()=>{calls++;return denied?Promise.reject(new ConversationError(403)):gate.promise},readConversationWorlds:async()=>[],setConversationWorlds(){},setConversationSummaries(){},ConversationError,PeopleReadError:class extends Error{},setChats:value=>{chats=value},fmtTime:()=>'',nid:()=>1,refreshIdentity(){},isZh:()=>true,serviceNoticeTimer:{current:0},setServiceNotice(){},window:{setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
  let ready=true,clears=0
+ context.summaryClock={readAt:0,snapshot:''}
+ context.recentThreads={clear(){},reconcile(){}}
+ context.window.setTimeout=()=>1
+ context.window.clearTimeout=()=>{}
  context.setSummariesReady=value=>{ready=value}
  context.home={clear(){clears++}}
  const cleanup=vm.runInContext(compiled+'\neffect()',context);await settle();assert.equal(Object.keys(chats).length,0)

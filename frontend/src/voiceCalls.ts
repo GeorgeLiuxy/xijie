@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {fmtTime,isZh,useI18n} from './i18n'
 import {nid,type Msg} from './model'
 
-export type VoiceCallContext={accountId:string;sessionId:string;personId:string;conversationId?:string;onUnauthorized:()=>void}
+export type VoiceCallContext={accountId:string;sessionId:string;personId:string;conversationId?:string;onUnauthorized:()=>void;emptyChecks?:Map<string,number>}
 export type VoiceCall={id:string;conversationId:string;personId:string;mode:'voice';state:'created'|'connecting'|'connected'|'ending'|'ended'|'failed'|'expired';version:number;createdAt:string;expiresAt:string;startedAt:string|null;endedAt:string|null;durationSeconds:number|null;endsBy?:string;maxSeconds:number;model:string;voice:'marin'|'coral'|'cedar';failure?:{code:string}}
 type Intent={accountId:string;sessionId:string;personId:string;ensureKey:string;createKey:string;grantKey:string;endKey:string;callId?:string;conversationId?:string}
 class VoiceRequestError extends Error{constructor(readonly status:number,readonly code:string){super(code)}}
@@ -97,6 +97,7 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
   if(!service||!conversationId)return
   const controller=new AbortController(),ids=new Map<string,number>(),records=new Map<string,VoiceCall>();let busy=false,cursor:string|null=null,loadedOlder=false
   let timer = 0, activeCall = false, retry = false, queued = false
+  const emptyKey = 'calls:' + key
   const visible = () => document.visibilityState !== 'hidden' && navigator.onLine !== false
   function schedule() {
     window.clearTimeout(timer)
@@ -108,12 +109,17 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
    busy=true
    window.clearTimeout(timer)
    if(older)setView(prior=>prior.key===key?{...prior,loading:true}:prior)
+   else service.emptyChecks?.delete(emptyKey)
    try{
     const page=await request<{data:VoiceCall[];meta:{nextCursor:string|null}}>(service,'/v1/conversations/'+conversationId+'/call-sessions'+(older?'?after='+encodeURIComponent(cursor!):''),controller.signal,{},true)
     if(!Array.isArray(page.data)||page.data.length>100||page.data.some(c=>!validCall(c)||c.conversationId!==conversationId||c.personId!==service.personId)||!page.meta||!(page.meta.nextCursor===null||typeof page.meta.nextCursor==='string')||older&&page.meta.nextCursor===cursor)throw new Error('Invalid call records')
     if(controller.signal.aborted)return
     if (!older) {
       activeCall = page.data.some(call => !terminal(call))
+      if (!page.data.length && !page.meta.nextCursor && !queued && !records.size && service.emptyChecks) {
+        if (service.emptyChecks.size >= 24) service.emptyChecks.delete(service.emptyChecks.keys().next().value!)
+        service.emptyChecks.set(emptyKey, Date.now())
+      }
       retry = false
     }
     if(older)loadedOlder=true
@@ -143,7 +149,9 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
     if (!target || target === conversationId) refresh()
   }
   loader.current={key,read}
-  void read()
+  const age = Date.now() - (service.emptyChecks?.get(emptyKey) ?? -Infinity)
+  if (visible() && age >= 0 && age < 10000) timer = window.setTimeout(() => void read(), 10000 - age)
+  else void read()
   window.addEventListener('xijie:call-records-changed',changed)
   window.addEventListener('online', refresh)
   window.addEventListener('offline', refresh)

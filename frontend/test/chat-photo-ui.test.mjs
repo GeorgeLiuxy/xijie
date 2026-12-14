@@ -5,8 +5,7 @@ import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
 const source=await readFile(new URL('../src/person.tsx',import.meta.url),'utf8')
 const ast=ts.createSourceFile('person.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX)
-const positionStore=ast.statements.find(n=>ts.isVariableStatement(n)&&n.declarationList.declarations[0].name.getText(ast)==='chatPositions').getText(ast)
-const code=ts.transpileModule(positionStore+'\n'+['useProfileReturn','TalkTab','Bubble'].map(name=>ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React}}).outputText
+const code=ts.transpileModule(['TalkTab','Bubble'].map(name=>ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React}}).outputText
 const voiceCode=ts.transpileModule(await readFile(new URL('../src/voiceInput.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
 const voice=await import('data:text/javascript,'+encodeURIComponent(voiceCode))
 const mediaCode=ts.transpileModule(await readFile(new URL('../src/serviceMedia.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
@@ -310,30 +309,6 @@ test('photo review uses the existing recovery area without losing text or presen
   const stop=tree.find(n=>n.type==='button'&&(n.props.children??[]).join('')===actions[code][lang==='en'?1:0])
   assert(stop);await stop.props.onClick();assert.equal(stopped,1);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.writes,0);assert.equal(h.templateCalls,0)
  }
-})
-
-test('returning from a profile anchors the same message after earlier rows load, within one account and route', () => {
-  const cleanups = []
-  const context = vm.createContext({ useLayoutEffect(run) { const dispose = run(); if (dispose) cleanups.push(dispose) } })
-  vm.runInContext(code, context)
-  const attach = (route, owner, top, rowTop) => {
-    const list = {
-      scrollTop: top, scrollHeight: 1500, clientHeight: 450,
-      querySelectorAll: () => [{ offsetTop: rowTop, offsetHeight: 100, dataset: { serverMessageId: 'abc', messageId: '7' } }],
-    }
-    context.useProfileReturn(route, owner, 1, { current: list }, [{ id: 7, kind: 'him' }])
-    return list
-  }
-  const leave = () => { while (cleanups.length) cleanups.pop()() }
-  const route = {}
-  attach(route, 'a', 420, 441)
-  leave()
-  assert.equal(attach({}, 'a', 1050, 600).scrollTop, 1050)
-  leave()
-  assert.equal(attach(route, 'a', 1050, 600).scrollTop, 579)
-  leave()
-  assert.equal(attach(route, 'b', 1050, 600).scrollTop, 1050)
-  leave()
 })
 
 test('sending a photo shows an inline preview with its real status, independent of messages and text drafts',()=>{

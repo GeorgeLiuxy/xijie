@@ -155,12 +155,17 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
     const emit = (snapshot: Snapshot) => { if (live()) { scope.snapshot = snapshot; setView({ key, snapshot }) } }
     async function request<T>(path: string, init?: RequestInit): Promise<Envelope<T>> {
       check(); const controller = new AbortController(); scope.requests.add(controller)
+      if (init?.method && init.method !== 'GET') recentActivity = undefined
       const timer = setTimeout(() => controller.abort(), 15000)
       try {
         const headers = new Headers(init?.headers); headers.set('X-Xijie-Expected-Session', scope.context.sessionId)
         const response = await fetch(path, { ...init, headers, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }); check()
         const value = await response.json().catch(() => null); check()
-        if (!response.ok) { if (response.status === 401) latest.current?.onUnauthorized(); throw new GiftServiceError(response.status, value?.error?.code ?? 'GIFT_REQUEST_FAILED') }
+        if (!response.ok) {
+          if ([401, 403, 404].includes(response.status)) recentActivity = undefined
+          if (response.status === 401) latest.current?.onUnauthorized()
+          throw new GiftServiceError(response.status, value?.error?.code ?? 'GIFT_REQUEST_FAILED')
+        }
         if (value?.data == null) throw invalid()
         return value
       } finally { clearTimeout(timer); scope.requests.delete(controller) }
@@ -225,8 +230,22 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
       result.receipts = (await Promise.all(scope.deliveries.map(receipt))).sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)); return result
     }
     let inFlight: { revision: number; withAssets: boolean; withRecords: boolean; personId?: string } | undefined
-    async function refresh(withAssets = true, withRecords = true) {
+    // A change of tab can require a wallet while the same activity lists are
+    // still loading. Keep these three reads separate from all asset requests.
+    const audience = () => JSON.stringify(peopleRef.current.map(p => [p.serverId, p.id, p.serverVersion]))
+    function readActivity() {
+      const additional = Promise.allSettled([list<ReceivedGiftDTO>('/v1/received-gifts').then(async rows => {
+        rows.forEach(validateReceivedGift)
+        if (new Set(rows.map(row => row.id)).size !== rows.length) throw invalid()
+        return { rows, received: (await Promise.all(rows.map(receivedGift))).sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)) }
+      }), notificationList()] as const)
+      return { started: Date.now(), people: audience(), additional, deliveries: list<GiftDeliveryDTO>('/v1/gift-deliveries') }
+    }
+    type Activity = ReturnType<typeof readActivity>
+    let recentActivity: { revision: number; read: Activity } | undefined
+    async function refresh(withAssets = true, withRecords = true, reuse?: Activity) {
       const revision = ++scope.reading
+      recentActivity = undefined
       inFlight = { revision, withAssets, withRecords, personId: target.current }
       // The home inbox preview consumes notices, not the user's gift history.
       // A full refresh always supersedes this read when a detail opens.
@@ -248,18 +267,15 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         }
         return
       }
-      const additional = Promise.allSettled([list<ReceivedGiftDTO>('/v1/received-gifts').then(async rows => {
-        rows.forEach(validateReceivedGift)
-        if (new Set(rows.map(row => row.id)).size !== rows.length) throw invalid()
-        return { rows, received: (await Promise.all(rows.map(receivedGift))).sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)) }
-      }), notificationList()] as const)
+      const activity = reuse ?? readActivity()
+      if (!scope.sending.size && !scope.mutating.size) recentActivity = { revision, read: activity }
       try {
         // A chat needs the live gift records, but never the entire transaction
         // history. Opening the wallet or a picker and explicit retries bypass this.
         const [catalog, wallet, deliveries, ledger] = await Promise.all([
           withAssets ? list<CatalogItem>('/v1/gift-catalog' + (target.current ? '?personId=' + encodeURIComponent(target.current) : '')) : scope.catalog,
           withAssets ? request<Wallet>('/v1/wallet').then(value => value.data) : scope.wallet,
-          list<GiftDeliveryDTO>('/v1/gift-deliveries'),
+          activity.deliveries,
           withAssets ? list<GiftLedgerTransaction>('/v1/wallet/ledger') : scope.snapshot.ledger,
         ])
         check(); if (revision !== scope.reading) return
@@ -274,7 +290,8 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
           || new Set(ledger.map(value => value.transactionId)).size !== ledger.length)) throw invalid()
         scope.catalog = catalog; scope.wallet = wallet; scope.deliveries = deliveries
         const snapshot = await state(); check(); if (revision !== scope.reading) return
-        const [received, notifications] = await additional; check(); if (revision !== scope.reading) return
+        const [received, notifications] = await activity.additional; check(); if (revision !== scope.reading) return
+        if (received.status !== 'fulfilled' || notifications.status !== 'fulfilled') recentActivity = undefined
         scope.received = received.status === 'fulfilled' ? received.value.rows : []
         const next: Snapshot = { state: { ...snapshot, received: received.status === 'fulfilled' ? received.value.received : [] }, catalog, ledger, status: withAssets ? 'ready' : 'loading',
           receivedStatus: received.status === 'fulfilled' ? 'ready' : 'error', receivedError: received.status === 'rejected' ? errorCode(received.reason) : undefined,
@@ -283,6 +300,7 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         if (withAssets || !sameActivity(scope.snapshot, next)) emit(next)
       } catch (error) {
         if (!live() || revision !== scope.reading) return
+        recentActivity = undefined
         const denied = error instanceof GiftServiceError && [401,403,404].includes(error.status)
         const hadAssets = !!scope.wallet || scope.catalog.length > 0 || scope.snapshot.ledger.length > 0
         if (denied) clearPrivateData()
@@ -293,14 +311,23 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
       }
     }
     function clearPrivateData() {
+      recentActivity = undefined
       scope.wallet = null; scope.catalog = []; scope.deliveries = []; scope.received = []
     }
-    function poll() {
+    function poll(revisit = false) {
       if (!live() || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
       // A slow read can cover several timer, focus or tab events. A picker
       // opened for another person needs its own catalogue immediately.
       if (inFlight?.revision === scope.reading && (!records.current || inFlight.withRecords)
         && (!visible.current || (inFlight.withAssets && inFlight.personId === target.current))) return
+      const recent = recentActivity?.revision === scope.reading ? recentActivity.read : undefined
+      const now = Date.now()
+      if (revisit && recent && now >= recent.started && now - recent.started < 5000 && recent.people === audience()
+        && !scope.sending.size && !scope.mutating.size
+        && !scope.deliveries.some(row => row.status === 'in_transit' && Date.parse(row.scheduledArrivalAt) <= now)) {
+        if (visible.current) void refresh(true, true, recent)
+        return
+      }
       void refresh(visible.current, records.current)
     }
     function errorCode(error: unknown) { return error instanceof GiftServiceError ? error.code : 'GIFT_REQUEST_FAILED' }
@@ -446,7 +473,7 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         throw error
       } finally { scope.sending.delete(personId) }
     }
-    return { scope, live, refresh, poll, clearPrivateData, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
+    return { scope, live, refresh, poll: () => poll(), visit: () => poll(true), clearPrivateData, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
   }, [key])
   useEffect(() => {
     if (!owner) return
@@ -460,16 +487,17 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
       else { resumed = Date.now(); owner.poll(); timer = window.setInterval(owner.poll, 5000) }
     }
     const permissionChanged = () => { owner.scope.reading++; owner.scope.permissionRevision++; owner.clearPrivateData(); owner.scope.snapshot = emptySnapshot(); setView({ key, snapshot: owner.scope.snapshot }); owner.poll() }
-    window.addEventListener('focus', refresh); window.addEventListener('online', owner.poll)
+    const offline = () => { owner.scope.reading++ }
+    window.addEventListener('focus', refresh); window.addEventListener('online', owner.poll); window.addEventListener('offline', offline)
     window.addEventListener('xijie:consents-changed', permissionChanged); document.addEventListener('visibilitychange', visibilityChanged)
     return () => {
       owner.scope.alive = false; owner.scope.reading++; owner.scope.requests.forEach(controller => controller.abort())
-      window.clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', owner.poll)
+      window.clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', owner.poll); window.removeEventListener('offline', offline)
       window.removeEventListener('xijie:consents-changed', permissionChanged); document.removeEventListener('visibilitychange', visibilityChanged)
     }
   }, [owner])
   useEffect(() => {
-    owner?.poll()
+    owner?.visit()
   }, [owner, activePersonId, assetsVisible, recordsVisible])
   if (!owner || !context) return undefined
   const snapshot = view.key === key ? view.snapshot : emptySnapshot()

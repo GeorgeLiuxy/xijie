@@ -38,6 +38,20 @@ async function harness(fetcher){
  return h
 }
 
+test('recent confirmed memories can be reused on navigation, never for a forced read or after denied access', async()=>{
+ const ctx=makeContext(),person=randomUUID(),visits=[]
+ const h=await harness(path=>{visits.push(path);return visits.length===2?denied(403):json([memory(person)])})
+ const {service}=h.render(ctx)
+ await service.refresh([person],undefined,true)
+ await service.refresh([person],undefined,true)
+ assert.equal(visits.length,1)
+ await service.refresh([person])
+ assert.equal(h.render(ctx).records[person].length,0)
+ await service.refresh([person],undefined,true)
+ assert.equal(visits.length,3)
+ h.unmount()
+})
+
 test('retrying the same save removes a stale failure without hiding an unrelated failure',async()=>{
  const ctx=makeContext(),person=randomUUID(),draft={id:0,title:'第一勺',body:'吃西瓜'}
  let failing=true

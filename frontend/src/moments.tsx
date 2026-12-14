@@ -414,21 +414,22 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
   const zh = isZh(lang)
   const resumeLabel = posting && postState.review ? (zh ? '查看进度' : 'View progress')
     : composeText.trim() || composeImgs.length || missingPhotos.length || readingPhotos ? (zh ? '继续编辑动态' : 'Resume draft') : undefined
-  const owner = typeof filter === 'number' ? people.find((p) => p.id === filter) : undefined
-  const list = posts.filter(p => {
-    if (!(isFeed || p.author === filter || typeof filter === 'number' && p.relatedPersonId === filter)) return false
+  const byPerson = useMemo(() => new Map(people.map(person => [person.id, person])), [people])
+  const owner = typeof filter === 'number' ? byPerson.get(filter) : undefined
+  const list = useMemo(() => posts.filter(p => {
+    if (!(filter == null || p.author === filter || typeof filter === 'number' && p.relatedPersonId === filter)) return false
     // The social cache reconciles in an effect. Never paint a withdrawn echo as a static quote in between.
     // A failure to load another person's memories must not close this person's verified source.
     if (p.kind === 'echo' && p.serverId) return !!memoryService && echoStatus === 'ready' &&
-      !!echoSource(p, people.find(person => person.id === p.author))
+      typeof p.author === 'number' && !!echoSource(p, byPerson.get(p.author))
     return true
-  }).sort((a, b) => b.at - a.at)
+  }).sort((a, b) => b.at - a.at), [posts, filter, memoryService, echoStatus, byPerson])
   // Keep only the reference. The post, owner and exact edition must all remain visible.
   const [reading, setReading] = useState<EchoOpening>()
   const echo = reading && reading.service === memoryService && echoStatus === 'ready' ? list.find(post =>
     post.serverId === reading.postId && post.personServerId === reading.personId && post.quote === reading.excerpt &&
     post.sourceMemoryId === reading.memoryId && post.sourceMemoryVersion === reading.version) : undefined
-  const author = echo && people.find(person => person.id === echo.author)
+  const author = typeof echo?.author === 'number' ? byPerson.get(echo.author) : undefined
   const source = echo && echoSource(echo, author)
   useBrowserBackStep(!!source)
   useEffect(() => { if (reading && !source) setReading(undefined) }, [reading, source])
@@ -441,7 +442,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
     if (over > 0) sc.scrollBy({ top: over, behavior: 'smooth' })
   }
 
-  const nameOf = (a: Author): string => (a === 'me' ? user.nick : typeof a === 'number' ? people.find((p) => p.id === a)?.name ?? '' : t(`world.${a.slice(6)}`))
+  const nameOf = (a: Author): string => (a === 'me' ? user.nick : typeof a === 'number' ? byPerson.get(a)?.name ?? '' : t(`world.${a.slice(6)}`))
   const ago = (ts: number) => {
     const d = Date.now() - ts
     if (d < 60e3) return t('ago.now')
@@ -647,7 +648,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
             {readStatus === 'error' && onRetryRead && <button className="mt-2 min-h-11 rounded-full px-4 text-sky-deep" onClick={onRetryRead}>{zh ? '重新读取' : 'Try again'}</button>}
           </div>)}
           {list.map((p) => (
-            <PostItem key={p.id} p={p} people={people} user={user} nameOf={nameOf} ago={ago} zh={zh} menuOpen={menu === p.id}
+            <PostItem key={p.id} p={p} person={typeof p.author === 'number' ? byPerson.get(p.author) : undefined} user={user} nameOf={nameOf} ago={ago} zh={zh} menuOpen={menu === p.id}
               onReadEcho={memoryService && p.kind === 'echo' && p.serverId ? () => {
                 if (!p.serverId || !p.personServerId || !p.sourceMemoryId || !p.sourceMemoryVersion || !p.quote) return
                 setMenu(null)
@@ -728,8 +729,8 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
 }
 
 /* ------------------------------- 一条动态 ------------------------------- */
-function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, onComment, onProfile, onWorld, readPhoto, onPhoto, onRemove, onReadEcho }: {
-  p: Post; people: Person[]; user: User; nameOf: (a: Author) => string; ago: (ts: number) => string; zh: boolean; menuOpen: boolean
+function PostItem({ p, person, user, nameOf, ago, zh, menuOpen, onMenu, onLike, onComment, onProfile, onWorld, readPhoto, onPhoto, onRemove, onReadEcho }: {
+  p: Post; person?: Person; user: User; nameOf: (a: Author) => string; ago: (ts: number) => string; zh: boolean; menuOpen: boolean
   onMenu: (id: number | null, anchor?: HTMLElement) => void; onLike: () => void | boolean | Promise<boolean>; onComment: (to?: Author, replyToCommentId?: string, toName?: string, localReplyId?: number) => void; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
   readPhoto?: ReadPrivatePhoto; onPhoto: (index: number) => void; onRemove?: () => void
   onReadEcho?: () => void
@@ -747,7 +748,6 @@ function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, 
     catch { /* The service adapter retains and reports unknown results. */ }
     finally { liking.current = false; if (mounted.current) setLikePending(false) }
   }
-  const person = typeof p.author === 'number' ? people.find((x) => x.id === p.author) : undefined
   const world = typeof p.author === 'string' && p.author.startsWith('world:') ? (p.author.slice(6) as WorldId) : undefined
   const historicalWorld = p.world ?? person?.world ?? world
   const code = historicalWorld ? WORLDS[historicalWorld].code : ''

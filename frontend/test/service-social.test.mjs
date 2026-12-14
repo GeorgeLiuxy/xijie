@@ -35,6 +35,7 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  const listeners=new Map(),objectURLs=[],revokedURLs=[]
  class BrowserURL extends URL {static createObjectURL(blob){const value='blob:synthetic-'+objectURLs.length;objectURLs.push({value,blob});return value}static revokeObjectURL(value){revokedURLs.push(value)}}
  const runtime=vm.createContext({fetch:(...args)=>fetcher(...args),crypto:globalThis.crypto,Headers,Response,Blob,atob,btoa,URL:BrowserURL,AbortController,AbortSignal,DOMException,URLSearchParams,TextEncoder,console,setTimeout:later,clearTimeout:cancel,
+  ...(options.now ? {Date:class extends Date { static now(){return options.now()} }} : {}),
   ...(options.observer?{IntersectionObserver:options.observer}:{}),
   window:{setTimeout:later,clearTimeout:cancel,addEventListener:(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},removeEventListener:(name,fn)=>listeners.get(name)?.delete(fn)},localStorage:{getItem:options.localRead??(()=>null)},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
  const synthetic=(names,values)=>new vm.SyntheticModule(names,function(){for(const name of names)this.setExport(name,values[name])},{context:runtime})
@@ -131,6 +132,67 @@ test('a local preview can save its draft without requesting service material pol
   assert.equal(parts.some(node=>node.type==='MaterialGuidance'), Boolean(accountId))
   view.unmount()
  }
+})
+
+test('a short return to Moments reuses one in-flight or completed feed, without postponing expiry or skipping explicit reads',async()=>{
+ const ctx=makeContext(),post=makePost({commentCount:1}),comment=makeComment(post.id),first=defer()
+ let feeds=0,comments=0,time=100
+ const h=await harness('serviceSocial.ts',async route=>{
+  if(route.startsWith('/v1/feed?')){feeds++;return json([post])}
+  comments++
+  return comments===1?first.promise:json([comment])
+ },new Map(),{now:()=>time})
+ const {service}=h.render(ctx,[])
+ const read=service.refresh(true,true)
+ await settle()
+ const returning=service.refresh(true,true)
+ assert.deepEqual([feeds,comments],[1,1])
+ first.resolve(json([comment]))
+ await Promise.all([read,returning])
+ assert.equal(h.render(ctx,[]).posts[0].comments[0].serverId,comment.id)
+ time+=9999
+ await service.refresh(true,true)
+ assert.deepEqual([feeds,comments],[1,1])
+ time++
+ await service.refresh(true,true)
+ assert.deepEqual([feeds,comments],[2,2])
+ await service.refresh(true)
+ await service.refresh()
+ assert.deepEqual([feeds,comments],[4,4])
+ h.unmount()
+})
+
+test('returning to Moments must read again after changes in access, connectivity, writes, errors or session',async()=>{
+ const ctx=makeContext(),post=makePost()
+ let reads=0,denied=false
+ const h=await harness('serviceSocial.ts',async(route,init)=>{
+  if(init.method==='PUT')return json({active:true,reactionCount:1,postVersion:2})
+  reads++
+  return denied?new Response('',{status:403}):json([post])
+ })
+ const {service}=h.render(ctx,[])
+ await service.refresh(true,true)
+ for(const event of ['visibilitychange','focus','pagehide','offline','online','xijie:consents-changed','xijie:governance-change','xijie:private-drafts-erased']){
+  const before=reads
+  h.dispatch(event)
+  await service.refresh(true,true)
+  assert.equal(reads,before+1,event)
+ }
+ const before=reads
+ assert.equal(await service.like(h.render(ctx,[]).posts[0].id),true)
+ await service.refresh(true,true)
+ assert.equal(reads,before+1)
+ denied=true
+ await service.refresh()
+ assert.equal(h.render(ctx,[]).posts.length,0)
+ denied=false
+ await service.refresh(true,true)
+ assert.equal(reads,before+3)
+ const next=h.render({...ctx,sessionId:randomUUID()},[])
+ assert.equal(next.posts.length,0)
+ await next.service.refresh(true,true)
+ assert.equal(reads,before+4)
+ h.unmount()
 })
 
 test('a review restriction drops cached content immediately and an older in-flight feed cannot restore it',async()=>{

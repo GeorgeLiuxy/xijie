@@ -142,39 +142,8 @@ function MessageRow({ id, serverId, highlighted, children }: { id: number; serve
   return <div data-message-id={id} data-server-message-id={serverId} className={highlighted ? 'rounded-2xl bg-sun/20 outline-2 outline-sun/70' : undefined}>{children}</div>
 }
 
-// A route owns its reading position only while it remains in the back stack.
-// Store the message key and viewport offset, never the contents of a conversation.
 const retryLabel = (zh: boolean) => zh ? '重试' : 'Retry'
 const retryNotice = (zh: boolean) => zh ? '还没确认是否发出。重试会沿用这条消息。' : 'Send not confirmed. Retry uses the same message.'
-const chatPositions = new WeakMap<object, { owner: string; person: number; row: string; offset: number }>()
-
-function useProfileReturn(key: object | undefined, owner: string, person: number, listRef: React.RefObject<HTMLDivElement | null>, thread: Msg[]) {
-  useLayoutEffect(() => {
-    const list = listRef.current
-    if (!list || !key) return
-    return () => {
-      if (list.scrollHeight - list.clientHeight - list.scrollTop < 90) {
-        chatPositions.delete(key)
-        return
-      }
-      const row = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]'))
-        .find(item => item.offsetTop + item.offsetHeight > list.scrollTop + 56)
-      if (row) chatPositions.set(key, {
-        owner, person, row: row.dataset.serverMessageId || row.dataset.messageId!,
-        offset: row.offsetTop - list.scrollTop,
-      })
-    }
-  }, [key, owner, person, listRef])
-  useLayoutEffect(() => {
-    const list = listRef.current
-    const saved = key && chatPositions.get(key)
-    if (!list || !key || !saved || saved.owner !== owner || saved.person !== person || !thread.some(m => m.kind !== 'note')) return
-    const row = Array.from(list.querySelectorAll<HTMLElement>('[data-message-id]'))
-      .find(item => (item.dataset.serverMessageId || item.dataset.messageId) === saved.row)
-    if (row) list.scrollTop = row.offsetTop - saved.offset
-    chatPositions.delete(key)
-  }, [key, owner, person, listRef, thread])
-}
 
 function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftOwner, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onUpdate, onPersist, onLetter, onGather, onGift, onReceivedGift, onProfile, onEcho, startCall, captureOperationId, captureRequestId, onCaptureConsumed, enter, overlayRoot, serviceAccount = false, serviceConversation, memoryService }: {
   returnKey?: object
@@ -206,7 +175,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     consumedCaptures.current.add(captureRequestId); onCaptureConsumed?.(captureRequestId)
     void remote.resumeCapture(captureOperationId)
   }, [captureOperationId, captureRequestId, serviceConversation?.accountId, serviceConversation?.sessionId, serviceConversation?.personId, remote.conversationId, remote.loading, remote.sending])
-  const voiceService=useMemo<VoiceCallContext|undefined>(()=>serviceConversation&&!serviceConversation.storyBranchId&&person.serverId?{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,conversationId:remote.conversationId,onUnauthorized:serviceConversation.onUnauthorized}:undefined,[serviceConversation?.accountId,serviceConversation?.sessionId,serviceConversation?.storyBranchId,person.serverId,remote.conversationId])
+  const voiceService=useMemo<VoiceCallContext|undefined>(()=>serviceConversation&&!serviceConversation.storyBranchId&&person.serverId?{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,conversationId:remote.conversationId,onUnauthorized:serviceConversation.onUnauthorized,emptyChecks:serviceConversation.recentThreads?.emptyChecks}:undefined,[serviceConversation?.accountId,serviceConversation?.sessionId,serviceConversation?.storyBranchId,serviceConversation?.recentThreads,person.serverId,remote.conversationId])
   const callHistory=useVoiceCallRecords(voiceService,remote.conversationId),callRecords=callHistory.messages
   const voiceContext = serviceVoiceMessagesEnabled && voiceService && remote.conversationId ? { ...voiceService, conversationId: remote.conversationId } : undefined
   const voiceHistory = useServiceChatVoices(voiceContext, lang), voiceRecords = voiceHistory.messages
@@ -302,8 +271,9 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const timers = useRef<number[]>([])
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
   const area = useRef<HTMLDivElement>(null)
-  const { scroller, highlighted, following } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId, serviceConversation ? remote.markRepliesRead : undefined)
-  useProfileReturn(returnKey, draftOwner, person.id, scroller, thread)
+  const { scroller, highlighted, following } = useThreadScroll(thread, typing,
+    serviceConversation ? remote.focusServerId : focusMessageId, serviceConversation ? remote.markRepliesRead : undefined,
+    returnKey && { key: returnKey, owner: draftOwner, person: person.id })
   const paging = useRef(false)
   useEffect(() => {
     const list = scroller.current
@@ -682,6 +652,42 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
       })
     }} />
 
+  // Composer changes and arrival animations do not change history. Keep
+  // current action handlers without rebuilding the transcript on every key.
+  const rowActions = useRef({ copy, keepOriginal, remove: remote.remove })
+  useLayoutEffect(() => { rowActions.current = { copy, keepOriginal, remove: remote.remove } })
+  const historyRows = useMemo(() => thread.map((m, index) => m.kind === 'voice' ? m : (
+    <MessageRow key={m.id} id={m.id} serverId={'serverId' in m ? m.serverId : undefined} highlighted={highlighted === m.id}>
+      {m.kind === 'gift' ? <GiftMessageCard owner={draftOwner} person={person} direction={m.direction} giftId={m.giftId}
+        onOpen={() => m.direction === 'received' ? onReceivedGift(m.giftId) : onGift({ tab: 'receipts', receiptId: m.giftId })} /> : <Bubble m={m} who={person} selected={selected === m.id} onAvatar={onProfile} readPhoto={serviceConversation ? remote.readPhoto : undefined}
+        preceding={directText ? thread[index - 1] : undefined}
+        onSelect={() => setSelected((s) => (s === m.id ? null : m.id))}
+        onSpeak={(tx) => { setSelected(null); speak(tx, lang, person, () => flash(isZh(lang) ? '暂时无法朗读。' : 'Unable to read aloud.'), draftOwner) }}
+        onCopy={value => rowActions.current.copy(value)}
+        onKeepOriginal={serviceConversation?.storyBranchId ? undefined : value => rowActions.current.keepOriginal(value)}
+        onRemember={(mem) => {
+          memoryBubble.current = scroller.current?.querySelector<HTMLButtonElement>(`[data-message-id="${m.id}"] .chat-message-bubble`) ?? null
+          memorySource.current = m.serverId && m.serverVersion ? { sourceMessageId: m.serverId, sourceMessageVersion: m.serverVersion } : undefined
+          memoryOpening.current++
+          setSelected(null); setMemDraft(mem)
+        }}
+        onDelete={(id) => {
+          if (serviceConversation) {
+            const message = remote.messages.find(item => item.id === id)
+            if (message) void rowActions.current.remove(message).then(removed => { if (removed) setSelected(null) })
+            return
+          }
+          if (serviceAccount) { unavailable(); return }; setSelected(null); setThread((tt) => tt.filter((x) => x.id !== id))
+        }} />}
+      {serviceConversation && !serviceConversation.storyBranchId && remote.conversationId
+        && m.kind === 'him' && m.serverId && m.serverVersion && m.generationJobId
+        && !m.generationKind && !m.sourceDomain && [...m.text].length <= 240
+        && <ChatReplySpeech conversationId={remote.conversationId} messageId={m.serverId} messageVersion={m.serverVersion}
+          sessionId={serviceConversation.sessionId} onUnauthorized={serviceConversation.onUnauthorized} />}
+    </MessageRow>
+  )), [thread, highlighted, selected, person, lang, draftOwner, directText, serviceAccount, serviceConversation,
+    remote.conversationId, remote.readPhoto, onProfile, onGift, onReceivedGift, setThread])
+
   return (
     <div ref={nativeBackRoot} inert={!!(savedMemoryOverlay || memoryConfirmation) && !!overlayTarget} className="absolute inset-0 flex flex-col">
       {serviceConversation&&person.serverId&&<StoryReview context={{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,onUnauthorized:serviceConversation.onUnauthorized}} branchId={serviceConversation.storyBranchId} branchName={serviceConversation.storyBranchName}/>}
@@ -698,36 +704,9 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
         </div>
         <div ref={scroller} aria-busy={!!serviceConversation && remote.loading} onClick={() => { setSelected(null); setSavedMemoryId(null) }} className="chat-history absolute inset-0 overflow-y-auto scroll-quiet px-4 pt-14 pb-4 space-y-3"
           style={{ maskImage: historyMask, WebkitMaskImage: historyMask }}>
-          {thread.map((m, index) => (
-            <MessageRow key={m.id} id={m.id} serverId={'serverId' in m ? m.serverId : undefined} highlighted={highlighted === m.id}>
-              {m.kind === 'voice' ? directVoice.render(m) : m.kind === 'gift' ? <GiftMessageCard owner={draftOwner} person={person} direction={m.direction} giftId={m.giftId}
-                onOpen={() => m.direction === 'received' ? onReceivedGift(m.giftId) : onGift({ tab: 'receipts', receiptId: m.giftId })} /> : <Bubble m={m} who={person} selected={selected === m.id} onAvatar={onProfile} readPhoto={serviceConversation ? remote.readPhoto : undefined}
-                preceding={directText ? thread[index - 1] : undefined}
-                onSelect={() => setSelected((s) => (s === m.id ? null : m.id))}
-                onSpeak={(tx) => { setSelected(null); speak(tx, lang, person, () => flash(isZh(lang) ? '暂时无法朗读。' : 'Unable to read aloud.'), draftOwner) }}
-                onCopy={copy}
-                onKeepOriginal={serviceConversation?.storyBranchId ? undefined : keepOriginal}
-                onRemember={(mem) => {
-                  memoryBubble.current = scroller.current?.querySelector<HTMLButtonElement>(`[data-message-id="${m.id}"] .chat-message-bubble`) ?? null
-                  memorySource.current = m.serverId && m.serverVersion ? { sourceMessageId: m.serverId, sourceMessageVersion: m.serverVersion } : undefined
-                  memoryOpening.current++
-                  setSelected(null); setMemDraft(mem)
-                }}
-                onDelete={(id) => {
-                  if (serviceConversation) {
-                    const message = remote.messages.find(item => item.id === id)
-                    if (message) void remote.remove(message).then(removed => { if (removed) setSelected(null) })
-                    return
-                  }
-                  if (serviceAccount) { unavailable(); return }; setSelected(null); setThread((tt) => tt.filter((x) => x.id !== id))
-                }} />}
-              {serviceConversation && !serviceConversation.storyBranchId && remote.conversationId
-                && m.kind === 'him' && m.serverId && m.serverVersion && m.generationJobId
-                && !m.generationKind && !m.sourceDomain && [...m.text].length <= 240
-                && <ChatReplySpeech conversationId={remote.conversationId} messageId={m.serverId} messageVersion={m.serverVersion}
-                  sessionId={serviceConversation.sessionId} onUnauthorized={serviceConversation.onUnauthorized} />}
-            </MessageRow>
-          ))}
+          {historyRows.map(row => 'kind' in row
+            ? <MessageRow key={row.id} id={row.id} serverId={row.serverId} highlighted={highlighted === row.id}>{directVoice.render(row)}</MessageRow>
+            : row)}
           <EncounterChatTurn chat={encounterChat}/>
         </div>
         {savedMemory && <div className="chat-save-feedback">

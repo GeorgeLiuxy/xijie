@@ -12,7 +12,7 @@ from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 from playwright.async_api import async_playwright, expect
 from verify_world import StaticApp
@@ -51,6 +51,7 @@ async def run(origin, options):
                 body='傍晚的光落在窗边。', mediaIds=[], reactionCount=0, commentCount=0, reactedByMe=False,
                 reactionPreview=[], commentPreview=[], createdAt=now, version=1)
     reads, errors, calls = [], [], []
+    openings, pages = [], []
     hold_memory, release_memory = asyncio.Event(), asyncio.Event()
     latency = options.latency / 1000
     async def handle(route):
@@ -89,13 +90,24 @@ async def run(origin, options):
                 data = [summary]
             else:
                 assert req.post_data_json['personId']==pid
+                openings.append(pid)
                 await asyncio.sleep(latency)
                 data = dict(id=cid, personId=pid, kind='direct', canSend=True)
         elif path.endswith('/messages'):
             assert path == '/v1/conversations/'+cid+'/messages' and req.method == 'GET'
             assert req.headers.get('x-xijie-expected-session')==session
+            query = parse_qs(urlsplit(req.url).query)
+            assert query['limit'] == ['50']
+            direction = query['direction'][0]
+            pages.append(direction)
             await asyncio.sleep(latency)
-            data = [message, parcel] if gift_visible else [message]
+            meta.update(afterCursor='confirmed-tail')
+            if direction == 'newer':
+                assert query['cursor'] == ['confirmed-tail']
+                data = []
+            else:
+                assert direction == 'older'
+                data = [message, parcel] if gift_visible else [message]
         elif path.endswith('/memories'):
             target = path.split('/')[3]
             reads.append(target)
@@ -155,13 +167,17 @@ async def run(origin, options):
             shell, history = await tap(row, '.chat-entry-input', '.chat-message-bubble')
             await expect(page.locator('.chat-message-bubble').first).to_contain_text(message['text'])
             if not attempt:
-                await page.wait_for_timeout(5500)
+                await page.wait_for_timeout(5500 + options.latency)
                 chat_reads = len(reads)
                 if not options.baseline:
                     assert set(reads) <= {pid}, 'Chat requested unrelated private memories'
                     assert '/v1/notifications' in calls
                     assert not set(calls).intersection(['/v1/gift-deliveries','/v1/received-gifts','/v1/gift-delivery-photos'])
                     assert sum(p.endswith('/call-sessions') for p in calls) == 1
+                    assert pages[:2] == ['older','newer'], 'Idle chat refetched the first page'
+            elif attempt == 1 and not options.baseline:
+                assert len(openings) == 1, 'Reopening repeated the verified binding'
+                assert pages.count('older') == 1, 'Reopening fetched cached messages'
             back, = await tap(page.locator('.chat-topbar button').first, '.meet-conversation')
             await expect(row).to_contain_text(message['text'])
             tabs = page.locator('.app-bottom-nav button')
@@ -169,6 +185,7 @@ async def run(origin, options):
             home, = await tap(tabs.first, '.meet-conversation')
             await expect(row).to_contain_text(message['text'])
             results.append(dict(shell=shell, history=history, back=back, me=me, home=home))
+        measured_openings, measured_pages = len(openings), pages.copy()
         if not options.baseline:
             reads.clear()
             feeds = calls.count('/v1/feed')
@@ -204,6 +221,7 @@ async def run(origin, options):
         assert not errors, errors
         print(json.dumps(dict(contacts=options.contacts, latency=options.latency, homeMemoryReads=idle_reads,
             chatMemoryReads=chat_reads, homeRequests=idle_calls, samples=results,
+            openings=measured_openings, messagePages=measured_pages,
             median={k:statistics.median(row[k] for row in results) for k in results[0]})))
         if not options.baseline:
             assert idle_reads == 0 and 1 <= chat_reads <= 2

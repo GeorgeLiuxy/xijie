@@ -49,7 +49,7 @@ export type MemoryService = {
   update: (personId: string, memory: Memory, draft: Memory) => Promise<Memory | undefined>
   remove: (personId: string, memory: Memory) => Promise<boolean>
   search: (query: string, locale: string, signal: AbortSignal) => Promise<MemorySearchHit[]>
-  refresh: (personIds: string[], signal?: AbortSignal) => Promise<void>
+  refresh: (personIds: string[], signal?: AbortSignal, reuseRecent?: boolean) => Promise<void>
   report: (message: string) => void
   listAutomatic: (personId: string, cursor: string | null, signal: AbortSignal, stopped?: boolean) => Promise<AutomaticMemoryPage>
   controlAutomatic: (memory: AutomaticMemory, key: string, correction: AutomaticMemoryCorrection | undefined, signal: AbortSignal, erase?: boolean) => Promise<void>
@@ -61,6 +61,7 @@ type Scope = {
   removed: Set<string>
   candidateJobs: Map<string, string>
   refreshFailures: Map<string, string>
+  syncedAt: Map<string, number>
   status: Map<string, 'ready' | 'error'>
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -83,12 +84,25 @@ export function useServiceMemories(context?: Context) {
   const noticeOperation = useRef<string | undefined>(undefined)
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 3000); return () => clearTimeout(timer) }, [notice])
   const scope = useMemo<Scope | undefined>(() => context ? {
-    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(), status: new Map(),
+    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(), status: new Map(), syncedAt: new Map(),
   } : undefined, [key]) // The callbacks are deliberately read through the current render.
   useEffect(() => {
     if (!scope) return
     scope.stopped = false
-    return () => { scope.stopped = true; for (const request of scope.requests) request.abort(); scope.requests.clear() }
+    const expire = () => scope.syncedAt.clear()
+    window.addEventListener?.('xijie:consents-changed', expire)
+    window.addEventListener?.('xijie:reported-message-hidden', expire)
+    window.addEventListener?.('offline', expire)
+    globalThis.document?.addEventListener('visibilitychange', expire)
+    return () => {
+      scope.stopped = true
+      for (const request of scope.requests) request.abort()
+      scope.requests.clear()
+      window.removeEventListener?.('xijie:consents-changed', expire)
+      window.removeEventListener?.('xijie:reported-message-hidden', expire)
+      window.removeEventListener?.('offline', expire)
+      globalThis.document?.removeEventListener('visibilitychange', expire)
+    }
   }, [scope])
   const service = useMemo<MemoryService | undefined>(() => {
     if (!scope) return
@@ -168,9 +182,11 @@ export function useServiceMemories(context?: Context) {
       const next = [memory, ...previous.filter(item => item.serverId !== memory.serverId)]
         .sort((a, b) => Date.parse(b.confirmedAt ?? '') - Date.parse(a.confirmedAt ?? '') || (b.serverId ?? '').localeCompare(a.serverId ?? ''))
       scope!.reading.set(personId, (scope!.reading.get(personId) ?? 0) + 1)
+      scope!.syncedAt.delete(personId)
       if (!same(previous, next)) { scope!.cache.set(personId, next); publish() }
     }
     function forget(personId: string, memory: Memory, removed = true) {
+      scope!.syncedAt.delete(personId)
       if (removed && memory.serverId) scope!.removed.add(memory.serverId)
       scope!.reading.set(personId, (scope!.reading.get(personId) ?? 0) + 1)
       const previous = scope!.cache.get(personId) ?? [], next = previous.filter(item => item.serverId !== memory.serverId)
@@ -294,10 +310,15 @@ export function useServiceMemories(context?: Context) {
       const body = { clientMemoryId: id, ...values, ...source }
       return convert((await request<RemoteMemory>(pathFor(personId), { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id }, body: JSON.stringify(body) })).data, personId)
     }
-    async function refresh(personIds: string[], signal?: AbortSignal) {
+    async function refresh(personIds: string[], signal?: AbortSignal, reuseRecent = false) {
       // Reserve versions before queueing so newer single-person reads and edits win.
       if (!live() || signal?.aborted) return
-      const queue = [...new Set(personIds)].map(personId => {
+      const queue = [...new Set(personIds)].filter(personId => {
+        const at = scope!.syncedAt.get(personId)
+        const age = at === undefined ? Infinity : Date.now() - at
+        return !reuseRecent || age < 0 || age >= 5000 || scope!.status.get(personId) !== 'ready'
+      }).map(personId => {
+        scope!.syncedAt.delete(personId)
         const version = (scope!.reading.get(personId) ?? 0) + 1
         scope!.reading.set(personId, version)
         return { personId, version }
@@ -317,6 +338,7 @@ export function useServiceMemories(context?: Context) {
           } while (cursor)
           if (!current()) return
           scope!.refreshFailures.delete(personId)
+          scope!.syncedAt.set(personId, Date.now())
           const firstSuccess = scope!.status.get(personId) !== 'ready'
           scope!.status.set(personId, 'ready')
           if (firstSuccess || !same(scope!.cache.get(personId) ?? [], all)) {

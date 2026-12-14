@@ -13,6 +13,7 @@ import type { ChatCaptureClient, CaptureRecord } from './mobile/chatCapture'
 export type ConversationTarget = { kind: 'direct'; personId: string } | { kind: 'gather'; worldId: string }
 export type ServiceConversation = {
   historyHint?: string
+  recentThreads?: RecentThreads
   chatCapture?: ChatCaptureClient
   storyBranchId?: string
   storyBranchName?: string
@@ -78,6 +79,8 @@ type Scope = {
   key: string; service: ServiceConversation; lifetime: AbortController; requests: Set<AbortController>
   conversation?: string; opening?: Promise<string>; openKey: string
   messages: Map<string, Message>; ids: Map<string, number>; removed: Set<string>
+  verifiedAt?: number; syncedAt?: number; cacheEpoch?: number
+  firstPage?: { oldest: string; cursor: string }
   pages: number; older: string | null; after: string | null; readVersion: number; reading?: AbortController
   anchor?: string; olderPages: number; newerPages: number; authorityRevision: number; expanding: boolean
   jobs: Map<string, { terminal: boolean; progress?: ReplyProgress; checking?: boolean; notify: boolean; kind?: 'gather_reply' | 'photo_reply' | 'story_reply' }>; sending: boolean
@@ -102,6 +105,74 @@ type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; 
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const emptyView = (key = ''): View => ({ key, messages: [], loading: false, sending: false, typing: false, hasOlder: false, hasNewer: false })
+
+// Owned by the authenticated AppInner. No transcript, grant, job, or cursor
+// is written to device storage. Never restore a draft as an acknowledged row.
+const pollMs = 5000
+const reconcileMs = 30000
+const pageSize = 50
+type RecentThread = {
+  id: string; messages: Message[]; visible: Msg[]; pages: number
+  firstPage?: Scope['firstPage']
+  older: string | null; after: string | null; verifiedAt: number; syncedAt: number
+}
+export class RecentThreads {
+  private windows = new Map<string, RecentThread>()
+  // Only the time of a confirmed empty result. Never keep letter or call bodies.
+  readonly emptyChecks = new Map<string, number>()
+  epoch = 0
+  clear() { this.windows.clear(); this.emptyChecks.clear(); this.epoch++ }
+  drop(key: string) { this.windows.delete(key) }
+  get(key: string, service: ServiceConversation) {
+    const item = this.windows.get(key)
+    if (!item || service.anchor || service.storyBranchId || gathering(service) ||
+        document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false ||
+        service.historyHint && service.historyHint !== item.id) return
+    const age = Date.now() - item.verifiedAt
+    if (age < 0 || age >= reconcileMs || readIntent(service)) return
+    const target = targetOf(service)
+    if (target.kind === 'direct' && !readChatPhotoIntent(service.accountId, target.personId)) return item
+  }
+  // A new preview, a changed excerpt under the same id, or a missing
+  // conversation invalidates the whole window, not just its last bubble.
+  reconcile(summaries: ConversationSummary[]) {
+    const active = new Map(summaries.map(row => [row.conversationId, row]))
+    for (const [key, item] of this.windows) {
+      const row = active.get(item.id), last = item.visible.at(-1)
+      if (!row || row.firstUnreadReplyId || row.lastMessage?.id !== last?.serverId ||
+          last && 'text' in last && row.lastMessage?.preview !== [...last.text].slice(0,120).join(''))
+        this.windows.delete(key)
+    }
+  }
+  remember(scope: Scope) {
+    const { conversation: id, verifiedAt, syncedAt, uiMessages: visible } = scope
+    if (!id || !visible || !verifiedAt || !syncedAt || scope.cacheEpoch !== this.epoch ||
+        scope.service.anchor || scope.service.storyBranchId || gathering(scope.service) ||
+        scope.inaccessible || scope.sending || scope.intent || scope.deleting.size || scope.photoUpload ||
+        scope.expanding ||
+        [...scope.jobs.values()].some(job => !job.terminal) ||
+        document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+    // A long scroll should not evict the latest page. Keep the signed
+    // boundary it was read with, even if newer messages have since arrived.
+    const { firstPage } = scope
+    const trim = scope.pages > 3 || scope.messages.size > 3 * pageSize
+    if (trim && !firstPage) return
+    const retained = trim && firstPage
+      ? visible.filter(row => row.sequence && compareSequence(row.sequence, firstPage.oldest) >= 0)
+      : visible
+    if (retained.length > 3 * pageSize) return
+    const messages: Message[] = []
+    for (const row of retained) {
+      const m = row.serverId && scope.messages.get(row.serverId)
+      if (!m || m.kind !== 'text' || m.unreadReply || m.sourceDomain || m.generationKind) return
+      messages.push(m)
+    }
+    this.windows.delete(scope.key)
+    this.windows.set(scope.key, { id, messages, visible: retained, firstPage, pages: trim ? 1 : scope.pages,
+      older: trim ? firstPage!.cursor : scope.older, after: scope.after, verifiedAt, syncedAt })
+    if (this.windows.size > 12) this.windows.delete(this.windows.keys().next().value!)
+  }
+}
 
 export class ConversationError extends Error {
   constructor(readonly status: number, readonly code: string) { super('The conversation request could not be completed.') }
@@ -184,7 +255,7 @@ export async function readUnreadLetterReply(sessionId: string, signal: AbortSign
   return { personId: item.personId, letterId: item.letterId, createdAt: item.createdAt }
 }
 
-export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => void) {
+export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => void, emptyChecks?: Map<string, number>) {
   const latest = useRef({ sessionId, scope: {}, onUnauthorized })
   const scope = latest.current.sessionId === sessionId ? latest.current.scope : {}
   latest.current = { sessionId, scope, onUnauthorized }
@@ -193,8 +264,12 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
     if (!sessionId) return
     let active = true
     let pending: AbortController | undefined
+    const emptyKey = 'unread:' + sessionId
+    let deferred: number | undefined
     const refresh = () => {
       if (!active || pending || latest.current.scope !== scope || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+      emptyChecks?.delete(emptyKey)
+      window.clearTimeout(deferred)
       const request = new AbortController()
       pending = request
       const current = () => active && !request.signal.aborted && pending === request && latest.current.scope === scope
@@ -203,7 +278,10 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
         request.abort()
       }, 8000)
       void readUnreadLetterReply(sessionId, request.signal).then(item => {
-        if (current()) setView({ scope, item })
+        if (current()) {
+          if (!item) emptyChecks?.set(emptyKey, Date.now())
+          setView({ scope, item })
+        }
       }).catch(error => {
         if (!current()) return
         setView({ scope })
@@ -217,20 +295,22 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
       pending?.abort(); pending = undefined
       setView({ scope }); refresh()
     }
-    refresh()
+    const age = Date.now() - (emptyChecks?.get(emptyKey) ?? -Infinity)
+    if (age >= 0 && age < 10000) deferred = window.setTimeout(refresh, 10000 - age)
+    else refresh()
     const timer = window.setInterval(refresh, 10000)
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
     window.addEventListener('xijie:consents-changed', invalidate)
     document.addEventListener('visibilitychange', refresh)
     return () => {
-      active = false; pending?.abort(); window.clearInterval(timer)
+      active = false; pending?.abort(); window.clearInterval(timer); window.clearTimeout(deferred)
       window.removeEventListener('focus', refresh)
       window.removeEventListener('online', refresh)
       window.removeEventListener('xijie:consents-changed', invalidate)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [sessionId, scope])
+  }, [sessionId, scope, emptyChecks])
   return view?.scope === scope ? view?.item : undefined
 }
 
@@ -304,7 +384,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   replyCallback.current = onNewReply
   const recovered = useRef(onRecoveredText)
   recovered.current = onRecoveredText
-  const [view, setView] = useState<View>(() => emptyView(key))
+  const [view, setView] = useState<View>(() => {
+    const saved = service?.recentThreads?.get(key, service)
+    return saved ? { ...emptyView(key), messages: saved.visible, hasOlder: !!saved.older } : emptyView(key)
+  })
   const [feedback, setFeedback] = useState<{ id: number; text: string; placement: 'toast' | 'composer' } | null>(null)
   const [support, setSupport] = useState<{ scopeKey: string; jobId: string } | null>(null)
   const [chatPermission, setChatPermission] = useState<{ scope: Scope; intent: Intent } | null>(null)
@@ -324,6 +407,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (!live(scope)) return
     const report = (text: string) => notify(scope, text, sending ? 'composer' : 'toast')
     if (error instanceof MediaError) error = new ConversationError(error.status, error.code)
+    if (error instanceof ConversationError && [401, 403, 404].includes(error.status)) scope.verifiedAt = undefined
     const review = error instanceof ConversationError ? mediaReviewMessage(error.code, zh, sending) : undefined
     if (review) { report(review); return }
     if (error instanceof ConversationError && error.status === 401) {
@@ -485,6 +569,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   }
 
   function appendSent(scope: Scope, message: Message) {
+    scope.verifiedAt = undefined
     if (message.kind !== 'text') scope.liveTextTurn = undefined
     scope.readVersion++
     scope.reading?.abort()
@@ -530,6 +615,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   async function history(scope: Scope, loading = false) {
     const authority = scope.authorityRevision
+    const epoch = scope.service.recentThreads?.epoch
     const beforeOpen = scope.readVersion
     // The summary can start a read, but only the verified binding may select its result.
     const hint = loading && !scope.conversation && !scope.intent && !scope.anchor &&
@@ -554,6 +640,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const version = ++scope.readVersion
     if (loading) setView(previous => previous.key === scope.key ? { ...previous, loading: true } : { ...emptyView(scope.key), loading: true })
     const rows = new Map<string, Message>(), seen = new Set<string>()
+    let firstPageEdge: Scope['firstPage']
     let cursor: string | null = null, after: string | null = null
     if (scope.anchor) {
       const anchor = scope.anchor
@@ -603,11 +690,17 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       result.data.forEach(message => { if (!scope.removed.has(message.id)) rows.set(message.id, message) })
       if (index === 0) after = result.meta?.afterCursor ?? null
       cursor = result.meta?.nextCursor ?? null
+      if (index === 0 && cursor && result.data.length) firstPageEdge = {
+        cursor, oldest: result.data.reduce((min, row) => compareSequence(row.sequence, min) < 0 ? row.sequence : min, result.data[0].sequence),
+      }
       if (!cursor) break
       if (seen.has(cursor)) throw new ConversationError(502, 'INVALID_RESPONSE')
       seen.add(cursor)
     }
     if (!live(scope) || version !== scope.readVersion || controller.signal.aborted) return
+    scope.cacheEpoch = epoch
+    scope.firstPage = firstPageEdge
+    scope.verifiedAt = scope.syncedAt = Date.now()
     scope.messages = rows
     scope.older = cursor
     scope.after = after
@@ -618,7 +711,12 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       saveIntent(scope)
       recovered.current?.(pending.text)
     }
-    const ordered = [...rows.values()].sort((a, b) => compareSequence(a.sequence, b.sequence))
+    trackJobs(scope)
+    publish(scope)
+  }
+
+  function trackJobs(scope: Scope) {
+    const ordered = [...scope.messages.values()].sort((a, b) => compareSequence(a.sequence, b.sequence))
     if (scope.replyBaseline === undefined) scope.replyBaseline = ordered[ordered.length - 1]?.sequence ?? '0'
     const latestSelf = [...ordered].reverse().find(message => message.author.kind === 'self')
     for (const message of ordered) {
@@ -635,13 +733,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         scope.jobs.set(id, { terminal: false, notify: message.id === latestSelf?.id, kind: message.generationKind })
       }
     }
-    publish(scope)
   }
 
-  async function newer(scope: Scope) {
+  async function newer(scope: Scope, jobFinished = false) {
     if (scope.anchor) { await history(scope); return }
     if (!scope.after) { await history(scope); return }
-    const id = await conversation(scope)
+    const id = scope.conversation
+    if (!id) return history(scope)
     scope.reading?.abort()
     const controller = new AbortController()
     scope.reading = controller
@@ -661,7 +759,11 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (!live(scope) || version !== scope.readVersion || controller.signal.aborted) return
     for (const message of rows) if (!scope.removed.has(message.id)) scope.messages.set(message.id, message)
     scope.after = after
-    publish(scope)
+    scope.syncedAt = Date.now()
+    if (rows.length) {
+      trackJobs(scope)
+    }
+    if (rows.length || jobFinished) publish(scope)
   }
 
   async function jobs(scope: Scope) {
@@ -719,7 +821,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       }))
     }
     if (live(scope) && authority === scope.authorityRevision) {
-      if (committed && document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) await newer(scope)
+      if (committed && document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) await newer(scope, true)
       else publish(scope)
     }
   }
@@ -786,6 +888,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   useEffect(() => {
     if (!service) { current.current = null; setChatPermission(null); setView(emptyView()); return }
+    const saved = service.recentThreads?.get(key, service)
+    service.recentThreads?.drop(key)
     const scope: Scope = {
       key, service, lifetime: new AbortController(), requests: new Set(), openKey: crypto.randomUUID(),
       messages: new Map(), ids: new Map(), removed: new Set(), pages: 1, older: null, after: null,
@@ -801,11 +905,27 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     setChatPermission(null)
     setReplyNotice(null)
     setFeedback(null)
-    setView({ ...emptyView(key), loading: true, pendingText: scope.intent?.text,pendingInputMode:scope.intent?.body.inputMode })
+    if (saved) {
+      scope.conversation = saved.id
+      scope.cacheEpoch = service.recentThreads?.epoch
+      scope.messages = new Map(saved.messages.map(row => [row.id, row]))
+      scope.ids = new Map(saved.visible.map(row => [row.serverId!, row.id]))
+      scope.pages = saved.pages
+      scope.firstPage = saved.firstPage
+      scope.older = saved.older
+      scope.after = saved.after
+      scope.syncedAt = saved.syncedAt
+      scope.verifiedAt = saved.verifiedAt
+      scope.uiMessages = saved.visible
+      scope.replyBaseline = saved.visible.at(-1)?.sequence ?? '0'
+      for (const row of saved.messages) if (row.generationJobId)
+        scope.jobs.set(row.generationJobId, { terminal: true, notify: false })
+      setView({ ...emptyView(key), messages: saved.visible, hasOlder: !!saved.older })
+    } else setView({ ...emptyView(key), loading: true, pendingText: scope.intent?.text,pendingInputMode:scope.intent?.body.inputMode })
     let timer = 0, readFailed = false, expedite = false
     let recentTextJob: string | undefined, quickReads = 0
     const visible = () => document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false
-    function schedule() {
+    function schedule(firstDelay?: number) {
       window.clearTimeout(timer)
       if (!live(scope) || scope.inaccessible || !visible() || scope.polling) return
       const pending = [...scope.jobs].filter(([, job]) => !job.terminal)
@@ -816,11 +936,11 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const fast = !expedite && !otherWork && recentTextJob && quickReads < 2 &&
         scope.latestDirectJob === recentTextJob && pending.length === 1 && pending[0][0] === recentTextJob &&
         !pending[0][1].checking && ['waiting', 'running'].includes(pending[0][1].progress ?? '')
-      const delay = expedite ? 750 : fast ? 450 : otherWork || pending.length ? 2000 : 5000
-      timer = window.setTimeout(() => { void tick(false, !!fast) }, delay)
+      const delay = expedite ? 750 : fast ? 450 : otherWork || pending.length ? 2000 : firstDelay ?? pollMs
+      timer = window.setTimeout(() => { void tick(false, !!fast, true) }, delay)
     }
     scope.pollSoon = id => { recentTextJob = id; quickReads = 0; expedite = true; schedule() }
-    async function tick(initial = false, statusOnly = false) {
+    async function tick(initial = false, statusOnly = false, incremental = false) {
       if (!live(scope) || scope.polling || scope.inaccessible) return
       if (!initial && !visible()) return
       if (scope.expanding) { schedule(); return }
@@ -829,7 +949,18 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const authority = scope.authorityRevision
       try {
         if (statusOnly && recentTextJob && scope.latestDirectJob === recentTextJob) quickReads++
-        else await history(scope, initial)
+        // A newer cursor covers inserts only. Re-read the window on wake,
+        // moderation/consent changes, failed reads and at least every 30s.
+        else if (incremental && !readFailed && !scope.intent && scope.after && scope.verifiedAt &&
+            !scope.anchor && !scope.service.storyBranchId && !gathering(scope.service) &&
+            Date.now() >= scope.verifiedAt && Date.now() - scope.verifiedAt < reconcileMs &&
+            [...scope.messages.values()].every(m => m.kind === 'text' && !m.sourceDomain && !m.generationKind)) {
+          try { await newer(scope) }
+          catch (error) {
+            if (!(error instanceof ConversationError) || error.status !== 400) throw error
+            await history(scope)
+          }
+        } else await history(scope, initial)
         if (live(scope) && authority === scope.authorityRevision) {
           void checkPhotoReview(scope)
           await jobs(scope)
@@ -837,6 +968,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         }
       }
       catch (error) { if (live(scope) && authority === scope.authorityRevision && !(error instanceof DOMException && error.name === 'AbortError')) {
+        scope.verifiedAt = undefined
         for (const job of scope.jobs.values()) if (job.progress && !job.terminal) job.progress = 'syncing'
         if (error instanceof ConversationError && (error.status === 404 || error.status === 401)) hide(scope)
         else if (error instanceof ConversationError && error.status === 403) { scope.photoUpload?.clearPreview(); scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null }
@@ -863,7 +995,14 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       void tick()
       if (scope.repliesPaused) void checkReplies(scope)
     }
-    void tick(true)
+    // Reopening does not restart the freshness clock. No replay of old
+    // bubbles as live replies, and no unverified POST to reopen the binding.
+    if (!saved) void tick(true)
+    else {
+      const age = Date.now() - saved.syncedAt
+      if (age < 0 || age >= pollMs) void tick(false, false, true)
+      else schedule(pollMs - age)
+    }
     void checkReplies(scope)
     window.addEventListener('focus', focus)
     window.addEventListener('online', focus)
@@ -874,6 +1013,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       if (scope.photoUpload?.intent?.reviewSession && scope.photoReviewCode === 'MEDIA_REVIEW_PENDING') {
         scope.photoUpload.dispose(); scope.photoUpload = undefined
       }
+      scope.verifiedAt = undefined
       scope.authorityRevision++; scope.readVersion++; scope.reading?.abort()
       scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null
       publish(scope); focus()
@@ -890,6 +1030,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     window.addEventListener('xijie:reported-message-hidden', reloadVisibleMessages)
     document.addEventListener('visibilitychange', focus)
     return () => {
+      service.recentThreads?.remember(scope)
       scope.lifetime.abort()
       scope.photoUpload?.dispose()
       scope.requests.forEach(request => request.abort())
@@ -1234,6 +1375,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const scope = current.current
     if (!scope || !live(scope) || !message.serverId || !message.serverVersion || scope.deleting.has(message.serverId)) return false
     const id = message.serverId
+    scope.verifiedAt = undefined
     scope.deleting.add(id)
     const authority = scope.authorityRevision
     const signature = id + ':' + message.serverVersion
@@ -1261,26 +1403,49 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     finally { scope.deleting.delete(id) }
   }
 
-  async function loadOlder() {
+  // A signed edge already describes the next page. Preserve the other
+  // edge (including the forward poll cursor) and never re-fetch the prefix.
+  async function expand(direction: 'older' | 'newer') {
     const scope = current.current
-    if (!scope || !live(scope) || !scope.older || scope.expanding || scope.sending) return
+    if (!scope || !live(scope) || !scope.conversation || scope.expanding || scope.sending) return
+    const cursor = direction === 'older' ? scope.older : scope.anchor && scope.after
+    if (!cursor) return
     scope.expanding = true
-    const anchored = !!scope.anchor
-    if (anchored) scope.olderPages++
-    else scope.pages++
-    try { await history(scope) }
-    catch (error) { if (anchored && scope.anchor) scope.olderPages--; else if (!anchored) scope.pages--; fail(scope, error) }
-    finally { scope.expanding = false }
+    scope.reading?.abort()
+    const version = ++scope.readVersion
+    const controller = new AbortController()
+    scope.reading = controller
+    const id = scope.conversation
+    const currentRead = () => live(scope) && scope.readVersion === version && !controller.signal.aborted
+    try {
+      const query = new URLSearchParams({ direction, limit: String(pageSize), cursor })
+      const result = await api<Message[]>(scope, conversationPath(scope, id) + '/messages?' + query, undefined, controller)
+      if (!currentRead()) return
+      const edge = result.meta?.nextCursor ?? null
+      if (!Array.isArray(result.data) || result.data.length > pageSize ||
+          result.data.some(row => !validMessage(row, id, gathering(scope.service))) ||
+          edge !== null && (typeof edge !== 'string' || !edge || edge === cursor || !result.data.length))
+        throw new ConversationError(502, 'INVALID_RESPONSE')
+      for (const row of result.data) if (!scope.removed.has(row.id)) scope.messages.set(row.id, row)
+      if (direction === 'older') {
+        scope.older = edge
+        if (scope.anchor) scope.olderPages++
+        else scope.pages++
+      } else { scope.after = edge; scope.newerPages++ }
+      trackJobs(scope)
+      publish(scope)
+    } catch (error) {
+      if (!live(scope) || scope.readVersion !== version) return
+      if (error instanceof ConversationError && [401, 403, 404].includes(error.status)) {
+        scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null
+        if (error.status !== 403) hide(scope)
+        else publish(scope)
+      }
+      fail(scope, error)
+    } finally { scope.expanding = false }
   }
-  async function loadNewer() {
-    const scope = current.current
-    if (!scope || !live(scope) || !scope.anchor || !scope.after || scope.expanding || scope.sending) return
-    scope.expanding = true
-    scope.newerPages++
-    try { await history(scope) }
-    catch (error) { if (scope.anchor) scope.newerPages--; fail(scope, error) }
-    finally { scope.expanding = false }
-  }
+  const loadOlder = () => expand('older')
+  const loadNewer = () => expand('newer')
   const markRepliesRead = useCallback(async (ids: string[]) => {
     const scope = current.current
     if (!scope || scope.key !== key || !live(scope) || !scope.conversation || scope.service.storyBranchId) return

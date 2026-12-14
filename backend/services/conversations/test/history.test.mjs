@@ -32,6 +32,47 @@ async function gift(f,a,conversationId,note,{incoming=false}={}){
  return{source,row}
 }
 
+test('summaries read a single batch of candidates for many chats and preserve empty and removed cases',async t=>{
+ const f=await fixture(t),account=f.account(),expected=new Map(),other=f.account()
+ await seed(f,other,['outside this account'])
+ for(let i=0;i<24;i++){
+  const person={...account.person,id:randomUUID(),displayName:'Synthetic '+i}
+  f.people.set(person.id,person)
+  const chat=await seed(f,{...account,person},i===0?[]:['older','visible '+i,'removed '+i])
+  if(i)await f.pool.query('UPDATE messages SET removed_at=created_at WHERE id=$1',[chat.rows[2].id])
+  expected.set(person.id,[chat.id,chat.rows[1]?.id??null])
+ }
+ expected.set(account.person.id,[null,null])
+ const query=f.pool.query.bind(f.pool),reads=[]
+ f.pool.query=(sql,...args)=>{
+  if(typeof sql==='string'&&/\bFROM\s+messages\b/iu.test(sql))reads.push(sql)
+  return query(sql,...args)
+ }
+ try{
+  const start=performance.now(),items=await f.store.summaries(account.id)
+  t.diagnostic('24 conversations: '+reads.length+' message queries in '+(performance.now()-start).toFixed(1)+' ms')
+  assert.deepEqual(new Map(items.map(item=>[item.personId,[item.conversationId,item.lastMessage?.id??null]])),expected)
+  // Candidates, first unread and final version check, independent of count.
+  assert.equal(reads.length,3)
+ }finally{f.pool.query=query}
+})
+
+test('summaries skip inaccessible sources, fail on outage and recheck skipped candidates',async t=>{
+ const f=await fixture(t),a=f.account(),chat=await seed(f,a,['last visible text'])
+ await gift(f,a,chat.id,'sent')
+ const incoming=await gift(f,a,chat.id,'received',{incoming:true})
+ f.dependencies.receivedGift=async()=>{throw new ConversationError(404,'NOT_FOUND','Missing')}
+ f.dependencies.gift=async()=>{throw new ConversationError(403,'GIFT_PERMISSION_REQUIRED','Denied')}
+ assert.equal((await f.store.summaries(a.id))[0].lastMessage.id,chat.rows[0].id)
+ f.dependencies.receivedGift=async()=>{throw new ConversationError(503,'DEPENDENCY_UNAVAILABLE','Outage')}
+ await assert.rejects(f.store.summaries(a.id),{status:503})
+ f.dependencies.receivedGift=async()=>{
+  await f.pool.query('UPDATE messages SET version=version+1 WHERE id=$1',[incoming.row.id])
+  throw new ConversationError(404,'NOT_FOUND','Changed during lookup')
+ }
+ await assert.rejects(f.store.summaries(a.id),{code:'SOURCE_CHANGED'})
+})
+
 test('SQL searches older than 50 across full history, keeps latest match per conversation and literal Unicode/symbol semantics',async t=>{
  const f=await fixture(t),a=f.account(),b=f.account(),texts=['河边约定 100%_x\\ A  B 🤍','更晚的河边约定',...Array.from({length:5000},(_,i)=>'无关的合成日常 '+i)]
  const chat=await seed(f,a,texts);await seed(f,b,['另一个账号的河边约定'])

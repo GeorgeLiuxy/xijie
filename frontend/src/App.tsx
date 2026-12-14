@@ -46,7 +46,7 @@ import { savePreviewAccount } from './previewAccountStorage'
 import { eraseDevicePosts } from './devicePostDraft'
 import type { ServicePerson } from './auth/PeopleDraftExperience'
 import { displayConfirmedPerson, PeopleReadError, PersonWriteError, readConfirmedPeople, readConversationWorlds, readPersonStory, usePersonManagement, type WorldCard } from './servicePeople'
-import { ConversationError, readConversationSummaries, type ConversationSummary } from './serviceConversations'
+import { ConversationError, RecentThreads, readConversationSummaries, type ConversationSummary } from './serviceConversations'
 import type { ConversationAnchor } from './serviceConversationSearch'
 import type {StoryBranch} from './serviceStoryControls'
 import { useServiceLetters } from './serviceLetters'
@@ -349,12 +349,49 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     && !onLeaveDeletion && !deletionOverlay && !identity?.pending ? home.snapshot : null
   const summariesRead = useRef<AbortController | null>(null)
   const [summaryAttempt, setSummaryAttempt] = useState(0)
+  // AppInner is keyed by account and session. Also rotate on access changes,
+  // language changes and directory reloads, even when the account stays put.
+  const recentThreads = useMemo(() => new RecentThreads(), [storyScope, peopleLoad, lang, offline])
+  const summaryClock = useMemo(() => ({ readAt: 0, snapshot: '' }), [recentThreads, summaryAttempt])
+  useEffect(() => {
+    const expire = () => {
+      recentThreads.clear()
+      summaryClock.readAt = 0
+      summaryClock.snapshot = ''
+    }
+    const hide = () => { if (document.visibilityState === 'hidden') expire() }
+    const changed = () => {
+      expire()
+      if (!serviceSessionId) return
+      summariesRead.current?.abort()
+      setChats({}); setConversationSummaries([]); setSummariesReady(false); home.clear()
+    }
+    const dirty = () => { summaryClock.readAt = 0; recentThreads.emptyChecks.clear() }
+    window.addEventListener('xijie:consents-changed', changed)
+    window.addEventListener('xijie:reported-message-hidden', changed)
+    window.addEventListener('xijie:governance-change', expire)
+    window.addEventListener('xijie:call-records-changed', dirty)
+    window.addEventListener('pagehide', expire)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      window.removeEventListener('xijie:consents-changed', changed)
+      window.removeEventListener('xijie:reported-message-hidden', changed)
+      window.removeEventListener('xijie:governance-change', expire)
+      window.removeEventListener('xijie:call-records-changed', dirty)
+      window.removeEventListener('pagehide', expire)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [recentThreads, summaryClock, serviceSessionId, home.clear])
   function forgetHome() {
+    recentThreads.clear()
+    summaryClock.readAt = 0; summaryClock.snapshot = ''
     home.clear()
     setSummariesReady(false)
     setConversationSummaries([])
   }
   function removeHomePreview(messageId: string) {
+    recentThreads.clear()
+    summaryClock.readAt = 0; summaryClock.snapshot = ''
     if (!conversationSummaries.some(row => row.lastMessage?.id === messageId)) return
     home.clear()
     setConversationSummaries(rows => rows.map(row => row.lastMessage?.id === messageId ? { ...row, lastMessage: null } : row))
@@ -459,12 +496,18 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     summariesRead.current?.abort()
     summariesRead.current = controller
     let reading = false
-    let lastRead = 0
-    let lastSnapshot: string | undefined
+    const interval = 5000
+    let timer: number | undefined
+    const schedule = () => {
+      window.clearTimeout(timer)
+      if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
+      const age = Date.now() - summaryClock.readAt
+      timer = window.setTimeout(refresh, age >= 0 && age < interval ? interval - age : interval)
+    }
     const refresh = () => {
       if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
       reading = true
-      lastRead = Date.now()
+      window.clearTimeout(timer)
       const request = controller
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12000)])
       void readConversationSummaries(serviceSessionId, signal).then(async records => {
@@ -477,8 +520,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
         // Compare the actual preview and world data: moderation can change the
         // text of an existing message without changing its id.
         const snapshot = JSON.stringify([records, worlds])
-        if (snapshot === lastSnapshot) return
-        lastSnapshot = snapshot
+        summaryClock.readAt = Date.now()
+        recentThreads.reconcile(records)
+        if (snapshot === summaryClock.snapshot) return
+        summaryClock.snapshot = snapshot
         setConversationSummaries(records)
         if (worlds) setConversationWorlds(worlds)
         const next: Chats = {}
@@ -495,40 +540,42 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
         setChats(next)
       }).catch(error => {
         if (request.signal.aborted || request !== controller) return
-        lastRead = 0
+        summaryClock.readAt = 0
         if ((error instanceof ConversationError || error instanceof PeopleReadError) && error.status === 401) void refreshIdentity?.()
         else setSummaryStatus('stale')
         if ((error instanceof ConversationError || error instanceof PeopleReadError) && [401, 403].includes(error.status)) {
-          lastSnapshot = undefined; setChats({}); setConversationSummaries([]); setSummariesReady(false); home.clear()
+          summaryClock.snapshot = ''; recentThreads.clear()
+          setChats({}); setConversationSummaries([]); setSummariesReady(false); home.clear()
         } else setSummariesReady(previous => previous || 'contacts')
-      }).finally(() => { if (request === controller) reading = false })
+      }).finally(() => {
+        if (request === controller) { reading = false; schedule() }
+      })
     }
-    refresh()
-    let timer: number | undefined
     const wake = () => {
-      window.clearInterval(timer)
-      if (document.visibilityState === 'hidden') { lastRead = 0; return }
-      if (Date.now() - lastRead > 800) refresh()
-      timer = window.setInterval(refresh, 5000)
+      window.clearTimeout(timer)
+      if (document.visibilityState === 'hidden') return
+      const age = Date.now() - summaryClock.readAt
+      if (age < 0 || age >= interval || !summaryClock.readAt) refresh()
+      else schedule()
     }
     wake()
     window.addEventListener('focus', wake)
     const changed = () => {
       controller.abort(); controller = new AbortController(); summariesRead.current = controller
-      lastSnapshot = undefined; reading = false; setChats({}); setConversationSummaries([]); setSummariesReady(false); refresh()
+      reading = false; refresh()
     }
     window.addEventListener('xijie:consents-changed', changed)
     window.addEventListener('xijie:reported-message-hidden', changed)
     document.addEventListener('visibilitychange', wake)
     return () => {
       controller.abort()
-      window.clearInterval(timer)
+      window.clearTimeout(timer)
       window.removeEventListener('focus', wake)
       window.removeEventListener('xijie:consents-changed', changed)
       window.removeEventListener('xijie:reported-message-hidden', changed)
       document.removeEventListener('visibilitychange', wake)
     }
-  }, [serviceSessionId, peopleLoad, route.s, lang, refreshIdentity, offline, summaryAttempt, home.clear])
+  }, [serviceSessionId, peopleLoad, route.s, lang, refreshIdentity, offline, summaryClock, recentThreads, home.clear])
   function unavailable(feature?: string): false {
     window.clearTimeout(serviceNoticeTimer.current)
     setServiceNotice(isZh(lang) ? `${feature ?? '这项功能'}暂时无法使用，请稍后再试。` : 'This feature is unavailable right now. Please try again later.')
@@ -561,7 +608,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       reading = true
       void memoryService.refresh(ids, controller.signal).finally(() => { reading = false })
     }
-    refresh()
+    if (document.visibilityState !== 'hidden') {
+      reading = true
+      void memoryService.refresh(ids, controller.signal, true).finally(() => { reading = false })
+    }
     const timer = window.setInterval(refresh, 5000)
     window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', refresh)
     return () => {
@@ -572,12 +622,12 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   useEffect(() => {
     if (offline || !socialService || peopleLoad !== 'ready' || !(mySpaceOpen || ['space', 'moments', 'profile'].includes(route.s))) return
     let reading = false, stopped = false
-    const refresh = (announceFailures = false) => {
+    const refresh = (announceFailures = false, reuseRecent = false) => {
       if (stopped || reading || document.visibilityState === 'hidden') return
-      reading = true; void socialService.refresh(announceFailures).finally(() => { reading = false })
+      reading = true; void socialService.refresh(announceFailures, reuseRecent).finally(() => { reading = false })
     }
     const wake = () => refresh(true)
-    refresh(true)
+    refresh(true, true)
     const timer = window.setInterval(() => refresh(), 10000)
     window.addEventListener('focus', wake); document.addEventListener('visibilitychange', wake)
     return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake) }
@@ -645,8 +695,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const accountProfile=useMemo(()=>verified&&identity?createAccountProfileClient({accountId:verified.account.id,sessionId:verified.session.id,onUnauthorized:identity.refresh}):undefined,[verified?.account.id,verified?.session.id])
   const profileScope=useRef(accountProfile);if(profileScope.current!==accountProfile){profileScope.current?.dispose();profileScope.current=accountProfile}
   useEffect(()=>{accountProfile?.activate();return()=>accountProfile?.dispose()},[accountProfile])
-  // A direct chat publishes its visible history through onMessages, including
-  // older pages and new gifts. Plain conversations need no gift ledger.
+  // A direct chat publishes the latest row and an indication of any visible
+  // gift, including gifts reached by paging. Plain chats need no gift ledger.
   const giftRecordsVisible = route.s === 'person'
     ? !!chats[String(route.id)]?.some(message => message.kind === 'gift')
     : route.s !== 'home'
@@ -1354,7 +1404,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {user && !cachedHome && route.s === 'home' && (
               <Home returnKey={route} people={people} chats={visibleChats} query={route.query ?? ''} serviceAccount={serviceMode} canSeek={canSeek}
                 onVisit={openWorld}
-                searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh } : undefined}
+                searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh, emptyChecks: recentThreads.emptyChecks } : undefined}
                 peopleLoad={peopleLoad} onRetryPeople={retryPeople}
                 connection={offline ? 'offline' : peopleLoad === 'ready' && summaryStatus !== 'ready' ? summaryStatus : undefined}
                 onRetrySummaries={() => { setSummaryStatus('retrying'); setSummaryAttempt(n => n + 1) }}
@@ -1425,6 +1475,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 serviceConversation={verified && identity && current.serverId ? {
                   sessionId: verified.session.id, accountId: verified.account.id, personId: current.serverId,
                   historyHint: conversationSummaries.find(row => row.kind === 'direct' && row.personId === current.serverId)?.conversationId ?? undefined,
+                  recentThreads: route.captureOperationId ? undefined : recentThreads,
                   chatCapture: captureClient,
                   onOpenSettings: () => setRoute({ s: 'me' }),
                   storyBranchId:route.branch?.id,storyBranchName:route.branch?.name,
@@ -1433,7 +1484,22 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                   onMessages: messages => {
                     if(route.branch)return
                     summariesRead.current?.abort()
-                    setChats(previous => ({ ...previous, [String(current.id)]: messages }))
+                    const summary = conversationSummaries.find(row => row.kind === 'direct' && row.personId === current.serverId)
+                    const last = messages.at(-1)
+                    if (route.anchor || !summary?.conversationId || summary.firstUnreadReplyId ||
+                        summary.lastMessage?.id !== last?.serverId || summary.lastCall ||
+                        last && 'text' in last && summary.lastMessage?.preview !== [...last.text].slice(0,120).join('')) {
+                      summaryClock.readAt = 0; summaryClock.snapshot = ''
+                    }
+                    // The inbox needs one preview, not another copy of every
+                    // visited transcript. Keep the gift ledger active if needed.
+                    const gift = messages.find(message => message.kind === 'gift')
+                    const preview = last ? gift && gift !== last ? [gift, last] : [last] : []
+                    setChats(previous => {
+                      const old = previous[String(current.id)]
+                      return old?.length === preview.length && old.every((row, i) => row === preview[i])
+                        ? previous : { ...previous, [String(current.id)]: preview }
+                    })
                   },
                 } : undefined}
                 onGift={(options) => openGift(current.id, options)} onReceivedGift={showReceivedGift}
