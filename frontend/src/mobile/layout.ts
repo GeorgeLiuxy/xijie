@@ -1,5 +1,8 @@
 import type { CSSProperties } from 'react'
 
+export const LARGE_CONTENT_ZOOM = 1.14
+export const CHAT_AVATAR_SIZE = 34
+
 /** Older WebViews report unzoomed bounds, which also breaks touch hit tests. */
 export function hasLegacyZoomBounds(): boolean {
   if (typeof document === 'undefined' || !document.body) return false

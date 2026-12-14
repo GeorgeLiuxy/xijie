@@ -23,6 +23,13 @@ html.native-app {
 .native-app .gg-header { padding-top: calc(var(--app-status-height) + 14px); }
 .native-app .gs-bottom-nav { padding-bottom: calc(var(--app-safe-bottom) + 8px); }
 
+/* The moving portrait and the chat header share their safe area and button spacing. */
+.direct-chat-header { padding: var(--app-status-height) .75rem 0; }
+.direct-chat-row { display: flex; align-items: center; gap: .25rem; padding: .375rem; }
+@media (max-width: 360px) {
+  .direct-chat-row { gap: 0; padding-inline: 2px; }
+}
+
 .chat-composer { container-type: inline-size; }
 @container (max-width: 320px) {
   .chat-entry-row { gap: 4px; }
@@ -576,35 +583,12 @@ body {
 }
 .livecam { animation: livecam 9s ease-in-out infinite; }
 
-/* 启动 · 界启 */
-@keyframes bootPoint {
-  0% { opacity: 0; transform: scale(0); }
-  45% { opacity: 1; transform: scale(1.5); }
-  75% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(0.6); }
-}
+/* 寻找旅程的穿越进度 */
 @keyframes bootLine {
   0% { transform: scaleX(0.004); opacity: 0; }
   12% { opacity: 1; }
   100% { transform: scaleX(1); opacity: 1; }
 }
-@keyframes bootSplit {
-  from { transform: translateY(0); }
-  to { transform: translateY(var(--split)); opacity: 0.45; }
-}
-@keyframes bootVeil {
-  from { transform: scaleY(0); opacity: 0; }
-  to { transform: scaleY(1); opacity: 1; }
-}
-@keyframes bootMark {
-  from { opacity: 0; filter: blur(12px); letter-spacing: 0.7em; }
-  to { opacity: 1; filter: blur(0); letter-spacing: 0.34em; }
-}
-@keyframes bootEn {
-  from { opacity: 0; letter-spacing: 1.2em; }
-  to { opacity: 0.72; letter-spacing: 0.56em; }
-}
-
 /* 减少动态效果：装饰性循环全部停止，仪式由脚本改为短淡入 */
 .calm :is(.fx, .animate-fade, .animate-fade-slow, .animate-rise, .rise-in, .animate-sheet, .pop-in) { animation: none !important; }
 @media (prefers-reduced-motion: reduce) {

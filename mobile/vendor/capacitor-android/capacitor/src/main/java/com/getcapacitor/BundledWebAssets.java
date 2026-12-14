@@ -26,7 +26,6 @@ final class BundledWebAssets {
             case "jpg", "jpeg" -> "image/jpeg";
             case "png" -> "image/png";
             case "mp3" -> "audio/mpeg";
-            case "mp4" -> "video/mp4";
             case "woff2" -> "font/woff2";
             default -> null;
         };

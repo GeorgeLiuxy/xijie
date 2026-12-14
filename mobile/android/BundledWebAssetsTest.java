@@ -22,10 +22,7 @@ public final class BundledWebAssetsTest {
         check(null, SERVER, SERVER, "GET", true, "/assets/App-A_B.js");
         check("application/javascript", SERVER, SERVER, "GET", false, "/assets/three.module-A_B.js");
         check("text/css", SERVER, SERVER, "GET", false, "/assets/App-A_B.css");
-        check("video/mp4", SERVER, SERVER, "GET", false, "/assets/glass-wings-A_B.mp4");
         check("audio/mpeg", SERVER, SERVER, "GET", false, "/assets/score-A_B.mp3");
-        check(null, SERVER, SERVER, "GET", true, "/assets/glass-wings-A_B.mp4");
-        check(null, SERVER, SERVER, "GET", false, "/assets/other/movie.mp4");
         check("application/json", SERVER, SERVER, "GET", false, "/world-themes/builtin.json");
         check("image/webp", SERVER, SERVER, "GET", false, "/world-themes/builtin/tide-night.webp");
         String usb = "http://127.0.0.1:5174";

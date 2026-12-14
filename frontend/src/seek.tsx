@@ -9,7 +9,8 @@ import {
   seekSamples, worldWeather, speechLang, TONES, WORLD_IDS,
   type Age, type RelKey, type Tone, type WorldId,
 } from './i18n'
-import { accountOwner, loadUser, nid, fileToDataUrl, HEADER_AVATAR, type Person } from './model'
+import { accountOwner, loadUser, nid, fileToDataUrl, type Person } from './model'
+import { CHAT_AVATAR_SIZE } from './mobile/layout'
 import { WORLDS, WorldScene, worldPreview } from './worlds'
 import { DeepField, Veil, Lens, ArcRing, Dust, Beacon } from './fx'
 import { I, Sheet, haptic, chime, fxPrefs, useStatusTone, NightCtx, AiBadge, type IP } from './ui'
@@ -38,6 +39,8 @@ const NODES: { key: NodeKey; a: number; icon: (p: IP) => React.ReactElement }[] 
   { key: 'place', a: 90, icon: I.Place }, { key: 'story', a: 150, icon: I.Story }, { key: 'time', a: 210, icon: I.Time },
 ]
 const BOX = 340; const C = BOX / 2; const R = 122
+const BOND_SCALE = .74
+const BOND_RISE = 20
 const nodePos = (a: number) => ({ x: C + R * Math.cos((a * Math.PI) / 180), y: C + R * Math.sin((a * Math.PI) / 180) })
 
 type Draft = { called: string; realName: string; faces: string[]; faceAge?: Age; voice: number; story: string; birthday: string; years: string; place: string }
@@ -69,6 +72,7 @@ const hasSeekInput = ({ d, tone, timbre, readingVoice = 'auto', relKey, custom, 
   [d.called, d.realName, d.story, d.birthday, d.years, d.place, custom, calledMe].some(value => !!value.trim())
   || d.faces.length > 0 || d.voice > 0 || tone !== 'gentle' || timbre !== defaultTimbre || readingVoice !== 'auto' || relKey !== null
 type SeekProps = {
+  chatZoomStyle: React.CSSProperties
   people: Person[]; nick: string; draftOwner?: string; large: boolean; initialName?: string; initialStory?: string; onClose: () => void; onDone?: (p: Person) => void; serviceDraft?: ServiceDraft
   onConnecting?: () => void
 }
@@ -80,7 +84,7 @@ export function Seek(props: SeekProps) {
   return <SeekFlow key={draftKey} {...props} draftKey={draftKey} />
 }
 
-function SeekFlow({ people, nick, large, initialName = '', initialStory = '', onClose, onDone, onConnecting, draftKey, serviceDraft }: SeekProps & { draftKey: string }) {
+function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initialStory = '', onClose, onDone, onConnecting, draftKey, serviceDraft }: SeekProps & { draftKey: string }) {
   const { t, lang } = useI18n()
   const night = useContext(NightCtx)
   const zh = lang.startsWith('zh')
@@ -129,7 +133,7 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   const [calledMeEdited, setCalledMeEdited] = useState(restored?.calledMeEdited ?? false)
   const [pulse, setPulse] = useState<NodeKey[]>([])
   const [launch, setLaunch] = useState<{ x: number; y: number; dx: number; dy: number } | null>(null)
-  const [thread, setThread] = useState<{ x: number; y: number } | null>(null)
+  const [thread, setThread] = useState<{ x: number; y: number; bottom: number } | null>(null)
   const [sampleIdx, setSampleIdx] = useState(restored?.sampleIdx ?? 0)
   const searched = useRef(false)
   const [pendingSample, setPendingSample] = useState<SeekSample | null>(null)
@@ -171,7 +175,9 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   useBrowserBackStep(true)
   const orbitRef = useRef<HTMLDivElement>(null)
   const beginRef = useRef<HTMLButtonElement>(null)
+  const lensFrame = useRef<HTMLDivElement>(null)
   const lensRef = useRef<HTMLSpanElement>(null)
+  const chatTarget = useRef<HTMLSpanElement>(null)
   const sheetBefore = useRef<Record<NodeKey, boolean> | null>(null)
 
   const continueDraft = () => {
@@ -438,17 +444,23 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
     onConnecting?.()
     setPhase('connect'); haptic([10, 40, 20]); chime('connect')
     const el = lensRef.current; const root = rootRef.current
-    if (el && root && !fxPrefs.calm) {
-      const r = el.getBoundingClientRect(); const R0 = root.getBoundingClientRect()
-      const fx = r.left - R0.left + r.width / 2; const fy = r.top - R0.top + r.height / 2
-      const z = large ? 1.14 : 1
-      const ps = r.width / 148                       // 父层缩放（确认关系时透镜被缩小）
-      const dx = (HEADER_AVATAR.x * z - fx) / ps; const dy = (HEADER_AVATAR.y * z - fy) / ps
-      const s = (HEADER_AVATAR.size * z) / r.width
-      setThread({ x: fx, y: fy })
+    const target = chatTarget.current?.getBoundingClientRect()
+    const frame = lensFrame.current?.getBoundingClientRect()
+    if (el && root && target && frame && !fxPrefs.calm) {
+      // A quick tap can arrive mid-zoom. Measure the stationary frame and use
+      // the settled pose, independent of that frame's focus and scale.
+      // Focusing the moving sheet may temporarily scroll its container.
+      const bounds = root.getBoundingClientRect()
+      const left = bounds.left - root.scrollLeft, top = bounds.top - root.scrollTop
+      const fx = frame.left - left + frame.width / 2
+      const fy = frame.top - top + frame.height / 2 - BOND_RISE
+      const dx = (target.left - left + target.width / 2 - fx) / BOND_SCALE
+      const dy = (target.top - top + target.height / 2 - fy) / BOND_SCALE
+      const s = target.width / (el.offsetWidth * BOND_SCALE)
+      setThread({ x: fx, y: fy, bottom: bounds.height })
       el.animate([
         { transform: 'translate(0px, 0px) scale(1)' },
-        { transform: `translate(0px, ${24 / ps}px) scale(0.92)`, offset: 0.28 },
+        { transform: `translate(0px, ${24 / BOND_SCALE}px) scale(0.92)`, offset: 0.28 },
         { transform: `translate(${dx}px, ${dy}px) scale(${s})` },
       ], { duration: 1000, delay: 380, easing: 'cubic-bezier(0.65, 0, 0.35, 1)', fill: 'forwards' })
       after(1500, done)
@@ -461,6 +473,15 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
   return (
     <div ref={rootRef} className="seek-root absolute inset-0 overflow-hidden text-ink select-none" data-tone={night ? 'night' : 'day'} data-phase={phase} data-step={phase === 'search' ? sub : undefined}>
       {showOrbit && night && <DeepField />}
+      {/* Measure at the chat's actual zoom. WebKit and Chromium scale rem spacing differently. */}
+      {phase === 'bond' && <div aria-hidden className="invisible pointer-events-none absolute inset-0" style={chatZoomStyle}>
+        <div className="direct-chat-header">
+          <div className="direct-chat-row">
+            <span className="h-11 w-11 shrink-0" />
+            <span ref={chatTarget} style={{ width: CHAT_AVATAR_SIZE, height: CHAT_AVATAR_SIZE }} />
+          </div>
+        </div>
+      </div>}
       {showOrbit && <Veil tone={night ? 'deep' : 'light'} className="inset-x-0 top-[18%] h-[60%]" style={{ maskImage: 'linear-gradient(to bottom, transparent, #000 25%, #000 75%, transparent)', WebkitMaskImage: 'linear-gradient(to bottom, transparent, #000 25%, #000 75%, transparent)', opacity: night ? (phase === 'console' ? 0.75 : 0.4) : 0.28, transition: 'opacity 1s' }} />}
 
       {/* ------------------------- 第一幕：坐标台 ------------------------- */}
@@ -624,14 +645,16 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
               {withPeople.length > 0 && <div className="mt-1.5 font-serif text-[15px]">{t('seek.with', { names: withPeople.map((p) => p.name).join('、') })}</div>}
             </div>
 
-            <div className="relative mt-5 h-[176px] w-[176px] shrink-0 transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]" style={{ transform: phase === 'bond' || phase === 'connect' ? 'translateY(-20px) scale(0.74)' : undefined }}>
+            <div ref={lensFrame} className="relative mt-5 h-[176px] w-[176px] shrink-0">
               {(phase !== 'search' || sub >= 4) && (
-                <div key={focusKey} className="absolute inset-0">
+                <div key={focusKey} className="absolute inset-0 transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]"
+                  style={{ transform: phase === 'bond' || phase === 'connect' ? `translateY(-${BOND_RISE}px) scale(${BOND_SCALE})` : undefined }}>
                   <ArcRing size={176} lit={lit} seq={phase === 'search' || focusKey > 0} step={110} track="var(--seek-orbit-track)" className={`seek-journey-ring absolute inset-0 transition-opacity duration-300 ${phase === 'connect' ? 'opacity-0' : ''}`} />
                   {face && <img src={face} alt="" aria-hidden className="absolute left-[14px] top-[14px] h-[148px] w-[148px] rounded-full object-cover split-l mix-blend-screen" style={{ filter: 'sepia(1) hue-rotate(140deg) saturate(3)' }} />}
                   {face && <img src={face} alt="" aria-hidden className="absolute left-[14px] top-[14px] h-[148px] w-[148px] rounded-full object-cover split-r mix-blend-screen" style={{ filter: 'sepia(1) hue-rotate(-20deg) saturate(3)' }} />}
                   <span ref={lensRef} className="absolute left-[14px] top-[14px] focus-in" style={{ width: 148, height: 148 }}>
-                    <Lens world={world} avatar={face} name={d.called} size={148} dark={night} glow={phase === 'reveal'} />
+                    <Lens world={world} avatar={face} name={d.called} size={148} dark={night} glow={phase === 'reveal'}
+                      shrinking={phase === 'connect' && !!thread} className={phase === 'connect' && thread ? 'seek-connect-lens' : ''} />
                   </span>
                 </div>
               )}
@@ -711,11 +734,19 @@ function SeekFlow({ people, nick, large, initialName = '', initialStory = '', on
           {/* 连接：光丝自此岸（屏幕底部）牵引至透镜 */}
           {phase === 'connect' && thread && (
             <svg className="absolute inset-0 z-[6] h-full w-full pointer-events-none" aria-hidden>
-              <defs><linearGradient id="connect-g" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stopColor="var(--seek-signal-gold)" stopOpacity="0" /><stop offset="0.4" stopColor="var(--seek-signal-gold)" /><stop offset="1" stopColor="var(--seek-action-fill)" /></linearGradient></defs>
-              <line className="seek-connect-thread" x1={thread.x} y1="100%" x2={thread.x} y2={thread.y} stroke="url(#connect-g)" strokeWidth="1.5" pathLength={1} strokeDasharray="1" style={{ strokeDashoffset: 1, animation: 'draw 0.42s cubic-bezier(0.16,1,0.3,1) forwards, fade 0.5s ease 0.9s reverse forwards' }} />
+              <defs>
+                <linearGradient id="connect-g" gradientUnits="userSpaceOnUse" x1="0" y1={thread.bottom} x2="0" y2={thread.y}>
+                  <stop stopColor="var(--color-sun)" stopOpacity="0" />
+                  <stop offset=".44" stopColor="var(--seek-signal-gold)" />
+                  <stop offset=".7" stopColor="#ffeadb" />
+                  <stop offset=".93" stopColor="var(--color-sky)" />
+                </linearGradient>
+              </defs>
+              <path className="seek-connect-thread" fill="none" stroke="url(#connect-g)" strokeWidth="1.5" pathLength={1} strokeDasharray="1"
+                d={`M${thread.x} ${thread.bottom} Q${thread.x + 24} ${(thread.bottom + thread.y) / 2} ${thread.x} ${thread.y}`} />
             </svg>
           )}
-          {phase === 'connect' && <div className="absolute inset-x-0 top-[120px] z-[7] text-center font-mono text-[11px] tracking-[0.3em] rise-in" style={{ animationDelay: '0.7s' }}><span className="seek-scene-tag inline-block rounded-full px-3 py-1.5">{t('seek.connected')}</span></div>}
+          {phase === 'connect' && <div role="status" className="absolute inset-x-0 top-[calc(var(--app-status-height)+80px)] z-[7] text-center font-mono text-[11px] tracking-[0.3em] rise-in" style={{ animationDelay: thread ? '.97s' : '0s' }}><span className="seek-scene-tag inline-block rounded-full px-3 py-1.5">{t('seek.connected')}</span></div>}
         </div>
       )}
 

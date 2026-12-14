@@ -213,9 +213,6 @@ export function clarity(p: Person): boolean[] {
   ]
 }
 
-/* 人物页头部头像的位置（寻找 → 建立连接时，透镜落在这里） */
-export const HEADER_AVATAR = { x: 79, y: 70, size: 34 }
-
 /* 信件「慢递」：下一个早上 8:00 */
 export function nextMorning(now = new Date()): number {
   const d = new Date(now)

@@ -2,6 +2,7 @@ import { useDirectVoice, serviceVoiceMessagesEnabled } from './useDirectVoice'
 import { useServiceChatVoices } from './serviceChatVoices'
 import { offlineModels, localChat, splitModels, stopReading, readOffline, referenceKey } from './mobile/offlineModels'
 import { roleVoice, type VoiceProfile } from './mobile/roleVoice'
+import { CHAT_AVATAR_SIZE } from './mobile/layout'
 import { isChatRecording } from './mobile/audioFocus'
 import { MemorySheet, type MemoryConfirmation } from './MemorySheet'
 import { useMemoryDraft } from './sessionDrafts'
@@ -60,7 +61,7 @@ export function speak(text: string, lang: Lang, profile?: VoiceProfile & { local
 }
 export function PersonSpace({ returnKey, person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, backdrop, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService, managed }: {
   returnKey?: object
-  person: Person; people: Person[]; chat?: Msg[]; draftOwner: string; origin?: Rect; landed?: boolean; startLetter?: boolean; startCall?: 'voice' | 'video'; focusMessageId?: number; readAloud: boolean
+  person: Person; people: Person[]; chat?: Msg[]; draftOwner: string; origin?: Rect; landed?: boolean | 'connected'; startLetter?: boolean; startCall?: 'voice' | 'video'; focusMessageId?: number; readAloud: boolean
   memoryContext?: Memory; onDismissMemoryContext?: () => void; serviceAccount?: boolean; serviceConversation?: ServiceConversation; memoryService?: MemoryService; letterService?: LetterService
   managed?: PersonManagement
   backdrop?: string
@@ -89,12 +90,16 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
     const a = self.current.animate([{ clipPath: `circle(150% at ${origin.x}px ${origin.y}px)` }, { clipPath: `circle(${origin.r}px at ${origin.x}px ${origin.y}px)` }], { duration: 205, easing: 'cubic-bezier(0.7,0,0.84,0)', fill: 'forwards' })
     a.onfinish = onBack
   }
-  const enter = origin && !landed ? 'rise-in' : landed ? 'animate-fade' : ''
+  // The connecting lens is already at its final size. Keep that portrait
+  // visible while the scenery and conversation behind it appear.
+  const connected = landed === 'connected'
+  const fadeIn = connected ? 'animate-fade' : ''
+  const enter = origin && !landed ? 'rise-in' : landed === true ? 'animate-fade' : ''
 
   return (
-    <div ref={self} className={`person-space absolute inset-0 overflow-hidden wb-${person.world} ${landed ? 'animate-fade' : ''}`} style={{ background: 'var(--chat-surface)' }}>
+    <div ref={self} className={`person-space absolute inset-0 overflow-hidden wb-${person.world} ${landed === true ? 'animate-fade' : ''}`} style={{ background: 'var(--chat-surface)' }}>
       {/* 世界远景：只作为会话的氛围 */}
-      <div className="chat-scene absolute inset-x-0 overflow-hidden" aria-hidden>
+      <div className={`chat-scene absolute inset-x-0 overflow-hidden ${fadeIn}`} aria-hidden>
         <div className="chat-scene-view absolute inset-0">
           {backdrop && failedBackdrop !== backdrop
             ? <img alt="" src={backdrop} className="h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => setFailedBackdrop(backdrop)} />
@@ -103,11 +108,11 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
         <div className="chat-scene-shade absolute inset-x-0 bottom-0" />
       </div>
 
-      <header inert={!!letter || storyOpen} className={`chat-header relative z-30 pt-[var(--app-status-height)] px-3 ${enter}`} style={{ animationDuration: '.18s' }}>
-        <div className="chat-topbar flex items-center gap-1 rounded-[22px] px-1.5 py-1.5">
+      <header inert={!!letter || storyOpen} className={`chat-header direct-chat-header relative z-30 ${enter}`} style={{ animationDuration: '.18s' }}>
+        <div className="chat-topbar direct-chat-row rounded-[22px]">
           <button onClick={back} aria-label={t('common.back')} className="chat-header-action h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft"><I.Back className="h-[22px] w-[22px]" /></button>
           <button onClick={onProfile} aria-label={t('profile.view')} className="chat-profile-link flex min-w-0 min-h-11 flex-1 items-center gap-1.5 rounded-2xl pr-2 text-left">
-            <Lens world={person.world} avatar={person.avatar} name={person.name} size={34} dark={night} />
+            <Lens world={person.world} avatar={person.avatar} name={person.name} size={CHAT_AVATAR_SIZE} dark={night} />
             <span className="ml-1 min-w-0 flex-1">
               <span className="flex items-center gap-1.5"><span className="min-w-0 font-semibold text-[17px] leading-tight text-ink truncate">{person.name}</span><AiBadge label={t('common.aiBadge')} /></span>
               <span className="chat-world-label block text-ink-soft truncate">{t(`world.${person.world}`)} · {w.code}</span>
@@ -118,7 +123,7 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
         </div>
       </header>
 
-      <div inert={!!letter || storyOpen} className="absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)]">
+      <div inert={!!letter || storyOpen} className={`absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)] ${fadeIn}`}>
         <TalkTab voiceSuspended={!!letter || storyOpen} returnKey={returnKey} serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
           memoryContext={memoryContext} onDismissMemoryContext={onDismissMemoryContext} captureOperationId={captureOperationId} captureRequestId={captureRequestId} onCaptureConsumed={onCaptureConsumed}
           onLetter={memory => setLetter(memory ?? true)} onGather={onGather} onGift={onGift} onReceivedGift={onReceivedGift} onProfile={onProfile} onEcho={onEcho} startCall={startCall} enter={enter} />

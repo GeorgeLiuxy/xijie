@@ -20,26 +20,14 @@
       <!-- Native keeps this one mark through bundle loading and local restoration. -->
       <div class="app-launch" role="status" aria-label="正在打开西界">
         <span aria-hidden="true">ELYNEAR</span>
+        <svg class="launch-trails" width="0" height="0" aria-hidden="true" fill="none" stroke-linecap="round">
+          <path class="launch-comet launch-warm" pathLength="100" />
+          <path class="launch-comet launch-cool" pathLength="100" />
+        </svg>
         <div class="launch-emblem" aria-hidden="true" hidden>
-          <svg class="launch-trails" viewBox="0 0 480 360" fill="none" stroke="currentColor" stroke-linecap="round">
-            <defs>
-              <path id="wing-trace" pathLength="100" d="M-16 288 C75 298 196 205 167 133 C146 81 57 142 111 204 C139 237 220 211 245 183" />
-            </defs>
-            <g class="launch-warm">
-              <use href="#wing-trace" opacity=".35" />
-              <use href="#wing-trace" class="launch-comet" />
-              <use href="#wing-trace" class="launch-spark" />
-            </g>
-            <g class="launch-cool" transform="rotate(180 245 183)">
-              <use href="#wing-trace" opacity=".35" />
-              <use href="#wing-trace" class="launch-comet" />
-              <use href="#wing-trace" class="launch-spark" />
-            </g>
-          </svg>
           <div class="launch-glass">
             <span class="brand-wing"></span><span class="brand-wing"></span>
           </div>
-          <div class="launch-flare"></div>
         </div>
       </div>
     </div>

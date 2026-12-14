@@ -53,7 +53,8 @@ export function Veil({ tone = 'deep', className = '', style }: { tone?: 'deep' |
 
 /* ------------------------------- 透镜 -------------------------------- */
 /* 每位联系人的入口：镜中是 TA 所在的世界，人像叠在其中 */
-export function Lens({ world, avatar, name, size = 52, arcs, className = '', style, dark, glow }: {
+export function Lens({ world, avatar, name, size = 52, arcs, className = '', style, dark, glow, shrinking }: {
+  shrinking?: boolean
   world: WorldId; avatar?: string; name?: string; size?: number; arcs?: boolean[]; className?: string; style?: React.CSSProperties; dark?: boolean; glow?: boolean
 }) {
   const w = WORLDS[world]
@@ -67,7 +68,8 @@ export function Lens({ world, avatar, name, size = 52, arcs, className = '', sty
   const pair = /^\p{Script=Han}{2}$/u.test(label)
   const [first, second] = Array.from(label)
   const fullPair = pair && size >= 40
-  const initial = fullPair ? label : pair && /^[阿小老大]/.test(label) ? second : first
+  const compactInitial = pair && /^[阿小老大]/.test(label) ? second : first
+  const initial = fullPair ? label : compactInitial
   const monogram = !showPortrait && initial
   const tint = monogram ? ((pair ? second : first).codePointAt(0) ?? 0) % 3 : undefined
   return (
@@ -80,7 +82,12 @@ export function Lens({ world, avatar, name, size = 52, arcs, className = '', sty
         </>}
         {showPortrait
           ? <img key={avatar} src={avatar} alt={name ?? ''} onError={() => setFailedPortrait(avatar)} className="absolute rounded-full object-cover" style={{ inset, width: size - inset * 2, height: size - inset * 2, maskImage: 'radial-gradient(circle, #000 64%, transparent 71%)', WebkitMaskImage: 'radial-gradient(circle, #000 64%, transparent 71%)' }} />
-          : <span className="lens-initial absolute inset-0 flex items-center justify-center font-serif" data-tint={tint} style={{ fontSize: size * (fullPair ? .32 : .4) }}>{initial}</span>}
+          : <span className="lens-initial absolute inset-0 flex items-center justify-center font-serif" data-tint={tint} style={{ fontSize: size * (fullPair ? .32 : .4) }}>
+              {shrinking && fullPair ? <>
+                <span className="lens-pair">{initial}</span>
+                <span aria-hidden className="lens-compact absolute">{compactInitial}</span>
+              </> : initial}
+            </span>}
         {!monogram && <span className="absolute inset-0 rounded-full" style={{ background: 'radial-gradient(circle at calc(30% + var(--tx, 0) * 14%) calc(24% + var(--ty, 0) * 14%), rgba(255,255,255,0.6), transparent 40%)', mixBlendMode: 'screen' }} />}
         <span className="absolute inset-0 rounded-full" style={{ boxShadow: `inset 0 0 0 1px ${dark ? 'rgba(174,194,255,0.6)' : 'rgba(255,255,255,0.78)'}, inset 0 0 ${Math.round(size / 5)}px rgba(255,243,220,0.35)` }} />
       </span>

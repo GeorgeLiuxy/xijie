@@ -3,6 +3,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
@@ -18,7 +19,7 @@ def verify(browser, root, case, platform):
                             is_mobile=True, has_touch=True, locale='zh-CN', service_workers='block',
                             color_scheme='light' if theme == 'night' else 'dark',
                             reduced_motion='reduce' if case == 'system' else 'no-preference')
-    errors, writes, missing = [], [], []
+    errors, writes, missing, media = [], [], [], []
     page.on('pageerror', lambda e: errors.append(str(e)))
     now = int(time.time() * 1000)
     snapshot = dict(version=1, accountId=str(uuid4()), sessionId=str(uuid4()), expiresAt=now + 60000,
@@ -34,10 +35,53 @@ def verify(browser, root, case, platform):
               const layer = document.querySelector('.native-launch')
               const animations = layer.getAnimations({subtree:true})
               window.opening = {night: layer.classList.contains('night'), animations: animations.length,
+                visibleTrails: !!layer.querySelector('.launch-trails')?.getClientRects().length,
                 hovering: animations.filter(a => a.animationName === 'launchHover').length}
               return {snapshot: setup.snapshot}
             }
             return {}
+          }
+        }
+        // Observe the first real touch before the page's capture listener can
+        // dismiss the launch layer. A second touch must never be necessary.
+        window.addEventListener('pointerdown', event => {
+          window.firstTap = {during: !!document.querySelector('.native-launch[data-into]'),
+            hitForm: !!event.target.closest('.auth-form button')}
+        }, {capture:true, once:true})
+        // Seek the mark and the SVG together. Measure the leading end of each
+        // painted dash in screen space, not just the number of paths in the DOM.
+        function measureTrails(layer, mark, landing, logo, duration) {
+          const svg = layer.querySelector('.launch-trails')
+          const paths = [...svg.querySelectorAll('.launch-comet')]
+          const motions = [landing, ...svg.getAnimations({subtree:true})]
+          const times = motions.map(a => a.currentTime)
+          const center = el => {
+            const r = el.getBoundingClientRect()
+            return {x:r.left + r.width / 2, y:r.top + r.height / 2}
+          }
+          const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
+          const point = (p, f) => p.getPointAtLength(f * p.getTotalLength()).matrixTransform(p.getScreenCTM())
+          const seek = f => motions.forEach(a => { a.currentTime = f * duration })
+          const sample = f => {
+            seek(f)
+            const body = center(mark)
+            const tips = paths.map(p => {
+              const style = getComputedStyle(p)
+              const length = p.pathLength.baseVal || p.getTotalLength()
+              return point(p, (parseFloat(style.strokeDasharray) - parseFloat(style.strokeDashoffset)) / length)
+            })
+            return {gap:Math.max(...tips.map(p => distance(p, body))), spread:distance(...tips),
+              opacity:Math.min(...paths.map(p => getComputedStyle(p).opacity * getComputedStyle(svg).opacity)),
+              remaining:tips.map(p => distance(p, center(logo)))}
+          }
+          try {
+            const start = sample(.26), middle = sample(.46)
+            const endGap = Math.max(...paths.map(p => distance(point(p, 1), center(logo))))
+            const colors = new Set(paths.map(p => getComputedStyle(p).stroke)).size
+            seek(.94)
+            return {start, middle, endGap, colors, faded:Number(getComputedStyle(svg).opacity)}
+          } finally {
+            motions.forEach((a,i) => { a.currentTime = times[i] })
           }
         }
         window.handoffs = []
@@ -45,7 +89,7 @@ def verify(browser, root, case, platform):
           for (const {target} of records) {
             const mark = target.querySelector('.launch-emblem')
             const logo = document.querySelector('.auth-root .auth-butterfly')
-            const animation = mark.getAnimations()[0]
+            const animation = mark.getAnimations().find(a => a.effect.target === mark && !a.effect.pseudoElement)
             if (!animation) throw Error('Missing handoff animation')
             const duration = animation.effect.getTiming().duration
             // The glass wings need to fold in opposite directions, even on a
@@ -66,6 +110,8 @@ def verify(browser, root, case, platform):
             const drift = b ? Math.max(...['x','y','width','height'].map(k => Math.abs(a[k] - b[k]))) : 0
             mark.dispatchEvent(new AnimationEvent('animationend', {pseudoElement:'::before'}))
             window.handoffs.push({into:target.dataset.into, drift, duration, folds,
+              trails:logo ? measureTrails(target, mark, animation, logo, duration) : null,
+              hiddenTrails:!target.querySelector('.launch-trails').getClientRects().length,
               retained:target.isConnected,
               transparent:getComputedStyle(target).pointerEvents === 'none' && target.getAttribute('aria-hidden') === 'true',
               sweeps:target.querySelectorAll('.launch-comet').length,
@@ -84,6 +130,8 @@ def verify(browser, root, case, platform):
         if route.request.method != 'GET':
             writes.append(route.request.url)
         url = route.request.url
+        if route.request.resource_type == 'media' or urlsplit(url).path.lower().endswith(('.mp4', '.webm', '.mov')):
+            media.append(url)
         if url == origin:
             return route.fulfill(path=root if root.is_file() else root / 'index.html')
         if url.startswith(origin + 'assets/'):
@@ -113,22 +161,31 @@ def verify(browser, root, case, platform):
         assert page.locator('.auth-body').evaluate('el => el.scrollHeight <= el.clientHeight + 1')
         if case == 'tap':
             login.tap()
+            assert page.evaluate('firstTap.during && firstTap.hitForm'), page.evaluate('firstTap')
             expect(page.locator('.auth-form')).to_contain_text('请联网后再登录')
             assert abs(login.bounding_box()['y'] - y) < 1
         expect(page.locator('.auth-root .auth-butterfly')).to_be_visible()
     expect(page.locator('.native-launch')).to_have_count(0)
+    expect(page.locator('video, .auth-identity :is(button, a[href], [role=button])')).to_have_count(0)
     if case == 'login':
         assert page.evaluate("""() => {
           const rect = document.querySelector('.auth-butterfly').getBoundingClientRect()
           const endY = innerHeight / 2 + parseFloat(landingMark.style.getPropertyValue('--land-y'))
           return Math.abs(rect.top + rect.height / 2 - endY) < 1
         }""")
+        # The butterfly is the resting brand mark, not a hit target.
+        before = page.evaluate('history.length')
+        box = page.locator('.auth-butterfly').bounding_box()
+        page.touchscreen.tap(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        expect(page.locator('video, [role=dialog]')).to_have_count(0)
+        assert page.evaluate('history.length') == before and page.url == origin
     page.evaluate("window.dispatchEvent(new Event('pageshow'))")
     opening, results = page.evaluate('[window.opening, window.handoffs]')
-    assert not (errors or writes or missing), (case, errors, writes, missing)
+    assert not (errors or writes or missing or media), (case, errors, writes, missing, media)
     assert opening['night'] == (theme == 'night') and (opening['animations'] == 0) == reduced, (case, opening)
     assert opening['hovering'] == (0 if reduced else 2), (case, opening)
     if reduced:
+        assert not opening['visibleTrails'], (case, opening)
         assert not results, results
     else:
         assert len(results) == 1, results
@@ -138,6 +195,14 @@ def verify(browser, root, case, platform):
         assert handoff['into'] == ('home' if case == 'cached' else 'login'), results
         assert handoff['retained'] and handoff['ready'] and handoff['transparent'] and handoff['sweeps'] == 2, results
         assert 0 < handoff['duration'] < 650 and handoff['drift'] < 1, results
+        assert handoff['hiddenTrails'] == (case == 'cached'), results
+        if case != 'cached':
+            trace = handoff['trails']
+            assert trace['colors'] == 2 and trace['endGap'] < 16 and trace['faded'] < .05, trace
+            for sample in (trace['start'], trace['middle']):
+                assert sample['gap'] < 32 and sample['spread'] > 2 and sample['opacity'] > .1, trace
+            # Both strokes follow the butterfly toward one target.
+            assert all(a > b + 5 for a, b in zip(trace['start']['remaining'], trace['middle']['remaining'])), trace
     print(platform, case, opening, results)
     page.close()
 

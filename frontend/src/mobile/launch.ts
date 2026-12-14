@@ -19,6 +19,43 @@ export function startNativeLaunch() {
 
 let endTransition: (() => void) | undefined
 
+// The mark moves relative to its own box. The wake stays on the surface behind
+// it, in surface coordinates. Both follow the same curve and easing, without
+// reading layout or updating React on every frame.
+export function plotFlight(surface: HTMLElement, mark: HTMLElement, target?: DOMRect) {
+  const width = mark.offsetWidth
+  const height = mark.offsetHeight
+  if (!width || !height) return
+  const cx = surface.clientWidth / 2, cy = surface.clientHeight / 2
+  const startX = target ? 0 : -.29 * width
+  const startY = target ? 0 : .52 * height
+  const dx = target ? target.left + target.width / 2 - cx : 0
+  const dy = target ? target.top + target.height / 2 - cy : 0
+  const scale = target ? target.width / width : 1
+  mark.style.setProperty('--land-x', dx + 'px')
+  mark.style.setProperty('--land-y', dy + 'px')
+  mark.style.setProperty('--land-scale', String(scale))
+  if (!CSS.supports('offset-path', 'path("M0 0 L1 1")')) return
+
+  const bend = Math.min(width * .57, Math.hypot(dx - startX, dy - startY) * .76)
+  const travel = dy - startY
+  function arc(x: number, y: number, wing: number) {
+    return [
+      'M', x + startX + wing * 5, y + startY,
+      'C', x + startX + bend + wing * 16, y + startY + travel * .08,
+      x + dx + bend * .62 + wing * 12, y + dy + travel * .02,
+      x + dx + wing * 5, y + dy,
+    ].join(' ')
+  }
+  mark.style.setProperty('--flight', 'path("' + arc(width / 2, height / 2, 0) + '")')
+  const trails = surface.querySelector<SVGSVGElement>('.launch-trails')
+  if (!trails) return
+  trails.style.setProperty('--tail-origin', (cy + startY) + 'px')
+  trails.style.setProperty('--rise', Math.max(1, -travel) + 'px')
+  trails.querySelector('.launch-warm')?.setAttribute('d', arc(cx, cy, -1))
+  trails.querySelector('.launch-cool')?.setAttribute('d', arc(cx, cy, 1))
+}
+
 export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
   const layer = document.querySelector<HTMLElement>('body > .native-launch')
   if (!layer) return
@@ -38,19 +75,19 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
   if (logo) {
     // A live sign-in policy can replace the short local entry with a phone
     // form mid-flight. Retarget from the original, untransformed centre.
-    const from = emblem.getBoundingClientRect()
     const aim = () => {
       const to = logo.getBoundingClientRect()
-      if (!to.width || !from.width) return false
-      emblem.style.setProperty('--land-x', `${to.left - from.left + (to.width - from.width) / 2}px`)
-      emblem.style.setProperty('--land-y', `${to.top - from.top + (to.height - from.height) / 2}px`)
-      emblem.style.setProperty('--land-scale', String(to.width / from.width))
+      if (!to.width || !emblem.offsetWidth) return false
+      plotFlight(layer, emblem, to)
       return true
     }
     if (!aim()) return layer.remove()
     if (typeof ResizeObserver !== 'undefined') {
       resize = new ResizeObserver(aim)
       resize.observe(logo.closest('.auth-identity') ?? logo, { box: 'border-box' })
+      resize.observe(logo)
+      const body = logo.closest('.auth-body')
+      if (body) resize.observe(body)
     }
   }
   // Skip on the first interaction without swallowing it. The page is live

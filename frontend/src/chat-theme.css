@@ -125,7 +125,6 @@
   .person-space .chat-entry-input, .gathering .chat-composer textarea { max-height: min(88px, 20vh); max-height: min(88px, 20dvh); }
 }
 @media (max-width: 360px) {
-  .person-space .chat-topbar { gap: 0; padding-inline: 2px; }
   .person-space .chat-profile-link { padding-inline-end: 1px; gap: 2px; }
   .person-space .chat-header-action:not(.w-11) { max-width: 72px; padding-inline: 3px; font-size: 12px; line-height: 1.2; }
 }

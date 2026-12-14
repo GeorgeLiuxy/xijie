@@ -28,6 +28,9 @@ def verify(browser, origin, zh):
             return route.abort()
         if not path.startswith('/v1/'):
             return route.continue_()
+        if path == '/v1/operations/resolve':
+            assert req.method == 'POST'
+            return route.fulfill(json={'campaign': None})
         meta, data = {'nextCursor': None}, []
         if req.method != 'GET':
             assert req.method == 'POST' and path == '/v1/person-drafts'
@@ -45,8 +48,6 @@ def verify(browser, origin, zh):
             data = dict(id=session, accountId=account, expiresAt='2099-12-10T12:00:00.000Z')
         elif path == '/v1/accounts/me':
             data = dict(id=account, displayName='Ari', capabilities=dict(privateStoryDrafts=True))
-        elif path == '/v1/operations/resolve':
-            return route.fulfill(json={'campaign': None})
         route.fulfill(json={'data': data, 'meta': meta})
 
     def button(cn, en):

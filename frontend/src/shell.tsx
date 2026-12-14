@@ -10,6 +10,7 @@ import type { Theme, User } from './model'
 import { WORLDS } from './worlds'
 import { I, Sheet, Switch, Toast, haptic, chime, fxPrefs, useStatusTone, NightCtx, type BarTone } from './ui'
 import { isNativeRuntime, useBrowserBackStep, useNativeBack } from './mobile/back'
+import { plotFlight } from './mobile/launch'
 import { ContextSheet } from './mobile/ContextSheet'
 import { authorizeDemoProvider, DEMO_SMS_CODE, requestDemoSms, verifyDemoSms, type SmsChallenge } from './auth/preview'
 import { IdentityRequestError, type IdentityNotice } from './auth/useIdentitySession'
@@ -29,7 +30,6 @@ import type { AccountAuthenticationControls, AuthenticationMethods, PasswordPoli
 import { socialFailure } from './auth/password'
 import { PasswordLogin, PasswordSetup } from './auth/PasswordSetup'
 import { nationalPhoneInput, phoneInputError } from './auth/phoneNumber'
-import { FilmButton } from './films/GlassWings'
 import './auth-theme.css'
 import './me.css'
 
@@ -65,19 +65,24 @@ export function StatusBar({ tone }: { tone: BarTone }) {
 }
 
 /** A single brand lockup stays mounted while the form beneath it changes. */
-function AuthBrand({ playing = false, onPlayFilm }: { playing?: boolean; onPlayFilm?: () => void }) {
+function AuthBrand({ playing = false }: { playing?: boolean }) {
   const { t } = useI18n()
+  const mark = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    const logo = mark.current
+    const surface = logo?.parentElement
+    if (!playing || !surface || !logo) return
+    plotFlight(surface, logo)
+  }, [playing])
   return <div className="auth-brand auth-identity">
-    <div className="auth-logo">
-      {playing && <div className="auth-horizon" aria-hidden>
-        <div className="auth-veil" />
-        <div className="auth-ray" /><div className="auth-ray" />
-        <span className="auth-point" />
-      </div>}
-      <span className="auth-butterfly" aria-hidden>
+    <div className="auth-logo" aria-hidden>
+      {playing && <svg className="launch-trails" fill="none" strokeLinecap="round">
+        <path className="launch-comet launch-warm" pathLength={100} />
+        <path className="launch-comet launch-cool" pathLength={100} />
+      </svg>}
+      <span className="auth-butterfly" ref={mark}>
         {playing && <><span className="brand-wing" /><span className="brand-wing" /></>}
       </span>
-      {onPlayFilm && <FilmButton logo onPlay={onPlayFilm} />}
     </div>
     <h1 className="auth-wordmark"><span lang="en">{t('brand.en')}</span><span lang="zh">{t('brand.cn')}</span></h1>
   </div>
@@ -103,7 +108,7 @@ export function ReturnSplash({ worlds, checking = false }: { worlds: WorldId[]; 
 }
 
 /* ============================== 登录 ============================== */
-/* 界启动画与登录是同一个连续画面：光点 → 地平线 → 两道分离 → 界膜 → 西界 */
+/* 启动时的蝶翼在登录页原位落定，触摸或聚焦立即结束。 */
 export type EmbeddedAuthControls = {
   localEntry?: boolean
   offline?: boolean
@@ -128,7 +133,7 @@ export type EmbeddedAuthControls = {
   providerProgress?: 'waiting' | 'processing' | 'unconfirmed'
 }
 
-type AuthFlowProps = { intro: boolean; onPlayFilm?: () => void; onTheme?: (theme: Theme) => void; onCancel?: () => void; onGuest?: () => void; onExplore?: () => void; onCancelDeletion?: () => void; onOpenReceipt?: () => void; method?: 'sms' | 'password'; onMethodChange?: (method: 'sms' | 'password') => void; message?: string } & (
+type AuthFlowProps = { intro: boolean; onTheme?: (theme: Theme) => void; onCancel?: () => void; onGuest?: () => void; onExplore?: () => void; onCancelDeletion?: () => void; onOpenReceipt?: () => void; method?: 'sms' | 'password'; onMethodChange?: (method: 'sms' | 'password') => void; message?: string } & (
   | { onDone: (user: User) => void; embedded?: never }
   | { embedded: EmbeddedAuthControls; onDone?: never }
 )
@@ -172,7 +177,7 @@ function usePhonePolicy(embedded?: EmbeddedAuthControls) {
   }
 }
 
-export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore, onPlayFilm, onCancelDeletion, onOpenReceipt, embedded, method: selectedMethod = 'sms', onMethodChange, message: externalMessage }: AuthFlowProps) {
+export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore, onCancelDeletion, onOpenReceipt, embedded, method: selectedMethod = 'sms', onMethodChange, message: externalMessage }: AuthFlowProps) {
   const { policy: phonePolicy, retry: retryPhonePolicy, refresh: refreshPhonePolicy } = usePhonePolicy(embedded)
   const settings = embedded?.loginPolicy
   // PasswordLogin scopes in-flight submissions to the policy object. Keep it
@@ -286,7 +291,7 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
   const resendIn = matchingChallenge ? Math.max(0, Math.ceil((matchingChallenge.resendAt - now) / 1000)) : 0
   const retryIn = Math.max(0, Math.ceil((retryAt - now) / 1000))
   const expired = step === 'code' && (!matchingChallenge || now >= matchingChallenge.expiresAt)
-  useEffect(() => { if (!playing) return; const id = window.setTimeout(() => setPlaying(false), 1250); return () => clearTimeout(id) }, [playing])
+  useEffect(() => { if (!playing) return; const id = window.setTimeout(() => setPlaying(false), 720); return () => clearTimeout(id) }, [playing])
   useEffect(() => () => {
     activeRequest.current?.abort()
   }, [])
@@ -778,7 +783,7 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
         )}
 
         <div className="auth-body scroll-quiet">
-          <AuthBrand playing={playing} onPlayFilm={!blocked && !backStep && !onCancel && !resettingPassword && (!embedded || landing) ? onPlayFilm : undefined} />
+          <AuthBrand playing={playing} />
           {onCancel && step === 'phone' && <div className="auth-brand auth-switch-brand">
             <h2 className="auth-step-heading">{t('me.switch')}</h2>
             <p className="auth-secondary mt-2 text-[14px]">{t('me.switch.body')}</p>
@@ -1132,10 +1137,9 @@ function ManagePasswordEntry({ service, disabled, zh, open, bind, google }: { se
   </button></>
 }
 
-export function MePage({ user, onDays, onPlayFilm, postage, vouchers, onNick, onLogout, onSwitchAccount, large, onToggleLarge, readAloud, onToggleRead, calm, onToggleCalm, haptics, onToggleHaptics, sound, onToggleSound, theme, onTheme, onGifts, onInvite, onUnavailable, serviceAccount = false, accountBusy = false, accountNotice, aiPermission, dataRights, authentication, rightsReturn, onRightsReturnConsumed, onLeaveDeletion }: {
+export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSwitchAccount, large, onToggleLarge, readAloud, onToggleRead, calm, onToggleCalm, haptics, onToggleHaptics, sound, onToggleSound, theme, onTheme, onGifts, onInvite, onUnavailable, serviceAccount = false, accountBusy = false, accountNotice, aiPermission, dataRights, authentication, rightsReturn, onRightsReturnConsumed, onLeaveDeletion }: {
   user: User; postage?: number; vouchers?: number; onNick?: (n: string) => void | boolean | Promise<void|boolean>; onLogout: () => void
   onDays?: () => void
-  onPlayFilm: () => void
   onSwitchAccount: (trigger: HTMLButtonElement | null) => void
   large: boolean; onToggleLarge: () => void; readAloud: boolean; onToggleRead: () => void; calm: boolean; onToggleCalm: () => void
   haptics: boolean; onToggleHaptics: () => void; sound: boolean; onToggleSound: () => void; theme: Theme; onTheme: (t: Theme) => void
@@ -1282,7 +1286,6 @@ export function MePage({ user, onDays, onPlayFilm, postage, vouchers, onNick, on
             {status && <MeSettingRow label={zh ? '账号状态与申诉' : 'Account status and appeals'} icon={<ShieldCheck />} onClick={status.open} />}
           </div>
         </section>
-        <FilmButton onPlay={onPlayFilm} />
       </div>
 
       {scrolled && <div aria-hidden className="me-status-cover" />}

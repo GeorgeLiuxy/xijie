@@ -364,44 +364,6 @@
   .auth-alternatives button:active { transform: none; }
 }
 
-/* The opening stays interruptible. The horizon splits around the mark itself. */
-.auth-horizon {
-  position: absolute;
-  inset: 0 -80%;
-  animation: authDissolve .38s ease .77s both;
-}
-.auth-ray, .auth-point { position: absolute; top: 50%; }
-.auth-point {
-  left: 50%; margin: -4px;
-  width: 8px; height: 8px;
-  background: white; border-radius: 50%;
-  box-shadow: 0 0 22px 6px #ff986a;
-  animation: bootPoint .53s ease-out both;
-}
-.auth-ray {
-  width: 100%;
-  --split: -62px;
-  animation: bootSplit .45s ease-in-out .32s both;
-}
-.auth-ray + .auth-ray { --split: 62px; }
-.auth-ray::before {
-  content: ''; display: block; height: 1px;
-  background: linear-gradient(to right, transparent, #ff975f 28%, white, #4797ff 72%, transparent);
-  animation: bootLine .36s ease-out .09s both;
-}
-.auth-veil {
-  position: absolute;
-  inset: calc(50% - 62px) 0;
-  background: linear-gradient(110deg, transparent 10%, #ff976448, #ffffff70, #86d3ff52, transparent 90%);
-  animation: bootVeil .45s ease .32s both;
-}
-.auth-root[data-playing=true] .auth-butterfly { animation: authWings .6s cubic-bezier(.22,.8,.34,1) .44s both; }
-.auth-root[data-playing=true] .auth-wordmark { animation: riseIn .4s ease-out .58s both; }
-@keyframes authDissolve { to { opacity: 0; } }
-@keyframes authWings {
-  from { opacity: 0; transform: translateY(4px) scale(.76); }
-  to { opacity: 1; transform: none; }
-}
 .auth-guest::before { height: min(45%, 340px); opacity: .69; }
 .auth-guest-body { padding-bottom: calc(var(--app-safe-bottom) + 26px); }
 .auth-guest-body > h1 { font-weight: 500; line-height: 1.35; }
