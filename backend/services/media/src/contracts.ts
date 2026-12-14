@@ -197,6 +197,8 @@ export type MediaRow = {
   chat_client_message_id:string|null
 
   purpose: string
+  private_direct: boolean
+  private_recovery_blocked: boolean
 
   status: string
 

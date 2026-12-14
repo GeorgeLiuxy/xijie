@@ -159,7 +159,16 @@ function securityMetadata(domain, rowsByTable) {
       core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(r=>normalized(r,true)))})
       const completed=records.filter(r=>{const v=decoded(r,name);return !['created','connecting','connected','ending'].includes(v.state)&&v.failure_code!=='RESTORE_RECONCILIATION_REQUIRED'});core.push({name:name+':completed',count:completed.length,digest:digestRecords(completed.map(r=>normalized(r,false)))})
     }
-    if (!operational.has(table) && table !== 'accounts' && !(domain === 'logto' && logtoSessionTables.has(table))) core.push({ name, count: records.length, digest: digestRecords(records) })
+    if (domain==='media' && table==='media_objects') {
+      // The raw checkpoint still covers every column. Only quarantine's
+      // before/after comparison may ignore this one operational bit.
+      core.push({name,count:records.length,digest:digestRecords(records.map(record=>{
+        const row=decoded(record,name)
+        if(row.private_direct!==true || !Object.hasOwn(row,'private_recovery_blocked'))return record
+        delete row.private_recovery_blocked
+        return stable(row)
+      }))})
+    } else if (!operational.has(table) && table !== 'accounts' && !(domain === 'logto' && logtoSessionTables.has(table))) core.push({ name, count: records.length, digest: digestRecords(records) })
     for (const record of records) {
       const row = decoded(record, name)
       if(table==='person_photo_updates')resources.push({accountId:row.account_id,kind:'person_photo_update',id:row.draft_id,version:row.photo_version,state:row.state,digest:hash(record)})
@@ -282,6 +291,7 @@ export async function quarantine(runtime, target) {
   if(target.kind!=='target'||!target.runId)throw new Error('Quarantine requires an owned isolated recovery target')
   const before=await capture(runtime,target),{tables,queues}=await catalog(runtime,target)
   const available=new Set(tables.map(t=>t.schema+'.'+t.name)),commands=[],counts={}
+  let privateMedia=false
   const required=(names)=>{for(const name of names)if(!available.has('public.'+name))throw new Error('Expected recovery table is missing: '+name)}
   if(target.domain==='identity'){
     required(['accounts','app_sessions','app_session_slots','auth_attempts','auth_sms_challenges','data_requests','data_request_receipts','data_exports','data_export_grants'])
@@ -371,6 +381,12 @@ export async function quarantine(runtime, target) {
   }
   else if(target.domain==='media'){
     required(['media_objects','media_upload_slots','media_use_grants','media_jobs','media_account_write_gates','media_commands','media_erase_receipts'])
+    const columns=await runtime.query(target,"SELECT attname AS name FROM pg_attribute WHERE attrelid='public.media_objects'::regclass AND NOT attisdropped AND attname IN ('private_direct','private_recovery_blocked')")
+    if(columns.length){
+      if(columns.length!==2)throw new Error('Incomplete private media recovery schema')
+      privateMedia=true
+      commands.push('UPDATE public.media_objects SET private_recovery_blocked=true WHERE private_direct AND NOT private_recovery_blocked')
+    }
     const moderation=['media_moderation_cases','media_moderation_commands','media_moderation_audit']
     if(moderation.some(n=>available.has('public.'+n))){required(moderation);commands.push('UPDATE public.media_moderation_cases SET recovery_blocked=true WHERE NOT recovery_blocked')}
     commands.push("UPDATE public.media_upload_slots SET state='revoked',attempt_id=NULL,lease_until=NULL,ended_at=GREATEST(created_at,clock_timestamp()),version=version+1 WHERE state IN ('active','uploading','uploaded')",
@@ -519,6 +535,11 @@ export async function quarantine(runtime, target) {
   if(target.domain==='media'){
     const rows=await runtime.query(target,"SELECT (SELECT count(*) FROM public.media_upload_slots WHERE state IN ('active','uploading','uploaded') OR attempt_id IS NOT NULL OR lease_until IS NOT NULL)::text AS usable_uploads,(SELECT count(*) FROM public.media_jobs WHERE state IN ('queued','running','failed') OR attempt_id IS NOT NULL OR lease_until IS NOT NULL)::text AS executable_media_jobs")
     Object.assign(counts,rows[0]);assertions.mediaUploadsAndJobsBlocked=Object.values(rows[0]).every(value=>value==='0'||value===0)
+    if(privateMedia){
+      const [row]=await runtime.query(target,'SELECT count(*)::text AS unblocked_private_media FROM public.media_objects WHERE private_direct AND private_recovery_blocked IS NOT TRUE')
+      Object.assign(counts,row)
+      assertions.privateMediaBlocked=String(row?.unblocked_private_media)==='0'
+    }
     if(available.has('public.media_moderation_cases')){const rows=await runtime.query(target,'SELECT count(*)::text AS executable_media_moderation FROM public.media_moderation_cases WHERE NOT recovery_blocked');Object.assign(counts,rows[0]);assertions.mediaModerationBlocked=String(rows[0].executable_media_moderation)==='0'}
     if(available.has('public.person_voice_assets')){const rows=await runtime.query(target,"SELECT ((SELECT count(*) FROM public.person_voice_assets WHERE NOT recovery_blocked)+(SELECT count(*) FROM public.person_voice_jobs WHERE state IN('queued','running','failed') OR attempt_id IS NOT NULL OR lease_until IS NOT NULL)+(SELECT count(*) FROM public.person_voice_upload_slots WHERE state IN('active','uploading','uploaded') OR attempt_id IS NOT NULL OR lease_until IS NOT NULL))::text AS executable_person_voices");Object.assign(counts,rows[0]);assertions.personVoicesBlocked=String(rows[0].executable_person_voices)==='0'}
   }

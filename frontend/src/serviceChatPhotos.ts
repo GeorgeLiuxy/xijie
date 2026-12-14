@@ -52,8 +52,21 @@ export class ChatPhotoUpload {
   readonly media: MediaClient
   intent?: ChatPhotoIntent
   private prepared?: PreparedPhoto
+  private previewUrl?: string
   private lifetime = new AbortController()
   get needsSelection() { return !!this.intent && !this.intent.media && !this.prepared }
+  get preview() { return this.previewUrl }
+  clearPreview() {
+    if (this.previewUrl) URL.revokeObjectURL(this.previewUrl)
+    this.previewUrl = undefined
+  }
+  private stage(photo: PreparedPhoto) {
+    this.current()
+    this.clearPreview()
+    this.prepared = photo
+    // Only the validated upload can be shown. Never add this URL to a retry journal.
+    try { this.previewUrl = URL.createObjectURL(photo.blob) } catch { /* Sending still works without a preview. */ }
+  }
   constructor(readonly context: MediaContext, readonly personId: string, readonly conversationId: string, readonly capture?: CaptureTransaction) {
     if (capture && (capture.owner.accountId !== context.accountId || capture.owner.sessionId !== context.sessionId || capture.owner.personId !== personId || capture.owner.conversationId !== conversationId)) throw new MediaError(409, 'PHOTO_TARGET_CHANGED')
     this.media = new MediaClient(context, 'conversation_attachment', conversationId, capture?.journal)
@@ -118,7 +131,7 @@ export class ChatPhotoUpload {
     if (this.intent && (this.intent.metadata.sha256 !== photo.sha256 || this.intent.metadata.byteSize !== photo.byteSize || this.intent.metadata.mimeType !== photo.mimeType)) throw new MediaError(409, 'PHOTO_INTENT_PENDING')
     const { blob: _blob, ...metadata } = photo
     if (!this.intent) await this.save({ personId: this.personId, conversationId: this.conversationId, clientMessageId: crypto.randomUUID(), key: crypto.randomUUID(), metadata })
-    this.prepared = photo
+    this.stage(photo)
   }
   async selectPrepared(photo: PreparedPhoto) {
     this.current(); this.capture?.current()
@@ -127,7 +140,7 @@ export class ChatPhotoUpload {
     const { blob: _blob, ...metadata } = photo
     if (this.intent && (this.intent.metadata.sha256 !== metadata.sha256 || this.intent.metadata.byteSize !== metadata.byteSize || this.intent.metadata.mimeType !== metadata.mimeType)) throw new MediaError(409, 'PHOTO_INTENT_PENDING')
     await this.save(this.intent ?? { personId: this.personId, conversationId: this.conversationId, clientMessageId: this.capture.operationId, key: this.capture.operationId, metadata })
-    this.prepared = photo
+    this.stage(photo)
   }
   async ready(reviewed?: PostPhoto): Promise<ChatPhotoIntent & { media: PostPhoto }> {
     this.current()
@@ -147,6 +160,7 @@ export class ChatPhotoUpload {
   }
   async finish() {
     this.current()
+    this.clearPreview()
     if (this.capture && this.intent) { await this.retireLocal(this.intent.key, false); return }
     if (this.intent) await this.media.forgetUpload([this.intent.metadata], this.intent.clientMessageId, this.intent.key)
     this.current()
@@ -190,5 +204,5 @@ export class ChatPhotoUpload {
     if (this.intent?.key !== this.intent?.clientMessageId) throw new MediaError(409, 'PHOTO_RETRY_CHANGED')
     await this.retireLocal(expectedKey, false, true)
   }
-  dispose() { this.lifetime.abort(); this.prepared = undefined; this.media.dispose() }
+  dispose() { this.lifetime.abort(); this.clearPreview(); this.prepared = undefined; this.media.dispose() }
 }

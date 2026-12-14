@@ -75,6 +75,7 @@ export class MediaEngine {
   }
 
   async authority(r: MediaRow) {
+    if (r.private_recovery_blocked) throw missing()
     capturedAuthority(await this.store.dependencies.account(r.account_id), r)
 
     if (r.purpose === "person_photo")
@@ -216,7 +217,8 @@ export class MediaEngine {
       if (input.length !== m.declared_bytes || hash(input) !== m.input_sha256)
         throw new MediaError(422, "MEDIA_UPLOAD_MISMATCH")
 
-      const review = this.store.moderation.config.mode==='manual'
+      const needsReview = this.store.moderation.requiresReview(m)
+      const review = needsReview
         ? await this.store.moderation.current(m.account_id,m.id,m.version) : undefined
       let outputKey=review?.image.objectKey??job.output_key!
       let out:Awaited<ReturnType<typeof normalize>>
@@ -235,7 +237,7 @@ export class MediaEngine {
         outputWritten=true
       }
 
-      if(this.store.moderation.config.mode==='manual') {
+      if(needsReview) {
         const decision=review??await this.store.moderation.ensure(m,{objectKey:outputKey,sha256:hash(out.data),byteSize:out.data.length,width:out.width,height:out.height})
         // The review now owns its immutable evidence. Purge/erasure cleans it,
         // including a crash after parking, instead of this attempt deleting it.
@@ -265,7 +267,7 @@ export class MediaEngine {
 
       await this.store.tx(job.account_id, async (db) => {
         const media=await this.store.row(job.account_id,job.media_id,db,true)
-        if(media.status!=='verifying'||media.version!==job.media_version)throw missing()
+        if(media.private_recovery_blocked||media.status!=='verifying'||media.version!==job.media_version)throw missing()
         const current = (
           await db.query(
             "SELECT * FROM media_jobs WHERE id=$1 AND attempt_id=$2 AND state='running' AND lease_until>clock_timestamp() FOR UPDATE",
@@ -276,7 +278,7 @@ export class MediaEngine {
 
         if (!current) throw missing()
 
-        if(!await this.store.moderation.approved(db,job.account_id,job.media_id,job.media_version,hash(out.data),outputKey))throw new MediaError(423,'MEDIA_REVIEW_PENDING')
+        if(this.store.moderation.requiresReview(media) && !await this.store.moderation.approved(db,job.account_id,job.media_id,job.media_version,hash(out.data),outputKey))throw new MediaError(423,'MEDIA_REVIEW_PENDING')
 
         const result = await db.query(
           "UPDATE media_objects SET status='ready',mime_type=$4,byte_size=$5,sha256=$6,width=$7,height=$8,object_key=$9,failure_code=NULL,version=version+1,verified_at=clock_timestamp(),updated_at=clock_timestamp() WHERE account_id=$1 AND id=$2 AND version=$3 AND status='verifying' RETURNING id",
@@ -473,7 +475,7 @@ export class MediaEngine {
 
     const rows = (
       await this.store.pool.query(
-        "SELECT m.*,u.post_id,u.media_version,u.confirmed_at,u.created_at AS binding_created_at,pg.last_bound_at FROM media_objects m JOIN media_account_write_gates g ON g.account_id=m.account_id LEFT JOIN media_use_grants u ON u.account_id=m.account_id AND u.media_id=m.id AND u.state='active' LEFT JOIN media_person_grants pg ON pg.account_id=m.account_id AND pg.media_id=m.id AND pg.state='active' WHERE g.erased_at IS NULL AND(m.status='ready' OR(m.status='awaiting_upload' AND m.updated_at<clock_timestamp()-interval '30 minutes')) ORDER BY m.last_source_checked_at NULLS FIRST,m.id LIMIT 50",
+        "SELECT m.*,u.post_id,u.media_version,u.confirmed_at,u.created_at AS binding_created_at,pg.last_bound_at FROM media_objects m JOIN media_account_write_gates g ON g.account_id=m.account_id LEFT JOIN media_use_grants u ON u.account_id=m.account_id AND u.media_id=m.id AND u.state='active' LEFT JOIN media_person_grants pg ON pg.account_id=m.account_id AND pg.media_id=m.id AND pg.state='active' WHERE g.erased_at IS NULL AND NOT m.private_recovery_blocked AND(m.status='ready' OR(m.status='awaiting_upload' AND m.updated_at<clock_timestamp()-interval '30 minutes')) ORDER BY m.last_source_checked_at NULLS FIRST,m.id LIMIT 50",
       )
     ).rows
 
@@ -489,8 +491,11 @@ export class MediaEngine {
           continue
         }
 
-        if(this.store.moderation.config.mode==='manual')try { await this.store.reviewed(r) } catch(error) {
-          if(!(error instanceof MediaError&&error.code==='MEDIA_REVIEW_PENDING'))throw error
+        if(this.store.moderation.requiresReview(r))try { await this.store.reviewed(r) } catch(error) {
+          // A missing source may prevent a legacy review from opening. Let the
+          // normal source check below establish whether the binding is gone.
+          // Never revoke based on a review failure or an unavailable service.
+          if(!(error instanceof MediaError && ['MEDIA_REVIEW_PENDING','MEDIA_REVIEW_SOURCE_CHANGED'].includes(error.code)))throw error
         }
 
         if (r.purpose === "person_photo") {

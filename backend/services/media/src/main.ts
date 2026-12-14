@@ -15,7 +15,7 @@ const config = readConfig(),
 pool.on("error", () => console.error("Media database interrupted."))
 try {
   await pool.query("SELECT 1 FROM media_schema_migrations LIMIT 1")
-  await pool.query("SELECT 1 FROM media_objects LIMIT 1")
+  await pool.query("SELECT private_direct, private_recovery_blocked FROM media_objects LIMIT 1")
   await pool.query('SELECT 1 FROM media_conversation_grants LIMIT 1')
   await pool.query('SELECT 1 FROM person_voice_assets LIMIT 1')
   await pool.query('SELECT 1 FROM media_moderation_cases LIMIT 1')

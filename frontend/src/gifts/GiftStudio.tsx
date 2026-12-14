@@ -39,6 +39,7 @@ export type GiftStudioProps = {
   onOpenGoal?: (id: string) => void
   onWatch: (receipt: GiftReceipt) => void
   watchBusy?: boolean
+  capture?: { id: string; src: string }
   onReceived?: (id: string) => void
   initialTab?: StudioTab
   initialGift?: string
@@ -56,7 +57,7 @@ const makeId = () => crypto.randomUUID()
 const categories: GiftCategory[] = ['emotion', 'care', 'pet', 'home', 'collection', 'scenery', 'experience', 'journey']
 
 
-export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat, onInvite, onPurchase, onGoal, onOpenGoal, onWatch, watchBusy = false, onReceived, initialTab = 'catalog', initialGift, initialSource, initialReceipt, onReceipt, compact = false, inContext = false, onExpand, onBusyChange, large = false,serviceGoals }: GiftStudioProps) {
+export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat, onInvite, onPurchase, onGoal, onOpenGoal, onWatch, watchBusy = false, capture, onReceived, initialTab = 'catalog', initialGift, initialSource, initialReceipt, onReceipt, compact = false, inContext = false, onExpand, onBusyChange, large = false,serviceGoals }: GiftStudioProps) {
   const { lang, t } = useI18n()
   const zh = isZh(lang)
   const text = (cn: string, en: string) => zh ? cn : en
@@ -331,6 +332,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
 
   let content
   if (confirmed) {
+    const preview = capture?.id === confirmed.id ? capture.src : undefined
     const photoStatus = service?.photos?.reviewStatus?.[confirmed.id]
     const retryCapture = !!service?.photos?.pending(confirmed.id) && photoStatus !== 'MEDIA_REVIEW_PENDING'
     const arrived = hasArrived(confirmed, now)
@@ -342,6 +344,12 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     content = <section className="gs-confirmation" aria-label={text('寄件回执', 'Parcel receipt')}>
       <div className="gs-confirm-details scroll-quiet">
       <div className="gs-confirm-art" style={{ backgroundImage: `linear-gradient(0deg,#131935b0,#13193526),url(${worldPreview(confirmed.target.world, night)})` }}>
+        {preview && <figure className="absolute top-3 right-3 z-10 m-0 overflow-hidden rounded-lg border border-white/30 bg-black/55">
+          <img className="h-14 w-20 object-cover" src={preview} alt={text('本机留影预览', 'Local arrival photo preview')} />
+          <figcaption className="py-1 text-center text-[10px] text-white" role="status">
+            {photoStatus === 'MEDIA_REVIEW_PENDING' ? text('本机预览', 'Preview') : text('正在保存…', 'Saving…')}
+          </figcaption>
+        </figure>}
         {confirmed.deliveryPhoto
           ? <img className="gs-delivery-photo" src={confirmed.deliveryPhoto} alt={text('抵达时的投递留影', 'Photo of the arrival')} />
           : <div className={'gs-delivery-seal gs-tint-' + first.snapshot.category} aria-hidden="true">{arrived ? <GiftIcon id={first.giftId} /> : <PackageIcon className="gift-icon" weight="duotone" />}</div>}

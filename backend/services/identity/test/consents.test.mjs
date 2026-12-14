@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { test } from 'node:test'
 import { NestFactory } from '@nestjs/core'
 import pg from 'pg'
@@ -10,12 +10,43 @@ import { IdentityErrors, IdentityModule, identityHeaders } from '../dist/http.js
 import { IdentityStore } from '../dist/store.js'
 import { preparePrivacyNotice, publishPrivacyNotice } from '../scripts/privacy-notice.mjs'
 import { prepareMaterialPolicies, publishMaterialPolicies } from '../scripts/material-policies.mjs'
+import { releasePrivatePhotos } from '../scripts/private-photo-release.mjs'
 
 const connectionString = process.env.XIJIE_TEST_DATABASE_URL
 if (!connectionString) throw new Error('Set XIJIE_TEST_DATABASE_URL to a PostgreSQL integration test database.')
 
 const { Pool } = pg
 const hash = value => createHash('sha256').update(value).digest('hex')
+
+test('private photo publication revises only the five notices, without changing grants, material scope or previous versions', async t => {
+  const schema = 'private_photo_release_' + randomUUID().replaceAll('-', '')
+  const admin = new Pool({connectionString})
+  const pool = new Pool({connectionString, options: '-c search_path=' + schema})
+  await admin.query('CREATE SCHEMA ' + schema)
+  t.after(async () => { await pool.end(); await admin.query('DROP SCHEMA ' + schema + ' CASCADE'); await admin.end() })
+  const directory = new URL('../db/', import.meta.url)
+  for (const name of (await readdir(directory)).filter(n => /^\d+_.+\.sql$/.test(n) && n <= '037_material_policies.sql').sort()) {
+    await pool.query(await readFile(new URL(name, directory), 'utf8'))
+  }
+  const before = (await pool.query('SELECT * FROM policy_versions ORDER BY kind,version')).rows
+  const check = await releasePrivatePhotos(pool)
+  assert.equal(check.policies.length, 5)
+  await assert.rejects(releasePrivatePhotos(pool, '0'.repeat(64)), /SHA-256/)
+  assert.deepEqual((await pool.query('SELECT * FROM policy_versions ORDER BY kind,version')).rows, before)
+  await releasePrivatePhotos(pool, check.digest)
+  assert.equal((await releasePrivatePhotos(pool, check.digest)).policies.length, 0)
+  assert.equal((await pool.query('SELECT 1 FROM consent_events')).rowCount, 0)
+  for (const p of check.policies) {
+    const old = before.find(r => r.kind === p.kind && r.version === p.version - 1)
+    const row = (await pool.query('SELECT * FROM policy_versions WHERE id=$1 AND version=$2', [p.id, p.version])).rows[0]
+    assert.equal(row.allows_personal_material, old.allows_personal_material)
+    assert.equal(row.public_contact, old.public_contact)
+    assert.match(row.document_en, /without manual review/)
+    assert.match(row.document_zh_cn, /无需人工审核/)
+    assert.doesNotMatch(row.document_en, /Photos must pass content safety review/)
+    assert.equal((await pool.query('SELECT * FROM policy_versions WHERE id=$1', [p.id])).rowCount, before.filter(r => r.id === p.id).length + 1)
+  }
+})
 
 test('privacy notice publication keeps historical reads, requires reviewed facts and creates no user decisions', async () => {
   const contactDomain = 'release-' + randomUUID() + '.org'
@@ -27,12 +58,13 @@ test('privacy notice publication keeps historical reads, requires reviewed facts
   const release = preparePrivacyNotice(data)
   assert.equal(release.version, 5)
   assert.equal(release.bodies.en.split('\n')[0], 'Elynear (西界) Privacy Policy · Version 5')
-  assert.match(release.bodies.en, /must pass manual review/)
+  assert.match(release.bodies.en, /without manual review/)
+  assert.match(release.bodies.en, /AI image processing still requires separate permission/)
   assert.match(release.bodies['zh-CN'], /获授权的审核人员/)
   const mediaRelease = prepareMaterialPolicies({noticeVersion:6, purposes:{private_person_photo_storage:2, private_photo_storage:2, private_story_storage:2}})
   for (const policy of mediaRelease.policies) {
     const photo = policy.kind !== 'private_story_storage'
-    assert.equal(policy.en.includes('must pass manual review'), photo)
+    assert.equal(policy.en.includes('without manual review'), photo)
     assert.equal(policy.zh.includes('获授权的审核人员'), photo)
   }
   assert.equal(preparePrivacyNotice({...data, publicContact: 'contact@' + contactDomain}).bodies.en.includes('contact@' + contactDomain), true)

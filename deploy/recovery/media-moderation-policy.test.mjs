@@ -10,12 +10,16 @@ function fixture(){return{
   media_moderation_commands:[{id:'command',account_id:'owner',case_id:'case-1',request_hash:'request-hash',created_at:'original-time'}],
   media_moderation_audit:[{id:'audit',account_id:'owner',case_id:'case-1',operator_id:privateValue,action:'approved',command_id:'command',created_at:'original-time'}],
 }}
-function runtime(rows,{skip=false,damage}={}){return{
+function runtime(rows,{skip=false,damage}={}){
+ const columns=['private_direct','private_recovery_blocked'].filter(name=>rows.media_objects.some(row=>Object.hasOwn(row,name)))
+ return{
   async query(_target,sql){
     if(sql.includes('SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind'))return Object.keys(rows).map(name=>({schema:'public',name,kind:'r'}))
     if(sql.includes('AS records'))return Object.entries(rows).map(([name,data])=>({name:'public.'+name,records:data.map(row=>JSON.stringify(row))}))
     if(sql.includes('AS usable_uploads'))return[{usable_uploads:'0',executable_media_jobs:'0'}]
     if(sql.includes('AS executable_media_moderation'))return[{executable_media_moderation:String(rows.media_moderation_cases.filter(row=>!row.recovery_blocked).length)}]
+    if(sql.includes('FROM pg_attribute')&&sql.includes('private_recovery_blocked'))return columns.map(name=>({name}))
+    if(sql.includes('AS unblocked_private_media'))return[{unblocked_private_media:String(rows.media_objects.filter(row=>row.private_direct&&!row.private_recovery_blocked).length)}]
     return[]
   },
   async sql(_target,sql){
@@ -24,6 +28,10 @@ function runtime(rows,{skip=false,damage}={}){return{
       assert.doesNotMatch(sql,/(?:UPDATE|DELETE FROM|INSERT INTO) public\.media_moderation_(?:commands|audit)\b/)
       if(!skip)for(const row of rows.media_moderation_cases)row.recovery_blocked=true
     }else assert.doesNotMatch(sql,/media_moderation_/)
+    if(columns.length){
+      assert.match(sql,/UPDATE public\.media_objects SET private_recovery_blocked=true WHERE private_direct AND NOT private_recovery_blocked/)
+      for(const row of rows.media_objects)if(row.private_direct)row.private_recovery_blocked=true
+    }else assert.doesNotMatch(sql,/private_recovery_blocked/)
     damage?.(rows)
   },
 }}
@@ -60,5 +68,30 @@ test('legacy Media schemas do not acquire fabricated review approvals and checkp
   for(const name of ['media_moderation_cases','media_moderation_commands','media_moderation_audit'])delete rows[name]
   const result=await quarantine(runtime(rows),target)
   assert.equal(Object.hasOwn(result.assertions,'mediaModerationBlocked'),false)
+  assert.equal(Object.hasOwn(result.assertions,'privateMediaBlocked'),false)
   assert.equal(result.releaseReady,false)
+})
+
+test('private recovery isolates every direct allocation without creating a review or changing delivery facts',async()=>{
+  const rows=fixture()
+  rows.media_objects=['ready','verifying','awaiting_upload','ready'].map((status,index)=>({
+    id:'object-'+index,status,account_id:'owner',sha256:'exact',object_key:privateValue,
+    private_direct:index!==3,private_recovery_blocked:false,
+  }))
+  const isolated=structuredClone(rows),rt=runtime(isolated),before=await capture(rt,target)
+  const result=await quarantine(rt,target)
+  assert.equal(result.assertions.privateMediaBlocked,true)
+  assert.deepEqual(isolated.media_objects,rows.media_objects.map(row=>({...row,private_recovery_blocked:row.private_direct})))
+  assert.equal(isolated.media_moderation_cases.length,rows.media_moderation_cases.length)
+  assert.equal((await quarantine(rt,target)).assertions.privateMediaBlocked,true)
+  assert(compareSnapshots(before,await capture(rt,target)).differences.some(row=>row.resourceKind==='media'&&row.id==='object-0'))
+  for(const name of ['private_direct','private_recovery_blocked']){
+    const partial=structuredClone(rows)
+    for(const row of partial.media_objects)delete row[name]
+    await assert.rejects(quarantine(runtime(partial),target),/Incomplete private media/)
+  }
+  await assert.rejects(quarantine(runtime(structuredClone(rows),{damage:r=>r.media_objects[0].private_recovery_blocked=false}),target),/assertions failed/)
+  for(const damage of [r=>r.media_objects[0].sha256='changed',r=>r.media_objects[0].private_direct=false,r=>r.media_objects[3].private_recovery_blocked=true]){
+    await assert.rejects(quarantine(runtime(structuredClone(rows),{damage}),target),/preserved business content/)
+  }
 })

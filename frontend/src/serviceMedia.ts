@@ -6,6 +6,7 @@ export type PostPhotoReview = {
   signal: AbortSignal
   current: () => boolean
   processing?: (index: number) => void
+  uploading?: (index: number) => void
   pending: (index: number) => void
   rejected: (index: number) => void
 }
@@ -381,7 +382,11 @@ export class MediaClient {
       try {
         checkDraft()
         if (Date.parse(slot.expiresAt) <= Date.now()) throw new MediaError(409, 'UPLOAD_SLOT_EXPIRED')
-        if (photo.blob) await this.call(slot.url, { method: 'PUT', headers: { ...slot.requiredHeaders, 'Idempotency-Key': intent.uploadKey }, body: photo.blob }, async () => undefined, review?.signal, 30000)
+        if (photo.blob) {
+          review?.uploading?.(index)
+          checkDraft()
+          await this.call(slot.url, { method: 'PUT', headers: { ...slot.requiredHeaders, 'Idempotency-Key': intent.uploadKey }, body: photo.blob }, async () => undefined, review?.signal, 30000)
+        }
         checkDraft()
         const accepted = await this.complete(resource.id, slot.id, intent.completeKey, review?.signal)
         ids.push(await this.ready(resource.id, accepted, review?.signal))

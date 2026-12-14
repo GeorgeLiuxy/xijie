@@ -86,6 +86,67 @@ for(const purpose of ['post_attachment','person_photo','gift_delivery_photo','co
  await f.run();assert.equal((await f.storage.list('ready/'+f.accountId+'/'+media.id+'/')).length,0)
 })
 
+function privateStore(f) {
+ const moderation=readMediaModerationConfig({NODE_ENV:'production',MEDIA_REVIEW_MODE:'private',MEDIA_REVIEW_OPERATOR_ID:operator,MEDIA_REVIEW_OPERATOR_TOKEN:reviewToken})
+ return new MediaStore(f.pool,f.dependencies,f.storage,{...f.config,moderation})
+}
+
+for(const purpose of ['post_attachment','person_photo','gift_delivery_photo','conversation_attachment'])test(purpose+': private upload is normalized once, requires a real source, and survives switching back to manual',async t=>{
+ const f=await fixture(t),direct=privateStore(f),x=await f.allocate(purpose,direct)
+ // A restart between allocation and verification must not change this choice.
+ await f.run()
+ const row=await direct.row(f.accountId,x.media.id)
+ assert.equal(row.private_direct,true)
+ assert.equal(row.status,'ready')
+ assert.equal((await f.pool.query('SELECT 1 FROM media_moderation_cases')).rowCount,0)
+ const image={objectKey:row.object_key,sha256:row.sha256,byteSize:row.byte_size,width:row.width,height:row.height}
+ await assert.rejects(f.store.moderation.ensure(row,image),code('MEDIA_REVIEW_SOURCE_CHANGED'))
+ const metadata=await sharp(await f.storage.get(row.object_key)).metadata()
+ assert.equal(metadata.format,'webp');assert.equal(metadata.exif,undefined);assert.equal(metadata.width,5);assert.equal(metadata.height,8)
+ await assert.rejects(direct.readUrl(f.session(),row.id,purpose==='conversation_attachment'?x.clientMessageId:x.target,purpose,x.target))
+ const read=await f.bind(x),proof=await read()
+ assert.equal(hash(await direct.content(f.session(),row.id,proof.readProof)),row.sha256)
+ await assert.rejects(direct.content({...f.session(),accountId:randomUUID()},row.id,proof.readProof))
+ assert.equal(f.calls.model,0)
+ const account=f.accounts.get(f.accountId)
+ account[{post_attachment:'photoStorage',person_photo:'personPhotoStorage',gift_delivery_photo:'giftPhotoStorage',conversation_attachment:'chatPhotoStorage'}[purpose]].allowed=false
+ await assert.rejects(read())
+ await assert.rejects(direct.content(f.session(),row.id,proof.readProof))
+})
+
+test('a quarantined restored private object cannot mint or redeem a read proof, even in development mode',async t=>{
+ const f=await fixture(t),direct=privateStore(f),x=await f.allocate('post_attachment',direct)
+ await f.run(new MediaEngine(direct))
+ const read=await f.bind(x),proof=await read()
+ await f.pool.query('UPDATE media_objects SET private_recovery_blocked=true WHERE id=$1',[x.media.id])
+ await assert.rejects(read())
+ await assert.rejects(direct.content(f.session(),x.media.id,proof.readProof))
+ const local=new MediaStore(f.pool,f.dependencies,f.storage,{...f.config,moderation:readMediaModerationConfig({})})
+ await assert.rejects(local.content(f.session(),x.media.id,proof.readProof))
+ const result=await new MediaDataRights(direct).export(f.accountId,dataRequest(f),'account_data')
+ assert.equal(result.data.media.length,0)
+ assert.equal(result.data.mediaStates[0].status,'ready')
+ await new MediaEngine(direct).reconcile()
+ assert.equal((await f.pool.query('SELECT last_source_checked_at FROM media_objects WHERE id=$1',[x.media.id])).rows[0].last_source_checked_at,null)
+ assert.equal((await f.pool.query('SELECT 1 FROM media_moderation_cases')).rowCount,0)
+})
+
+test('switching to private cannot free a pending or rejected manual upload, or strand an approval',async t=>{
+ const f=await fixture(t),direct=privateStore(f),engine=new MediaEngine(direct)
+ const x=await f.allocate(),y=await f.allocate()
+ await f.run(engine);await f.run(engine)
+ for(const item of [x,y]){
+  assert.equal((await direct.get(f.accountId,item.media.id)).failureCode,'MEDIA_REVIEW_PENDING')
+  await assert.rejects(f.bind(item))
+ }
+ await reviewPersonPhoto({...f,store:direct},x)
+ await f.run(engine)
+ assert.equal((await direct.get(f.accountId,x.media.id)).status,'ready')
+ await reviewPersonPhoto({...f,store:direct},y,'reject')
+ assert.equal((await direct.get(f.accountId,y.media.id)).status,'rejected')
+ await assert.rejects(f.bind(y))
+})
+
 async function reviewPersonPhoto(f, photo, decision='approve'){
  const media=await f.store.row(f.accountId,photo.media.id)
  const review=await f.store.moderation.current(f.accountId,media.id,media.version)
@@ -230,6 +291,23 @@ test('HTTP reviewer routes separate credentials, hide object keys, bind CAS/idem
  await f.run();assert.equal((await f.storage.list('ready/'+f.accountId+'/')).length,0);assert.equal((await f.storage.list('staging/'+f.accountId+'/')).length,0)
  assert.equal(f.calls.model,0)
  assert.throws(()=>createInput({mimeType:'video/mp4',byteSize:1,sha256:hash('video'),purpose:'post_attachment',target:{kind:'post_intent',id:randomUUID()}}))
+})
+
+test('private mode reconciles orphaned legacy photos only when the source confirms removal',async t=>{
+ const f=await fixture(t),direct=privateStore(f),engine=new MediaEngine(direct)
+ const legacy=new MediaStore(f.pool,f.dependencies,f.storage,{...f.config,moderation:readMediaModerationConfig({})})
+ const x=await f.allocate('post_attachment',legacy),post=randomUUID(),id=x.media.id
+ await f.run(new MediaEngine(legacy))
+ await legacy.bind(f.accountId,post,x.target,[id])
+ await f.pool.query('UPDATE media_use_grants SET confirmed_at=clock_timestamp() WHERE media_id=$1',[id])
+ f.dependencies.validPosts=async()=>{throw Error('Temporary outage')}
+ await engine.reconcile()
+ assert.equal((await direct.row(f.accountId,id)).status,'ready')
+ f.dependencies.validPosts=async()=>[]
+ await assert.rejects(direct.get(f.accountId,id),code('MEDIA_REVIEW_SOURCE_CHANGED'))
+ await engine.reconcile()
+ assert.equal((await direct.row(f.accountId,id)).status,'revoked')
+ assert.equal((await f.pool.query('SELECT 1 FROM media_moderation_cases')).rowCount,0)
 })
 
 test('legacy ready regrant can be manually reviewed without reviving unfinished uploads; source removal blocks reviewer IO',async t=>{

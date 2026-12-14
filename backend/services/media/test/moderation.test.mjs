@@ -11,10 +11,17 @@ const token='a'.repeat(64), operator='isolated-reviewer'
 const config=readMediaModerationConfig({MEDIA_REVIEW_MODE:'manual',MEDIA_REVIEW_OPERATOR_TOKEN:token,MEDIA_REVIEW_OPERATOR_ID:operator})
 const error=code=>e=>e.code===code
 
-test('production defaults to mandatory manual review; review credentials cannot impersonate service roles',()=>{
+test('production defaults to private delivery but keeps the old queue and independent review credentials',()=>{
  assert.equal(readMediaModerationConfig({}).mode,'disabled')
  assert.throws(()=>readMediaModerationConfig({NODE_ENV:'production'}),/independent operator credential/)
- assert.equal(readMediaModerationConfig({NODE_ENV:'production',MEDIA_REVIEW_OPERATOR_TOKEN:token}).mode,'manual')
+ const production=readMediaModerationConfig({NODE_ENV:'production',MEDIA_REVIEW_OPERATOR_TOKEN:token})
+ assert.equal(production.mode,'private')
+ assert.equal(authorizeMediaReview(production,'Bearer '+token),production.operatorId)
+ const review=new MediaModerationStore({},production)
+ assert.equal(review.directAtCreation('public_post'),false)
+ assert.equal(review.requiresReview({purpose:'public_post',private_direct:true}),true)
+ assert.equal(review.requiresReview({purpose:'post_attachment'}),true)
+ assert.equal(new MediaModerationStore({},config).directAtCreation('post_attachment'),false)
  for(const mode of ['disabled','allow','automatic','provider'])assert.throws(()=>readMediaModerationConfig({NODE_ENV:'production',MEDIA_REVIEW_MODE:mode,MEDIA_REVIEW_OPERATOR_TOKEN:token}))
  for(const role of ['XIJIE_MEDIA_SERVICE_TOKEN','XIJIE_DATA_RIGHTS_SERVICE_TOKEN','MEDIA_READ_PROOF_KEY'])assert.throws(()=>readMediaModerationConfig({MEDIA_REVIEW_MODE:'manual',MEDIA_REVIEW_OPERATOR_TOKEN:token,[role]:token.toUpperCase()}),/independent/)
  assert.equal(authorizeMediaReview(config,'Bearer '+token),operator)

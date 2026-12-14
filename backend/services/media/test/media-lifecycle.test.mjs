@@ -69,7 +69,7 @@ test("source reconciliation rotates past fifty valid oldest images without chang
       key = "ready/" + a + "/" + id + "/" + randomUUID()
     await f.storage.put(key, bytes, "image/webp")
     await f.pool.query(
-      "INSERT INTO media_objects(id,account_id,client_post_id,purpose,status,declared_mime,declared_bytes,input_sha256,mime_type,byte_size,sha256,width,height,object_key,account_access_version,storage_authorization_version,photo_authorization_version,verified_at) VALUES($1,$2,$3,'post_attachment','ready','image/png',$4,$5,'image/webp',$6,$7,$8,$9,$10,1,1,1,clock_timestamp())",
+      "INSERT INTO media_objects(id,account_id,client_post_id,purpose,status,declared_mime,declared_bytes,input_sha256,mime_type,byte_size,sha256,width,height,object_key,account_access_version,storage_authorization_version,photo_authorization_version,verified_at,private_direct) VALUES($1,$2,$3,'post_attachment','ready','image/png',$4,$5,'image/webp',$6,$7,$8,$9,$10,1,1,1,clock_timestamp(),$11)",
       [
         id,
         a,
@@ -81,6 +81,7 @@ test("source reconciliation rotates past fifty valid oldest images without chang
         seed.width,
         seed.height,
         key,
+        seed.private_direct,
       ],
     )
     await f.pool.query(

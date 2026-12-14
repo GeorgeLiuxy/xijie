@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {resolveObjectURL} from 'node:buffer'
 import {createHash,randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
@@ -230,6 +231,7 @@ async function harness(fetcher,storage=new Map(),nativeBridge,network={onLine:tr
  const add=(n,f)=>{const list=listeners.get(n)??new Set();list.add(f);listeners.set(n,list)},remove=(n,f)=>listeners.get(n)?.delete(f)
  const context=vm.createContext({fetch:fetcher,crypto:globalThis.crypto,Headers,Response,Blob,TextEncoder,atob,AbortSignal,AbortController,DOMException,URLSearchParams,setTimeout,clearTimeout,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{Capacitor:nativeBridge,setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
  context.navigator=network
+ context.URL=URL
  if(clock){
   context.window.setTimeout=(fn,ms)=>{clock.set(fn,ms);return fn}
   context.window.clearTimeout=fn=>clock.delete(fn)
@@ -1489,4 +1491,82 @@ test('native review stop preserves the original and both journals when local or 
   assert.equal(await h.render(context).stopPhotoRetry(),false);assert.equal(native.record.operationId,operation);assert.deepEqual([...storage.entries()].sort(),before);assert.equal(h.render(context).pendingPhoto,true)
   assert.equal(await h.render(context).stopPhotoRetry(),true);assert.equal(native.record,undefined);assert.equal(storage.size,0);assert.equal(h.render(context).pendingPhoto,false);h.unmount()
  }
+})
+
+test('a private preview lasts through upload and message confirmation without becoming a message or journal entry',async()=>{
+ const f=photoFixture(),upload=defer(),receipt=defer(),transport=photoTransport(f,{posted:()=>receipt.promise})
+ let waiting=false
+ const h=await harness(async(path,init)=>{
+  if(init.method==='PUT'){waiting=true;await upload.promise}
+  return transport.fetcher(path,init)
+ })
+ h.render(f.context);await settle()
+ const sending=h.render(f.context).sendPhoto(f.file)
+ await waitUntil(()=>waiting)
+ const state=h.render(f.context),url=state.photoPreview
+ assert.equal(state.photoSending,true);assert.equal(state.messages.length,0)
+ assert.equal(await resolveObjectURL(url).text(),'test')
+ assert.doesNotMatch(JSON.stringify([...h.storage]),/blob:|data:image|dGVzdA==/)
+ upload.resolve();await waitUntil(()=>transport.rows.length===1)
+ assert.equal(h.render(f.context).photoPreview,url);assert.ok(resolveObjectURL(url))
+ assert.equal(h.render(f.context).messages.length,0)
+ receipt.resolve();assert.equal(await sending,true)
+ const confirmed=h.render(f.context)
+ assert.equal(confirmed.photoSending,false);assert.equal(confirmed.photoPreview,undefined)
+ assert.equal(resolveObjectURL(url),undefined)
+ assert.deepEqual(Array.from(confirmed.messages,m=>m.serverId),[f.photo.id])
+ h.unmount()
+})
+
+test('review holds only a local thumbnail for gallery and native photos, and revokes it on cancellation, consent or context changes',async()=>{
+ for(const mode of ['camera','cancel','consent','accountId','sessionId','personId','leave']){
+  const f=photoFixture(),native=mode==='camera'?nativeCaptureProtocol(f):undefined,transport=photoTransport(f)
+  const h=await harness(async(path,init)=>{
+   const result=await transport.fetcher(path,init)
+   if(path.endsWith('/complete')||path==='/v1/media/'+f.mediaId)return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+   return result
+  },new Map(),native?.bridge)
+  if(native)h.capture.setChatCaptureIdentity(f.context)
+  const ctx=native?{...f.context,chatCapture:new h.capture.ChatCaptureClient(f.context,()=>true)}:f.context
+  h.render(ctx);await settle()
+  const start=h.render(ctx)
+  assert.equal(await (native?start.takePhoto():start.sendPhoto(f.file)),false)
+  const state=h.render(ctx),url=state.photoPreview
+  assert.equal(state.photoSending,false);assert.equal(state.photoReviewCode,'MEDIA_REVIEW_PENDING')
+  assert.ok(resolveObjectURL(url));assert.equal(state.messages.length,0)
+  assert.doesNotMatch(JSON.stringify([...h.storage]),/blob:|data:image/)
+  if(native||mode==='cancel')assert.equal(await state.stopPhotoRetry(),true)
+  else if(mode==='consent')h.dispatch('xijie:consents-changed')
+  else if(mode==='leave')h.unmount()
+  else{
+   const other={...ctx,[mode]:randomUUID()}
+   assert.equal(h.render(other).photoPreview,undefined)
+   assert.equal(await start.sendPhoto(f.file),false)
+   assert.equal(h.render(other).photoPreview,undefined)
+  }
+  assert.equal(resolveObjectURL(url),undefined)
+  if(mode!=='leave')h.unmount()
+  assert.equal(transport.rows.length,0)
+ }
+})
+
+test('a temporarily failed photo upload keeps the same local preview for retry, without accepting a different file',async()=>{
+ const f=photoFixture(),transport=photoTransport(f)
+ let fail=true
+ const h=await harness(async(path,init)=>{
+  if(fail&&path==='/v1/media')throw Error('offline')
+  return transport.fetcher(path,init)
+ })
+ h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).sendPhoto(f.file),false)
+ const retry=h.render(f.context),url=retry.photoPreview
+ assert.equal(retry.photoSending,false);assert.equal(retry.pendingPhoto,true)
+ assert.ok(resolveObjectURL(url))
+ assert.equal(await retry.sendPhoto({...f.file,source:'data:image/jpeg;base64,bmV3IQ=='}),false)
+ assert.equal(h.render(f.context).photoPreview,url);assert.equal(h.render(f.context).messages.length,0)
+ fail=false
+ assert.equal(await h.render(f.context).sendPhoto(),true)
+ assert.equal(resolveObjectURL(url),undefined)
+ assert.equal(transport.rows.length,1)
+ h.unmount()
 })

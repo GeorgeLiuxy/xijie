@@ -177,6 +177,8 @@ R01 世界迁居的恢复增量（2026-11-12）：新增 People `007_world_movem
 
 ### 图片审核恢复隔离（2026-11-26）
 
+Media008 增加私人照片直发。恢复时保留 `media_objects.private_direct`，对这类照片单向设置 `private_recovery_blocked=true`，包括正在注销账号的成品。校验只允许这个隔离位变化，成品、来源、审核状态与原策略不变。隔离期间不恢复读图、导出图片字节、重传或后台处理，也不创建人工审核记录。缺少任一配套列的部分迁移拒绝恢复，两列均不存在的旧包走原流程。
+
 Media006 的 `media_moderation_cases`、`media_moderation_commands`、`media_moderation_audit` 纳入逐资源检查点。恢复副本将全部审核案例单向设为 `recovery_blocked=true`，包括原先 approved、pending 和注销清理中的账号；保留原状态、版本、审核者、理由、决定时间、源媒体版本、策略版本、精确对象摘要及操作审计。不会重启审核、自动批准图片或恢复旧读取凭据。原生约束拒绝普通更新清除此标志；后续放行需独立核验与明确恢复流程。
 
 三张新表只出现部分时恢复失败。旧包完全没有这些表时保留原有隔离边界，不补造通过事实；升级服务仍须对旧图补审。检查点报告只显示资源标识与摘要，不输出照片路径、审核者或内容。`media-moderation-policy.test.mjs` 验证完整事实保持、部分迁移拒绝、隔离断言及历史删除检查；`media-moderation.integration.mjs` 使用显式 `XIJIE_TEST_DATABASE_URL` 在本地独立 schema 验证实际触发器、已注销隔离和重放，不代表完整生产恢复演练。

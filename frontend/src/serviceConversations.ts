@@ -93,9 +93,11 @@ type Scope = {
   photoAuthority?: string
   canSend?: boolean
   photoUpload?: ChatPhotoUpload; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string
-  checkingReview?: boolean; reviewedPhotoSending?: boolean; reviewDelay?: number; nextReviewAt?: number
+  checkingReview?: boolean; photoSending?: boolean; reviewDelay?: number; nextReviewAt?: number
 }
-type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; replyProgress?: ReplyProgress; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'; pendingPhoto?: boolean; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string }
+type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; replyProgress?: ReplyProgress; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'
+  pendingPhoto?: boolean; photoSending?: boolean; photoPreview?: string; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const emptyView = (key = ''): View => ({ key, messages: [], loading: false, sending: false, typing: false, hasOlder: false, hasNewer: false })
 
@@ -442,11 +444,15 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const hasOlder = !!scope.older, hasNewer = !!scope.anchor && !!scope.after
     const target = targetOf(scope.service)
     const pendingPhoto = target.kind === 'direct' && !!(scope.photoUpload?.intent ?? readChatPhotoIntent(scope.service.accountId, target.personId))
+    const photoSending = !scope.inaccessible && scope.photoSending
+    const photoPreview = pendingPhoto && !scope.inaccessible ? scope.photoUpload?.preview : undefined
     setView(previous => previous.key === scope.key && previous.messages === visible && previous.loading === loading
       && previous.sending === scope.sending && previous.typing === typing && previous.replyProgress === replyProgress && previous.hasOlder === hasOlder && previous.hasNewer === hasNewer && previous.focusServerId === scope.anchor
       && previous.canSend === scope.canSend && previous.pendingText === scope.intent?.text && previous.pendingInputMode===scope.intent?.body.inputMode
+      && previous.photoSending === photoSending && previous.photoPreview === photoPreview
       && previous.pendingPhoto === pendingPhoto && previous.photoNeedsSelection === scope.photoNeedsSelection && previous.photoCaptureMissing === scope.photoCaptureMissing && previous.photoReviewCode === scope.photoReviewCode
-      ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, replyProgress, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode, pendingPhoto, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing, photoReviewCode: scope.photoReviewCode })
+      ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, replyProgress, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode,
+        pendingPhoto, photoSending, photoPreview, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing, photoReviewCode: scope.photoReviewCode })
     if (!same) callbacks.current?.onMessages?.(visible)
     if (!scope.anchor && scope.replyBaseline !== undefined) for (const message of visible) {
       if (message.kind !== 'him' || !message.serverId || !message.sequence || !message.generationJobId
@@ -457,6 +463,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   }
 
   function hide(scope: Scope) {
+    scope.photoUpload?.clearPreview()
     scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.inaccessible = true
     scope.editableIntent = undefined
     setChatPermission(previous => previous?.scope === scope ? null : previous)
@@ -710,7 +717,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   async function checkPhotoReview(scope: Scope) {
     const id = scope.conversation, target = targetOf(scope.service)
-    if (!id || !live(scope) || scope.inaccessible || scope.sending || scope.checkingReview || scope.reviewedPhotoSending ||
+    if (!id || !live(scope) || scope.inaccessible || scope.sending || scope.checkingReview || scope.photoSending ||
       scope.service.storyBranchId || target.kind !== 'direct' || document.visibilityState === 'hidden') return
     const authority = scope.authorityRevision
     if (!scope.photoUpload) {
@@ -756,6 +763,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         if (error.code === 'MEDIA_REVIEW_PENDING' || error.code === 'MEDIA_PROCESSING' || error.status >= 500) return
         try { upload.markReview(false) } catch { /* The credential and target are rechecked by the server on every access. */ }
         scope.photoReviewCode = ['CONTENT_REJECTED', 'AUTHORIZATION_CHANGED'].includes(error.code) ? error.code : 'MEDIA_REVIEW_UNAVAILABLE'
+        if (error.status === 401 || error.status === 403 || error.code === 'AUTHORIZATION_CHANGED') upload.clearPreview()
         publish(scope)
       }
     } finally {
@@ -822,7 +830,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       catch (error) { if (live(scope) && authority === scope.authorityRevision && !(error instanceof DOMException && error.name === 'AbortError')) {
         for (const job of scope.jobs.values()) if (job.progress && !job.terminal) job.progress = 'syncing'
         if (error instanceof ConversationError && (error.status === 404 || error.status === 401)) hide(scope)
-        else if (error instanceof ConversationError && error.status === 403) { scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null }
+        else if (error instanceof ConversationError && error.status === 403) { scope.photoUpload?.clearPreview(); scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null }
         const transient = !(error instanceof ConversationError) || error.status >= 500
         if (!transient || (!readFailed && !scope.intent?.awaitingReceipt)) fail(scope, error)
         readFailed = transient
@@ -851,6 +859,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     window.addEventListener('online', focus)
     window.addEventListener('offline', focus)
     const reloadVisibleMessages = () => {
+      scope.photoUpload?.clearPreview()
       if (scope.photoUpload?.intent?.reviewSession && scope.photoReviewCode === 'MEDIA_REVIEW_PENDING') {
         scope.photoUpload.dispose(); scope.photoUpload = undefined
       }
@@ -898,7 +907,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   async function stopPhotoRetry(expected?: ChatPhotoIntent): Promise<boolean> {
     const scope = current.current, upload = scope?.photoUpload
-    if (!expected || !scope || scope.key !== key || !live(scope) || scope.inaccessible || scope.sending || scope.reviewedPhotoSending || gathering(scope.service) || scope.service.storyBranchId
+    if (!expected || !scope || scope.key !== key || !live(scope) || scope.inaccessible || scope.sending || scope.photoSending || gathering(scope.service) || scope.service.storyBranchId
       || !upload || !(scope.photoReviewCode || scope.photoCaptureMissing || scope.photoNeedsSelection && upload.needsSelection) || upload.intent !== expected) return false
     const authority = scope.authorityRevision
     scope.sending = true; publish(scope)
@@ -977,15 +986,15 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   async function sendPhoto(file?: File, captureRecord?: CaptureRecord, approved?: { upload: ChatPhotoUpload; intent: ChatPhotoIntent; photo: PostPhoto }): Promise<boolean> {
     const scope = current.current
-    if (!scope || !live(scope) || scope.inaccessible || scope.sending || scope.reviewedPhotoSending || gathering(scope.service)||scope.service.storyBranchId) return false
+    if (!scope || scope.key !== key || !live(scope) || scope.inaccessible || scope.sending || scope.photoSending || gathering(scope.service) || scope.service.storyBranchId) return false
     if (approved && (scope.photoUpload !== approved.upload || approved.upload.intent !== approved.intent ||
         scope.photoReviewCode !== 'MEDIA_REVIEW_PENDING' || document.visibilityState === 'hidden')) return false
     const authority = scope.authorityRevision, target = targetOf(scope.service)
     if (target.kind !== 'direct') return false
     const previous = scope.photoUpload?.intent ?? readChatPhotoIntent(scope.service.accountId, target.personId)
     if (!approved && !captureRecord && !file && scope.service.chatCapture && previous?.key === previous?.clientMessageId && previous) return resumeCapture(previous.key)
-    if (approved) scope.reviewedPhotoSending = true
-    else scope.sending = true
+    scope.photoSending = true
+    if (!approved) scope.sending = true
     publish(scope)
     try {
       const id = await conversation(scope)
@@ -1035,6 +1044,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         scope.photoNeedsSelection = false; notify(scope, scope.service.chatCapture!.failure(error, zh)); return false
       }
       const code = error instanceof MediaError || error instanceof ConversationError ? error.code : ''
+      if (code === 'AUTHORIZATION_CHANGED' || code.includes('PERMISSION_REQUIRED') ||
+        (error instanceof MediaError || error instanceof ConversationError) && [401, 403].includes(error.status)) scope.photoUpload?.clearPreview()
       const review = mediaReviewMessage(code, zh)
       if (review) {
         if (!scope.photoUpload?.intent || !['MEDIA_REVIEW_PENDING', 'MEDIA_REVIEW_UNAVAILABLE', 'CONTENT_REJECTED'].includes(code)) {
@@ -1072,8 +1083,11 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       return false
     } finally {
       if (live(scope)) {
-        if (approved) scope.reviewedPhotoSending = false
-        else scope.sending = false
+        // Keep the same preview through the message POST, but never retain a
+        // local image for a metadata-only retry after media was accepted.
+        if (scope.photoUpload?.intent?.media) scope.photoUpload.clearPreview()
+        scope.photoSending = false
+        if (!approved) scope.sending = false
         publish(scope)
       }
     }

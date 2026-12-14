@@ -613,6 +613,9 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const photoNeedsHelp = !!remote.photoReviewCode || remote.photoNeedsSelection || remote.photoCaptureMissing
   const canContinuePhoto = !!serviceConversation && !serviceConversation.storyBranchId && remote.pendingPhoto &&
     !remote.photoCaptureMissing && !remote.photoNeedsSelection && (!remote.photoReviewCode || remote.photoReviewCode === 'MEDIA_REVIEW_UNAVAILABLE')
+  const showPhotoStatus = serviceConversation && !serviceConversation.storyBranchId &&
+    (remote.photoSending || remote.pendingPhoto && (photoNeedsHelp || canContinuePhoto && (!remote.sending || !!remote.photoPreview)))
+  const photoActionsBelow = remote.photoNeedsSelection || remote.photoCaptureMissing || remote.photoReviewCode === 'MEDIA_REVIEW_UNAVAILABLE'
   const continuePhoto = async () => {
     if (remote.sending || !canContinuePhoto) return
     setComposerStatus(null)
@@ -801,7 +804,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
         {panel && (
           <div id="chat-actions" className="chat-action-grid relative mt-4 mb-1 grid grid-cols-4 gap-x-1 gap-y-3 animate-rise">
             {actions.map((a, i) => (
-              <button key={a.key} onClick={a.run} disabled={['photo', 'camera'].includes(a.key) && (remote.sending || !!remote.photoReviewCode && remote.photoReviewCode !== 'MEDIA_REVIEW_UNAVAILABLE')} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in disabled:opacity-50" style={{ animationDelay: `${i * 0.024}s` }}>
+              <button key={a.key} onClick={a.run} disabled={['photo', 'camera'].includes(a.key) && (remote.sending || remote.photoSending || !!remote.photoReviewCode && remote.photoReviewCode !== 'MEDIA_REVIEW_UNAVAILABLE')} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in disabled:opacity-50" style={{ animationDelay: `${i * 0.024}s` }}>
                 <span className="w-full max-w-[60px] aspect-square flex items-center justify-center rounded-[20px] bg-paper/80 ring-1 ring-paper text-ink shadow-[0_10px_24px_-16px_rgba(52,66,122,0.6)]"><a.icon className="h-[25px] w-[25px]" /></span>
                 <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'voiceMessage' ? t('talk.voiceMessage') : a.key === 'reminders' ? (isZh(lang) ? '通话提醒' : 'Call reminders')
                   : t(`act.${a.key}`)}</span>
@@ -809,9 +812,14 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             ))}
           </div>
         )}
-        {serviceConversation && remote.pendingPhoto && (photoNeedsHelp || canContinuePhoto && !remote.sending) && <div className="chat-photo-recovery" role="status">
-          <div className={remote.photoReviewCode && !canContinuePhoto ? 'flex items-center justify-between gap-3 px-2' : ''}>
-          <p className="mt-2 text-[12px] leading-relaxed text-muted">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING'
+        {showPhotoStatus && <div className="chat-photo-recovery" role="status">
+          <div className="mt-2 flex flex-wrap items-center gap-x-2.5 px-1">
+          {remote.photoPreview && <img key={remote.photoPreview} src={remote.photoPreview} draggable={false}
+            alt={isZh(lang) ? '本机照片预览' : 'Local photo preview'}
+            className="h-14 w-14 shrink-0 rounded-xl bg-cloud object-cover" onError={event => { event.currentTarget.hidden = true }} />}
+          <p className="min-w-0 flex-1 text-[12px] leading-relaxed text-ink-soft">{remote.photoSending
+            ? isZh(lang) ? '正在发送照片…' : 'Sending photo…'
+            : remote.photoReviewCode === 'MEDIA_REVIEW_PENDING'
             ? isZh(lang) ? '照片审核通过后会在这里自动发送。' : 'Your photo will send here once approved.'
             : remote.photoReviewCode === 'AUTHORIZATION_CHANGED'
             ? isZh(lang) ? '照片权限已变更，发送已暂停。请移除后重新选择。' : 'Photo access changed. Remove this photo and select it again.'
@@ -820,7 +828,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             : remote.photoReviewCode ? mediaReviewMessage(remote.photoReviewCode, isZh(lang)) : remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : canContinuePhoto
             ? isZh(lang) ? '这张照片的发送结果还没确认。' : 'Sending this photo is still unconfirmed.'
             : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
-          <div className="mt-2 flex shrink-0 flex-wrap gap-3 text-[13px] text-sky-deep">
+          {!remote.photoSending && <div className={`flex text-[13px] text-sky-deep ${photoActionsBelow ? 'basis-full flex-wrap justify-between gap-x-3' : 'max-w-[42%]'}`}>
             {canContinuePhoto && <button disabled={remote.sending} onClick={continuePhoto} className="min-h-11 disabled:opacity-50">
               {remote.photoReviewCode ? isZh(lang) ? '查看审核并继续发送' : 'Check review and continue sending' : isZh(lang) ? '继续发送这张照片' : 'Continue sending this photo'}
             </button>}
@@ -828,11 +836,11 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             {photoNeedsHelp && <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING' ? isZh(lang) ? '取消发送' : 'Cancel sending'
               : remote.photoReviewCode === 'CONTENT_REJECTED' || remote.photoReviewCode === 'AUTHORIZATION_CHANGED' ? isZh(lang) ? '移除照片' : 'Remove photo'
               : isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>}
-          </div>
+          </div>}
           </div>
         </div>}
-        <input ref={photoInput} type="file" accept="image/*" className="hidden" onChange={(e) => { sendPhoto(e.target.files); e.target.value = '' }} />
-        <input ref={camInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { sendPhoto(e.target.files); e.target.value = '' }} />
+        <input key={'photo-' + remote.key} ref={photoInput} type="file" accept="image/*" className="hidden" onChange={(e) => { sendPhoto(e.target.files); e.target.value = '' }} />
+        <input key={'camera-' + remote.key} ref={camInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { sendPhoto(e.target.files); e.target.value = '' }} />
       </div>
 
       {speechNotice&&<Sheet title={isZh(lang)?'语音转文字':'Voice to text'} onClose={()=>setSpeechNotice(false)} footer={<button onClick={()=>{setSpeechAllowed(true);setSpeechNotice(false);setVoiceMode(true);setPanel(false)}} className="w-full rounded-full btn-dark py-3 text-paper">{isZh(lang)?'允许语音识别':'Allow speech recognition'}</button>}><p className="text-sm leading-relaxed text-ink-soft">{isZh(lang)?'浏览器可能把麦克风音频发送给其语音识别服务。结束录入后，请检查文字再点发送。按住说话时可以上滑取消。西界不保存这次录音。':'Your browser may send microphone audio to its speech recognition service. Finish dictating to review the text, then select Send. When holding to speak, slide up to cancel. Elynear does not save this recording.'}</p></Sheet>}

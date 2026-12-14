@@ -37,7 +37,7 @@ const commentDraftKey = ({ postId, serverId, to, replyToCommentId, localReplyId 
   JSON.stringify([serverId ?? postId, replyToCommentId ?? localReplyId ?? to ?? null])
 
 type DeviceState = 'idle' | 'loading' | 'working' | 'conflict' | 'error' | 'uncertain' | 'cleanup'
-type PostDraft = { text: string; images: string[]; reading: boolean; posting: boolean; missingPhotos: MissingPhoto[]; publishFailure?: PreviewSaveFailure; rejectedPhoto?: number; review?: 'waiting' | 'submitting' | 'paused' | 'unknown'; overLimit: number; generation: number; device: DeviceState; saved?: DevicePostRecord; autoSave: boolean
+type PostDraft = { text: string; images: string[]; reading: boolean; posting: boolean; missingPhotos: MissingPhoto[]; publishFailure?: PreviewSaveFailure; rejectedPhoto?: number; review?: 'uploading' | 'waiting' | 'submitting' | 'paused' | 'unknown'; overLimit: number; generation: number; device: DeviceState; saved?: DevicePostRecord; autoSave: boolean
   transfer?: { index: number; state: 'processing' | 'paused' | 'interrupted' }
 }
 const emptyPostDraft = (generation = 0): PostDraft => ({ text: '', images: [], reading: false, posting: false, missingPhotos: [], publishFailure: undefined, rejectedPhoto: undefined, review: undefined, overLimit: 0, generation, device: 'idle', saved: undefined, autoSave: false })
@@ -82,8 +82,11 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
   const listeners = new Set<() => void>()
   let reviewController: AbortController | undefined
   const cancelReview = () => {
+    // The final request may already have reached Social. Withdraw the preview, never retry it here.
+    if (value.review === 'submitting') update({ review: 'unknown' })
     if (!reviewController) return false
     reviewController.abort()
+    if (value.review === 'waiting' || value.review === 'uploading') update({ review: 'paused' })
     return true
   }
   const update = (patch: Partial<PostDraft>) => {
@@ -188,6 +191,7 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
   async function published() {
     const generation = value.generation
     if (!value.saved?.body) { adopt(value.saved); return }
+    if (value.review) update({ review: undefined })
     if (await change({})) { adopt(value.saved); return }
     if (!allowed(generation)) return
     if (value.device === 'conflict') { adopt(value.saved); return }
@@ -210,11 +214,16 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
     // Reviewed photos cannot reach Social until retryJournal.remember marks this exact post as sending.
     beforePosting: (deferSubmission = false) => value.saved?.body ? change({ body: value.autoSave ? draftBody(value) : value.saved.body, autoSave: value.autoSave, ...(!deferSubmission || value.saved.sending ? { sending: true } : {}), retry: value.saved.retry, photoUpload: value.saved.photoUpload }) : undefined,
     cancelReview,
-    beginReview(before: PostDraft, onWaiting: () => void) {
+    beginReview(before: PostDraft, onPreview: () => void) {
       if (!accountId || !before.images.length) return
       const controller = new AbortController()
       reviewController = controller
-      let background = false, submitted = false
+      let background = false, waited = false, submitted = false
+      const preview = () => {
+        if (background) return
+        background = true
+        onPreview()
+      }
       const review: PostReview = {
         signal: controller.signal,
         current: () => allowed(before.generation) && value.posting && value.device !== 'conflict'
@@ -222,18 +231,26 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
         processing: index => {
           if (!background && !submitted && review.current() && !controller.signal.aborted) update({ transfer: { index, state: 'processing' } })
         },
+        uploading: index => {
+          // Keep the editor open if we cannot scope a cross-page preview to a session.
+          if (!session || submitted || controller.signal.aborted || !review.current()) return
+          update({ review: 'uploading', transfer: { index, state: 'processing' } })
+          preview()
+        },
         interrupted: () => {
-          if (background || submitted || !value.transfer || !review.current()) return false
-          update({ transfer: { index: value.transfer.index, state: 'interrupted' } })
+          if (submitted || !value.transfer || !review.current()) return false
+          update({ review: background ? 'paused' : undefined, transfer: { index: value.transfer.index, state: 'interrupted' } })
           return true
         },
         pending: () => {
-          if (background) return
-          background = true
+          if (submitted || controller.signal.aborted || !review.current()) return
+          waited = true
           update({ review: 'waiting', transfer: undefined })
-          onWaiting()
+          preview()
         },
-        rejected: index => update({ rejectedPhoto: index }),
+        rejected: index => {
+          if (review.current() && !controller.signal.aborted) update({ rejectedPhoto: index })
+        },
         submitting: () => {
           submitted = true
           reviewController = undefined
@@ -243,13 +260,14 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
       return {
         review,
         get background() { return background },
+        get waited() { return waited },
         get submitted() { return submitted },
         finish() {
           if (reviewController === controller) reviewController = undefined
           if (value.generation === before.generation && value.transfer?.state === 'processing') {
             update({ transfer: controller.signal.aborted ? { state: 'paused', index: value.transfer.index } : undefined })
           }
-          if (background && value.generation === before.generation) update({ review: submitted ? 'unknown' : 'paused' })
+          if ((background || submitted) && value.generation === before.generation) update({ review: submitted ? 'unknown' : 'paused' })
         },
       }
     },
@@ -452,13 +470,14 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
     const selected = Array.from(files).slice(0, replaceSlot === undefined ? maxPostPhotos - slots.length : 1)
     postDraft.update({ reading: selected.length > 0, overLimit: files.length - selected.length })
     if (!selected.length) return
-    for (const file of selected) {
+    for (const [index, file] of selected.entries()) {
       if (postDraft.read().generation !== before.generation) return
       const slot = replaceSlot ?? slots.length
       try { slots[slot] = { image: await socialPhotoDataUrl(file) } }
       catch { slots[slot] = { name: file.name } }
+      if (postDraft.read().generation !== before.generation) return
+      postDraft.update({ ...photoSelection(slots), reading: index < selected.length - 1, publishFailure: undefined })
     }
-    if (postDraft.read().generation === before.generation) postDraft.update({ ...photoSelection(slots), reading: false, publishFailure: undefined })
   }
   const removePhoto = (index: number) => {
     const current = postDraft.read()
@@ -507,6 +526,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
       if (accepted === false) return
       await postDraft.published()
       if (!mounted.current) return
+      if (!attempt?.background) scRef.current?.scrollTo({ top: 0 })
       if (postDraft.read().device !== 'cleanup') setCompose(false)
       haptic([8, 30, 8])
     } catch {
@@ -519,7 +539,12 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
         if (!attempt.submitted && !before.saved?.sending && postDraft.read().generation === before.generation && postDraft.read().device === 'idle') await postDraft.releaseUnpublished()
         attempt.finish()
       }
-      if (postDraft.read().generation === before.generation) postDraft.update({ posting: false })
+      if (postDraft.read().generation === before.generation) {
+        postDraft.update({ posting: false })
+        // Restore a failed upload in place. A late review result must not interrupt another interaction.
+        if (attempt?.background && !attempt.waited && !attempt.review.signal.aborted && mounted.current &&
+          !scRef.current?.closest('[hidden], [inert]')) setCompose(true)
+      }
       if (!attempt?.background) { operation.current = null; if (mounted.current) setPending(null) }
     }
   }
@@ -542,6 +567,9 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
     finally { operation.current = null; if (mounted.current) setPending(null) }
   }
   const modal = compose || !!commenting || !!removing || !!viewed || !!source
+  const showStatus = (isFeed || self) && !compose && !!postState.review
+  const uploading = postState.review === 'uploading' ? postState.transfer : undefined
+  const showPreview = showStatus && posting && postState.rejectedPhoto === undefined && (!!uploading || postState.review === 'waiting' || postState.review === 'submitting')
   const photoChoice = photoRequest && photoPermission && photoRequest.generation === postState.generation
     && photoRequest.images === postState.images && photoRequest.text === postState.text && !posting
   function resumePost(textOnly: boolean) {
@@ -584,23 +612,32 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
         </>}
 
         <div className={isFeed ? 'pb-[140px]' : 'mt-2 pb-[140px]'}>
-          {!owner && !compose && postState.review && <div className="mx-5 my-2 flex items-center gap-3 rounded-2xl bg-sky-tint px-4 py-2 text-sm text-ink">
-            <p className="min-w-0 flex-1" role="status">{postState.rejectedPhoto !== undefined
-              ? zh ? `第 ${postState.rejectedPhoto + 1} 张照片未通过审核，草稿已保留。` : `Photo ${postState.rejectedPhoto + 1} was not approved. Your draft is kept.`
-              : postState.review === 'waiting' ? zh ? '配图审核中，通过后会自动发表。' : 'Photos in review. Your post will publish once approved.'
-              : postState.review === 'submitting' ? zh ? '正在发表动态…' : 'Publishing your post…'
-              : postState.review === 'unknown' ? zh ? '发表结果待确认，请先查看动态。' : 'Check your posts before retrying.'
-              : zh ? '发表已暂停，草稿已保留。' : 'Posting paused. Your draft is kept.'}</p>
-            {postState.review === 'waiting'
-              ? <button className="min-h-11 text-sky-deep" onClick={() => { if (postDraft.cancelReview()) setCompose(true) }}>{zh ? '取消并编辑' : 'Cancel and edit'}</button>
-              : !posting && <button className="min-h-11 text-sky-deep" onClick={openComposer}>{zh ? '查看草稿' : 'View draft'}</button>}
+          {showStatus && <div className="mx-5 my-2 rounded-2xl bg-sky-tint px-4 py-2 text-sm text-ink">
+            <div className="flex items-center gap-3">
+              <div className="min-w-0 flex-1">
+                {showPreview && <p className="text-[13px] font-semibold text-sky-deep">{zh ? '待发表 · 本机预览' : 'Local preview'}</p>}
+                <p role="status">{postState.rejectedPhoto !== undefined
+                  ? zh ? `第 ${postState.rejectedPhoto + 1} 张照片未通过审核，草稿已保留。` : `Photo ${postState.rejectedPhoto + 1} was not approved. Your draft is kept.`
+                  : uploading ? zh ? `正在上传照片 ${uploading.index + 1} / ${composeImgs.length}` : `Uploading photo ${uploading.index + 1} of ${composeImgs.length}`
+                  : postState.review === 'waiting' ? zh ? '配图审核中，通过后会自动发表。' : 'Photos in review. Your post will publish once approved.'
+                  : postState.review === 'submitting' ? zh ? '正在发表动态…' : 'Publishing your post…'
+                  : postState.review === 'unknown' ? zh ? '发表结果待确认，请先查看动态。' : 'Check your posts before retrying.'
+                  : zh ? '发表已暂停，草稿已保留。' : 'Posting paused. Your draft is kept.'}</p>
+              </div>
+              {uploading || postState.review === 'waiting'
+                ? <button className="min-h-11 min-w-11 shrink-0 text-sky-deep" onClick={() => { if (postDraft.cancelReview()) setCompose(true) }}>
+                    {uploading ? zh ? '暂停' : 'Pause' : zh ? '取消并编辑' : 'Cancel and edit'}
+                  </button>
+                : !posting && <button className="min-h-11 shrink-0 text-sky-deep" onClick={openComposer}>{zh ? '查看草稿' : 'View draft'}</button>}
+            </div>
+            {showPreview && <LocalPostPreview text={composeText} images={composeImgs} zh={zh} />}
           </div>}
           {!owner && !compose && postState.device === 'error' && !composeText && !composeImgs.length && !missingPhotos.length && <div className="mx-5 py-3 text-[14px] text-ink-soft">
             <p role="status">{zh ? '暂时无法确认本机是否有已保存的草稿。' : 'Saved drafts on this device could not be checked.'}</p>
             <button className="min-h-11 text-sky-deep" onClick={() => { void postDraft.refresh() }}>{zh ? '重试读取本机草稿' : 'Retry loading device draft'}</button>
           </div>}
           {self && giftOwner && onReceivedGift && <ReceivedGiftsShelf owner={giftOwner} onOpen={onReceivedGift}/>}
-          {list.length === 0 && (readStatus === 'ready' ? <p className="px-10 py-12 text-center text-[13.5px] leading-relaxed text-muted">
+          {list.length === 0 && !(showPreview && readStatus === 'ready') && (readStatus === 'ready' ? <p className="px-10 py-12 text-center text-[13.5px] leading-relaxed text-muted">
             {self ? (zh ? '这里会留下你发布的日常，也可以陈列收到的心意。' : 'A place for your own moments and the gifts you choose to display.')
               : owner ? t('moments.ofEmpty')
               : people.length ? (zh ? '空间还很安静。写下今天想记住的事吧。' : 'It’s quiet here. What would you like to remember about today?')
@@ -802,6 +839,19 @@ function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, 
 }
 
 /* ------------------------------- 发动态 ------------------------------- */
+// Only the active draft owns these bytes. Published posts always load their authorized media.
+function LocalPostPreview({ text, images, zh }: { text: string; images: string[]; zh: boolean }) {
+  return (
+    <div className="moments-local-preview pb-2">
+      {text.trim() && <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-[15.5px] leading-relaxed text-ink [overflow-wrap:anywhere]">{text.trim()}</p>}
+      <div className="moments-grid mt-2 grid grid-cols-3 gap-1.5" data-count={images.length}>
+        {images.map((image, i) => <img key={i} src={image} alt={zh ? `待发表的第 ${i + 1} 张配图` : `Pending photo ${i + 1}`}
+          className="aspect-square w-full rounded-lg object-cover only:col-span-full only:aspect-[4/3] only:max-h-60" />)}
+      </div>
+    </div>
+  )
+}
+
 function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, onText, onRemovePhoto, onAddPhotos, onClose, onCloseWithoutSaving, onPost }: {
   text: string; imgs: string[]; pending: boolean; readingPhotos: boolean
   postDraft: ReturnType<typeof createPostDraft>; postState: PostDraft
@@ -843,6 +893,7 @@ function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, on
   return (
     <Sheet tall onClose={onClose} title={t('moments.post')}
       footer={<>
+        {postState.review === 'unknown' && <p role="status" className="mb-2 text-[14px] leading-snug text-ink">{zh ? '发表结果待确认，请先查看动态。' : 'Check your posts before retrying.'}</p>}
         {postState.publishFailure && <p role="alert" className="mb-2 text-[14px] leading-snug text-ink">
           {postState.publishFailure === 'storage-full'
             ? zh ? '本机空间不足，动态未发表。文字和配图仍在这里，可减少配图或腾出空间后重试。' : 'Device storage is full. Your post was not published. Your draft is here. Remove photos or free up space and try again.'

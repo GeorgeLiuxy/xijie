@@ -12,7 +12,7 @@
 
 每个调用服务使用自己独立的 64 位十六进制 `XIJIE_*_SERVICE_TOKEN`，在相应被调服务也配置同一角色；不同角色不可复用。数据权利使用独立 `XIJIE_DATA_RIGHTS_SERVICE_TOKEN` 与 `DATA_EXPORT_ENCRYPTION_KEY`。Media 还需私有 S3 兼容桶、专用凭据和独立读取证明密钥，正式 S3 endpoint 必须 HTTPS。OIDC issuer、注册 client、callback 及真实 SMS provider 由身份服务部署配置；本机 mock SMS 不能用于正式运行。
 
-图片内容安全还需应用 Media `006_media_moderation.sql` 和 Identity `036_media_safety_notice.sql`，部署对应前端与 API／Worker。Identity 按完整文件名记录迁移，同前缀的 `036_direct_chat_grant.sql` 也要保留。Media 生产默认要求人工审核，禁止关闭；配置独立 `MEDIA_REVIEW_OPERATOR_TOKEN`、审核人标识与一致的策略版本。未审核图片和历史图片均不得默认通过。审核路径仅供受控运维私网访问，不能开放 `/internal/v1/media-reviews` 到公网。尚无外部审核商，不向第三方发送图片；具体流程见[图片人工审核](../media-review/README.md)。
+照片处理需应用 Media 至 `008_private_delivery.sql`，Identity 至少至 `037_material_policies.sql`。Identity 按完整文件名记录迁移，同前缀的两份 `036` 都要保留。先按[私人照片上线步骤](../media-review/README.md)核对并同步双语说明。更新 API、Worker 与客户端，使用 `MEDIA_REVIEW_MODE=private` 让四类新私人照片校验后直发。原有显式 `manual` 设置继续要求人工审核。保留独立 `MEDIA_REVIEW_OPERATOR_TOKEN`、审核人标识、策略版本和旧审核决定。审核路径仅供受控运维私网访问，不能开放 `/internal/v1/media-reviews` 到公网。
 
 ## Android 与 Google Play 联调
 

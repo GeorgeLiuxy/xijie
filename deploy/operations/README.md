@@ -47,7 +47,7 @@
 ### 服务配置与检查
 
 - Identity 应用 043 至 045 迁移，Media 应用 006、007。身份 API 和独立 `dist/reports-worker.js` 使用同一个身份库、`CONTENT_REPORTS_ENABLED=true`、`XIJIE_CONVERSATIONS_URL`、`XIJIE_SOCIAL_URL` 和独立审核服务令牌 `XIJIE_CONTENT_REVIEW_SERVICE_TOKEN`。该服务令牌只分发给以上两个进程及会话、动态、媒体服务。生产配置使用受信内网 HTTPS。
-- 先升级六个业务服务的会话校验及身份服务的注销、导出和恢复程序，再为 Identity API 启用 `GOVERNANCE_ENABLED=true` 和 `XIJIE_MEDIA_URL`。媒体审核采用 `MEDIA_REVIEW_MODE=manual`。只有包含人工违规决定的有效审计记录可用作归属凭据。生产变更前备份、验证各服务权限，并确认用户已获告知。已有生效治理记录时，切勿单独关闭开关或退回无法执行处置的旧服务。
+- 先升级六个业务服务的会话校验及身份服务的注销、导出和恢复程序，再为 Identity API 启用 `GOVERNANCE_ENABLED=true` 和 `XIJIE_MEDIA_URL`。媒体使用[私人照片策略](../media-review/README.md)。直发不会产生人工决定，只有包含人工违规决定的有效审计记录可用作归属凭据。生产变更前备份、验证各服务权限，并确认用户已获告知。已有生效治理记录时，切勿单独关闭开关或退回无法执行处置的旧服务。
 - 运营服务从仅 root 可读的 `/etc/elynear-ops/safety.env` 读取 `ELYNEAR_IMAGE_REVIEW_TOKEN`（与 Media 的人工审核凭据配对）和独立 `ELYNEAR_GOVERNANCE_TOKEN`（在 Identity 的运营凭据中配置其摘要及 `governance:read`、`governance:write`）。两者只用于固定的本机上游。公开网关不可转发内部审核接口。任何凭据都不得放入 Web 包或 APK。
 - 运营服务通过仅 root 可读的 `/etc/elynear-ops/reports.env` 加载 `ELYNEAR_REPORTS_OPERATOR_TOKEN`，独立生成 32 字节随机数，以 64 位小写十六进制保存。Identity 的 `CONTENT_REVIEW_OPERATORS_FILE` 是私有 JSON 数组，每项包含 `id`、令牌文本的 SHA-256 十六进制摘要 `tokenHash` 和权限 `scopes`。运营端需要 `reports:read`、`reports:evidence`、`reports:resolve`。内测机使用 systemd LoadCredential，在各进程启动前将摘要文件安装到其专属 0700 运行目录，文件模式 0600。禁止把运营令牌写进网页、命令参数、日志或公开配置。
 - 员工站通过 `POST /admin/content-reports`、`/admin/image-reviews` 和 `/admin/governance` 校验主管理员、请求来源、会话和 CSRF。提交图片决定或限制举报内容前会核对会话和版本绑定的 15 分钟查证凭据。应用站只放行用户自己的 `/v1/content-reports`、`/v1/accounts/me/governance` 及用户操作子路径。保持 `/v1/ops/*` 和 `/internal/*` 对公网不可达。

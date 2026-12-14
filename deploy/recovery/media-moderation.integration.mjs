@@ -30,7 +30,15 @@ test('isolated PostgreSQL recovery fences approved and pending image reviews, in
       await pool.query('INSERT INTO media_moderation_commands(id,account_id,case_id,request_hash) VALUES($1,$2,$3,$4)',[command,approved.account,approved.case,'c'.repeat(64)])
       await pool.query("INSERT INTO media_moderation_audit(id,account_id,case_id,operator_id,action,command_id) VALUES($1,$2,$3,'reviewer','approved',$4)",[randomUUID(),approved.account,approved.case,command])
     }
+    const direct=[randomUUID(),randomUUID()]
+    for(const [index,id] of direct.entries()){
+      await pool.query(`INSERT INTO media_objects(id,account_id,client_post_id,purpose,status,declared_mime,declared_bytes,input_sha256,mime_type,byte_size,sha256,width,height,object_key,version,account_access_version,storage_authorization_version,photo_authorization_version,verified_at,private_direct)
+        VALUES($1,$2,$3,'post_attachment','ready','image/png',64,$4,'image/webp',32,$5,8,4,$6,2,1,1,1,clock_timestamp(),true)`,
+        [id,accounts[index],intent,'a'.repeat(64),'b'.repeat(64),marker+'/'+id])
+    }
     await pool.query('UPDATE media_account_write_gates SET erased_at=clock_timestamp(),request_id=$2 WHERE account_id=$1',[accounts[1],randomUUID()])
+    await assert.rejects(pool.query('UPDATE media_objects SET private_recovery_blocked=true,width=9 WHERE id=$1',[direct[1]]),{code:'42501'})
+    await assert.rejects(pool.query('UPDATE media_objects SET private_direct=true WHERE id=$1',[ids[0].media]),{code:'42501'})
     const beforeCases=(await pool.query('SELECT * FROM media_moderation_cases ORDER BY id')).rows,beforeMedia=(await pool.query('SELECT * FROM media_objects ORDER BY id')).rows
     // Exercise the policy's real SQL and row digests against this schema. Other
     // policy metadata has its own Docker/PostgreSQL 16 integration coverage.
@@ -41,15 +49,17 @@ test('isolated PostgreSQL recovery fences approved and pending image reviews, in
           const tables=(await pool.query('SELECT tablename FROM pg_tables WHERE schemaname=$1 ORDER BY tablename',[schema])).rows
           return Promise.all(tables.map(async({tablename})=>({name:'public.'+tablename,records:(await pool.query('SELECT row_to_json(r)::text AS record FROM '+tablename+' r')).rows.map(row=>row.record)})))
         }
-        if(sql.includes('AS usable_uploads')||sql.includes('AS executable_person_voices')||sql.includes('AS executable_media_moderation'))return(await pool.query(sql.replaceAll('public.',schema+'.'))).rows
+        if(sql.includes('AS usable_uploads')||sql.includes('AS executable_person_voices')||sql.includes('AS executable_media_moderation')||sql.includes('private_recovery_blocked'))return(await pool.query(sql.replaceAll('public.',schema+'.'))).rows
         return[]
       },
       async sql(_target,sql){await pool.query(sql.replaceAll('public.',schema+'.'))},
     },target={domain:'media',kind:'target',runId:'isolated-review-recovery'},before=await capture(runtime,target),proof=await quarantine(runtime,target),after=await capture(runtime,target)
     assert.equal(proof.assertions.mediaModerationBlocked,true)
+    assert.equal(proof.assertions.privateMediaBlocked,true)
     assert.deepEqual(before.core,after.core)
     assert.deepEqual((await pool.query('SELECT * FROM media_moderation_cases ORDER BY id')).rows,beforeCases.map(row=>({...row,recovery_blocked:true})))
-    assert.deepEqual((await pool.query('SELECT * FROM media_objects ORDER BY id')).rows,beforeMedia)
+    assert.deepEqual((await pool.query('SELECT * FROM media_objects ORDER BY id')).rows,beforeMedia.map(row=>({...row,private_recovery_blocked:direct.includes(row.id)})))
+    await assert.rejects(pool.query('UPDATE media_objects SET private_recovery_blocked=false WHERE id=$1',[direct[0]]),{code:'42501'})
     await assert.rejects(pool.query('UPDATE media_moderation_cases SET recovery_blocked=false WHERE id=$1',[ids[1].case]),{code:'42501'})
     assert.equal((await quarantine(runtime,target)).assertions.mediaModerationBlocked,true)
     assert.equal(JSON.stringify({before,after,proof}).includes(marker),false)

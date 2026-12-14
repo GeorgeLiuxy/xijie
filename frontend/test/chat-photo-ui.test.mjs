@@ -335,3 +335,25 @@ test('returning from a profile anchors the same message after earlier rows load,
   assert.equal(attach(route, 'b', 1050, 600).scrollTop, 1050)
   leave()
 })
+
+test('sending a photo shows an inline preview with its real status, independent of messages and text drafts',()=>{
+ for(const lang of ['zh-CN','en']){
+  const remote={...remoteState(),pendingPhoto:true,photoSending:true,sending:true,photoPreview:'blob:synthetic'}
+  const h=harness(remote,lang),p=props()
+  const area=()=>all(h.render(p)).find(item=>item.props?.className==='chat-photo-recovery')
+  const status=()=>all(area()).find(item=>item.type==='p').props.children.join('')
+  const preview=()=>all(area()).find(item=>item.type==='img')
+  assert.equal(preview().props.src,remote.photoPreview)
+  assert.equal(status(),lang==='en'?'Sending photo…':'正在发送照片…')
+  assert.equal(all(area()).some(item=>item.type==='button'),false)
+  remote.photoSending=false;remote.sending=false
+  assert.match(status(),/还没确认|unconfirmed/);assert.ok(preview())
+  remote.photoReviewCode='MEDIA_REVIEW_PENDING'
+  assert.match(status(),/自动发送|once approved/);assert.ok(preview())
+  remote.photoPreview=undefined
+  assert.equal(preview(),undefined);assert.ok(area())
+  remote.pendingPhoto=false
+  assert.equal(area(),undefined);assert.equal(h.draft,'保留的文字草稿')
+  assert.equal(h.writes,0);assert.equal(h.templateCalls,0)
+ }
+})

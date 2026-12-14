@@ -53,12 +53,17 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const [watch, setWatch] = useState<GiftReceipt | null>(null)
   const [notice, setNotice] = useState('')
   const [photoBusy, setPhotoBusy] = useState(false)
+  const [capture, setCapture] = useState<{ owner: string; revision: number; id: string; src: string } | null>(null)
   const photoOperation = useRef(false), mounted = useRef(true)
   const photoOwner = useRef(owner); photoOwner.current = owner
   const photoService = useRef(service?.photos); photoService.current = service?.photos
   const watchPhoto = useRef<{version:number;revision:number} | null>(null)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  useEffect(() => { setWatch(null); setNotice('') }, [owner, service?.photos?.revision])
+  useEffect(() => { setWatch(null); setNotice(''); setCapture(null) }, [owner, service?.photos?.revision, service?.photos?.save])
+  const waiting = capture && service?.photos?.reviewStatus?.[capture.id] === 'MEDIA_REVIEW_PENDING'
+  useEffect(() => {
+    if (!photoBusy && !waiting) setCapture(null)
+  }, [photoBusy, waiting])
   function photoNotice(error: unknown) {
     const code = error instanceof Error && 'code' in error ? String(error.code) : undefined
     // The receipt follows the live review. A separate toast would outlive the decision.
@@ -86,10 +91,13 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   }
   async function saveJourney(receipt: GiftReceipt, photo: string) {
     const photos = service?.photos
-    if (!photos || !watchPhoto.current) return
+    if (!photos || !watchPhoto.current || watchPhoto.current.revision !== photos.revision) return
     const current = () => mounted.current && photoOwner.current === owner && photoService.current?.save === photos.save && photoService.current.revision === photos.revision
     photoOperation.current = true; setPhotoBusy(true)
-    if (current()) setNotice(zh ? '正在保存这次投递留影…' : 'Saving your arrival photo…')
+    if (current()) {
+      setCapture({ owner, revision: photos.revision, id: receipt.id, src: photo })
+      setNotice('')
+    }
     try {
       await photos.save(receipt.id, watchPhoto.current.version, photo, watchPhoto.current.revision)
       if (current()) setNotice('')
@@ -138,6 +146,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
         if (compact && contextSession && receipt.status !== 'delivery_failed') (onQuickSent ?? onClose)()
       }} onReceived={onReceived} onClose={closeLayer} onVisitSpace={onVisitSpace} onBackToChat={onBackToChat} onInvite={onInvite} onPurchase={onPurchase} large={large}
         compact={compact} inContext={contextSession} onExpand={() => setCompact(false)} onBusyChange={setBusy}
+        capture={capture && capture.owner === owner && capture.revision === service?.photos?.revision && (photoBusy || waiting) ? capture : undefined}
         serviceGoals={serviceContext?serviceGoals:undefined} onGoal={kind=>{if(service&&!serviceContext){unavailable();return};setComposer(kind)}} onOpenGoal={service&&!serviceContext ? unavailable : setGoal} onWatch={receipt => void watchJourney(receipt)} watchBusy={photoBusy} />
   return <div ref={nativeBackRoot} className={'gift-experience' + (contextSession ? ' gift-experience-context' : '')} aria-label={zh ? '赠礼与共同心愿' : 'Gifts and shared wishes'}>
     <div hidden={detailed}>

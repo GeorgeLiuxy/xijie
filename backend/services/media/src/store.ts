@@ -166,7 +166,7 @@ export class MediaStore {
   ): Promise<MediaRow> {
     const r = (
       await db.query(
-        "SELECT m.* FROM media_objects m JOIN media_account_write_gates g ON g.account_id=m.account_id WHERE m.account_id=$1 AND m.id=$2 AND g.erased_at IS NULL"+(lock?' FOR UPDATE OF m':''),
+        "SELECT m.* FROM media_objects m JOIN media_account_write_gates g ON g.account_id=m.account_id WHERE m.account_id=$1 AND m.id=$2 AND g.erased_at IS NULL AND NOT m.private_recovery_blocked"+(lock?' FOR UPDATE OF m':''),
 
         [accountId, id],
       )
@@ -353,7 +353,7 @@ export class MediaStore {
 
         const r = (
           await db.query(
-            "INSERT INTO media_objects(id,account_id,client_post_id,purpose,declared_mime,declared_bytes,input_sha256,account_access_version,storage_authorization_version,photo_authorization_version,person_draft_id,gift_delivery_id,gift_storage_authorization_version,chat_conversation_id,chat_client_message_id) VALUES($1,$2,$3,$10,$4,$5,$6,$7,$8,$9,$11,$12,$13,$14,$15) RETURNING *",
+            "INSERT INTO media_objects(id,account_id,client_post_id,purpose,declared_mime,declared_bytes,input_sha256,account_access_version,storage_authorization_version,photo_authorization_version,person_draft_id,gift_delivery_id,gift_storage_authorization_version,chat_conversation_id,chat_client_message_id,private_direct) VALUES($1,$2,$3,$10,$4,$5,$6,$7,$8,$9,$11,$12,$13,$14,$15,$16) RETURNING *",
 
             [
               id,
@@ -380,6 +380,7 @@ export class MediaStore {
               input.deliveryId ?? null,
               purpose==='gift_delivery_photo'?a.giftStorage!.authorizationVersion:null,
               input.conversationId??null,input.clientMessageId??null,
+              this.moderation.directAtCreation(purpose),
             ],
           )
         ).rows[0]
@@ -1325,7 +1326,7 @@ export class MediaStore {
 
         mediaVersion: r.version,
 
-        reviewPolicyVersion:this.moderation.config.mode==='manual'?this.moderation.config.policyVersion:null,
+        reviewPolicyVersion:this.moderation.requiresReview(r)?this.moderation.config.policyVersion:null,
 
         authorizationVersion: r.authorization_version,
 
@@ -1404,7 +1405,7 @@ export class MediaStore {
 
     if (
       p.mediaVersion !== r.version ||
-      (this.moderation.config.mode==='manual'&&p.reviewPolicyVersion!==this.moderation.config.policyVersion) ||
+      (this.moderation.requiresReview(r)&&p.reviewPolicyVersion!==this.moderation.config.policyVersion) ||
       p.authorizationVersion !== r.authorization_version ||
       p.photoVersion !== photoPermission(a, purpose)!.authorizationVersion ||
       (purpose==='conversation_attachment'&&p.sourceMessageVersion!==sourceMessageVersion) ||

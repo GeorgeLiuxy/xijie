@@ -4,7 +4,7 @@ import { MediaError, MAX_OUTPUT, hash, identifier, missing, object, positive, ty
 import { capturedAuthority, permitted, type MediaStore } from './store.js'
 
 export type MediaModerationConfig = {
-  mode: 'disabled' | 'manual'
+  mode: 'disabled' | 'manual' | 'private'
   policyVersion: string
   operatorToken?: string
   operatorId: string
@@ -13,15 +13,15 @@ export type MediaModerationConfig = {
 /** No provider is selected or contacted by this local manual-review adapter. */
 export function readMediaModerationConfig(env: NodeJS.ProcessEnv = process.env): MediaModerationConfig {
   const production = env.NODE_ENV === 'production'
-  const mode = env.MEDIA_REVIEW_MODE ?? (production ? 'manual' : 'disabled')
-  if (!['disabled', 'manual'].includes(mode) || production && mode === 'disabled')
-    throw new Error('Production images require manual media review until an approved provider is integrated')
+  const mode = env.MEDIA_REVIEW_MODE ?? (production ? 'private' : 'disabled')
+  if (!['disabled', 'manual', 'private'].includes(mode) || production && mode === 'disabled')
+    throw new Error('Production media review mode must be private or manual')
   const policyVersion = env.MEDIA_REVIEW_POLICY_VERSION?.trim() || 'manual-images-v1'
   const operatorId = env.MEDIA_REVIEW_OPERATOR_ID?.trim() || 'media-reviewer'
   const operatorToken = env.MEDIA_REVIEW_OPERATOR_TOKEN?.trim()
   if (!/^[-a-zA-Z0-9._]{1,80}$/.test(policyVersion) || !/^[a-zA-Z0-9_.-]{1,80}$/.test(operatorId))
     throw new Error('Invalid media review policy or operator label')
-  if (mode === 'manual' && (!operatorToken || !/^[a-f0-9]{64}$/i.test(operatorToken)))
+  if (mode !== 'disabled' && (!operatorToken || !/^[a-f0-9]{64}$/i.test(operatorToken)))
     throw new Error('Manual media review needs an independent operator credential')
   if (operatorToken && (!/^[a-f0-9]{64}$/i.test(operatorToken) || Object.entries(env).some(([key, value]) =>
     (key.endsWith('_SERVICE_TOKEN') || key === 'MEDIA_READ_PROOF_KEY') && value?.trim().toLowerCase() === operatorToken.toLowerCase())))
@@ -30,7 +30,7 @@ export function readMediaModerationConfig(env: NodeJS.ProcessEnv = process.env):
 }
 
 export function authorizeMediaReview(config: MediaModerationConfig, authorization: string | undefined): string {
-  if (config.mode !== 'manual' || !config.operatorToken) throw missing()
+  if (config.mode === 'disabled' || !config.operatorToken) throw missing()
   const supplied = /^Bearer ([a-f0-9]{64})$/i.exec(authorization ?? '')?.[1]
   if (!supplied || !timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(config.operatorToken, 'hex')))
     throw new MediaError(403, 'FORBIDDEN')
@@ -105,7 +105,21 @@ const manualDecision = `SELECT c.*, (
 export class MediaModerationStore {
   constructor(readonly store: MediaStore, readonly config: MediaModerationConfig) {}
 
-  private enabled() { if (this.config.mode !== 'manual') throw new MediaError(503, 'MEDIA_REVIEW_UNAVAILABLE') }
+  private enabled() { if (this.config.mode === 'disabled') throw new MediaError(503, 'MEDIA_REVIEW_UNAVAILABLE') }
+
+  // These purposes bind only to resources owned by this account. Never extend
+  // this to a shared destination or infer it from a client request flag.
+  private ownerOnly(purpose: string) {
+    return ['post_attachment', 'person_photo', 'conversation_attachment', 'gift_delivery_photo'].includes(purpose)
+  }
+
+  directAtCreation(purpose: string) {
+    return this.config.mode === 'private' && this.ownerOnly(purpose)
+  }
+
+  requiresReview(media: MediaRow) {
+    return this.config.mode !== 'disabled' && !(media.private_direct === true && this.ownerOnly(media.purpose))
+  }
   private operator(value: string) { this.enabled(); if (value !== this.config.operatorId) throw new MediaError(403, 'FORBIDDEN') }
   private sameSource(r: ReviewRow, media: MediaRow, ready = false) {
     if (r.recovery_blocked || r.policy_version !== this.config.policyVersion || r.account_id !== media.account_id || r.media_id !== media.id
@@ -162,7 +176,7 @@ export class MediaModerationStore {
     await this.authority(media)
     return this.store.tx(media.account_id, async db => {
       const current = (await db.query<MediaRow>('SELECT * FROM media_objects WHERE account_id=$1 AND id=$2 FOR UPDATE', [media.account_id, media.id])).rows[0]
-      if (!current || current.status !== media.status || current.version !== media.version) throw changed()
+      if (!current || !this.requiresReview(current) || current.status !== media.status || current.version !== media.version) throw changed()
       if (current.status === 'ready' && (current.sha256 !== image.sha256 || current.object_key !== image.objectKey || current.byte_size !== image.byteSize || current.width !== image.width || current.height !== image.height)) throw changed()
       await this.authority(current, db)
       const r = (await db.query<ReviewRow>(`INSERT INTO media_moderation_cases(id,account_id,media_id,media_version,policy_version,purpose,input_sha256,sha256,object_key,mime_type,byte_size,width,height,account_access_version,authorization_version,storage_authorization_version,gift_storage_authorization_version,photo_authorization_version,source_status)
@@ -319,7 +333,7 @@ export class MediaModerationStore {
   /** Only an exact, live review may hold a selection. A transcode or a stale
    * failure marker alone must never be treated as an accepted review. */
   async pendingSelection(db: PoolClient, media: MediaRow) {
-    if (this.config.mode !== 'manual' || !(media.status === 'ready' ||
+    if (!this.requiresReview(media) || !(media.status === 'ready' ||
       media.status === 'verifying' && media.failure_code === 'MEDIA_REVIEW_PENDING')) return false
     const row = (await db.query<ReviewRow>(`SELECT * FROM media_moderation_cases
       WHERE account_id=$1 AND media_id=$2 AND media_version=$3 AND policy_version=$4
@@ -346,9 +360,11 @@ export class MediaModerationStore {
   }
 
   async assertReadable(media: MediaRow, db?: Pick<PoolClient, 'query'>) {
+    if (media.private_recovery_blocked) throw missing()
     if (this.config.mode === 'disabled') return
     if (media.status === 'rejected' && media.failure_code === 'CONTENT_REJECTED') throw new MediaError(403, 'CONTENT_REJECTED')
     if (media.status !== 'ready') throw new MediaError(423, 'MEDIA_REVIEW_PENDING')
+    if (!this.requiresReview(media)) return
     const rows = (await (db ?? this.store.pool).query<ReviewRow>(`SELECT * FROM media_moderation_cases WHERE account_id=$1 AND media_id=$2 AND policy_version=$3
       AND media_version IN($4,$4::integer-1) AND state='approved' AND NOT recovery_blocked${db ? ' FOR SHARE' : ''}`, [media.account_id, media.id, this.config.policyVersion, media.version])).rows
     for (const row of rows) {

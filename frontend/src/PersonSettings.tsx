@@ -62,6 +62,8 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   const [photoFailure, setPhotoFailure] = useState<ManagementFailure | null>(null)
   const photoPending = useRef<PhotoChoice[] | null>(null)
   const photoActive = useRef(false)
+  const [photoPreview, setPhotoPreview] = useState<string[]>([])
+  const photoEpoch = useRef(0)
   const [confirmDel, setConfirmDel] = useState(false)
   const [adding, setAdding] = useState<null | 'personality' | 'life' | 'unknowns'>(null)
   const [originalTrait, setOriginalTrait] = useState<string | null>(null)
@@ -84,6 +86,21 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   const lit = clarity(person)
   const say = (m: string) => { setMsg(m); window.setTimeout(() => setMsg(null), 2200) }
   const serviceMode = serviceAccount || !!managed
+  // The app keys this sheet's ancestors by account/session and person. Keep
+  // previews here only, never in Person.photos or the selectable portrait list.
+  useEffect(() => {
+    if (!serviceMode) return
+    const clear = () => {
+      photoEpoch.current++
+      photoPending.current = null
+      setPhotoPreview([]); setSelectedPhoto(null); setPhotoFailure(null)
+    }
+    window.addEventListener('xijie:consents-changed', clear)
+    return () => { window.removeEventListener('xijie:consents-changed', clear) }
+  }, [serviceMode])
+  useEffect(() => {
+    if (!photoBusy && !photoPending.current && person.photoUpdate !== 'pending' && photoPreview.length) setPhotoPreview([])
+  }, [photoBusy, person.photoUpdate, photoPreview])
   const unavailable = () => say(zh ? '这项功能暂时无法使用，资料未作修改。' : 'This feature is not connected yet. Your information has not changed.')
   const closeSample = () => { pendingSample.current = null; setSample(null) }
   const feed = (k: 'photos' | 'voice' | 'video' | 'chat') => {
@@ -188,25 +205,43 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   }
   async function savePhotos(selection: PhotoChoice[]) {
     if (!managed || photoActive.current) return
+    const epoch = photoEpoch.current
+    const local = selection.filter(item => typeof item === 'string')
+    if (local.length) setPhotoPreview(local)
     photoActive.current = true; setPhotoBusy(true); setPhotoFailure(null); photoPending.current = selection
     try {
       await managed.replacePhotos(selection)
-      if (mounted.current) { photoPending.current = null; setSelectedPhoto(null); say(t('gear.saved')) }
+      if (mounted.current && photoEpoch.current === epoch) {
+        photoPending.current = null; setSelectedPhoto(null)
+        if (!local.length) { setPhotoPreview([]); say(t('gear.saved')) }
+      }
     } catch (error) {
-      if (mounted.current && !(error instanceof DOMException && error.name === 'AbortError')) setPhotoFailure(managementFailure(error, zh))
+      if (!mounted.current || photoEpoch.current !== epoch) return
+      const problem = error as { status?: number; code?: string } | undefined
+      const aborted = error instanceof DOMException && error.name === 'AbortError'
+      if (aborted || [401, 403, 404].includes(problem?.status ?? 0) || problem?.code === 'AUTHORIZATION_CHANGED' || problem?.code === 'CONTENT_REJECTED') {
+        photoPending.current = null; setPhotoPreview([])
+      }
+      if (aborted) return
+      if (problem?.code === 'CONTENT_REJECTED') {
+        setPhotoFailure({ kind: 'other', text: zh ? '有照片未通过审核，请换图。' : 'A photo did not pass review. Choose different photos.' })
+      } else if (problem?.code === 'AUTHORIZATION_CHANGED') {
+        setPhotoFailure({ kind: 'other', text: zh ? '照片保存权限已变更，请确认权限后重新选图。' : 'Photo permissions changed. Check your permissions and choose photos again.' })
+      } else setPhotoFailure(managementFailure(error, zh))
     } finally { photoActive.current = false; if (mounted.current) setPhotoBusy(false) }
   }
   const addPhotos = async (files: FileList | null) => {
     if (serviceMode) {
-      if (!managed || !files || photoActive.current) return
+      if (!managed || !files?.length || photoActive.current) return
+      const epoch = photoEpoch.current
       const selected = Array.from(files)
       if ((person.photoMedia?.length ?? 0) + selected.length > 6) { say(zh ? '最多保存六张人物照片。' : 'Save up to six character photos.'); return }
       photoActive.current = true; setPhotoBusy(true)
       try {
         const urls = await Promise.all(selected.map(socialPhotoDataUrl))
         photoActive.current = false
-        if (mounted.current) await savePhotos([...(person.photoMedia ?? []), ...urls])
-      } catch { if (mounted.current) say(zh ? '请选择 JPEG、PNG 或 WebP 照片，每张不超过 10 MiB。' : 'Choose JPEG, PNG or WebP photos, each up to 10 MiB.') }
+        if (mounted.current && photoEpoch.current === epoch) await savePhotos([...(person.photoMedia ?? []), ...urls])
+      } catch { if (mounted.current && photoEpoch.current === epoch) say(zh ? '请选择 JPEG、PNG 或 WebP 照片，每张不超过 10 MiB。' : 'Choose JPEG, PNG or WebP photos, each up to 10 MiB.') }
       finally { photoActive.current = false; if (mounted.current) setPhotoBusy(false) }
       return
     }
@@ -216,6 +251,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
     if (urls.length) onUpdate({ photos: [...(person.photos ?? []), ...urls], avatar: person.avatar || urls[0] })
   }
   const photos = [...new Set([...(person.photos ?? []), person.avatar].filter(Boolean))]
+  const uploadingPhotos = photoBusy && photoPending.current?.some(item => typeof item === 'string')
   const closeGear = () => { if (!removalActive.current && !editorBusy.current && !voiceBusy.current && !movementActive.current && !photoActive.current && !photoPending.current && !profileBusy) onClose() }
   const closeDelete = () => { if (!removalActive.current) { setConfirmDel(false); setRemoveError(null) } }
   async function remove() {
@@ -282,9 +318,9 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
       <GearGroup title={t('gear.face')}>
         <div className="px-4 py-3.5">
           {serviceMode && <MaterialGuidance field="personPhoto" zh={zh} id="gear-photo-scope" />}
-          {serviceMode && person.photoUpdate && <div role="status" className="mb-2 flex items-center justify-between gap-2 text-sm text-ink-soft">
+          {serviceMode && person.photoUpdate && !photoPending.current && <div role="status" className="mb-2 flex items-center justify-between gap-2 text-sm text-ink-soft">
             <span>{person.photoUpdate === 'pending'
-              ? (zh ? '照片处理好后会自动显示。重新选图将替换本次选择。' : 'Photos will appear when ready. A new selection replaces this one.')
+              ? (zh ? '照片处理好后会自动加入。重新选图将替换本次选择。' : 'Photos will be added when ready. A new selection replaces this one.')
               : person.photoUpdate === 'rejected' ? (zh ? '这组照片中有图片违规，未添加新照片。请换图。' : 'A photo violated our rules. No new photos were added. Choose different photos.')
               : (zh ? '新照片未能添加，请重新选择。' : 'Photos couldn’t be added. Please choose again.')}</span>
             <button type="button" className="min-h-11 shrink-0 text-sky-deep" disabled={photoBusy || !!photoPending.current} onClick={() => void savePhotos(person.photoMedia ?? [])}>{person.photoUpdate === 'pending' ? (zh ? '取消添加' : 'Cancel') : (zh ? '知道了' : 'Dismiss')}</button>
@@ -295,10 +331,18 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
             <label className="relative h-14 w-14 shrink-0 rounded-full border border-dashed border-line flex items-center justify-center text-muted cursor-pointer focus-within:ring-2 focus-within:ring-sky"><I.Plus className="h-5 w-5" /><input type="file" aria-label={zh ? '添加人物照片' : 'Add character photos'} aria-describedby={serviceMode ? 'gear-photo-scope' : undefined} accept={serviceMode ? 'image/jpeg,image/png,image/webp' : 'image/*'} multiple disabled={photoBusy || !!photoPending.current} className="sr-only" onChange={(e) => { void addPhotos(e.target.files); e.target.value = '' }} /></label>
           </div>
           <p className="mt-2 text-[12px] text-muted">{t('gear.face.note')}</p>
-          {photoBusy && <p role="status" className="mt-2 text-[13px] text-ink-soft">{zh ? '正在保存照片…' : 'Saving photos…'}</p>}
+          {!!photoPreview.length && (photoPending.current || person.photoUpdate === 'pending') && <div className="mt-2">
+            <div className="flex flex-wrap gap-2">
+              {photoPreview.map((src, index) => <img key={index} src={src} alt={zh ? `本机预览第${index + 1}张照片` : `Local preview of photo ${index + 1}`} className="h-14 w-14 rounded-full object-cover" />)}
+            </div>
+            <p role="status" className="mt-1.5 text-[13px] text-ink-soft">{uploadingPhotos
+              ? zh ? '本机预览 · 正在上传…' : 'Local preview · Uploading…'
+              : zh ? '仅在本机预览' : 'Local preview only'}</p>
+          </div>}
+          {photoBusy && !uploadingPhotos && <p role="status" className="mt-2 text-[13px] text-ink-soft">{zh ? '正在保存照片…' : 'Saving photos…'}</p>}
           {photoFailure && <div role="alert" className="mt-2 text-[13px] text-ink-soft"><p>{photoFailure.text}</p>
-            <button disabled={photoBusy} className="min-h-11 text-sky-deep" onClick={() => { if (photoPending.current) void savePhotos(photoPending.current) }}>{zh ? '重试保存照片' : 'Retry photo save'}</button>
-            <button disabled={photoBusy} className="ml-4 min-h-11 text-sky-deep" onClick={() => { void managed?.reload().then(() => { photoPending.current = null; setPhotoFailure(null) }).catch(error => setPhotoFailure(managementFailure(error, zh))) }}>{zh ? '查看最新资料' : 'View latest profile'}</button>
+            {photoPending.current && <button disabled={photoBusy} className="min-h-11 text-sky-deep" onClick={() => { if (photoPending.current) void savePhotos(photoPending.current) }}>{zh ? '重试保存照片' : 'Retry photo save'}</button>}
+            <button disabled={photoBusy} className="ml-4 min-h-11 text-sky-deep" onClick={() => { void managed?.reload().then(() => { photoPending.current = null; setPhotoFailure(null); setPhotoPreview([]) }).catch(error => setPhotoFailure(managementFailure(error, zh))) }}>{zh ? '查看最新资料' : 'View latest profile'}</button>
           </div>}
         </div>
         {offlineModels && !serviceMode ? <div className="px-4 pb-2">
@@ -404,7 +448,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
           <button disabled={photoBusy || !!photoPending.current} className="w-full rounded-full btn-dark py-3.5 text-[15px]" onClick={() => { const items = person.photoMedia ?? []; void savePhotos([items[selectedPhoto], ...items.filter((_, index) => index !== selectedPhoto)]) }}>{zh ? '用作头像' : 'Use as portrait'}</button>
           <button disabled={photoBusy || !!photoPending.current} className="w-full rounded-full ring-1 ring-line py-3.5 text-[15px]" onClick={() => { void savePhotos((person.photoMedia ?? []).filter((_, index) => index !== selectedPhoto)) }}>{zh ? '移除照片' : 'Remove photo'}</button>
           {photoFailure && <p role="alert" className="text-[13px] text-ink-soft">{photoFailure.text}</p>}
-          {photoFailure && <button disabled={photoBusy} className="w-full py-3 text-sky-deep" onClick={() => { if (photoPending.current) void savePhotos(photoPending.current) }}>{zh ? '重试保存照片' : 'Retry photo save'}</button>}
+          {photoFailure && photoPending.current && <button disabled={photoBusy} className="w-full py-3 text-sky-deep" onClick={() => { if (photoPending.current) void savePhotos(photoPending.current) }}>{zh ? '重试保存照片' : 'Retry photo save'}</button>}
         </div>
       </Sheet>}
       {edit && <EditProfile person={person} managed={managed} onBusyChange={busy => { editorBusy.current = busy }} onClose={() => setEdit(false)} onSave={(p) => { onUpdate(p); setEdit(false); say(t('gear.saved')) }} onSaved={() => { setEdit(false); say(t('gear.saved')) }} />}
