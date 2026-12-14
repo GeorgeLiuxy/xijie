@@ -1,0 +1,132 @@
+import type { Msg } from '../model'
+
+type Owner = { accountId: string; sessionId: string }
+type Identity = Owner & { personId: string; conversationId?: string }
+type Line = { id: string; self: boolean; text: string; at: number }
+export type LocalThread = Identity & { version: 1; savedAt: number; lines: Line[] }
+type CacheBridge = {
+  isNativePlatform(): boolean
+  isPluginAvailable?(name: string): boolean
+  getPlatform(): string
+  nativePromise(name: string, method: string, payload: object): Promise<{ value?: string; token?: string }>
+}
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+function bridge() {
+  try {
+    const cap = (window as Window & { Capacitor?: CacheBridge }).Capacitor
+    if (cap?.isNativePlatform() && cap.getPlatform() === 'android' &&
+        cap.isPluginAvailable?.('OfflineCache') !== false && typeof cap.nativePromise === 'function') return cap
+  } catch { /* No web storage fallback for private messages. */ }
+}
+function key({ accountId, sessionId, personId }: Identity) {
+  return { accountId, sessionId, kind: 'thread', key: personId }
+}
+export function decodeThread(raw: string | undefined, expected: Identity): LocalThread | undefined {
+  if (!raw || raw.length > 524288) return
+  try {
+    const row = JSON.parse(raw) as LocalThread
+    if (row.version !== 1 || !uuid.test(row.accountId) || !uuid.test(row.sessionId) ||
+        expected.accountId !== row.accountId || expected.sessionId !== row.sessionId ||
+        expected.personId !== row.personId || !uuid.test(row.personId) || !uuid.test(row.conversationId ?? '') ||
+        expected.conversationId && row.conversationId !== expected.conversationId ||
+        !Number.isSafeInteger(row.savedAt) || row.savedAt > Date.now()+60000 || Date.now()-row.savedAt > 14*86400000 ||
+        !Array.isArray(row.lines) || !row.lines.length || row.lines.length > 150) return
+    const seen = new Set<string>()
+    for (const item of row.lines) {
+      if (!uuid.test(item.id) || seen.has(item.id) || typeof item.text !== 'string' || !item.text ||
+          typeof item.self !== 'boolean' || !Number.isSafeInteger(item.at) || !Number.isFinite(new Date(item.at).getTime())) return
+      seen.add(item.id)
+    }
+    return row
+  } catch { return }
+}
+export async function readThread(expected: Identity) {
+  const native = bridge()
+  if (!native || !uuid.test(expected.personId)) return
+  try {
+    const saved = await native.nativePromise('OfflineCache', 'read', key(expected))
+    return decodeThread(saved.value, expected)
+  } catch { return }
+}
+
+// Only the server-confirmed, currently readable private text window. Replace
+// it as a unit: merging unknown older rows could resurrect a removed message.
+function project(owner: Owner, personId: string, conversationId: string, messages: Msg[]) {
+  const lines: Line[] = []
+  let remaining = 500000
+  const encoder = new TextEncoder()
+  for (let i = messages.length - 1; i >= 0 && lines.length < 150; i--) {
+    const m = messages[i]
+    if ((m.kind !== 'me' && m.kind !== 'him') || m.sourceDomain || m.generationKind || m.kind === 'me' && m.voice ||
+        !m.text || !m.serverId || !uuid.test(m.serverId) || !Number.isSafeInteger(m.at)) continue
+    const line = { id: m.serverId, self: m.kind === 'me', text: m.text, at: m.at! }
+    remaining -= encoder.encode(JSON.stringify(line)).length + 1
+    if (remaining < 0) break
+    lines.push(line)
+  }
+  return lines.length ? JSON.stringify({ version: 1, ...owner, personId, conversationId, savedAt: Date.now(), lines: lines.reverse() }) : ''
+}
+
+export function threadWriter(accountId: string, sessionId: string) {
+  const native = bridge()
+  if (!native) return
+  const owner = { accountId, sessionId }
+  const pending = new Map<string, string>()
+  let busy = false, active = true, epoch = 0, wake = 0
+  async function flush() {
+    if (busy || !active) return
+    busy = true
+    const attempt = wake
+    try {
+      while (active && pending.size) {
+        const [personId, value] = pending.entries().next().value!
+        const entry = key({ ...owner, personId })
+        const generation = epoch
+        const current = () => active && generation === epoch && pending.get(personId) === value
+        try {
+          if (!value) await native!.nativePromise('OfflineCache', 'remove', entry)
+          else {
+            const { token } = await native!.nativePromise('OfflineCache', 'read', entry)
+            if (!current()) continue
+            if (!token) return
+            await native!.nativePromise('OfflineCache', 'write', { ...entry, token, value })
+          }
+          if (current()) pending.delete(personId)
+        } catch {
+          // Initial online binding can finish after the chat read. Retry
+          // only on a new confirmed home write or another fresh observation.
+          if (current()) return
+        }
+      }
+    } finally { busy = false; if (active && wake !== attempt) void flush() }
+  }
+  function resume() { wake++; void flush() }
+  function cancel() { epoch++; pending.clear() }
+  return {
+    save(personId: string, conversationId: string, messages: Msg[]) {
+      if (!active || !uuid.test(personId) || !uuid.test(conversationId)) return
+      window.dispatchEvent(new Event('xijie:offline-cache-needed'))
+      pending.delete(personId)
+      if (pending.size >= 8) pending.delete(pending.keys().next().value!)
+      pending.set(personId, project(owner, personId, conversationId, messages))
+      resume()
+    },
+    remove(personId: string) {
+      pending.delete(personId)
+      if (uuid.test(personId)) void native.nativePromise('OfflineCache','remove',key({ ...owner, personId })).catch(() => {})
+    },
+    cancel,
+    start() {
+      active = true
+      const reset = ['xijie:private-drafts-erased','xijie:reported-message-hidden','xijie:consents-changed','xijie:offline-home-cleared']
+      for (const event of reset) window.addEventListener(event, cancel)
+      window.addEventListener('xijie:offline-home-saved', resume)
+      return () => {
+        active = false; cancel()
+        for (const event of reset) window.removeEventListener(event, cancel)
+        window.removeEventListener('xijie:offline-home-saved', resume)
+      }
+    },
+  }
+}
+export type ThreadWriter = NonNullable<ReturnType<typeof threadWriter>>

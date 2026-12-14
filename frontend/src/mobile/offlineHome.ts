@@ -7,7 +7,7 @@ import type { WorldCard } from '../servicePeople'
 import { isNativeRuntime } from './back'
 
 // A display projection, never an IdentitySession, service Person, or writable chat.
-export type HomeRow = { name: string; world: WorldId; group: boolean; preview: string; self?: true; at?: number }
+export type HomeRow = { name: string; world: WorldId; group: boolean; preview: string; self?: true; at?: number; personId?: string; conversationId?: string }
 type Owner = { accountId: string; sessionId: string; expiresAt: number }
 export type HomeSnapshot = Owner & { version: 1; rows: HomeRow[]; savedAt: number }
 type Session = { accountId: string; id: string; expiresAt: string }
@@ -29,6 +29,8 @@ export function decodeHome(raw?: string): HomeSnapshot | null {
         typeof row.name === 'string' && row.name.length <= 160 && WORLD_IDS.includes(row.world)
         && typeof row.group === 'boolean' && typeof row.preview === 'string' && row.preview.length <= 320
         && (row.self === undefined || row.self === true)
+        && (row.personId === undefined || !row.group && typeof row.personId === 'string' && id.test(row.personId))
+        && (row.conversationId === undefined || !!row.personId && typeof row.conversationId === 'string' && id.test(row.conversationId))
         && (row.at === undefined || Number.isSafeInteger(row.at) && Number.isFinite(new Date(row.at).getTime())))) return null
     return v
   } catch { return null }
@@ -39,7 +41,7 @@ export function sameHome(saved: HomeSnapshot, session: Session) {
     && saved.expiresAt === Date.parse(session.expiresAt)
 }
 
-export function projectHome(people: Person[], summaries: ConversationSummary[], worlds: WorldCard[]): HomeRow[] {
+export function projectHome(people: Person[], summaries: ConversationSummary[], worlds: WorldCard[], linkThreads = false): HomeRow[] {
   const contacts = new Map(summaries.filter(s => s.kind === 'direct').map(s => [s.personId, s]))
   const places = new Map(worlds.map(w => [w.id, w.code]))
   function row(name: string, world: WorldId, group: boolean, summary?: ConversationSummary): HomeRow {
@@ -50,7 +52,15 @@ export function projectHome(people: Person[], summaries: ConversationSummary[], 
       preview: last && (!summary?.lastCall || last.createdAt >= summary.lastCall.endedAt) ? last.preview.slice(0, 320) : '',
       ...(Number.isFinite(at) ? { at } : {}) }
   }
-  const rows = people.map(p => row(p.name, p.world, false, contacts.get(p.serverId ?? null)))
+  const rows = people.map(p => {
+    const summary = contacts.get(p.serverId ?? null)
+    const result = row(p.name, p.world, false, summary)
+    if (linkThreads && p.serverId && id.test(p.serverId)) {
+      result.personId = p.serverId
+      if (summary?.conversationId && id.test(summary.conversationId)) result.conversationId = summary.conversationId
+    }
+    return result
+  })
   for (const s of summaries) {
     const world = s.worldId && places.get(s.worldId)
     if (s.kind === 'gather' && s.conversationId && world) rows.push(row(s.title, world, true, s))
@@ -63,12 +73,32 @@ export function projectHome(people: Person[], summaries: ConversationSummary[], 
 function writer(owner: Owner) {
   let binding: string | undefined, stopped = false, writing = false
   let pending: HomeRow[] | undefined
+  let boundAt = 0, attemptedAt = 0
+  async function bind() {
+    attemptedAt = Date.now()
+    binding = (await native('bind', owner)).binding
+    if (binding) boundAt = Date.now()
+  }
+  function ready() {
+    if (!stopped && binding && typeof Event === 'function') window.dispatchEvent(new Event('xijie:offline-home-saved'))
+  }
+  // The native write lease is 15 minutes. A long conversation can remain
+  // open past it without another Home render. Renew on demand, never by poll.
+  async function renew() {
+    const now = Date.now()
+    if (writing || stopped || now >= owner.expiresAt || now - attemptedAt < 30000 ||
+        binding && now - boundAt < 14 * 60000) return
+    writing = true
+    try { await bind(); ready() }
+    catch { binding = undefined }
+    finally { writing = false; if (pending) void flush() }
+  }
   async function flush() {
     if (writing || stopped) return
     writing = true
     try {
       while (pending && !stopped) {
-        if (!binding) binding = (await native('bind', owner)).binding
+        if (!binding) await bind()
         if (!binding || stopped) return
         const rows = pending
         pending = undefined
@@ -77,14 +107,16 @@ function writer(owner: Owner) {
         catch {
           // Bindings are short-lived. Recheck the cookie once, never loop on a failed write.
           if (stopped) return
-          binding = (await native('bind', owner)).binding
+          await bind()
           if (binding && !stopped && !pending) await native('write', { binding, snapshot })
+          else continue
         }
+        ready()
       }
     } catch { binding = undefined } // Device storage is optional. Never fall back to plaintext.
     finally { writing = false }
   }
-  return { save(rows: HomeRow[]) { pending = rows; void flush() }, stop() { stopped = true; pending = undefined } }
+  return { renew, save(rows: HomeRow[]) { pending = rows; void flush() }, stop() { stopped = true; pending = undefined } }
 }
 
 export function useOfflineHome(view: IdentitySession['view'] | undefined, enabled: boolean, ready: boolean | 'contacts',
@@ -105,6 +137,7 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     current.current?.stop()
     current.current = undefined
     setSaved(null)
+    if (typeof Event === 'function') window.dispatchEvent(new Event('xijie:offline-home-cleared'))
     void native('clear').catch(() => {})
   }, [active])
   const session = view?.kind === 'signed-in' || view?.kind === 'unavailable' ? view.session : undefined
@@ -136,7 +169,17 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     void native('read').then(({ snapshot }) => {
       if (!mounted || read !== generation.current) return
       const next = decodeHome(snapshot)
-      if (next && session && !sameHome(next, session)) clear()
+      if (next && session && !sameHome(next, session)) {
+        if (view.kind !== 'signed-in') { clear(); return }
+        // AppInner was mounted for this newly verified account and session.
+        // Only the disk snapshot is foreign. A privacy reset here would
+        // also blacklist the new user's already fetched, unchanged list.
+        current.current?.stop()
+        current.current = undefined
+        empty.current = true
+        setSaved(null)
+        void native('clear').catch(() => {})
+      }
       else {
         empty.current = !snapshot
         setSaved(next)
@@ -154,8 +197,11 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
   useEffect(() => {
     if (!active) return
     const events = ['xijie:private-drafts-erased', 'xijie:consents-changed', 'xijie:reported-message-hidden']
+    const renew = () => { void current.current?.renew() }
+    window.addEventListener('xijie:offline-cache-needed', renew)
     for (const event of events) window.addEventListener(event, clear)
     return () => {
+      window.removeEventListener('xijie:offline-cache-needed', renew)
       for (const event of events) window.removeEventListener(event, clear)
       current.current?.stop()
       current.current = undefined
@@ -185,7 +231,9 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     if (!(Date.parse(expiresAt) > Date.now())) return
     empty.current = false
     current.current ??= writer({ accountId, sessionId, expiresAt: Date.parse(expiresAt) })
-    current.current.save(ready ? projectHome(people, ready === true ? summaries : [], worlds) : [])
+    const cap = (window as Window & { Capacitor?: { getPlatform?: () => string; isPluginAvailable?: (name: string) => boolean } }).Capacitor
+    const link = cap?.getPlatform?.() === 'android' && cap?.isPluginAvailable?.('OfflineCache') !== false
+    current.current.save(ready ? projectHome(people, ready === true ? summaries : [], worlds, link) : [])
   }, [allowed, view, saved, ready, people, summaries, worlds])
 
   const snapshot = allowed && saved && saved.expiresAt > Date.now() && (!session || sameHome(saved, session)) ? saved : null

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { getGift } from './gifts/catalog'
 import type { GiftReceipt } from './gifts/types'
 import type { PostPhoto } from './model'
-import { MediaClient, MediaError, preparePhotos, validatePostPhoto, type PhotoUploadMetadata, type PreparedPhoto } from './serviceMedia'
+import { MediaClient, MediaError, evictPrivatePhoto, preparePhotos, validatePostPhoto, type PhotoUploadMetadata, type PreparedPhoto } from './serviceMedia'
 
 type Context = { accountId: string; sessionId: string; onUnauthorized: () => void }
 export type GiftPhotoView = { deliveryId: string; version: number; photo: PostPhoto | null; updatedAt: string | null; origin: 'journey_capture' }
@@ -124,6 +124,8 @@ export class GiftPhotoClient {
     this.check(revision)
     const current = this.photos.get(value.deliveryId)
     if (current && current.version > value.version) return current
+    if (current?.photo && (current.photo.id !== value.photo?.id || current.photo.version !== value.photo?.version))
+      void evictPrivatePhoto(this.context, current.photo.id)
     this.photos.set(value.deliveryId, value)
     const signature = JSON.stringify(value), existing = this.urls.get(value.deliveryId)
     if (existing?.signature === signature) return value
@@ -153,7 +155,10 @@ export class GiftPhotoClient {
       const ids = new Set(values.map(value => value.deliveryId))
       if (ids.size !== values.length || values.some(value => value.photo === null)) throw invalid()
       const count = this.photos.size
-      for (const id of this.photos.keys()) if (!ids.has(id)) { this.photos.delete(id); this.removeUrl(id) }
+      for (const [id, previous] of this.photos) if (!ids.has(id)) {
+        if (previous.photo) void evictPrivatePhoto(this.context, previous.photo.id)
+        this.photos.delete(id); this.removeUrl(id)
+      }
       if (this.photos.size !== count || this.lastError) this.emit()
       await Promise.all(values.map(value => this.hydrate(value, revision).catch(error => { this.check(revision); if (JSON.stringify(this.photos.get(value.deliveryId)) === JSON.stringify(value)) this.removeUrl(value.deliveryId); this.emit(error instanceof MediaError ? error.code : 'GIFT_PHOTO_REQUEST_FAILED') })))
       this.check(revision)

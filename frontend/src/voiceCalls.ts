@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {fmtTime,isZh,useI18n} from './i18n'
 import {nid,type Msg} from './model'
 
-export type VoiceCallContext={accountId:string;sessionId:string;personId:string;conversationId?:string;onUnauthorized:()=>void;emptyChecks?:Map<string,number>}
+export type VoiceCallContext={accountId:string;sessionId:string;personId:string;conversationId?:string;onUnauthorized:()=>void;emptyChecks?:Map<string,number>;updates?:import('./conversationEvents').ChatEvents}
 export type VoiceCall={id:string;conversationId:string;personId:string;mode:'voice';state:'created'|'connecting'|'connected'|'ending'|'ended'|'failed'|'expired';version:number;createdAt:string;expiresAt:string;startedAt:string|null;endedAt:string|null;durationSeconds:number|null;endsBy?:string;maxSeconds:number;model:string;voice:'marin'|'coral'|'cedar';failure?:{code:string}}
 type Intent={accountId:string;sessionId:string;personId:string;ensureKey:string;createKey:string;grantKey:string;endKey:string;callId?:string;conversationId?:string}
 class VoiceRequestError extends Error{constructor(readonly status:number,readonly code:string){super(code)}}
@@ -102,7 +102,7 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
   function schedule() {
     window.clearTimeout(timer)
     if (controller.signal.aborted || busy || !visible()) return
-    timer = window.setTimeout(() => void read(), activeCall || retry ? 3000 : 30000)
+    timer = window.setTimeout(() => void read(), activeCall || retry ? 3000 : service?.updates?.connected ? 90000 : 30000)
   }
   const read=async(older=false)=>{
    if(busy||controller.signal.aborted||older&&!cursor||!visible())return
@@ -153,12 +153,16 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
   if (visible() && age >= 0 && age < 10000) timer = window.setTimeout(() => void read(), 10000 - age)
   else void read()
   window.addEventListener('xijie:call-records-changed',changed)
+  const stop = service.updates?.listen(type => {
+    if (type === 'ready' || type === 'disconnected') refresh()
+  })
   window.addEventListener('online', refresh)
   window.addEventListener('offline', refresh)
   document.addEventListener('visibilitychange', refresh)
   return () => {
     controller.abort()
     window.clearTimeout(timer)
+    stop?.()
     window.removeEventListener('xijie:call-records-changed',changed)
     window.removeEventListener('online', refresh)
     window.removeEventListener('offline', refresh)

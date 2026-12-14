@@ -23,6 +23,7 @@ import { useConversationDraft, useConversationHistory } from './conversationHist
 import { pendingPreviewReply } from './previewReplies'
 import { useServiceConversation, type ServiceConversation } from './serviceConversations'
 import {useVoiceCall,useVoiceCallRecords,type VoiceCallContext} from './voiceCalls'
+import { OfflineTranscript } from './mobile/OfflineTranscript'
 import {VoiceCallsPermission} from './auth/AiTextPermission'
 import { PrivacyStatement } from './auth/PrivacyStatement'
 import {StoryReview} from './world/StoryControls'
@@ -175,7 +176,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     consumedCaptures.current.add(captureRequestId); onCaptureConsumed?.(captureRequestId)
     void remote.resumeCapture(captureOperationId)
   }, [captureOperationId, captureRequestId, serviceConversation?.accountId, serviceConversation?.sessionId, serviceConversation?.personId, remote.conversationId, remote.loading, remote.sending])
-  const voiceService=useMemo<VoiceCallContext|undefined>(()=>serviceConversation&&!serviceConversation.storyBranchId&&person.serverId?{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,conversationId:remote.conversationId,onUnauthorized:serviceConversation.onUnauthorized,emptyChecks:serviceConversation.recentThreads?.emptyChecks}:undefined,[serviceConversation?.accountId,serviceConversation?.sessionId,serviceConversation?.storyBranchId,serviceConversation?.recentThreads,person.serverId,remote.conversationId])
+  const voiceService=useMemo<VoiceCallContext|undefined>(()=>serviceConversation&&!serviceConversation.storyBranchId&&person.serverId?{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,conversationId:remote.conversationId,onUnauthorized:serviceConversation.onUnauthorized,updates:serviceConversation.updates,emptyChecks:serviceConversation.recentThreads?.emptyChecks}:undefined,[serviceConversation?.accountId,serviceConversation?.sessionId,serviceConversation?.storyBranchId,serviceConversation?.recentThreads,serviceConversation?.updates,person.serverId,remote.conversationId])
   const callHistory=useVoiceCallRecords(voiceService,remote.conversationId),callRecords=callHistory.messages
   const voiceContext = serviceVoiceMessagesEnabled && voiceService && remote.conversationId ? { ...voiceService, conversationId: remote.conversationId } : undefined
   const voiceHistory = useServiceChatVoices(voiceContext, lang), voiceRecords = voiceHistory.messages
@@ -688,6 +689,12 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   )), [thread, highlighted, selected, person, lang, draftOwner, directText, serviceAccount, serviceConversation,
     remote.conversationId, remote.readPhoto, onProfile, onGift, onReceivedGift, setThread])
 
+  const history = <>
+    {historyRows.map(row => 'kind' in row
+      ? <MessageRow key={row.id} id={row.id} serverId={row.serverId} highlighted={highlighted === row.id}>{directVoice.render(row)}</MessageRow>
+      : row)}
+    <EncounterChatTurn chat={encounterChat}/>
+  </>
   return (
     <div ref={nativeBackRoot} inert={!!(savedMemoryOverlay || memoryConfirmation) && !!overlayTarget} className="absolute inset-0 flex flex-col">
       {serviceConversation&&person.serverId&&<StoryReview context={{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,onUnauthorized:serviceConversation.onUnauthorized}} branchId={serviceConversation.storyBranchId} branchName={serviceConversation.storyBranchName}/>}
@@ -704,10 +711,12 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
         </div>
         <div ref={scroller} aria-busy={!!serviceConversation && remote.loading} onClick={() => { setSelected(null); setSavedMemoryId(null) }} className="chat-history absolute inset-0 overflow-y-auto scroll-quiet px-4 pt-14 pb-4 space-y-3"
           style={{ maskImage: historyMask, WebkitMaskImage: historyMask }}>
-          {historyRows.map(row => 'kind' in row
-            ? <MessageRow key={row.id} id={row.id} serverId={row.serverId} highlighted={highlighted === row.id}>{directVoice.render(row)}</MessageRow>
-            : row)}
-          <EncounterChatTurn chat={encounterChat}/>
+          {serviceConversation?.localThreads && serviceConversation.expiresAt && serviceConversation.historyHint &&
+            !serviceConversation.storyBranchId && !serviceConversation.anchor && remote.loading &&
+            !remote.messages.length && !callRecords.length && !voiceRecords.length
+            ? <OfflineTranscript syncing owner={{ ...serviceConversation, expiresAt: serviceConversation.expiresAt }}
+                personId={serviceConversation.personId} conversationId={serviceConversation.historyHint}>{history}</OfflineTranscript>
+            : history}
         </div>
         {savedMemory && <div className="chat-save-feedback">
           <span role="status">{isZh(lang) ? '已珍藏' : 'Memory kept'}</span>

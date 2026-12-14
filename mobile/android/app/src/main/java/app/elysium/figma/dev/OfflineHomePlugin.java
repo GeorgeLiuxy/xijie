@@ -37,9 +37,9 @@ public final class OfflineHomePlugin extends Plugin {
     private static final String SESSION_PATH = "/v1/sessions/current";
     // Process-wide ordering also covers Activity recreation. A slow network check must not queue
     // in front of a cold read, logout or account change.
-    private static final Executor STORAGE = Executors.newSingleThreadExecutor();
+    static final Executor STORAGE = Executors.newSingleThreadExecutor();
     private static final Executor NETWORK = Executors.newFixedThreadPool(2);
-    private static final OfflineHomeScope.Bindings BINDINGS = new OfflineHomeScope.Bindings();
+    static final OfflineHomeScope.Bindings BINDINGS = new OfflineHomeScope.Bindings();
 
     private interface Work { void run() throws Exception; }
     private static void run(Executor executor, PluginCall call, Work work) {
@@ -52,37 +52,37 @@ public final class OfflineHomePlugin extends Plugin {
         });
     }
 
-    private String trustedOrigin() throws Exception {
-        if (getBridge().getConfig().isLoggingEnabled()) throw new SecurityException();
-        boolean debug = (getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-        String configured = OfflineHomeScope.origin(getBridge().getConfig().getServerUrl(), debug, true);
+    static String trustedOrigin(Plugin plugin) throws Exception {
+        if (plugin.getBridge().getConfig().isLoggingEnabled()) throw new SecurityException();
+        boolean debug = (plugin.getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        String configured = OfflineHomeScope.origin(plugin.getBridge().getConfig().getServerUrl(), debug, true);
         FutureTask<String> page = new FutureTask<>(() -> {
-            if (getActivity().isFinishing() || getActivity().isDestroyed()) throw new SecurityException();
-            return getBridge().getWebView().getUrl();
+            if (plugin.getActivity().isFinishing() || plugin.getActivity().isDestroyed()) throw new SecurityException();
+            return plugin.getBridge().getWebView().getUrl();
         });
-        getBridge().executeOnMainThread(page);
+        plugin.getBridge().executeOnMainThread(page);
         if (!configured.equals(OfflineHomeScope.origin(page.get(3, TimeUnit.SECONDS), debug, false))) throw new SecurityException();
         return configured;
     }
 
-    private String cookie(String origin) {
+    static String cookie(String origin) {
         return OfflineHomeScope.cookie(origin, CookieManager.getInstance().getCookie(origin + SESSION_PATH));
     }
 
-    private void unchanged(String origin, String previous) throws Exception {
-        if (!origin.equals(trustedOrigin()) || !previous.equals(cookie(origin))) throw new SecurityException();
+    static void unchanged(Plugin plugin, String origin, String previous) throws Exception {
+        if (!origin.equals(trustedOrigin(plugin)) || !previous.equals(cookie(origin))) throw new SecurityException();
     }
 
     private static OfflineHomeScope scope(JSONObject data) {
         return new OfflineHomeScope(data.opt("accountId"), data.opt("sessionId"), data.opt("expiresAt"));
     }
 
-    private static SecretKey key() throws Exception {
+    static SecretKey key(String alias) throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
-        if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);
+        if (store.containsAlias(alias)) return (SecretKey) store.getKey(alias, null);
         KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-        generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+        generator.init(new KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setRandomizedEncryptionRequired(true).build());
         return generator.generateKey();
@@ -94,9 +94,10 @@ public final class OfflineHomePlugin extends Plugin {
         return new AtomicFile(new File(directory, ALIAS));
     }
 
-    private void delete() {
+    private void delete() throws Exception {
         AtomicFile file = file();
         file.delete();
+        OfflineCachePlugin.erase(getContext());
         if (file.getBaseFile().exists()) throw new IllegalStateException();
     }
 
@@ -115,7 +116,7 @@ public final class OfflineHomePlugin extends Plugin {
         OfflineHomeScope saved = null;
         try (InputStream in = file().openRead()) {
             byte[] data = bytes(in, OfflineHomeScope.MAX_FILE_BYTES);
-            String value = OfflineHomeScope.open(key(), OfflineHomeScope.digest(origin, cookie), data);
+            String value = OfflineHomeScope.open(key(ALIAS), OfflineHomeScope.digest(origin, cookie), data);
             saved = scope(new JSONObject(value));
             snapshot = value;
         } catch (FileNotFoundException empty) {
@@ -123,7 +124,7 @@ public final class OfflineHomePlugin extends Plugin {
         } catch (BadPaddingException | IllegalArgumentException | JSONException invalid) {
             // GCM rejects a changed cookie or origin as well as tampered data.
         }
-        unchanged(origin, cookie);
+        unchanged(this, origin, cookie);
         if (saved == null || saved.expiresAt <= System.currentTimeMillis() || expected != null && !expected.matches(saved)) {
             delete();
             return null;
@@ -134,7 +135,7 @@ public final class OfflineHomePlugin extends Plugin {
     @PluginMethod public void read(PluginCall call) {
         run(STORAGE, call, () -> {
             if (call.getData().length() != 0) throw new IllegalArgumentException();
-            String origin = trustedOrigin(), cookie = cookie(origin);
+            String origin = trustedOrigin(this), cookie = cookie(origin);
             if (cookie == null) {
                 BINDINGS.invalidate();
                 delete();
@@ -142,6 +143,7 @@ public final class OfflineHomePlugin extends Plugin {
                 return;
             }
             String value = loadSnapshot(origin, cookie, null);
+            if (value != null) OfflineCachePlugin.restore(getContext(), scope(new JSONObject(value)), OfflineHomeScope.digest(origin, cookie));
             call.resolve(value == null ? new JSObject() : new JSObject().put("snapshot", value));
         });
     }
@@ -172,7 +174,7 @@ public final class OfflineHomePlugin extends Plugin {
         run(STORAGE, call, () -> {
             if (call.getData().length() != 3) throw new IllegalArgumentException();
             OfflineHomeScope scope = scope(call.getData());
-            String origin = trustedOrigin(), cookie = cookie(origin);
+            String origin = trustedOrigin(this), cookie = cookie(origin);
             if (cookie == null || scope.expiresAt <= System.currentTimeMillis()) throw new SecurityException();
             long attempt = BINDINGS.invalidate();
             run(NETWORK, call, () -> {
@@ -182,10 +184,12 @@ public final class OfflineHomePlugin extends Plugin {
                 CookieManager.getInstance().flush();
                 run(STORAGE, call, () -> {
                     BINDINGS.check(attempt);
-                    unchanged(origin, cookie);
+                    unchanged(this, origin, cookie);
                     loadSnapshot(origin, cookie, scope);
                     if (scope.expiresAt <= System.currentTimeMillis()) throw new SecurityException();
-                    String binding = BINDINGS.bind(attempt, scope, OfflineHomeScope.digest(origin, cookie), SystemClock.elapsedRealtime());
+                    byte[] digest = OfflineHomeScope.digest(origin, cookie);
+                    String binding = BINDINGS.bind(attempt, scope, digest, SystemClock.elapsedRealtime());
+                    OfflineCachePlugin.restore(getContext(), scope, digest);
                     call.resolve(new JSObject().put("binding", binding));
                 });
             });
@@ -195,7 +199,7 @@ public final class OfflineHomePlugin extends Plugin {
     @PluginMethod public void write(PluginCall call) {
         run(STORAGE, call, () -> {
             if (call.getData().length() != 2) throw new IllegalArgumentException();
-            String origin = trustedOrigin(), cookie = cookie(origin);
+            String origin = trustedOrigin(this), cookie = cookie(origin);
             String binding = call.getString("binding"), value = call.getString("snapshot");
             if (value == null || value.length() > OfflineHomeScope.MAX_BYTES) throw new IllegalArgumentException();
             byte[] data = value.getBytes(StandardCharsets.UTF_8);
@@ -203,12 +207,12 @@ public final class OfflineHomePlugin extends Plugin {
             OfflineHomeScope scope = scope(new JSONObject(value));
             byte[] digest = OfflineHomeScope.digest(origin, cookie);
             BINDINGS.authorize(binding, scope, digest, System.currentTimeMillis(), SystemClock.elapsedRealtime());
-            byte[] encrypted = OfflineHomeScope.seal(key(), digest, data);
+            byte[] encrypted = OfflineHomeScope.seal(key(ALIAS), digest, data);
             AtomicFile file = file();
             FileOutputStream stream = file.startWrite();
             try {
                 stream.write(encrypted);
-                unchanged(origin, cookie);
+                unchanged(this, origin, cookie);
                 BINDINGS.authorize(binding, scope, digest, System.currentTimeMillis(), SystemClock.elapsedRealtime());
                 file.finishWrite(stream);
             } catch (Exception failure) {
@@ -222,7 +226,7 @@ public final class OfflineHomePlugin extends Plugin {
     @PluginMethod public void clear(PluginCall call) {
         run(STORAGE, call, () -> {
             if (call.getData().length() != 0) throw new IllegalArgumentException();
-            trustedOrigin();
+            trustedOrigin(this);
             BINDINGS.invalidate();
             delete();
             call.resolve(new JSObject());

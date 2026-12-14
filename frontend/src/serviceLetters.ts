@@ -13,7 +13,7 @@ export type LetterDTO = {
 }
 export type LetterInput = { clientLetterId: string; body: string; replyMode: LetterDTO['replyMode']; timeZone?: string; sourceMemory?: LetterMemoryRef }
 export type LetterIntent = { key: string; body: LetterInput }
-export type LetterContext = { accountId: string; sessionId: string; personId: string; onUnauthorized: () => void }
+export type LetterContext = { accountId: string; sessionId: string; personId: string; onUnauthorized: () => void; updates?: import('./conversationEvents').ChatEvents }
 export type LetterSnapshot = { status: 'loading' | 'ready' | 'error'; records: LetterDTO[]; error?: string; readError?: string }
 export type LetterService = {
   snapshot: LetterSnapshot
@@ -21,7 +21,7 @@ export type LetterService = {
   saveDraft: (draft: LetterDraft) => void
   pending: () => LetterIntent | undefined
   send: (draft: LetterDraft) => Promise<LetterDTO>
-  refresh: () => Promise<void>
+  refresh: (force?: boolean) => Promise<void>
   markRead: (snapshot: LetterSnapshot, seenReplyIds?: ReadonlySet<string>) => Promise<void>
   invalidate: () => void
   activate: () => void
@@ -193,7 +193,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
         throw error
       } finally { sending = false }
     },
-    refresh: () => refresh(),
+    refresh,
     async markRead(shown, seenReplyIds) {
       if (!live() || acknowledging || shown !== snapshot || shown.status !== 'ready' || shown.readError) return
       const replies = unreadReplies(shown)
@@ -257,10 +257,19 @@ export function useServiceLetters(context?: LetterContext) {
     service.activate()
     const refresh = () => { if (document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) void service.refresh() }
     const changed = () => service.invalidate()
-    refresh(); const timer = window.setInterval(refresh, 5000)
+    let trailing = 0
+    const stop = context?.updates?.listen(type => {
+      if (type !== 'letters' && type !== 'ready' && type !== 'disconnected') return
+      // A stream hint supersedes an old list read, never an in-flight send or receipt.
+      window.clearTimeout(trailing)
+      trailing = window.setTimeout(() => {
+        if (document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) void service.refresh(true)
+      }, 75)
+    })
+    refresh(); const timer = window.setInterval(() => { if (!context?.updates?.connected) refresh() }, 5000)
     window.addEventListener('online', refresh); window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', changed); document.addEventListener('visibilitychange', refresh)
-    return () => { service.dispose(); window.clearInterval(timer); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
-  }, [service])
+    return () => { stop?.(); if (trailing) window.clearTimeout(trailing); service.dispose(); window.clearInterval(timer); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
+  }, [service, context?.updates])
   const snapshot = view.key === key ? view.snapshot : { status: 'loading' as const, records: [] }
   return { service, snapshot, letters: (lang: Lang) => snapshot.records.map(value => {
     let id = ids.get(value.id); if (id === undefined) { id = nid(); ids.set(value.id, id) }

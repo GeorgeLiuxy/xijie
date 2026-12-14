@@ -36,6 +36,23 @@ export function mediaReviewMessage(code: string | undefined, zh: boolean, writin
 }
 const invalid = () => new MediaError(502, 'INVALID_MEDIA_RESPONSE')
 const canceled = () => new DOMException('Canceled', 'AbortError')
+type PhotoOwner = Pick<MediaContext, 'accountId' | 'sessionId'>
+type PhotoCache = typeof import('./privatePhotoCache')
+let photos: Promise<PhotoCache | undefined> | undefined
+function photoCache() {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return
+  return photos ??= import('./privatePhotoCache').catch(() => undefined)
+}
+const reads = new Set<{ owner: PhotoOwner; id: string; controller: AbortController }>()
+export async function evictPrivatePhoto(owner: PhotoOwner, id: string) {
+  if (!uuid.test(id)) return
+  for (const read of reads) if (read.id === id && read.owner.accountId === owner.accountId && read.owner.sessionId === owner.sessionId)
+    read.controller.abort()
+  await (await photoCache())?.evict(owner, id)
+}
+export function releasePrivatePhotoMemory(owner: PhotoOwner) {
+  void photos?.then(cache => cache?.release(owner))
+}
 async function sha256(bytes: BufferSource) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(v => v.toString(16).padStart(2, '0')).join('') }
 export function validatePostPhoto(value: PostPhoto): PostPhoto {
   if (!value || !uuid.test(value.id) || !positive(value.version) || value.mimeType !== 'image/webp' || !positive(value.byteSize) || value.byteSize > MAX_OUTPUT
@@ -424,17 +441,36 @@ export class MediaClient {
     if (value.status !== 'ready') throw new MediaError(409, value.failureCode ?? 'PHOTO_NOT_READY')
     return validatePostPhoto(value as PostPhoto)
   }
-  async read(photo: PostPhoto, postId: string, signal: AbortSignal) {
+  async read(photo: PostPhoto, postId: string, signal: AbortSignal, thumbnail = this.purpose === 'conversation_attachment') {
     validatePostPhoto(photo); if (!uuid.test(postId)) throw invalid()
+    const pending = { owner: this.context, id: photo.id, controller: new AbortController() }
+    this.requests.add(pending.controller); reads.add(pending)
+    try {
+      return await this.readAuthorized(photo, postId, AbortSignal.any([signal, pending.controller.signal]), thumbnail)
+    } catch (error) {
+      if (error instanceof MediaError && ([401, 403, 404, 410].includes(error.status) ||
+        ['AUTHORIZATION_CHANGED', 'CONTENT_REJECTED', 'MEDIA_REVIEW_PENDING'].includes(error.code))) void evictPrivatePhoto(this.context, photo.id)
+      throw error
+    } finally { this.requests.delete(pending.controller); reads.delete(pending) }
+  }
+  private async readAuthorized(photo: PostPhoto, postId: string, signal: AbortSignal, thumbnail: boolean) {
+    const cache = photoCache()
     const proof = await this.json<{ mode: string; url: string; expiresAt: string; authorizationVersion: number; readProof: string }>('/v1/media/' + photo.id + '/read-url', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() }, body: JSON.stringify({ purpose: this.purpose, target: this.target(postId, true) }),
     }, signal)
     if (!proof || proof.mode !== 'authorized_stream' || proof.url !== '/v1/media/' + photo.id + '/content' || !instant(proof.expiresAt) || Date.parse(proof.expiresAt) <= Date.now()
       || !positive(proof.authorizationVersion) || typeof proof.readProof !== 'string' || proof.readProof.length > 2048 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(proof.readProof)) throw invalid()
-    return this.call(proof.url, { headers: { 'X-Media-Read-Proof': proof.readProof } }, async response => {
+    const download = () => this.call(proof.url, { headers: { 'X-Media-Read-Proof': proof.readProof } }, async response => {
       const blob = await response.blob()
       if (blob.type !== photo.mimeType || blob.size !== photo.byteSize || blob.size > MAX_OUTPUT) throw invalid()
       return blob
     }, signal)
+    const store = await cache
+    if (!store) return download()
+    return store.read({
+      accountId: this.context.accountId, sessionId: this.context.sessionId, photo, purpose: this.purpose,
+      targetId: postId, conversationId: this.conversationId, authorizationVersion: proof.authorizationVersion,
+      expires: Date.parse(proof.expiresAt), thumbnail,
+    }, () => { this.current(); signal.throwIfAborted() }, download)
   }
 }

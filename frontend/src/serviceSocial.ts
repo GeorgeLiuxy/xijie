@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import { nid, type Person, type Post, type PostComment, type PostPhoto } from './model'
-import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto, type PostPhotoReview, type PostMediaJournal, type MediaUploadKeys } from './serviceMedia'
+import { MediaClient, MediaError, evictPrivatePhoto, mediaReviewMessage, preparePhotos, validatePostPhoto, type PostPhotoReview, type PostMediaJournal, type MediaUploadKeys } from './serviceMedia'
 
 type Self = { kind: 'self' }
 type Persona = { kind: 'persona'; personId: string; displayName: string; aiGenerated: true }
@@ -40,7 +40,7 @@ export type SocialService = {
   retryFailed: () => Promise<void>
   post: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => Promise<boolean>
   remove: (postId: number, expectedVersion?: number) => Promise<boolean>
-  readPhoto: (postId: number, photo: PostPhoto, signal: AbortSignal) => Promise<Blob>
+  readPhoto: (postId: number, photo: PostPhoto, signal: AbortSignal, thumbnail?: boolean) => Promise<Blob>
   like: (postId: number) => Promise<boolean>
   comment: (postId: number, text: string, replyToCommentId?: string) => Promise<boolean>
 }
@@ -148,6 +148,12 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
   const implementation = useMemo(() => {
     if (!scope) return
     const live = () => !scope.stopped && rendered.current === scope.key
+    function forgetRemoved(previous?: CompletePost, next?: CompletePost) {
+      for (const photo of previous?.post.media ?? []) {
+        if (!next?.post.media?.some(current => current.id === photo.id && current.version === photo.version))
+          void evictPrivatePhoto(scope!.context, photo.id)
+      }
+    }
     function identifier(serverId: string) {
       let id = scope!.ids.get(serverId)
       if (id === undefined) { id = nid(); scope!.ids.set(serverId, id) }
@@ -321,7 +327,9 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         }
         if (!live() || turn !== scope!.refreshId || revision !== scope!.revision) return
         if (Date.now() >= budget.expiresAt) throw new SocialError(413, 'READ_LIMIT_EXCEEDED')
-        scope!.cache = new Map(completeItems.map(item => [item.post.id, item])); scope!.lastReadFailure = ''; scope!.readStatus = 'ready'; publish(); showGeneration(generation, announceFailures)
+        const next = new Map(completeItems.map(item => [item.post.id, item]))
+        for (const [id, previous] of scope!.cache) forgetRemoved(previous, next.get(id))
+        scope!.cache = next; scope!.lastReadFailure = ''; scope!.readStatus = 'ready'; publish(); showGeneration(generation, announceFailures)
       } catch (error) {
         if (live() && turn === scope!.refreshId && revision === scope!.revision) { scope!.cache.clear(); scope!.readStatus = 'error'; publish(); clearGeneration(); fail(error) }
       }
@@ -359,6 +367,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       if (!live()) return
       const previous = scope!.cache.get(item.post.id)
       if (previous && previous.post.version > item.post.version) return
+      forgetRemoved(previous, item)
       scope!.revision++; scope!.cache.set(item.post.id, item); publish()
     }
     function existing(id: number) {
@@ -397,6 +406,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       invalidateVisibility() {
         if (!live()) return
         scope!.revision++
+        for (const previous of scope!.cache.values()) forgetRemoved(previous)
         scope!.cache.clear()
         scope!.readStatus = 'loading'
         publish()
@@ -498,14 +508,19 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         try {
           const receipt = (await request<{ id: string; removedAt: string; version: number }>('/v1/posts/' + target.id, { method: 'DELETE', headers: { 'Idempotency-Key': operation.key, 'If-Match': '"v' + target.version + '"' } })).data
           if (!receipt || receipt.id !== target.id || !positive(receipt.version) || receipt.version <= target.version || !instant(receipt.removedAt)) throw invalid()
+          forgetRemoved(scope!.cache.get(target.id))
           scope!.revision++; scope!.cache.delete(target.id); publish(); finish(fingerprint, operation); scope!.deleteTargets.delete(id)
         } catch (error) { if (error instanceof SocialError && error.status === 412) void refresh(); throw error }
       }),
-      readPhoto: async (id, photo, signal) => {
+      readPhoto: async (id, photo, signal, thumbnail) => {
         const current = existing(id)
         const actual = current.post.media?.find(item => item.id === photo.id)
         if (!actual || ['id', 'version', 'mimeType', 'byteSize', 'width', 'height'].some(key => actual[key as keyof PostPhoto] !== photo[key as keyof PostPhoto])) throw new SocialError(404, 'NOT_FOUND')
-        try { return await scope!.media.read(actual, current.post.id, signal) }
+        try {
+          const blob = await scope!.media.read(actual, current.post.id, signal, thumbnail)
+          if (!existing(id).post.media?.some(p => p.id === photo.id && p.version === photo.version)) throw new SocialError(404, 'NOT_FOUND')
+          return blob
+        }
         catch (error) {
           if (error instanceof MediaError && [401, 403, 404].includes(error.status)) scope!.recent = undefined
           if (error instanceof MediaError && error.status === 403) fail(error)

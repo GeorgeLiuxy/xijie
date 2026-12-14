@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { fmtTime, isZh, useI18n } from './i18n'
 import { validateGiftDelivery, validateReceivedGift, type GiftDeliveryDTO, type ReceivedGiftDTO } from './serviceGifts'
 import { nid, type Msg, type PostPhoto } from './model'
-import { MediaClient, MediaError, mediaReviewMessage, validatePostPhoto } from './serviceMedia'
+import { evictPrivatePhoto, MediaClient, MediaError, mediaReviewMessage, validatePostPhoto } from './serviceMedia'
+import type { ChatEvents } from './conversationEvents'
+import type { ThreadWriter } from './mobile/offlineThreads'
 import { ChatPhotoUpload, readChatPhotoIntent, type ChatPhotoIntent } from './serviceChatPhotos'
 import type { ReadPrivatePhoto } from './PrivatePhoto'
 import { giftMessageText } from './gifts/messageText'
@@ -14,6 +16,9 @@ export type ConversationTarget = { kind: 'direct'; personId: string } | { kind: 
 export type ServiceConversation = {
   historyHint?: string
   recentThreads?: RecentThreads
+  localThreads?: ThreadWriter
+  expiresAt?: number
+  updates?: ChatEvents
   chatCapture?: ChatCaptureClient
   storyBranchId?: string
   storyBranchName?: string
@@ -81,6 +86,7 @@ type Scope = {
   messages: Map<string, Message>; ids: Map<string, number>; removed: Set<string>
   verifiedAt?: number; syncedAt?: number; cacheEpoch?: number
   firstPage?: { oldest: string; cursor: string }
+  archived?: Msg[]
   pages: number; older: string | null; after: string | null; readVersion: number; reading?: AbortController
   anchor?: string; olderPages: number; newerPages: number; authorityRevision: number; expanding: boolean
   jobs: Map<string, { terminal: boolean; progress?: ReplyProgress; checking?: boolean; notify: boolean; kind?: 'gather_reply' | 'photo_reply' | 'story_reply' }>; sending: boolean
@@ -117,6 +123,7 @@ type RecentThread = {
   older: string | null; after: string | null; verifiedAt: number; syncedAt: number
 }
 export class RecentThreads {
+  constructor(readonly updates?: ChatEvents) {}
   private windows = new Map<string, RecentThread>()
   // Only the time of a confirmed empty result. Never keep letter or call bodies.
   readonly emptyChecks = new Map<string, number>()
@@ -255,7 +262,7 @@ export async function readUnreadLetterReply(sessionId: string, signal: AbortSign
   return { personId: item.personId, letterId: item.letterId, createdAt: item.createdAt }
 }
 
-export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => void, emptyChecks?: Map<string, number>) {
+export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => void, emptyChecks?: Map<string, number>, updates?: ChatEvents) {
   const latest = useRef({ sessionId, scope: {}, onUnauthorized })
   const scope = latest.current.sessionId === sessionId ? latest.current.scope : {}
   latest.current = { sessionId, scope, onUnauthorized }
@@ -298,19 +305,23 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
     const age = Date.now() - (emptyChecks?.get(emptyKey) ?? -Infinity)
     if (age >= 0 && age < 10000) deferred = window.setTimeout(refresh, 10000 - age)
     else refresh()
-    const timer = window.setInterval(refresh, 10000)
+    const timer = window.setInterval(() => { if (!updates?.connected) refresh() }, 10000)
+    const stop = updates?.listen(type => {
+      if (type === 'letters' || type === 'ready' || type === 'disconnected') invalidate()
+    })
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
     window.addEventListener('xijie:consents-changed', invalidate)
     document.addEventListener('visibilitychange', refresh)
     return () => {
+      stop?.()
       active = false; pending?.abort(); window.clearInterval(timer); window.clearTimeout(deferred)
       window.removeEventListener('focus', refresh)
       window.removeEventListener('online', refresh)
       window.removeEventListener('xijie:consents-changed', invalidate)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [sessionId, scope, emptyChecks])
+  }, [sessionId, scope, emptyChecks, updates])
   return view?.scope === scope ? view?.item : undefined
 }
 
@@ -407,7 +418,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (!live(scope)) return
     const report = (text: string) => notify(scope, text, sending ? 'composer' : 'toast')
     if (error instanceof MediaError) error = new ConversationError(error.status, error.code)
-    if (error instanceof ConversationError && [401, 403, 404].includes(error.status)) scope.verifiedAt = undefined
+    if (error instanceof ConversationError && [401, 403, 404].includes(error.status)) {
+      scope.verifiedAt = undefined
+      if (scope.service.personId) scope.service.localThreads?.remove(scope.service.personId)
+    }
     const review = error instanceof ConversationError ? mediaReviewMessage(error.code, zh, sending) : undefined
     if (review) { report(review); return }
     if (error instanceof ConversationError && error.status === 401) {
@@ -540,6 +554,11 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, replyProgress, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode,
         pendingPhoto, photoSending, photoPreview, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing, photoReviewCode: scope.photoReviewCode })
     if (!same) callbacks.current?.onMessages?.(visible)
+    if (direct && scope.conversation && scope.service.personId && !scope.service.anchor &&
+        scope.verifiedAt && !scope.inaccessible && scope.archived !== visible && !scope.deleting.size) {
+      scope.archived = visible
+      scope.service.localThreads?.save(scope.service.personId, scope.conversation, visible)
+    }
     if (!scope.anchor && scope.replyBaseline !== undefined) for (const message of visible) {
       if (message.kind !== 'him' || !message.serverId || !message.sequence || !message.generationJobId
         || compareSequence(message.sequence, scope.replyBaseline) <= 0 || scope.noticedReplies.has(message.serverId)) continue
@@ -556,6 +575,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   function hide(scope: Scope) {
     scope.photoUpload?.clearPreview()
+    if (scope.service.personId) scope.service.localThreads?.remove(scope.service.personId)
     scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.inaccessible = true
     scope.editableIntent = undefined
     setChatPermission(previous => previous?.scope === scope ? null : previous)
@@ -924,6 +944,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     } else setView({ ...emptyView(key), loading: true, pendingText: scope.intent?.text,pendingInputMode:scope.intent?.body.inputMode })
     let timer = 0, readFailed = false, expedite = false
     let recentTextJob: string | undefined, quickReads = 0
+    let pushed: 'sync' | 'recheck' | undefined
     const visible = () => document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false
     function schedule(firstDelay?: number) {
       window.clearTimeout(timer)
@@ -936,8 +957,18 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const fast = !expedite && !otherWork && recentTextJob && quickReads < 2 &&
         scope.latestDirectJob === recentTextJob && pending.length === 1 && pending[0][0] === recentTextJob &&
         !pending[0][1].checking && ['waiting', 'running'].includes(pending[0][1].progress ?? '')
-      const delay = expedite ? 750 : fast ? 450 : otherWork || pending.length ? 2000 : firstDelay ?? pollMs
-      timer = window.setTimeout(() => { void tick(false, !!fast, true) }, delay)
+      // While the subscription is healthy, keep only a slow reconciliation
+      // and the existing short progress checks for in-flight work.
+      const delay = pushed ? scope.expanding ? 250 : 65 : expedite ? 750 : fast ? 450 :
+        readFailed || scope.expanding || scope.intent?.awaitingReceipt || scope.photoReviewCode === 'MEDIA_REVIEW_PENDING' ? 2000 :
+        service?.updates?.connected ? pending.length ? 6000 : 90000 :
+        otherWork || pending.length ? 2000 : firstDelay ?? pollMs
+      timer = window.setTimeout(() => {
+        if (scope.expanding) { schedule(); return }
+        const change = pushed
+        pushed = undefined
+        void tick(false, !change && !!fast, change !== 'recheck')
+      }, delay)
     }
     scope.pollSoon = id => { recentTextJob = id; quickReads = 0; expedite = true; schedule() }
     async function tick(initial = false, statusOnly = false, incremental = false) {
@@ -950,7 +981,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       try {
         if (statusOnly && recentTextJob && scope.latestDirectJob === recentTextJob) quickReads++
         // A newer cursor covers inserts only. Re-read the window on wake,
-        // moderation/consent changes, failed reads and at least every 30s.
+        // moderation/consent changes, failed reads and slow reconciliation.
         else if (incremental && !readFailed && !scope.intent && scope.after && scope.verifiedAt &&
             !scope.anchor && !scope.service.storyBranchId && !gathering(scope.service) &&
             Date.now() >= scope.verifiedAt && Date.now() - scope.verifiedAt < reconcileMs &&
@@ -1004,6 +1035,14 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       else schedule(pollMs - age)
     }
     void checkReplies(scope)
+    const stop = service.updates?.listen(type => {
+      if (!live(scope) || !visible() || type === 'letters' || type === 'calls' || type === 'reset') return
+      // A change while a read is running needs a trailing read, even if a
+      // self-send or pagination cancels the current request.
+      if (type === 'ready' || type === 'disconnected') pushed = 'recheck'
+      else pushed ??= 'sync'
+      schedule()
+    })
     window.addEventListener('focus', focus)
     window.addEventListener('online', focus)
     window.addEventListener('offline', focus)
@@ -1030,6 +1069,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     window.addEventListener('xijie:reported-message-hidden', reloadVisibleMessages)
     document.addEventListener('visibilitychange', focus)
     return () => {
+      stop?.()
       service.recentThreads?.remember(scope)
       scope.lifetime.abort()
       scope.photoUpload?.dispose()
@@ -1393,6 +1433,9 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       scope.readVersion++
       scope.reading?.abort()
       scope.removed.add(id)
+      const removed = scope.messages.get(id)
+      if (removed?.photo) void evictPrivatePhoto(scope.service, removed.photo.mediaId)
+      if (scope.service.personId && !scope.service.storyBranchId) scope.service.localThreads?.remove(scope.service.personId)
       scope.messages.delete(id)
       if (!scope.service.storyBranchId) callbacks.current?.onRemoved?.(id)
       if (message.generationJobId) scope.jobs.delete(message.generationJobId)

@@ -3,7 +3,7 @@ import type { PostPhoto } from './model'
 import { isZh, useI18n } from './i18n'
 import { MediaError, mediaReviewMessage } from './serviceMedia'
 
-export type ReadPrivatePhoto = (postId: number, photo: PostPhoto, signal: AbortSignal) => Promise<Blob>
+export type ReadPrivatePhoto = (postId: number, photo: PostPhoto, signal: AbortSignal, thumbnail?: boolean) => Promise<Blob>
 
 // Private bytes are loaded only near the viewport, never stored with a post or
 // in browser persistence. Leaving the viewport, permission changes and unmount
@@ -15,9 +15,9 @@ export function PrivatePhoto({ postId, photo, read, className, contain = false, 
   const host = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
   const [revision, setRevision] = useState(0)
-  const [loaded, setLoaded] = useState<{ key: string; url: string }>()
+  const [loaded, setLoaded] = useState<{ key: string; url: string; read: ReadPrivatePhoto }>()
   const [failed, setFailed] = useState<{ key: string; permission: boolean; code?: string }>()
-  const key = JSON.stringify([postId, photo.id, photo.version, photo.mimeType, photo.byteSize, photo.width, photo.height])
+  const key = JSON.stringify([postId, photo.id, photo.version, photo.mimeType, photo.byteSize, photo.width, photo.height, contain])
   const active = useRef<() => void>(() => {})
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined' || !host.current) return
@@ -25,26 +25,33 @@ export function PrivatePhoto({ postId, photo, read, className, contain = false, 
     observer.observe(host.current); return () => observer.disconnect()
   }, [])
   useEffect(() => {
-    const refresh = () => { active.current(); setLoaded(undefined); setFailed(undefined); setRevision(value => value + 1) }
+    const reset = () => { active.current(); setLoaded(undefined); setFailed(undefined) }
+    const refresh = () => { reset(); setRevision(value => value + 1) }
     window.addEventListener('xijie:consents-changed', refresh); window.addEventListener('focus', refresh)
-    return () => { window.removeEventListener('xijie:consents-changed', refresh); window.removeEventListener('focus', refresh) }
+    window.addEventListener('xijie:governance-change', reset)
+    window.addEventListener('visibilitychange', refresh, true)
+    return () => {
+      window.removeEventListener('xijie:consents-changed', refresh); window.removeEventListener('focus', refresh)
+      window.removeEventListener('xijie:governance-change', reset)
+      window.removeEventListener('visibilitychange', refresh, true)
+    }
   }, [])
   useEffect(() => {
-    if (!visible) return
+    if (!visible || globalThis.document?.visibilityState === 'hidden') return
     const controller = new AbortController(); let live = true, url: string | undefined
     const stop = () => { live = false; controller.abort(); if (url) URL.revokeObjectURL(url) }
     active.current = stop; setLoaded(undefined); setFailed(undefined)
-    void read(postId, photo, controller.signal).then(blob => {
+    void read(postId, photo, controller.signal, !contain).then(blob => {
       if (!live || controller.signal.aborted) return
       url = URL.createObjectURL(blob)
       if (!live) { URL.revokeObjectURL(url); return }
-      setLoaded({ key, url })
+      setLoaded({ key, url, read })
     }).catch(error => {
       if (live && !controller.signal.aborted) setFailed({ key, permission: error instanceof MediaError && error.status === 403, code: error instanceof MediaError ? error.code : undefined })
     })
     return stop
-  }, [key, read, visible, revision])
-  const source = visible && loaded?.key === key ? loaded.url : undefined, error = failed?.key === key ? failed : undefined
+  }, [key, read, visible, revision, contain])
+  const source = visible && loaded?.key === key && loaded.read === read ? loaded.url : undefined, error = failed?.key === key ? failed : undefined
   const retry = () => { active.current(); setLoaded(undefined); setFailed(undefined); setRevision(value => value + 1) }
   return <div ref={host} className={'relative overflow-hidden bg-cloud ' + className}>
     <button type="button" aria-label={error ? zh ? '重新读取照片' : 'Retry photo' : label} className="relative block h-full w-full text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-deep"

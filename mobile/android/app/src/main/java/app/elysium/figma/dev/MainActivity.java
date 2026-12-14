@@ -49,6 +49,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DataExportPlugin.class);
         registerPlugin(ChatCapturePlugin.class);
         registerPlugin(OfflineHomePlugin.class);
+        registerPlugin(OfflineCachePlugin.class);
         StorePlugins.register(this);
         PreviewPlugins.register(this);
         super.onCreate(savedInstanceState);

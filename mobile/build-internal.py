@@ -117,11 +117,13 @@ def verify(apk, assets):
         js = b'\n'.join(z.read(f) for f in z.namelist() if f.startswith('assets/public/assets/') and f.endswith('.js'))
         for feature in (revision, '/v1/operations/activity', 'home.recommendation', 'googleLink', 'link_google',
                         'google_sdk', 'important-days', 'memory-bookmark-action', 'today-choice',
-                        'native-launch', 'launch-emblem', 'OfflineHome', '选择季节', '看看手记', '先听我说'):
+                        'native-launch', 'launch-emblem', 'OfflineHome', 'OfflineCache', 'data-offline-thread',
+                        '/v1/conversations/changes', '选择季节', '看看手记', '先听我说'):
             assert feature.encode() in js, 'Missing main-site web capability or revision: ' + feature
         assert not any(value.encode() in js for value in ('elysium.auth.preview.', '登录演示', '使用本机账号', '演示验证码', '购买演示'))
         dex = [z.read(f) for f in z.namelist() if f.endswith('.dex')]
         assert any(b'getClientInfo' in data for data in dex)
+        assert any(b'OfflineCachePlugin' in data and b'OfflineCacheStore' in data for data in dex)
         assert any(version['googleWebClientId'].encode() in data for data in dex) == (opts.market == 'global')
         verify_auth_dex(z, opts.sdk, application_id=app_id, play=False)
     print('PASS internal HTTPS, signature, network, manifest, complete bundled web release and operations bridge')

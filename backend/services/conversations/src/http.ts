@@ -33,6 +33,7 @@ import {
   type Summary,
 } from "./contracts.js"
 import { ConversationStore } from "./store.js"
+import { ConversationChanges } from './changes.js'
 import { eraseInput, eraseConversations, exportConversations, rightsContext, rightsQuery, rightsToken } from './data-rights.js'
 import {AutomaticSourceStore,automaticEventQuery,automaticReferences,emptyAutomaticBody} from './automatic-sources.js'
 import {GiftProjectionStore} from './gifts.js'
@@ -155,6 +156,7 @@ class ConversationsController {
   constructor(
     @Inject(CONFIG) private readonly config: ConversationConfig,
     @Inject(ConversationStore) private readonly store: ConversationStore,
+    @Inject(ConversationChanges) private readonly changes: ConversationChanges,
   ) {
     this.transcribeVoice = voiceTranscriber(config.voiceTranscriptionOrigin)
     this.chatVoiceMessages = new ChatVoiceMessages(store.pool, store.dependencies)
@@ -385,6 +387,15 @@ class ConversationsController {
     emptyBody(body)
     const {session}=await this.writer(r)
     return {data:await this.store.encounters.withdraw(session.accountId,identifier(p),identifier(id))}
+  }
+  @Get('conversations/changes')
+  async changesStream(@Req() request: Request, @Res() response: Response) {
+    const expected = request.get('X-Xijie-Expected-Session')
+    if (!expected || !uuid.test(expected) || Object.keys(request.query).length) throw invalid()
+    const origin = request.get('origin')
+    if (origin && origin !== this.config.webOrigin)
+      throw new ConversationError(403, 'FORBIDDEN', 'The request did not come from the registered application.')
+    await this.changes.open(request.get('cookie') ?? '', expected, response)
   }
   @Get("conversations")
   async summaries(
@@ -798,6 +809,7 @@ export class ConversationsModule {
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: ConversationStore, useValue: store },
+        { provide: ConversationChanges, useValue: new ConversationChanges(store.pool, store.dependencies) },
       ],
     }
   }

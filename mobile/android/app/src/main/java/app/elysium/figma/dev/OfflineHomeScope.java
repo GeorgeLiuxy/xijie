@@ -71,7 +71,11 @@ final class OfflineHomeScope {
     }
 
     static byte[] seal(SecretKey key, byte[] digest, byte[] snapshot) throws Exception {
-        if (snapshot.length > MAX_BYTES) throw new IllegalArgumentException();
+        return seal(key, digest, snapshot, MAX_BYTES);
+    }
+
+    static byte[] seal(SecretKey key, byte[] digest, byte[] snapshot, int limit) throws Exception {
+        if (snapshot.length > limit) throw new IllegalArgumentException();
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key);
         cipher.updateAAD(digest);
@@ -84,11 +88,15 @@ final class OfflineHomeScope {
     }
 
     static String open(SecretKey key, byte[] digest, byte[] bytes) throws Exception {
-        if (bytes.length < IV_BYTES + TAG_BYTES || bytes.length > MAX_FILE_BYTES) throw new IllegalArgumentException();
+        return new String(openBytes(key, digest, bytes, MAX_BYTES), StandardCharsets.UTF_8);
+    }
+
+    static byte[] openBytes(SecretKey key, byte[] digest, byte[] bytes, int limit) throws Exception {
+        if (bytes.length < IV_BYTES + TAG_BYTES || bytes.length - IV_BYTES - TAG_BYTES > limit) throw new IllegalArgumentException();
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BYTES * 8, bytes, 0, IV_BYTES));
         cipher.updateAAD(digest);
-        return new String(cipher.doFinal(bytes, IV_BYTES, bytes.length - IV_BYTES), StandardCharsets.UTF_8);
+        return cipher.doFinal(bytes, IV_BYTES, bytes.length - IV_BYTES);
     }
 
     /** All access is serialized by the storage executor. Even an in-flight verification dies on clear. */
@@ -119,8 +127,12 @@ final class OfflineHomeScope {
         }
 
         void authorize(String supplied, OfflineHomeScope snapshot, byte[] current, long now, long elapsed) {
-            if (token == null || !token.equals(supplied) || elapsed >= deadline || now >= owner.expiresAt
-                || !owner.matches(snapshot) || !MessageDigest.isEqual(digest, current)) throw new SecurityException();
+            if (token == null || !token.equals(supplied) || !live(snapshot, current, now, elapsed)) throw new SecurityException();
+        }
+
+        boolean live(OfflineHomeScope scope, byte[] current, long now, long elapsed) {
+            return token != null && elapsed < deadline && now < owner.expiresAt &&
+                owner.matches(scope) && MessageDigest.isEqual(digest, current);
         }
     }
 }

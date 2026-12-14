@@ -203,6 +203,22 @@ test('a late startup snapshot can still open an idle page but never interrupts a
   }
 })
 
+test('a foreign cold snapshot cannot block the new verified owner if its fresh summary wins the startup race', async () => {
+  const first = session(), second = session(), gate = Promise.withResolvers()
+  const h = await harness({ response: method => method === 'read' ? gate.promise : {binding:'verified'} })
+  h.render({ view: signedIn(second) })
+  h.render({ ready: true, people: [{...row, name: 'new'}], summaries: [] })
+  gate.resolve({ snapshot: snapshot(first) })
+  await settle()
+  assert.equal(h.render().snapshot, null)
+  await settle()
+  assert.deepEqual(h.calls.map(c => c.method), ['read','clear','bind','write'])
+  assert.deepEqual(h.calls[2].data, owner(second))
+  assert.equal(h.writes()[0].accountId, second.accountId)
+  assert.deepEqual(h.writes()[0].rows.map(r => r.name), ['new'])
+  h.unmount()
+})
+
 test('a verified session seeds an empty home only on a confirmed cache miss, and leaves a real list intact while refreshing', async () => {
   for (const stored of ['empty', 'present', 'failed']) {
     const first = session()
@@ -225,6 +241,29 @@ test('a verified session seeds an empty home only on a confirmed cache miss, and
     assert.equal(h.calls.at(-1).method, 'clear')
     h.unmount()
   }
+})
+
+test('a chat left open past the native lease renews once on demand without re-dating the Home snapshot', async () => {
+  const first = { ...session(), expiresAt: new Date(now + 60 * 60000).toISOString() }
+  const h = await harness({ response: method => method === 'bind' ? { binding: 'handle' } : {} })
+  h.render({ view: signedIn(first), ready: true, people: [row] })
+  await settle()
+  h.render()
+  await settle()
+  const bindings = () => h.calls.filter(c => c.method === 'bind').length
+  h.advance(16 * 60000)
+  assert.equal(bindings(), 1)
+  h.fire('xijie:offline-cache-needed')
+  h.fire('xijie:offline-cache-needed')
+  await settle()
+  h.fire('xijie:offline-cache-needed')
+  assert.equal(bindings(), 2)
+  assert.equal(h.writes().length, 1)
+  h.render({ enabled: false })
+  h.advance(16 * 60000)
+  h.fire('xijie:offline-cache-needed')
+  assert.equal(bindings(), 2)
+  h.unmount()
 })
 
 test('an expired signed-in view cannot request a fresh binding, and a pending failed write cannot rebind after logout', async () => {

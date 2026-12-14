@@ -16,13 +16,29 @@ def verify(browser, origin, out):
     account, session, person, world, conversation, message = [str(uuid4()) for _ in range(6)]
     expiry = datetime.now(timezone.utc) + timedelta(hours=1)
     stamp = datetime.now(timezone.utc).isoformat()
-    state = dict(mode='offline', snapshot=None, preview='明天去海边', writes=[], errors=[])
+    state = dict(mode='offline', snapshot=None, thread=None, preview='明天去海边', writes=[], errors=[], history_reads=0)
+    reply = '还记得上次潮水漫过栈桥吗？'
+
+    def cache(_source, method, data):
+        assert data['accountId'] == account and data['sessionId'] == session
+        if data.get('kind') != 'thread':
+            return {}
+        assert data['key'] == person
+        if method == 'read':
+            return {'value': state['thread'], 'token': 'read-test'}
+        if method == 'write':
+            assert data['token'] == 'read-test'
+            state['thread'] = data['value']
+        if method == 'remove':
+            state['thread'] = None
+        return {}
 
     def bridge(_source, method, data):
         if method == 'read':
             return {'snapshot': state['snapshot']}
         if method == 'clear':
             state['snapshot'] = None
+            state['thread'] = None
         if method == 'bind':
             assert data['accountId'] == account and data['sessionId'] == session
             return {'binding': 'test-only'}
@@ -58,6 +74,22 @@ def verify(browser, origin, out):
             return route.fulfill(json={'data': dict(enabled=False, smsEnabled=True, resetEnabled=False,
                 policy=dict(minimumLength=8, maximumLength=256, minimumCharacterTypes=1, asciiOnly=True,
                             rejectsPwned=True, rejectsRepetition=True, rejectsUserInfo=True))})
+        if path == '/v1/accounts/me/consents':
+            return route.fulfill(json={'data': [], 'meta': {'directChatModelAvailable': True}})
+        if path == '/v1/conversations' and request.method == 'POST':
+            assert request.post_data_json['personId'] == person
+            if state['mode'] == 'waiting':
+                state['opening'] = route
+                return
+            return route.fulfill(json={'data': dict(id=conversation, kind='direct', personId=person, canSend=True)})
+        if path == '/v1/conversations/' + conversation + '/messages':
+            state['history_reads'] += 1
+            assert request.headers['x-xijie-expected-session'] == session
+            common = dict(kind='text', version=1, createdAt=stamp, conversationId=conversation)
+            return route.fulfill(json={'data': [
+                dict(**common, id=str(uuid4()), sequence='1', text=reply,
+                     author=dict(kind='persona', personId=person, displayName='阿岚', aiGenerated=True)),
+                dict(**common, id=message, sequence='2', text=state['preview'], author=dict(kind='self'))]})
         if path in ['/v1/worlds', '/v1/persons', '/v1/conversations']:
             assert request.headers['x-xijie-expected-session'] == session
             rows = {'/v1/worlds': [dict(id=world, code='tide', enabled=True)],
@@ -75,8 +107,10 @@ def verify(browser, origin, out):
     page.on('pageerror', lambda e: state['errors'].append(str(e)))
     page.set_default_timeout(5000)
     page.expose_binding('offlineBridge', bridge)
-    page.add_init_script("""window.Capacitor = {isNativePlatform:()=>true, getPlatform:()=>'android', isPluginAvailable:p=>p==='OfflineHome',
-      nativePromise: async (p,m,d) => p==='OfflineHome'?window.offlineBridge(m,d):{}};
+    page.expose_binding('cacheBridge', cache)
+    page.add_init_script("""window.Capacitor = {isNativePlatform:()=>true, getPlatform:()=>'android',
+      isPluginAvailable:p=>p==='OfflineHome'||p==='OfflineCache',
+      nativePromise: async (p,m,d) => p==='OfflineHome'?window.offlineBridge(m,d):p==='OfflineCache'?window.cacheBridge(m,d):{}};
       window.changeNetwork = value => {Object.defineProperty(navigator, 'onLine', {get:()=>value, configurable:true});
         window.dispatchEvent(new Event(value?'online':'offline'))};
       if (location.search.includes('slow')) {
@@ -141,6 +175,16 @@ def verify(browser, origin, out):
             page.wait_for_timeout(50)
         assert state['preview'] in state['snapshot'] and '故事' not in state['snapshot']
         capture('live')
+        page.locator('.meet-conversation').tap()
+        expect(page.locator('.chat-history')).to_contain_text(reply)
+        for _ in range(50):
+            if state['thread']:
+                break
+            page.wait_for_timeout(50)
+        assert state['thread'] and reply in state['thread'] and reply not in state['snapshot']
+        assert '故事' not in state['thread']
+        assert not page.evaluate("s=>[localStorage,sessionStorage].some(o=>JSON.stringify(o).includes(s))", reply)
+        assert state['history_reads'] == 1
         state['mode'] = 'offline'
         state['writes'].clear()
         page.goto(origin + '/?offline')
@@ -149,10 +193,18 @@ def verify(browser, origin, out):
         capture('cached')
         page.locator('.meet-conversation').tap()
         expect(page.locator('.meet-picker')).to_contain_text('完整对话')
+        expect(page.locator('[data-offline-thread]')).to_contain_text(reply)
+        expect(page.locator('[data-offline-thread]')).to_contain_text(state['preview'])
+        expect(page.locator('.meet-picker textarea,.meet-picker [contenteditable=true]')).to_have_count(0)
+        assert page.locator('[data-offline-thread]').bounding_box()['height'] > 200
         capture('detail')
         page.locator('.meet-back').tap()
         page.get_by_role('button', name='隐藏消息摘要').tap()
         expect(page.locator('body')).not_to_contain_text(state['preview'])
+        page.locator('.meet-conversation').tap()
+        expect(page.locator('.meet-picker')).to_contain_text('完整对话')
+        expect(page.locator('body')).not_to_contain_text(reply)
+        page.locator('.meet-back').tap()
         page.get_by_role('button', name='显示消息摘要').tap()
         assert not state['writes']
         state['preview'] = '已经重新联网'
@@ -161,6 +213,16 @@ def verify(browser, origin, out):
         expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
         expect(page.locator('.meet-connection')).to_have_count(0)
         capture('reconnected')
+        # A new online process can show the signed-in user's own previous text
+        # while the server is still resolving the authoritative conversation.
+        state['mode'] = 'waiting'
+        page.goto(origin)
+        expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
+        page.locator('.meet-conversation').tap()
+        expect(page.locator('[data-offline-thread]')).to_contain_text(reply)
+        state['opening'].fulfill(json={'data': dict(id=conversation, kind='direct', personId=person, canSend=True)})
+        expect(page.locator('.chat-history')).to_contain_text(state['preview'])
+        expect(page.locator('[data-offline-thread]')).to_have_count(0)
         state['mode'] = 'gateway'
         page.goto(origin)
         expect(page.locator('.meet-connection')).to_contain_text('暂时连不上')
@@ -168,7 +230,7 @@ def verify(browser, origin, out):
         state['mode'] = 'anonymous'
         page.get_by_role('button', name='重试', exact=True).tap()
         expect(phone).to_be_visible()
-        assert not state['snapshot']
+        assert not state['snapshot'] and not state['thread']
         state['mode'] = 'gateway'
         page.goto(origin)
         expect(login).to_be_visible()

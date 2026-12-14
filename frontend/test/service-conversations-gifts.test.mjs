@@ -1209,6 +1209,53 @@ test('UUID context expands both directions with limit 50 and polls the same boun
  h.unmount()
 })
 
+test('healthy stream replaces idle reads, merges bursts, catches a trailing change and reconciles on disconnect', async () => {
+ const f=fixture(), paths=[], clock=new Map(), pending=defer(), saved=[]
+ const listeners=new Set()
+ const updates={ connected:true, listen(fn){listeners.add(fn);return ()=>listeners.delete(fn)} }
+ const signal=type=>listeners.forEach(fn=>fn(type))
+ const service={...f.context, updates, localThreads:{save:(...row)=>saved.push(row)}}
+ const next={...f.text,id:randomUUID(),sequence:'4',text:'on the next page'}
+ const h=await harness(async path=>{
+  if(path.includes('consents'))return response([])
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  paths.push(path)
+  if(paths.length===1)return page([f.text],null,'first')
+  if(paths.length===2){await pending.promise;return page([next],null,'second')}
+  if(paths.length===3)return page([],null,'second')
+  return page([next],null,'second')
+ },new Map(),undefined,{onLine:true},clock)
+ const run=async ms=>{
+  const fn=[...clock].find(([,delay])=>delay===ms)?.[0]
+  assert.ok(fn,'missing '+ms+' in '+[...clock.values()])
+  clock.delete(fn); fn(); await settle()
+ }
+ h.render(service); await settle()
+ assert.deepEqual([...clock.values()],[90000])
+ assert.equal(saved.length,1)
+ assert.deepEqual(saved[0].slice(0,2),[f.personId,f.conversationId])
+ signal('messages'); signal('messages'); signal('jobs')
+ await run(65)
+ assert.equal(paths.length,2)
+ assert.match(paths[1],/direction=newer&limit=50&cursor=first/)
+ signal('messages');signal('messages')
+ pending.resolve();await settle()
+ await run(65)
+ assert.equal(paths.length,3)
+ assert.match(paths[2],/direction=newer&limit=50&cursor=second/)
+ assert.equal(h.render(service).messages.at(-1).text,next.text)
+ assert.equal(saved.length,2,'no duplicate disk write for an empty delta')
+ updates.connected=false;signal('disconnected');await run(65)
+ assert.match(paths[3],/direction=older&limit=50/)
+ assert.ok([...clock.values()].includes(5000))
+ updates.connected=true;signal('ready');await run(65)
+ assert.match(paths[4],/direction=older&limit=50/)
+ assert.deepEqual([...clock.values()],[90000])
+ h.unmount()
+ assert.equal(listeners.size,0)
+ assert.equal(clock.size,0)
+})
+
 test('rapid return shows confirmed text on first render without reopening, replaying old jobs or reading the same pages',async()=>{
  const f=fixture(),paths=[],clock=new Map(),rows=Array.from({length:150},(_,i)=>({...f.text,id:randomUUID(),sequence:String(i+1)}))
  const fetcher=async path=>{

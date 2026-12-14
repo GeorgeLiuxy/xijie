@@ -63,6 +63,8 @@ import type { GiftOpenOptions, GiftReceipt } from './gifts/types'
 import { GiftWishGlow } from './gifts/GiftWishGlow'
 import { isNativeRuntime, useNativeBack } from './mobile/back'
 import { useOfflineHome } from './mobile/offlineHome'
+import { threadWriter } from './mobile/offlineThreads'
+import { conversationEvents } from './conversationEvents'
 import { finishNativeLaunch } from './mobile/launch'
 import { ContextSheet } from './mobile/ContextSheet'
 import { clearCheckoutReturnParameters } from './commerce/checkoutReturn'
@@ -351,7 +353,15 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const [summaryAttempt, setSummaryAttempt] = useState(0)
   // AppInner is keyed by account and session. Also rotate on access changes,
   // language changes and directory reloads, even when the account stays put.
-  const recentThreads = useMemo(() => new RecentThreads(), [storyScope, peopleLoad, lang, offline])
+  const updates = useMemo(() => serviceSessionId && !accessDenied ? conversationEvents(serviceSessionId) : undefined, [serviceSessionId, accessDenied])
+  const localThreads = useMemo(() => verified && serviceSessionId && !accessDenied
+    ? threadWriter(verified.account.id, serviceSessionId) : undefined, [serviceSessionId, verified?.account.id, accessDenied])
+  useEffect(() => localThreads?.start(), [localThreads])
+  useEffect(() => updates?.start(() => {
+    window.dispatchEvent(new Event('xijie:consents-changed'))
+    void refreshIdentity?.()
+  }), [updates, refreshIdentity])
+  const recentThreads = useMemo(() => new RecentThreads(updates), [updates, storyScope, peopleLoad, lang, offline])
   const summaryClock = useMemo(() => ({ readAt: 0, snapshot: '' }), [recentThreads, summaryAttempt])
   useEffect(() => {
     const expire = () => {
@@ -371,12 +381,25 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     window.addEventListener('xijie:reported-message-hidden', changed)
     window.addEventListener('xijie:governance-change', expire)
     window.addEventListener('xijie:call-records-changed', dirty)
+    const stop = updates?.listen(type => {
+      if (type === 'reset') window.dispatchEvent(new Event('xijie:reported-message-hidden'))
+      if (type === 'ready' || type === 'disconnected' || type === 'messages') {
+        summaryClock.readAt = 0
+        recentThreads.clear()
+      }
+      if (type === 'letters') recentThreads.emptyChecks.clear()
+      if (type === 'calls') {
+        dirty()
+        window.dispatchEvent(new Event('xijie:call-records-changed'))
+      }
+    })
     window.addEventListener('pagehide', expire)
     document.addEventListener('visibilitychange', hide)
     return () => {
       window.removeEventListener('xijie:consents-changed', changed)
       window.removeEventListener('xijie:reported-message-hidden', changed)
       window.removeEventListener('xijie:governance-change', expire)
+      stop?.()
       window.removeEventListener('xijie:call-records-changed', dirty)
       window.removeEventListener('pagehide', expire)
       document.removeEventListener('visibilitychange', hide)
@@ -496,17 +519,20 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     summariesRead.current?.abort()
     summariesRead.current = controller
     let reading = false
+    let queued = false
     const interval = 5000
     let timer: number | undefined
     const schedule = () => {
       window.clearTimeout(timer)
       if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
       const age = Date.now() - summaryClock.readAt
-      timer = window.setTimeout(refresh, age >= 0 && age < interval ? interval - age : interval)
+      const delay = recentThreads.updates?.connected && summaryClock.readAt ? 90000 : interval
+      timer = window.setTimeout(refresh, queued ? 75 : age >= 0 && age < delay ? delay - age : delay)
     }
     const refresh = () => {
       if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
       reading = true
+      queued = false
       window.clearTimeout(timer)
       const request = controller
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12000)])
@@ -559,6 +585,11 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       else schedule()
     }
     wake()
+    const stop = recentThreads.updates?.listen(type => {
+      if (!['ready', 'messages', 'calls', 'disconnected'].includes(type)) return
+      queued = true
+      if (!reading) schedule()
+    })
     window.addEventListener('focus', wake)
     const changed = () => {
       controller.abort(); controller = new AbortController(); summariesRead.current = controller
@@ -568,6 +599,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     window.addEventListener('xijie:reported-message-hidden', changed)
     document.addEventListener('visibilitychange', wake)
     return () => {
+      stop?.()
       controller.abort()
       window.clearTimeout(timer)
       window.removeEventListener('focus', wake)
@@ -1187,7 +1219,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
         if (message.kind === 'voice') void removePreviewChatVoice(draftOwner, message.voiceId).catch(() => {})
       }
     }
-    if (serviceMode) forgetHome()
+    if (serviceMode) {
+      if (personId) localThreads?.remove(personId)
+      forgetHome()
+    }
     if (gift?.personId === id) setGift(null)
     clearConversationDraft(draftOwner, serviceMode ? people.find(person => person.id === id)?.serverId ?? id : id)
     setPeople((ps) => ps.filter((p) => p.id !== id))
@@ -1270,6 +1305,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const writer = route.s === 'world' && route.writingFor !== undefined
     ? people.find(p => p.id === route.writingFor && p.world === route.world) : undefined
   const letterStore = useServiceLetters(verified && identity && current?.serverId ? {
+    updates,
     accountId: verified.account.id, sessionId: verified.session.id, personId: current.serverId, onUnauthorized: identity.refresh,
   } : undefined)
   const currentWithLetters = current && serviceMode ? { ...current, letters: letterStore.letters(lang) } : current
@@ -1404,7 +1440,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {user && !cachedHome && route.s === 'home' && (
               <Home returnKey={route} people={people} chats={visibleChats} query={route.query ?? ''} serviceAccount={serviceMode} canSeek={canSeek}
                 onVisit={openWorld}
-                searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh, emptyChecks: recentThreads.emptyChecks } : undefined}
+                searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh, emptyChecks: recentThreads.emptyChecks, updates, localExpiresAt: localThreads ? Date.parse(verified.session.expiresAt) : undefined } : undefined}
                 peopleLoad={peopleLoad} onRetryPeople={retryPeople}
                 connection={offline ? 'offline' : peopleLoad === 'ready' && summaryStatus !== 'ready' ? summaryStatus : undefined}
                 onRetrySummaries={() => { setSummaryStatus('retrying'); setSummaryAttempt(n => n + 1) }}
@@ -1476,6 +1512,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                   sessionId: verified.session.id, accountId: verified.account.id, personId: current.serverId,
                   historyHint: conversationSummaries.find(row => row.kind === 'direct' && row.personId === current.serverId)?.conversationId ?? undefined,
                   recentThreads: route.captureOperationId ? undefined : recentThreads,
+                  localThreads, updates, expiresAt: Date.parse(verified.session.expiresAt),
                   chatCapture: captureClient,
                   onOpenSettings: () => setRoute({ s: 'me' }),
                   storyBranchId:route.branch?.id,storyBranchName:route.branch?.name,
@@ -1565,7 +1602,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
               <Gathering key={JSON.stringify([draftOwner, route.world])} serviceAccount={serviceMode} draftOwner={draftOwner} focusMessageId={route.focusMessageId} world={route.world} people={people.filter((p) => p.world === route.world)} allPeople={people} chat={visibleChats[`g:${route.world}`]}
                 serviceConversation={verified && identity && (route.worldId || conversationWorlds.some(world => world.code === route.world)) ? {
                   accountId: verified.account.id, sessionId: verified.session.id, target: { kind: 'gather', worldId: route.worldId ?? conversationWorlds.find(world => world.code === route.world)!.id },
-                  anchor: route.anchor, onUnauthorized: identity.refresh, onRemoved: removeHomePreview, onMissing: forgetHome,
+                  anchor: route.anchor, updates, onUnauthorized: identity.refresh, onRemoved: removeHomePreview, onMissing: forgetHome,
                 } : undefined}
                 onPersist={(m) => persistChat(`g:${route.world}`, m)} onBack={() => backFrom(route)} onOpen={openProfile} />
             )}

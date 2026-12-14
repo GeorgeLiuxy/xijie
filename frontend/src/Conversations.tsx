@@ -14,6 +14,7 @@ import { I, NightCtx, haptic, useStatusTone } from './ui'
 import { useNativeBack } from './mobile/back'
 import { ContextSheet } from './mobile/ContextSheet'
 import type { HomeSnapshot, HomeRow } from './mobile/offlineHome'
+import { OfflineTranscript } from './mobile/OfflineTranscript'
 import { HomeCampaign } from './operations/HomeCampaign'
 import { StandingNotice } from './Governance'
 import './conversations.css'
@@ -46,7 +47,7 @@ type HomeProps = {
   serviceAccount?: boolean
   conversationSummaries?: ConversationSummary[]
   conversationWorlds?: WorldCard[]
-  searchSession?: SearchSession & { emptyChecks?: Map<string, number> }
+  searchSession?: SearchSession & { emptyChecks?: Map<string, number>; updates?: import('./conversationEvents').ChatEvents; localExpiresAt?: number }
   peopleLoad?: 'loading' | 'ready' | 'error'
   onRetryPeople?: () => void
   connection?: 'offline' | 'stale' | 'retrying'
@@ -135,6 +136,14 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
   const [searchMode, setSearchMode] = useState<'closed' | 'open' | 'restored'>(() => query.trim() ? 'restored' : 'closed')
   const [actions, setActions] = useState(false)
   const [detail, setDetail] = useState<HomeRow>()
+  const owner = cached ?? (connection === 'offline' && searchSession?.localExpiresAt
+    ? { ...searchSession, expiresAt: searchSession.localExpiresAt } : undefined)
+  useEffect(() => {
+    const close = () => setDetail(undefined)
+    if (!owner) close()
+    window.addEventListener('xijie:offline-home-cleared', close)
+    return () => window.removeEventListener('xijie:offline-home-cleared', close)
+  }, [owner?.accountId, owner?.sessionId])
   const [choice, setChoice] = useState<Choice | null>(null)
   const [recipientQuery, setRecipientQuery] = useState('')
   const actionGroup = useRef<HTMLDivElement>(null)
@@ -180,7 +189,7 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
     }
     return ids
   }, [people, giftOwner, serviceAccount, hidePreviews, searchOpen])
-  const unreadLetter = useUnreadLetterReply(serviceAccount && onReadLetterReply && peopleLoad === 'ready' && people.length ? searchSession?.sessionId : undefined, searchSession?.onUnauthorized, searchSession?.emptyChecks)
+  const unreadLetter = useUnreadLetterReply(serviceAccount && onReadLetterReply && peopleLoad === 'ready' && people.length ? searchSession?.sessionId : undefined, searchSession?.onUnauthorized, searchSession?.emptyChecks, searchSession?.updates)
   const letterWriter = unreadLetter ? people.find(person => person.serverId === unreadLetter.personId) : undefined
   const searchReady = !!cached || !serviceAccount || !searching || search.status === 'ready' && worldsReady
   const titleFor = (row: HomeRow) => row.group ? t('gather.title', { world: t('world.' + row.world) }) : row.name
@@ -394,7 +403,15 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
         <p>{zh ? '本机还没有保存对话，联网后会自动加载。' : 'No conversations saved on this device yet. They’ll load when connected.'}</p>
       </div>}
       {rows.map(row => <button key={row.key} className="meet-row meet-conversation" data-unread={row.unread || undefined} onFocus={onPrepareConversation} onPointerDown={onPrepareConversation} onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
-        onClick={() => row.person ? onOpen(row.person.id, row.messageId, row.anchor) : onGather(row.world, row.messageId, row.anchor, row.worldId)}>
+        onClick={() => {
+          if (owner && row.person?.serverId && !row.anchor) {
+            const personId = row.person.serverId
+            const summary = conversationSummaries.find(item => item.kind === 'direct' && item.personId === personId)
+            setDetail({ name: row.person.name, world: row.world, group: false, preview: summary?.lastMessage?.preview ?? '',
+              personId, conversationId: summary?.conversationId ?? undefined })
+          } else if (row.person) onOpen(row.person.id, row.messageId, row.anchor)
+          else onGather(row.world, row.messageId, row.anchor, row.worldId)
+        }}>
         {row.person ? <span className="contents" aria-hidden="true"><Lens world={row.world} avatar={row.person.avatar} name={row.person.name} size={52} dark={night} /></span>
           : <span className="meet-circle"><I.Gather /></span>}
         <span className="meet-copy"><b>{matchText(row.title, query)}</b>
@@ -448,17 +465,19 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
       </div>}
     </div>
   </section>
-  {cached && detail && <ContextSheet label={titleFor(detail)} onClose={() => setDetail(undefined)}>
+  {owner && detail && <ContextSheet label={titleFor(detail)} onClose={() => setDetail(undefined)}>
     <section className="meet-page meet-picker">
       <div className="meet-picker-head">
         <button className="meet-back glass-light" data-context-close onClick={() => setDetail(undefined)} aria-label={t('common.back')}><I.Back /></button>
         <h1>{titleFor(detail)}</h1>
       </div>
-      <div className="meet-list scroll-quiet px-6">
-        <p className="py-3 text-sm text-ink-soft">{t('world.' + detail.world)} · {zh ? '上次更新' : 'Last updated'} {new Date(cached.savedAt).toLocaleString(lang)}</p>
+      <OfflineTranscript owner={owner} personId={!hidePreviews ? detail.personId : undefined} conversationId={detail.conversationId}>
+       <div className="meet-list scroll-quiet px-6">
+        {cached && <p className="py-3 text-sm text-ink-soft">{t('world.' + detail.world)} · {zh ? '上次更新' : 'Last updated'} {new Date(cached.savedAt).toLocaleString(lang)}</p>}
         {!hidePreviews && detail.preview && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{previewFor(detail)}</p>}
         <p className="py-4 text-sm text-ink-soft">{zh ? '联网后可查看完整对话并发送消息。' : 'Reconnect to open the full conversation and send messages.'}</p>
-      </div>
+       </div>
+      </OfflineTranscript>
     </section>
   </ContextSheet>}
   {picker}</>
