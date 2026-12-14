@@ -28,6 +28,7 @@ import { PrivacyStatement } from './auth/PrivacyStatement'
 import {StoryReview} from './world/StoryControls'
 import {EncounterChatTurn, useEncounterChat} from './world/EncounterChat'
 import { useThreadScroll } from './useThreadScroll'
+import { replyParts, revealReply } from './chatReplyRhythm'
 import { letterMessage, letterView, type LetterDraft, type LetterService } from './serviceLetters'
 import { WORLDS, WorldScene, HorizonSignal, Arrival, LetterGlyph } from './worlds'
 import { DeepField, Lens, ArcRing } from './fx'
@@ -191,7 +192,9 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     ...(!serviceAccount && person.greeting?.trim() ? [{ id: nid(), kind: 'him', time: nowT(), text: person.greeting } as Msg] : []),
   ])
   const [draft, storeDraft, dictatedDraft] = useConversationDraft(draftOwner, serviceConversation?.storyBranchId?'story:'+serviceConversation.storyBranchId:serviceAccount ? person.serverId ?? person.id : person.id, serviceAccount)
-  const remote = useServiceConversation(serviceConversation, message => {
+  const arrivingReply = useRef<string | undefined>(undefined)
+  const remote = useServiceConversation(serviceConversation, (message, liveTurn) => {
+    arrivingReply.current = liveTurn ? message.serverId : undefined
     if (readAloud && !voiceSuspended && message.kind === 'him') speak(message.text, lang, person, undefined, draftOwner)
   }, text => {
     if (draft.trim() === text) storeDraft('')
@@ -299,7 +302,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const timers = useRef<number[]>([])
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
   const area = useRef<HTMLDivElement>(null)
-  const { scroller, highlighted } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId, serviceConversation ? remote.markRepliesRead : undefined)
+  const { scroller, highlighted, following } = useThreadScroll(thread, typing, serviceConversation ? remote.focusServerId : focusMessageId, serviceConversation ? remote.markRepliesRead : undefined)
   useProfileReturn(returnKey, draftOwner, person.id, scroller, thread)
   const paging = useRef(false)
   useEffect(() => {
@@ -625,6 +628,17 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     voiceHistory, voiceContext, serviceAccount, draftOwner, person, demoThread, setThread, remote, beam, setComposerStatus,
     voiceSuspended: !!(voiceSuspended || call || memDraft || voiceMode),
   })
+  const directText = !!serviceConversation && !serviceConversation.storyBranchId
+  const canPace = directText && !readAloud && !voiceSuspended && !voiceMode && !directVoice.active &&
+    !panel && !call && !keep && !memDraft && !readingContext && !readingSaved && selected === null &&
+    !displayedDraft && !remote.sending && !remote.focusServerId && !remote.pendingPhoto && !remote.safetySupport
+  const tailId = thread.at(-1)?.serverId
+  useLayoutEffect(() => {
+    const id = arrivingReply.current
+    arrivingReply.current = undefined
+    if (id && id === tailId && canPace && following.current && scroller.current && !fxPrefs.calm)
+      return revealReply(scroller.current, id)
+  }, [tailId, canPace, following, scroller])
   const actions = [
     ...(!serviceAccount || voiceContext ? [{ key: 'voiceMessage', icon: I.Mic, run: () => {
       if (holdSession.current) cancelHold()
@@ -684,10 +698,11 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
         </div>
         <div ref={scroller} aria-busy={!!serviceConversation && remote.loading} onClick={() => { setSelected(null); setSavedMemoryId(null) }} className="chat-history absolute inset-0 overflow-y-auto scroll-quiet px-4 pt-14 pb-4 space-y-3"
           style={{ maskImage: historyMask, WebkitMaskImage: historyMask }}>
-          {thread.map((m) => (
+          {thread.map((m, index) => (
             <MessageRow key={m.id} id={m.id} serverId={'serverId' in m ? m.serverId : undefined} highlighted={highlighted === m.id}>
               {m.kind === 'voice' ? directVoice.render(m) : m.kind === 'gift' ? <GiftMessageCard owner={draftOwner} person={person} direction={m.direction} giftId={m.giftId}
                 onOpen={() => m.direction === 'received' ? onReceivedGift(m.giftId) : onGift({ tab: 'receipts', receiptId: m.giftId })} /> : <Bubble m={m} who={person} selected={selected === m.id} onAvatar={onProfile} readPhoto={serviceConversation ? remote.readPhoto : undefined}
+                preceding={directText ? thread[index - 1] : undefined}
                 onSelect={() => setSelected((s) => (s === m.id ? null : m.id))}
                 onSpeak={(tx) => { setSelected(null); speak(tx, lang, person, () => flash(isZh(lang) ? '暂时无法朗读。' : 'Unable to read aloud.'), draftOwner) }}
                 onCopy={copy}
@@ -877,7 +892,8 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
 }
 
 /* ------------------------------- 气泡 ------------------------------- */
-export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember, onKeepOriginal, onDelete, speaker, onAvatar, readPhoto }: {
+export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember, onKeepOriginal, onDelete, speaker, onAvatar, readPhoto, preceding }: {
+  preceding?: Msg
   m: Msg; who?: Person; selected: boolean; onSelect: () => void; onSpeak: (t: string) => void; onCopy: (t: string) => void
   onRemember?: (mem: Memory) => void; onKeepOriginal?: (message: Msg) => void; onDelete: (id: number) => void; speaker?: Pick<Person, 'name' | 'world' | 'avatar'>; onAvatar?: () => void; readPhoto?: ReadPrivatePhoto
 }) {
@@ -910,19 +926,24 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
     </div>
   )
   const mine = m.kind === 'me'
+  const parts = !mine && m.serverId && m.generationJobId && !m.generationKind && !m.sourceDomain &&
+    preceding?.kind === 'me' && preceding.generationJobId === m.generationJobId ? replyParts(m.text, preceding.text) : undefined
   const p = speaker ?? who
   const avatar = p && <Lens world={p.world} avatar={p.avatar} name={p.name} size={36} />
   return (
-    <div className={`flex gap-2 items-end ${mine ? 'justify-end animate-rise' : 'msg-in'}`}>
+    <div className={`flex gap-2 ${parts ? 'items-start' : 'items-end'} ${mine ? 'justify-end animate-rise' : 'msg-in'}`}>
       {!mine && p && (onAvatar
         ? <button onClick={(e) => { e.stopPropagation(); onAvatar() }} aria-label={p.name} className="chat-avatar mb-5 shrink-0 rounded-full active:scale-95 transition-transform">{avatar}</button>
         : <span className="chat-avatar mb-5 shrink-0">{avatar}</span>)}
       <div className={`min-w-0 max-w-[76%] flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
         {!mine && speaker && <span className="chat-speaker mb-1 pl-1 text-[11.5px] text-ink-soft">{speaker.name}</span>}
         <button onClick={(e) => { e.stopPropagation(); onSelect() }} aria-expanded={selected} data-direction={mine ? 'outgoing' : 'incoming'} data-selected={selected}
-          className={`chat-message-bubble max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-left text-[16px] leading-relaxed px-4 py-2.5 transition-shadow ${mine ? 'btn-dark rounded-[20px] rounded-br-md shadow-[0_12px_28px_-18px_rgba(52,66,122,0.8)]' : 'glass-light text-ink rounded-[20px] rounded-bl-md'} ${selected ? 'ring-2 ring-sun/70' : ''}`}>
+          aria-label={parts ? m.text : undefined}
+          className={parts ? 'chat-message-bubble chat-reply-parts flex max-w-full flex-col items-start gap-1.5 rounded-[20px] text-left text-[16px] leading-relaxed' : `chat-message-bubble max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-left text-[16px] leading-relaxed px-4 py-2.5 transition-shadow ${mine ? 'btn-dark rounded-[20px] rounded-br-md shadow-[0_12px_28px_-18px_rgba(52,66,122,0.8)]' : 'glass-light text-ink rounded-[20px] rounded-bl-md'} ${selected ? 'ring-2 ring-sun/70' : ''}`}>
           {mine && m.voice && <span className="mr-1.5 inline-flex align-[-2px] opacity-60"><I.Mic className="h-3.5 w-3.5" /></span>}
-          {m.text}
+          {parts ? parts.map((part, index) => (
+            <span key={index} className="chat-reply-part max-w-full rounded-[20px] rounded-bl-md px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{part}</span>
+          )) : m.text}
         </button>
         {selected && !confirmingDelete && (
           <div className={`chat-message-actions mt-1.5 flex flex-wrap gap-1.5 animate-rise ${mine ? 'justify-end' : ''}`}>

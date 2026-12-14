@@ -63,8 +63,19 @@ export class GenerationEngine {
       const historyAllowed=Boolean(current.world_action_authorization_version&&before.account.worldActionProcessing?.historicalWorldEventsAllowed===true)
       let messages = await this.store.context(current,world,historyAllowed,chatOnly)
       const source = messages.find(value=>value.id===current.source_message_id)
-      const query = source?.text ?? ''
-      if(source?.author.kind==='self'&&needsCurrentSelfHarmSupport(query)){
+      // Reconstruct only from live, authorized originals. If an earlier piece
+      // disappeared, never process a correction as a standalone statement.
+      const joined = current.joined_source_ids ?? []
+      const turn = messages.slice(-1 - joined.length)
+      if (joined.length && (joined.length > 2 || turn.length !== joined.length + 1 ||
+        turn.some((item,i) => item.id !== (joined[i] ?? current.source_message_id) || item.author.kind !== 'self' ||
+          item.kind !== 'text' || item.inputMode !== 'typed' || item.sourceDomain))) {
+        await this.store.fail(current,'CONTEXT_REVOKED',false,'blocked')
+        return
+      }
+      const query = joined.length ? [...turn.map(item=>item.text).join(' ')].slice(-160).join('') : source?.text ?? ''
+      if(source?.author.kind==='self' && (needsCurrentSelfHarmSupport(source.text) ||
+        (joined.length && needsCurrentSelfHarmSupport(turn.map(item=>item.text).join(''))))){
         await this.store.fail(current,SELF_HARM_SUPPORT_REQUIRED,false,'blocked')
         return
       }
@@ -113,7 +124,7 @@ export class GenerationEngine {
           await this.store.fail(current,'WORLD_EVENT_CONTEXT_CHANGED',false,'blocked');return
         }
       }
-      const earlier = chatOnly ? await earlierPrivateText(this.store.pool,current,messages) : []
+      const earlier = chatOnly ? await earlierPrivateText(this.store.pool,current,messages,query) : []
       const inputs = earlier.length ? [...earlier,...messages] : messages
       const beforeModel = await this.store.snapshot(current.account_id, current.person_id)
       if (!this.store.validSnapshot(current, beforeModel)) {

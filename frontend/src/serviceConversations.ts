@@ -82,6 +82,8 @@ type Scope = {
   anchor?: string; olderPages: number; newerPages: number; authorityRevision: number; expanding: boolean
   jobs: Map<string, { terminal: boolean; progress?: ReplyProgress; checking?: boolean; notify: boolean; kind?: 'gather_reply' | 'photo_reply' | 'story_reply' }>; sending: boolean
   latestDirectJob?: string
+  // Ephemeral presentation hint for a new, uninterrupted direct text turn.
+  liveTextTurn?: { clientMessageId: string; sentAt: number }
   pollSoon?: (directTextJob?: string) => void
   deleteKeys: Map<string, string>; deleting: Set<string>; polling: boolean; intent?: Intent; uiMessages?: Msg[]; inaccessible?: boolean
   replyBaseline?: string; noticedReplies: Set<string>
@@ -291,7 +293,7 @@ function confirmsText(scope: Scope, intent: Intent) {
     && message.generationKind === kind && !scope.removed.has(message.id))
 }
 
-export function useServiceConversation(service?: ServiceConversation, onNewReply?: (message: Msg) => void, onRecoveredText?: (text: string) => void) {
+export function useServiceConversation(service?: ServiceConversation, onNewReply?: (message: Msg, liveTurn: boolean) => void, onRecoveredText?: (text: string) => void) {
   const { lang } = useI18n()
   const zh = isZh(lang)
   const key = service ? JSON.stringify([service.accountId, targetKey(service), service.sessionId, lang, service.anchor]) : ''
@@ -458,7 +460,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       if (message.kind !== 'him' || !message.serverId || !message.sequence || !message.generationJobId
         || compareSequence(message.sequence, scope.replyBaseline) <= 0 || scope.noticedReplies.has(message.serverId)) continue
       scope.noticedReplies.add(message.serverId)
-      replyCallback.current?.(message)
+      const turn = scope.liveTextTurn
+      const sent = visible.at(-2)
+      const liveTurn = !!turn && visible.at(-1) === message && sent?.kind === 'me' && !!sent.serverId &&
+        sent.generationJobId === message.generationJobId && scope.messages.get(sent.serverId)?.clientMessageId === turn.clientMessageId &&
+        visible.at(-3)?.kind !== 'me' && Date.now() - turn.sentAt < 5000
+      scope.liveTextTurn = undefined
+      replyCallback.current?.(message, liveTurn)
     }
   }
 
@@ -477,6 +485,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   }
 
   function appendSent(scope: Scope, message: Message) {
+    if (message.kind !== 'text') scope.liveTextTurn = undefined
     scope.readVersion++
     scope.reading?.abort()
     if (scope.anchor) {
@@ -844,6 +853,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     }
     const focus = () => {
       window.clearTimeout(timer)
+      if (!visible()) scope.liveTextTurn = undefined
       if (globalThis.navigator?.onLine === false && scope.latestDirectJob) {
         const job = scope.jobs.get(scope.latestDirectJob)
         if (job?.progress && !job.terminal) { job.progress = 'syncing'; publish(scope) }
@@ -859,6 +869,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     window.addEventListener('online', focus)
     window.addEventListener('offline', focus)
     const reloadVisibleMessages = () => {
+      scope.liveTextTurn = undefined
       scope.photoUpload?.clearPreview()
       if (scope.photoUpload?.intent?.reviewSession && scope.photoReviewCode === 'MEDIA_REVIEW_PENDING') {
         scope.photoUpload.dispose(); scope.photoUpload = undefined
@@ -1118,6 +1129,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const authority = scope.authorityRevision
     publish(scope)
     const clientMessageId = crypto.randomUUID()
+    scope.liveTextTurn = !scope.intent && !scope.anchor && !gathering(scope.service) && !scope.service.storyBranchId &&
+      document.visibilityState === 'visible' ? { clientMessageId, sentAt: Date.now() } : undefined
     const intent: Intent = scope.intent ?? { text: value, clientMessageId, accountId: scope.service.accountId,storyBranchId:scope.service.storyBranchId,
       key: clientMessageId, target: targetOf(scope.service), body: { clientMessageId, kind: 'text', text: value, inputMode } }
     intent.awaitingReceipt = true

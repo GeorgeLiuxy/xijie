@@ -35,9 +35,10 @@ export class ConversationQueue implements QueueSender {
     await this.photos.start()
     return this
   }
-  async send(db: PoolClient, jobId: string, dispatchId: string) {
+  async send(db: PoolClient, jobId: string, dispatchId: string, startAfter?: Date) {
     const id = await this.boss.send(REPLY_QUEUE, { jobId }, {
       id: dispatchId,
+      ...(startAfter ? { startAfter } : {}),
       db: { executeSql: (sql, values) => db.query(sql, values) },
       retryLimit: 3,
       retryDelay: 2,

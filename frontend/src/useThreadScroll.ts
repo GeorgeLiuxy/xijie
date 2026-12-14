@@ -73,12 +73,14 @@ export function useThreadScroll(thread: Msg[], typing: boolean, focusMessageId?:
     let disposed = false, timer = 0
     const inspect = async () => {
       if (disposed) return
+      let revealing = false
       if (document.visibilityState === 'visible' && document.hasFocus()) {
         const bounds = list.getBoundingClientRect()
         const ids: string[] = []
         for (const row of list.querySelectorAll<HTMLElement>('[data-server-message-id]')) {
           const id = row.dataset.serverMessageId
           if (!id || !unread.has(id)) continue
+          if (row.dataset.replyPacing === 'true') { revealing = true; continue }
           const rect = row.getBoundingClientRect()
           const top = Math.max(rect.top, bounds.top + 56, 0)
           const bottom = Math.min(rect.bottom, bounds.bottom, window.innerHeight)
@@ -88,7 +90,7 @@ export function useThreadScroll(thread: Msg[], typing: boolean, focusMessageId?:
         }
         if (ids.length) await markRead(ids)
       }
-      if (!disposed) timer = window.setTimeout(inspect, 2000)
+      if (!disposed) timer = window.setTimeout(inspect, revealing ? 350 : 2000)
     }
     timer = window.setTimeout(inspect, 350)
     return () => { disposed = true; window.clearTimeout(timer) }
@@ -98,5 +100,5 @@ export function useThreadScroll(thread: Msg[], typing: boolean, focusMessageId?:
     const timer = window.setTimeout(() => setHighlighted(undefined), 2200)
     return () => window.clearTimeout(timer)
   }, [highlighted])
-  return { scroller, highlighted }
+  return { scroller, highlighted, following }
 }

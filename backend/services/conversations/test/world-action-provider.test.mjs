@@ -28,6 +28,28 @@ function fixture(t) {
 const execution = source => ({ text: '我在虚拟庭院里照料了一会儿花草。', decision: 'execute', action: { requestQuote: source, summary: '独自在虚拟庭院里照料了一会儿花草。', memory: '在当前虚拟庭院照料花草，这是一次虚拟经历。' } })
 const response = content => new Response(JSON.stringify({ id: 'synthetic-response', object: 'chat.completion', created: 1, model: 'synthetic-model', choices: [{ index: 0, message: { role: 'assistant', content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: 'stop' }] }), { headers: { 'Content-Type': 'application/json' } })
 
+test('a pending world decision can become paced chat without unmarking any source or granting an action', async t => {
+  const input = fixture(t)
+  const current = input.messages.at(-1)
+  current.sourceDomain = 'virtual_context'
+  current.text = '别劝我，陪我吐槽两句。'
+  const text = '哈哈，嘴上说跑调。\n\n买票倒比谁都快。'
+  let wire
+  const provider = createWorldActionGenerationProvider({fetch: async (_,request) => {
+    wire = JSON.parse(request.body).messages
+    return response({decision:'chat',text})
+  }})
+  const result = await provider.generate(input)
+  assert.equal(result.text,text)
+  assert.equal(result.decision,'chat')
+  assert.equal(result.action,undefined)
+  assert.equal(current.sourceDomain,'virtual_context')
+  assert.equal(JSON.parse(wire[1].content).currentMessage.text,current.text)
+  assert.match(wire[0].content,/按这次的邀请参与话题/u)
+  assert.match(wire[0].content,/仅 chat.+空一行/u)
+  assert.match(wire[0].content,/chat\/clarify必须省略action/u)
+})
+
 test('only validated matching scenes offer a virtual association, never a new action or real-world memory', async t=>{
   const input=fixture(t), instructions=[]
   const provider=createWorldActionGenerationProvider({fetch:async(_url,request)=>{

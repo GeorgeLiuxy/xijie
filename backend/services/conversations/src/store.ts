@@ -39,7 +39,7 @@ export interface QueueSender {
   isPhotoPending?(db:PoolClient,jobId:string):Promise<boolean>
   sendGather?(db:PoolClient,jobId:string,personId:string,dispatchId:string,at:Date):Promise<void>
   isGatherPending?(db:PoolClient,jobId:string,personId:string):Promise<boolean>
-  send(db: PoolClient, jobId: string, dispatchId: string): Promise<void>
+  send(db: PoolClient, jobId: string, dispatchId: string, startAfter?: Date): Promise<void>
   isPending?(db: PoolClient, jobId: string): Promise<boolean>
   sendLetter?(db: PoolClient, jobId:string, dispatchId:string, at:Date):Promise<void>
   isLetterPending?(db:PoolClient,jobId:string):Promise<boolean>
@@ -81,6 +81,9 @@ export type MessageRow = {
   removed_at: Date | null
 }
 export type JobRow = {
+  // Ordered user message IDs from the same short turn, never additional text
+  // supplied by the client. Materialized from the original acceptance event.
+  joined_source_ids?: string[]
   // Only materialized while claiming a dispatch. An automatic redelivery or
   // lease renewal is not a new user request.
   requested_at?: Date
@@ -116,6 +119,23 @@ export type Snapshot = {
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex")
 const date = (value: Date) => value.toISOString()
+
+// Keep questions, independent requests and explicit topic changes on their
+// own turn. Never infer a continuation merely from two close timestamps.
+const question = /[?？\r\n]|(?:^|[，,。！!；;\s])(?:我想问|怎么|如何|为什么|能不能|你觉得)|(?:吗|么|呢)[。！!…]*$|\b(?:could you|can you|what|why|how)\b/iu
+const separateTurn = /(?:^|[，,。！!；;\s])(?:请|给我|告诉我|另外|对了[，,]|晚安|再见)|帮我|提醒我|记住|删除|换个话题|(?:另|还)有(?:一)?个问题|\b(?:please|tell me|remind me|another question|change the subject|good night|goodbye)\b/iu
+const opening = /^(?:我|今天|刚刚?|有件事|跟你说|你听我说|先听我说|等一下|等等|其实|可是|但是|然后|后来|结果|还有|\b(?:i|we|today|wait|actually|and|but|then)\b)|[，,、…]$/iu
+const continuation = /^(?:等一下|等会儿|等等|别急|先别|还没说完|不对|说错|写错|打错|更正|开个?玩笑|骗你的|我是说|我的意思|我说错|我刚才|我看错|我还没|我其实|其实|不是|应该是|但是|但我|可是|不过|然而|而且|然后|后来|结果|所以|因为|还有|补充|以及|\b(?:wait|actually|sorry|correction|just kidding|kidding|i meant|i mean|i was joking|but|because|then|and|so)\b)/iu
+function ordinaryFragment(value: string) {
+  return [...value].length <= 120 && !question.test(value) && !separateTurn.test(value)
+}
+function continuesTurn(first: string, next: string, gap: number) {
+  if (gap < 0 || gap > 3500 || !ordinaryFragment(first) || !ordinaryFragment(next)) return false
+  if (continuation.test(next)) return true
+  // Fast, first-person fragments can be one thought even without a conjunction.
+  return gap <= 1400 && opening.test(first) && (opening.test(next) || /[，,、…]$/.test(first) ||
+    /^(?:今天|刚刚|有件事|跟你说|你听我说|先听我说|等一下|等等|其实|然后|后来|结果|还有)[。！!…]*$/.test(first))
+}
 const conflict = (version: number) =>
   new ConversationError(412, "VERSION_CONFLICT", "The resource has changed.", {
     currentVersion: version,
@@ -365,6 +385,41 @@ export class ConversationStore {
     )
     return result.rows[0]?.sequence ?? "0"
   }
+  // send() and complete() both hold the conversation lock first. Either the
+  // previous answer committed and is already the intervening row, or its
+  // attempt loses the right to commit before the follow-up becomes visible.
+  private async joinPrevious(db: PoolClient, row: MessageRow, snapshot: Snapshot, requestId: string) {
+    const prior = (await db.query<JobRow & {text: string; accepted: Date}>(`
+      SELECT j.*, m.text, m.created_at AS accepted, e.payload->'joinedSourceIds' AS joined_source_ids
+      FROM messages m
+      JOIN generation_jobs j ON j.id=m.generation_job_id AND j.source_message_id=m.id
+        AND j.account_id=m.account_id AND j.conversation_id=m.conversation_id
+      JOIN outbox_events e ON e.account_id=m.account_id AND e.aggregate_id=m.id
+        AND e.type='MessageAccepted.v1' AND e.aggregate_version=m.version
+      WHERE m.account_id=$1 AND m.conversation_id=$2 AND m.sequence=$3::bigint-1
+        AND m.author_kind='self' AND m.conversation_kind='direct' AND m.kind='text'
+        AND m.input_mode='typed' AND m.source_domain='private_text' AND m.removed_at IS NULL
+        AND j.world_action_authorization_version IS NULL AND j.world_action_decision IS NULL
+        AND ((j.state='queued' AND j.version=1 AND j.attempt_count=0)
+          OR (j.state='running' AND j.version=2 AND j.attempt_count=1 AND j.lease_until>clock_timestamp()))
+      FOR UPDATE OF j`, [row.account_id, row.conversation_id, row.sequence])).rows[0]
+    if (!prior || prior.person_id !== snapshot.person.id ||
+      prior.direct_chat_only !== !snapshot.account.aiTextProcessing.allowed ||
+      !this.validSnapshot(prior, snapshot) ||
+      !continuesTurn(prior.text, row.text, row.created_at.getTime() - prior.accepted.getTime())) return []
+    const joined = prior.joined_source_ids ?? []
+    if (joined.length >= 2) return []
+    if (joined.length && !(await db.query(`SELECT 1 FROM messages
+      WHERE account_id=$1 AND conversation_id=$2 AND sequence=$3::bigint-2 AND id=$4 AND removed_at IS NULL`,
+      [row.account_id,row.conversation_id,row.sequence,joined[0]])).rowCount) return []
+    const canceled = (await db.query<JobRow>(`UPDATE generation_jobs SET state='canceled', lease_until=NULL,
+      version=version+1, updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3))
+      WHERE id=$1 RETURNING *`, [prior.id])).rows[0]
+    await this.event(db, 'GenerationChanged.v1', row.account_id, prior.id, canceled.version, {
+      jobId: prior.id, kind: 'chat_reply', targetId: row.conversation_id, state: 'canceled', joinedIntoJobId: row.generation_job_id,
+    }, requestId)
+    return [...joined, prior.source_message_id]
+  }
   async send(
     accountId: string,
     id: string,
@@ -463,8 +518,13 @@ export class ConversationStore {
               !snapshot.account.aiTextProcessing.allowed,
             ],
           )
+          const eligible = !blockedReason && !actionVersion && row.input_mode === 'typed' && ordinaryFragment(row.text)
+          const joined = eligible && sequence !== '1' ? await this.joinPrevious(db, row, snapshot, requestId) : []
+          // Let a short opening breathe without sleeping inside the request or
+          // occupying a worker. A third fragment, a question or a retry never waits.
+          const defer = eligible && joined.length < 2 && (joined.length > 0 || opening.test(row.text))
           if(blockedReason)await this.event(db,'GenerationChanged.v1',accountId,jobId,1,{jobId,kind:'chat_reply',targetId:id,state:'blocked'},requestId)
-          else await this.queue.send(db, jobId, randomUUID())
+          else await this.queue.send(db, jobId, randomUUID(), defer ? new Date(row.created_at.getTime() + 420) : undefined)
           await this.event(
             db,
             "MessageAccepted.v1",
@@ -475,6 +535,7 @@ export class ConversationStore {
               conversationId: id,
               messageId: row.id,
               acceptedAt: date(row.created_at),
+              ...(joined.length ? {joinedSourceIds: joined} : {}),
             },
             requestId,
           )
@@ -681,8 +742,17 @@ export class ConversationStore {
           ).rows[0]
           await this.worldActions.invalidate(db,accountId,conversationId,messageId)
           const canceled = await db.query<JobRow>(
-            `UPDATE generation_jobs SET state='canceled',lease_until=NULL,version=version+1,failure_code=NULL,retryable=false,updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3)) WHERE account_id=$1 AND source_message_id=$2 AND state IN ('queued','running','failed') RETURNING *`,
-            [accountId, messageId],
+            `UPDATE generation_jobs SET state='canceled',lease_until=NULL,version=version+1,
+              failure_code=NULL,retryable=false,updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3))
+              WHERE account_id=$1 AND conversation_id=$3 AND state IN ('queued','running','failed')
+              AND source_message_id IN (
+                SELECT $2::uuid UNION ALL
+                SELECT m.id FROM messages m JOIN outbox_events e ON e.account_id=m.account_id
+                  AND e.aggregate_id=m.id AND e.type='MessageAccepted.v1' AND e.aggregate_version=m.version
+                WHERE m.account_id=$1 AND m.conversation_id=$3 AND m.sequence BETWEEN $4::bigint+1 AND $4::bigint+2
+                  AND (e.payload->'joinedSourceIds') ? ($2::uuid)::text
+              ) RETURNING *`,
+            [accountId, messageId, conversationId, current.sequence],
           )
           for (const task of canceled.rows)
             await this.event(
@@ -751,7 +821,10 @@ export class ConversationStore {
     return this.tx(async (db) => {
       const current = (
         await db.query<JobRow>(
-          "SELECT * FROM generation_jobs WHERE id=$1 FOR UPDATE",
+          `SELECT j.*, e.payload->'joinedSourceIds' AS joined_source_ids FROM generation_jobs j
+             LEFT JOIN outbox_events e ON e.account_id=j.account_id AND e.aggregate_id=j.source_message_id
+               AND e.type='MessageAccepted.v1' AND e.aggregate_version=1
+             WHERE j.id=$1 FOR UPDATE OF j`,
           [id],
         )
       ).rows[0]
@@ -811,6 +884,7 @@ export class ConversationStore {
           [current.account_id, id])
         if (retry.rows[0].requested_at) running.requested_at = retry.rows[0].requested_at
       }
+      if (current.joined_source_ids?.length) running.joined_source_ids = current.joined_source_ids
       return running
     })
   }

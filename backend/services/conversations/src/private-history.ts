@@ -20,7 +20,8 @@ export const privateReplyCurrent = `(m.author_kind='self' OR m.created_at > COAL
 export async function currentExpandedInputs(db: Pool, job: JobRow, inputs: Pick<Message,'id'|'version'>[]) {
   const {rows}=await db.query<{id:string;version:number}>(`SELECT m.id,m.version FROM messages m
     WHERE m.account_id=$1 AND m.conversation_id=$2 AND m.id=ANY($3::uuid[]) AND m.removed_at IS NULL
-      AND ${privateReplyCurrent}`,[job.account_id,job.conversation_id,inputs.map(item=>item.id)])
+      AND EXISTS (SELECT 1 FROM generation_jobs WHERE id=$4 AND state IN ('running','succeeded') AND attempt_id=$5)
+      AND ${privateReplyCurrent}`,[job.account_id,job.conversation_id,inputs.map(item=>item.id),job.id,job.attempt_id])
   const versions=new Map(rows.map(row=>[row.id,row.version]))
   return inputs.every(item=>versions.get(item.id)===item.version)
 }
@@ -33,8 +34,9 @@ export async function currentPrivateInputs(db: Pool | PoolClient, job: JobRow, i
        AND j.person_id=$4 AND j.direct_chat_only AND j.ai_authorization_version=$5 AND j.authorization_version=$6
        AND m.removed_at IS NULL AND m.kind='text' AND m.source_domain='private_text' AND m.photo_reply_job_id IS NULL
        AND (m.author_kind='self' OR j.person_version=$7)
+       AND EXISTS (SELECT 1 FROM generation_jobs WHERE id=$8 AND state IN ('running','succeeded') AND attempt_id=$9)
        AND ${privateReplyCurrent}`,
-    [job.account_id,job.conversation_id,inputs.map(item => item.id),job.person_id,job.ai_authorization_version,job.authorization_version,job.person_version],
+    [job.account_id,job.conversation_id,inputs.map(item => item.id),job.person_id,job.ai_authorization_version,job.authorization_version,job.person_version,job.id,job.attempt_id],
   )
   const versions = new Map(result.rows.map(row => [row.id,row.version]))
   return versions.size === inputs.length && inputs.every(item => versions.get(item.id) === item.version)
@@ -111,24 +113,47 @@ export function selectPrivateQuotes(query: string, newestFirst: readonly Quote[]
   return selected.reverse()
 }
 
-export async function earlierPrivateText(pool: Pool, job: JobRow, messages: readonly Message[]) {
+export async function earlierPrivateText(pool: Pool, job: JobRow, messages: readonly Message[], query = messages.at(-1)?.text ?? '') {
   const first = messages[0], source = messages.at(-1)
   if (!job.direct_chat_only || !first || first.sequence === '1' || !source || source.id !== job.source_message_id ||
-      source.author.kind !== 'self' || leaveAlone.test(source.text) || !conversationTopics(source.text).size) return []
+      source.author.kind !== 'self' || leaveAlone.test(query) || !conversationTopics(query).size) return []
   // Bound the indexed scan even on a very long thread. Only successful first-party
   // private turns can be recalled, never assistant guesses or photo captions.
-  const result = await pool.query<Quote>(
-    `SELECT m.id,m.version,m.sequence,m.text FROM messages m
+  const result = await pool.query<Quote & {state: string; joined: string[] | null}>(
+    `SELECT m.id,m.version,m.sequence,m.text,j.state,e.payload->'joinedSourceIds' AS joined FROM messages m
      JOIN generation_jobs j ON j.account_id=m.account_id AND j.conversation_id=m.conversation_id
         AND j.id=m.generation_job_id AND j.source_message_id=m.id
+     LEFT JOIN outbox_events e ON e.account_id=m.account_id AND e.aggregate_id=m.id
+        AND e.type='MessageAccepted.v1' AND e.aggregate_version=m.version
      WHERE m.account_id=$1 AND m.conversation_id=$2 AND j.person_id=$3
        AND m.sequence < $4::bigint AND m.sequence >= $4::bigint - 512
        AND m.removed_at IS NULL AND m.author_kind='self' AND m.kind='text'
        AND m.conversation_kind='direct' AND m.source_domain='private_text' AND m.photo_reply_job_id IS NULL
        AND j.direct_chat_only AND j.ai_authorization_version=$5 AND j.authorization_version=$6
-       AND j.state='succeeded' AND j.failure_code IS NULL
+       AND j.state IN ('succeeded','canceled') AND j.failure_code IS NULL
      ORDER BY m.sequence DESC LIMIT 128`,
     [job.account_id,job.conversation_id,job.person_id,first.sequence,job.ai_authorization_version,job.authorization_version],
   )
-  return selectPrivateQuotes(source.text, result.rows)
+  // Match a joined turn as a whole. Canceled rows can only be retrieved as
+  // members of a successful turn. Send and revalidate every original ID.
+  const rows = new Map(result.rows.map(item => [item.id,item]))
+  const originals = new Map<string, Quote[]>()
+  const turns: Quote[] = []
+  for (const tail of result.rows) {
+    if (tail.state !== 'succeeded') continue
+    const prior = (tail.joined ?? []).flatMap(id=>{
+      const item = rows.get(id)
+      return item?.state === 'canceled' ? [item] : []
+    })
+    if (prior.length !== (tail.joined?.length ?? 0)) continue
+    const parts = [...prior,tail]
+    originals.set(tail.id,parts)
+    turns.push({...tail,text:parts.map(item=>item.text).join(' ')})
+  }
+  const quotes: Quote[] = []
+  for (const turn of selectPrivateQuotes(query,turns).reverse()) {
+    const parts = originals.get(turn.id)!
+    if (quotes.length + parts.length <= 3) quotes.unshift(...parts)
+  }
+  return quotes
 }

@@ -703,7 +703,7 @@ for (const completes of [true, false]) test('direct text checks are bounded and 
   h.unmount()
 })
 
-test('late failure cannot overwrite a newer direct reply or leave a stale typing signal', async () => {
+for (const previousState of ['failed', 'canceled']) test(`a ${previousState} earlier turn cannot overwrite a newer direct reply or leave a stale typing signal`, async () => {
   const f = fixture(), previous = defer(), rows = [], network = { onLine: true }
   const first = randomUUID(), latest = randomUUID()
   let progress = 'queued'
@@ -725,7 +725,9 @@ test('late failure cannot overwrite a newer direct reply or leave a stale typing
   await settle()
   assert.equal(h.render(f.context).replyProgress, 'waiting')
   assert.equal(await h.render(f.context).send('第二句'), true)
+  if (previousState === 'canceled') previous.resolve(response({id:first,state:'canceled',version:1}))
   await settle()
+  assert.equal(h.render(f.context).feedback, null)
   assert.equal(h.render(f.context).typing, false)
   assert.equal(h.render(f.context).replyProgress, 'waiting')
   progress = 'running'
@@ -741,7 +743,7 @@ test('late failure cannot overwrite a newer direct reply or leave a stale typing
     author:{kind:'persona',personId:f.personId,displayName:'合成TA',aiGenerated:true}})
   h.dispatch('focus'); await settle()
   assert.equal(h.render(f.context).replyProgress, undefined)
-  previous.resolve(response({id:first,state:'failed',version:1,failure:{code:'MODEL_REQUEST_FAILED',retryable:true}}))
+  if (previousState === 'failed') previous.resolve(response({id:first,state:'failed',version:1,failure:{code:'MODEL_REQUEST_FAILED',retryable:true}}))
   await settle()
   assert.equal(h.render(f.context).feedback, null)
   assert.equal(h.render(f.context).messages.length, 3)

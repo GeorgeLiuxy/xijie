@@ -132,7 +132,14 @@ export function createWorldActionGenerationProvider(options: { fetch?: Parameter
     if (world.personVersion !== input.person.version || world.currentWorld.id !== input.person.worldId || world.worldVersion !== input.person.worldVersion) throw new GenerationError('WORLD_CONTEXT_CHANGED', false, true)
     const current = source(input), events = eventMemories(input, world), memories = privateMemories(input)
     const lifeContinuity = projectLifeContinuity(input.worldEvents, {worldId: world.currentWorld.id, worldVersion: world.worldVersion}, Date.parse(current.transcript.currentMessage.createdAt))
-    const continuityGuidance = companionGuidance(input,events) +
+    // A fresh source is still world_action_pending (exposed as virtual_context)
+    // until this decision commits. Let its words guide chat delivery only. Keep
+    // the original transcript, prior virtual events and action gate unchanged.
+    const pending = input.messages.at(-1)!
+    const forGuidance = pending.sourceDomain === 'virtual_context'
+      ? {...input, messages:[...input.messages.slice(0,-1), {...pending, sourceDomain:undefined}]}
+      : input
+    const continuityGuidance = companionGuidance(forGuidance,events) +
       '对照 currentMessage.createdAt 和 history 的先后，遇到久别或换话题，按用户现在说的接。lifeContinuity 如存在，是人物在已发生的虚拟生活里留下的感受或兴趣。mood 为 fresh 时可在话题合适时自然流露，fading 时只作较淡的背景；openInterest 是尚有兴趣的事，不表示后来已做。两天各自记下的事可以先后讲；某天没有提到另一件事，不能推断当天看见了它、没看见它或在想它。记忆里有结局时，按结局答。过往事件仍可被问起，但不要凭它们给人物设定现在的心情，也不要替用户感受或无故汇报生活。回想或表达感受仅需 chat，不产生新行动。\n'
     const card = (value: VirtualWorldContext['currentWorld']) => ({ code: value.code, displayName: value.displayName })
     const context = {

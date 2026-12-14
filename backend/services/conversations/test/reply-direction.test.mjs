@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { replyDirection } from '../dist/reply-direction.js'
+import { replyDirection, replyIntent } from '../dist/reply-direction.js'
+import { companionGuidance } from '../dist/companion-guidance.js'
 import { practicalReply } from '../dist/practical-reply.js'
 
 const user = text => ({ kind: 'text', author: { kind: 'self' }, text })
@@ -8,26 +9,87 @@ const persona = text => ({ ...user(text), author: { kind: 'persona' } })
 
 test('a change of mind, a specific question and a request for silence take precedence in either language', () => {
   const examples = [
-    ['帮我想办法。等等，先别给我建议。', 'listen'],
+    ['帮我想办法。等等，先别给我建议。', 'defer'],
     ['先别给我建议。现在我想听听你的建议。', 'help'],
     ['别问我原因，直接给我一个建议。', 'help'],
     ['我只想吐槽一下。', 'acknowledge'],
     ['我想安静一会儿。', 'quiet'],
-    ['I’m not asking for advice.', 'listen'],
+    ['I’m not asking for advice.', 'defer'],
     ['I don’t want advice. Can you just listen?', 'acknowledge'],
     ['Please just listen. Actually, what would you do?', 'help'],
-    ['I could use some advice. Actually, no advice today.', 'listen'],
+    ['I could use some advice. Actually, no advice today.', 'defer'],
     ['Can we work it out together?', 'help'],
-    ['No questions, please.', 'listen'],
+    ['No questions, please.', 'defer'],
     ['No need to reply.', 'quiet'],
   ]
   for (const [text, expected] of examples) assert.equal(replyDirection([user(text)]), expected, text)
 })
 
+test('a narrow refusal leaves room for a personal reaction, an opinion or a shared joke', () => {
+  for (const text of ['先别给我建议，你觉得我刚才这话重吗？', '我不需要建议，我想听听你的看法。', 'No advice please. What do you think?']) {
+    assert.deepEqual(replyIntent([user(text)]), {direction:'defer', noAdvice:true, invitation:'opinion'})
+  }
+  for (const text of ['别问我原因，我想听你怎么看。', 'No questions. Tell me what you think.']) {
+    assert.deepEqual(replyIntent([user(text)]), {direction:'defer', noQuestions:true, invitation:'opinion'})
+  }
+  for (const text of ['别劝我，陪我吐槽两句。', 'Please do not try to fix this. Rant with me.']) {
+    assert.deepEqual(replyIntent([user(text)]), {direction:'defer', noAdvice:true, invitation:'join'})
+  }
+  assert.deepEqual(replyIntent([user('别问我原因，直接给我一个建议。')]), {direction:'help', noQuestions:true})
+  assert.deepEqual(replyIntent([user('先别给我建议。现在给我一个建议。')]), {direction:'help'})
+  assert.equal(replyDirection([user('今天项目没过，先听我说完，别劝我。')]), 'listen')
+  assert.equal(replyDirection([user('先听我说完，别问我原因。')]), 'acknowledge')
+  assert.equal(replyDirection([user('请先听我说完，等等，帮我写封信。')]), 'defer')
+  assert.equal(replyDirection([user('Please just listen. Actually, please write a letter for me.')]), 'defer')
+})
+
+test('adjacent messages can complete the request while an explicit change cancels a previous listening cue', () => {
+  const listen = [user('先听我说完。'), persona('好。')]
+  for (const text of ['你怎么看', '我想听听你的意见', 'What do you think', 'Tell me what you think.']) {
+    assert.equal(replyIntent([...listen, user(text)]).invitation, 'opinion', text)
+  }
+  for (const text of ['陪我吐槽两句', '别光听', 'Keep talking.', "Let's chat."]) {
+    assert.equal(replyIntent([...listen, user(text)]).invitation, 'join', text)
+  }
+  for (const text of ['先不聊了', '晚安', '我先去睡了', '今天先聊到这儿吧。', 'Good night!', 'Talk later.']) {
+    assert.equal(replyIntent([...listen, user(text)]).invitation, 'close', text)
+    assert.equal(replyDirection([...listen, user(text), user('今天好冷。')]), undefined)
+  }
+  const scope = user('别劝我。'), opinion = user('说说你的看法。')
+  assert.deepEqual(replyIntent([scope,user('我有点纠结。'),opinion]), {direction:'defer',noAdvice:true,invitation:'opinion'})
+  assert.deepEqual(replyIntent([scope,user('换个话题。'),opinion]), {direction:'defer',invitation:'opinion'})
+  assert.equal(replyDirection([user('先陪我坐一会儿，别问。')]),'quiet')
+  for (const turns of [[scope, opinion], [opinion, scope]]) {
+    assert.deepEqual(replyIntent(turns), {direction:'defer', noAdvice:true, invitation:'opinion'})
+  }
+  assert.equal(replyDirection([scope, persona('嗯。'), user('我今天难过。')]), 'defer')
+  assert.equal(replyDirection([scope, user('帮我想想办法。')]), 'help')
+  assert.equal(replyDirection([scope, user('散场了。')], 1), undefined)
+  assert.notEqual(replyDirection([...listen, user('翻译“明天见”。')]), 'continue')
+  assert.equal(replyIntent([user('晚安，等等，你怎么看这件事？')]).invitation, 'opinion')
+  assert.equal(replyIntent([user('你觉得呢？算了，先听我说完。')]).invitation, undefined)
+})
+
+test('ordinary words containing 别 do not silence a character, while explicit boundaries suppress conflicting habits', () => {
+  const person = {personality:['我遇到困难时习惯先问卡在哪一步。'], conversationTone:'gentle'}
+  const prompt = text => companionGuidance({person, messages:[user(text)]})
+  for (const text of ['别人都能办到，我就不行。', '我跟小周分别排练了两次。', '区别还挺大。', '这个主意特别好。', '这家店的装饰很别致。']) {
+    assert.match(prompt(text), /你的第一反应是弄清情况/u, text)
+    assert.doesNotMatch(prompt(text), /本轮以用户的新说法和界限/u, text)
+  }
+  for (const text of ['先别提摄影比赛。', '别问我原因。', '你别逗我了。', 'No questions, please.']) {
+    assert.doesNotMatch(prompt(text), /你的第一反应是弄清情况/u, text)
+  }
+  const mixed = prompt('先别给我建议，你觉得我刚才这话重吗？')
+  assert.match(mixed, /拒绝的劝解或建议/u)
+  assert.match(mixed, /邀请你表达自己的想法/u)
+  assert.doesNotMatch(mixed, /你的第一反应是弄清情况|上一轮对方想让你先听/u)
+})
+
 test('quotations, third parties, outcomes and unspoken feelings do not establish a request or invite celebration', () => {
   const neutral = [
     '把“给我点建议”翻译成英文。', '朋友说「先听我说完。」', '如果我说别问我原因呢？',
-    '她想听你的建议。', '她很开心。', '方案终于通过了。', '我并不开心。', '我真开心吗？',
+    '她想听你的建议。', '她很开心。', '方案终于通过了。', '我并不开心。', '我真开心吗？', '我们聊了一下午。',
     'She said, “Just listen.”', 'Please translate "Give me some advice."', 'I got the part.',
     'I’m not happy.', 'She is happy.', 'I never said I was happy.',
   ]

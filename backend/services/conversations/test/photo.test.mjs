@@ -93,7 +93,20 @@ test('unknown committed send retains one receipt after authorization changes, wh
 
 test('binding lease is checked after a conversation lock wait, not only before entering SQL',async t=>{
  const f=await setup(t),db=await f.pool.connect();await db.query('BEGIN');await db.query('SELECT id FROM conversations WHERE id=$1 FOR UPDATE',[f.c])
- try{f.expires(()=>new Date(Date.now()+150).toISOString());const pending=send(f);await new Promise(resolve=>setTimeout(resolve,350));await db.query('COMMIT');await assert.rejects(pending,{code:'MEDIA_BINDING_EXPIRED'});assert.equal((await f.pool.query('SELECT count(*)::int n FROM messages')).rows[0].n,0)}finally{await db.query('ROLLBACK');db.release()}
+ try{
+  // Access checks can take longer than a fixed sleep under parallel load.
+  // Release the lock only after this send is waiting and its lease has expired.
+  let expiry
+  f.expires(()=>expiry=new Date(Date.now()+1000).toISOString())
+  const pending=send(f)
+  await eventually(async()=>!!expiry && (await db.query(
+   'SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)) LIMIT 1'
+  )).rowCount===1)
+  await eventually(async()=>(await db.query('SELECT 1 WHERE clock_timestamp()>=$1::timestamptz',[expiry])).rowCount===1)
+  await db.query('COMMIT')
+  await assert.rejects(pending,{code:'MEDIA_BINDING_EXPIRED'})
+  assert.equal((await f.pool.query('SELECT count(*)::int n FROM messages')).rows[0].n,0)
+ }finally{await db.query('ROLLBACK');db.release()}
 })
 
 test('photo worker stop racing claim and late lease expiry never call or commit outside the current attempt',async t=>{

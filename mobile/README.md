@@ -6,7 +6,7 @@
 
 | 构建 | 版本与签名 | 使用范围 |
 | --- | --- | --- |
-| 主站内测 `internal` | 已发 `1.0.0-internal.2`，候选 `1.0.0-internal.5`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
+| 主站内测 `internal` | 已发 `1.0.0-internal.2`，候选 `1.0.0-internal.6`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
 | USB 联调 `debug` | `0.1-usb-debug`，`versionCode=1`，与内测同包名、同测试签名 | 本地开发服务器，需要 USB 反向转发。与主站内测占用同一安装位置 |
 | 商店发行 `release` | 包名 `app.elysium.xijie`，独立版本序列与发行签名 | 使用 `build-release.ps1`。仅 Play 变体带购买能力，内测 APK 不用于上架 |
 
@@ -20,7 +20,7 @@ python -B mobile/build-internal.py --jdk "$env:JAVA_HOME" --sdk "$env:ANDROID_HO
 
 默认构建 `global` 市场的服务模式网页，开启运营统计与投放，随后组装并核验 APK。脚本仅在核验通过后替换同名产物，打印 APK 和网页入口的 SHA-256，不连接手机或部署主站。Gradle 缓存齐全时可加 `--offline`。合并验收时加 `--verify-only`，构建并校验候选包，保留 artifacts 里的已发 APK。保留 Python 断言，不使用 `-O`。
 
-- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.0`，候选 `versionCode` 为 `5`，网页修订号自动生成为 `v1.0.0-b5`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
+- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.0`，候选 `versionCode` 为 `6`，网页修订号自动生成为 `v1.0.0-b6`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
 - 如需复用已构建的网页，用 `--web-root` 指向同一市场、同一修订号的完整服务模式产物。核对打包入口与待部署网页的哈希。单独更新线上网页不会更新已安装的首屏。
 - 仅在明确需要大陆市场时使用 `--market mainland`，输出 `elynear-v1-mainland-internal.apk`。该变体不写入 Google Web 客户端 ID，与默认包共用包名和签名，无法作为另一款应用并装。
 

@@ -42,7 +42,8 @@
   border-radius: .75rem;
   text-wrap: balance;
 }
-:is(.person-space, .gathering) .chat-message-bubble[data-direction] {
+:is(.person-space, .gathering) .chat-message-bubble[data-direction]:not(.chat-reply-parts),
+.person-space .chat-reply-part {
   background: var(--color-paper);
   color: var(--color-ink);
   border: 1px solid var(--ely-stroke);
@@ -61,6 +62,9 @@
   outline-offset: 2px;
 }
 :is(.person-space, .gathering) .chat-message-bubble:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: 3px; }
+.person-space [data-reply-pacing] .chat-message-time {
+  visibility: hidden;
+}
 :is(.person-space, .gathering) .chat-message-time {
   color: var(--color-ink-soft);
   font-size: 11.5px;

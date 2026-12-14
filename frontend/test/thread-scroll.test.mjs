@@ -77,6 +77,10 @@ test('read receipts only acknowledge visible replies in the focused, unobscured 
  h.expire()
  assert.deepEqual(seen,[])
  doc.visibilityState='visible'
+ h.rows[0].dataset.replyPacing='true'
+ h.expire()
+ assert.deepEqual(seen,[])
+ delete h.rows[0].dataset.replyPacing
  h.expire()
  assert.deepEqual(seen,[['1']])
  h.unmount()

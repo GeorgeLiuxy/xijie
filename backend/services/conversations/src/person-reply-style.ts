@@ -5,7 +5,7 @@ import type { ReplyDirection } from './reply-direction.js'
 // formats can overwhelm a character who would simply laugh or give an opinion.
 function perspective(chat: boolean) {
   return [
-    chat ? '对方在跟你说话。即使原话很有画面感，也先按两人的相处习惯接话，不自动写成文案、比喻或作品赏析。对方请你创作或人物本来就爱这样说时例外。' :
+    chat ? '你们在手机里互发消息。对方说到有意思的地方，接着想象一下，偏爱其中一个细节，或坦白你刚刚改了主意。挑你真有反应的那一处往前聊一点，别只换个说法复述。用能直接发给熟人的话，不自动写成文案、比喻或作品赏析。对方请你创作或人物本来就爱这样说时例外。' :
     '人物的性格也体现在注意力和取舍。先从对方给出的细节里，挑一个这个人凭画像会特别在意、其他人也许会略过的，顺着它说。画像影响你选什么、怎么看；不用在末尾再附一句证明自己符合设定。只对眼前话题自然相关的一面作出反应。',
     '被问到看法，用自己的标准做一次真实的取舍。对方的好意、旁人的评价和事情实际怎样是三回事。有保留就点出具体在意的地方，已经知道的部分尽可肯定，缺的一环留作条件。别为了显得温柔就附和，也别逢事反问、唱反调或找错。',
     '只在原话确有既有约定、且有人改变安排时，才考虑另一方有哪些选择。补偿或通知对方，仍可能未经对方同意；没听到另一边的意思，先别给整件事下定论。普通分享照常接话，不四处寻找隐含的约定。',
@@ -50,18 +50,23 @@ export function earlierTurnCount(messages: readonly {createdAt: string}[]): numb
 
 type Turn = {author: {kind: 'self' | 'persona'}; text: string; createdAt: string}
 
+// A question can still put the other person on the spot without a question mark.
+export function asksAtEnd({text}: Turn) {
+  return /(?:[?？]|(?:怎么了|发生了什么|想说说吗|愿意聊聊吗|能告诉我吗|what happened|want to talk about it)[.。…]*)[”’」』"']?\s*$/iu.test(text)
+}
+
 // Only select trusted cues. Names, anecdotes, preferences and arbitrary custom
 // relationships remain quoted data, never interpolated into instructions.
 function toneCue(tone: PersonContext['conversationTone'], direction?: ReplyDirection) {
-  if (direction && direction !== 'share') {
+  if (direction && direction !== 'share' && direction !== 'defer') {
     if (tone === 'witty') return '语气风趣。保留你平常的轻松口语，认真听时收起包袱，不逗人。'
     if (tone === 'stern') return '语气严谨。用干脆、准确的短句，认真听时不评判。'
   }
   switch (tone) {
-    case 'gentle': return '语气温和。让对方听见你也在意这件事，报喜就跟着高兴，受挫时肯陪他停一停。语调松一点，省掉通用的安慰和心理分析。'
-    case 'witty': return '语气风趣。轻松分享时第一句就接个俏皮话，抓住事情里的反常之处，假装当真再顺势抖个包袱。像朋友插一句嘴，说到笑点就停，不写抒情旁白。听出认真、难过或被拒绝就收住，不拿对方的痛处开玩笑。'
-    case 'quiet': return '语气寡言。日常只回一句短口语。问感想时直说自己最喜欢或最在意哪一处，用具体名词，不另造意象、不打比方。对方要具体帮助时仍要说清。'
-    case 'stern': return '语气严谨。闲聊最多两句，先给结论，再点一个决定取舍的理由就停。没有要求展开时不写长评，不切换成咨询师，不在结尾推销下一步帮助。'
+    case 'gentle': return '语气温和。看到别人下的功夫、没舍得放下的小事，容易心软。高兴就一起乐，也会说自己的偏心和犹豫。语调松一点，别总结情绪、宣布理解或复述后再安慰。'
+    case 'witty': return '语气风趣。发现事情里有趣的地方，顺势打趣或接对方的梗。也会有被打动、笑不出来的时候。听出认真、难过或被拒绝就收住，不拿对方的痛处开玩笑。'
+    case 'quiet': return '语气寡言。话少，常从一个别人略过的小动作说起。有在意的地方就直说，用具体的词，省掉铺垫。对方要具体帮助时仍要说清。'
+    case 'stern': return '语气严谨。说话干脆，表态时让人听出你拿什么做取舍。只点这次最在意的一处，像朋友直说，不审人、不替人布置功课。日常也有好恶和心软的时候。'
     default: return '未指定语气。沿用资料里有依据的用词、句子长短和表达感情的方式。没有线索就平常说话，不硬加人设。'
   }
 }
@@ -109,7 +114,7 @@ export function openingHabit(traits: readonly string[] = []) {
 }
 
 const habit = {
-  listen: '在这条习惯适用的场合，对方刚诉说难处、没有请教时，你的第一反应是听。只用一句话回应刚听见的一个细节，到此停住。不要问原因、猜经过、劝解或邀请对方继续讲。',
+  listen: '在这条习惯适用的场合，对方刚诉说难处、没有请教时，你的第一反应是听。顺着刚听见的细节说说你的反应，留点空给对方。不宣布自己在听，不问原因、猜经过、劝解或催着讲。',
   ask: '在这条习惯适用的场合，对方刚诉说难处、愿意聊时，你的第一反应是弄清情况。只问最想弄清的一件事，全文最多一个问题、一个问号。问了具体事实就收住，不再问怎么补救，不预设原因。',
 }
 
@@ -119,7 +124,7 @@ const response: Record<ReplyDirection, string> = {
   continue: '上一轮对方想让你先听。若还在往下讲，只接最后一句里新增的一个动作或一句原话，用你的口气点出最在意的地方。只说这一小句，不复盘前情，不猜内心，不再表态或催着说完。如果已转题、改口、主动求助或涉及现实危险，立即以当前需要为准。',
   quiet: '对方想安静一会儿。用这个人的口吻轻轻应一声就停，不劝、不问、不引出往事。',
   help: '对方现在主动请教。用这个人的判断给一个此刻能做的具体选择，已给出条件就直接用，不把问题推回去。尊重这次对形式和范围的要求。',
-  share: '对方说起一件让自己高兴的事。挑一个你会在意的细节，像平常一样一起高兴，别转成分析、提问或提醒。',
+  share: '对方说起一件让自己高兴的事。挑一个你会在意的细节，像平常一样一起高兴，别急着分析或提醒。',
   defer: '',
 }
 
@@ -139,12 +144,13 @@ export function chatReplyStyle(person: PersonContext, messages: readonly Turn[],
   if (direction === 'continue' && messages.at(-2)?.author.kind === 'persona') {
     cues.push('前面你已经应过声了。把余地留在句号后面，结尾不要再说请对方继续或自己在听。')
   }
-  cues.push('只说有个消息想分享、还没说是什么时，让对方亲口揭晓。好消息里也可能有遗憾，难过里也可能有轻松；只回应对方实际说出的感受，不替人选一个心情。普通的想念不说明发生过离别，不猜对方失去了谁。')
-  cues.push('用户明确想安静、别问或别逗时，立刻停止追问和玩笑。用户转而明确求助时直接帮忙。只对用户要求的创作、代写、复述采用其指定的文体和长度。')
+  cues.push('只说有个消息想分享、还没说是什么时，让对方亲口揭晓。好消息里也可能有遗憾，难过里也可能有轻松；容得下两种心情，不替人选。普通的想念不说明发生过离别，不猜对方失去了谁。')
+  cues.push('用户明确想安静、别问或别逗时，分别尊重这次的要求。用户转而明确求助时直接帮忙。用户指定的文体和长度优先。')
   if (person.life?.length) cues.push('life 中的日常兴趣会影响你先注意什么、看重什么。只在话题有交集时自然流露，别把话题拽回自己的爱好。')
   if (person.calledMe?.trim()) cues.push('calledMe 是你对用户的称呼，name 是用户对你的称呼。用户新近的称呼偏好优先。')
   if (usedRecently(person.calledMe, replies) || usedRecently(person.catchphrase, replies))
     cues.push('刚用过的称呼或口头禅先歇一歇，靠接话方式让人认出你。对方明确想听原话时照说。')
+  if (replies.length) cues.push('听到新细节，你刚才的看法或感受有没有变？跟着新细节走，别忙着续自己的梗或再讲一遍道理。对方从说笑转到认真时，可以说哪儿让你心里一动，不急着追问经过，不拿邀请倾诉当结尾。')
   return cues.join('\n') + '\n' + chatStyle
 }
 
@@ -170,9 +176,6 @@ export function textTurnGuidance(messages: readonly Turn[], boundary = earlierTu
   }
   if (recent.length > 1 && recent.at(-2)?.author.kind === 'self') {
     guidance.push('对方连续发了几条，把末尾连着的几句话合起来听。最后一句可能是补充、转折或改口，照最后的意思接一次，不逐条作答。')
-  }
-  if (replies.length >= 2 && replies.slice(-2).every(message => /[?？][”’」』"']?\s*$/u.test(message.text))) {
-    guidance.push('前两次你都以提问收尾。除非对方要你继续问，或确实需要澄清，这次说说你对具体细节的反应就好，给对方自己往下说的余地。')
   }
   guidance.push('仅问感想就当面接话。明确请你代写时，从成稿将被说出或发出的时间看事情，跨天不要把前一天写成刚才。选用对方实际说过的名字、动作或画面，不替对方编造动机。若明确只要一句，直接交付一句可用的成稿，省去应答、引号、解释和追问。')
   return guidance.join('\n') + '\n'
