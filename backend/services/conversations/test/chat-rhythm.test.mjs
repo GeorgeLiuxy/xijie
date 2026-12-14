@@ -49,3 +49,32 @@ test('an invitation to explain can sound like another question even with a perio
   assert.match(rules,/对方想安静/u)
   assert.doesNotMatch(rules,/你的第一反应是弄清情况|空一行/u)
 })
+
+test('an interest directs attention only through its position, never through copied profile text', () => {
+  const line=user('旧剧场的建筑摄影展，你觉得哪张作品最有意思？')
+  const profile={...person,personality:['喜欢观察建筑摄影，PROFILE_SENTINEL'],life:['手工制陶'],catchphrase:null}
+  const render=(messages,extra={})=>companionGuidance({person:profile,messages,...extra})
+  assert.match(render([line]),/personality 第1项/u)
+  assert.doesNotMatch(render([line]),/PROFILE_SENTINEL/u)
+  assert.match(render([line]),/不自动当作今天的称呼或口头禅/u)
+  assert.doesNotMatch(render([user('换个话题吧。')]),/personality 第1项/u)
+  assert.doesNotMatch(render([user('旧剧场的建筑摄影展，先听我说完。')]),/personality 第1项/u)
+  assert.doesNotMatch(render([line],{person:{...profile,life:['也会拍建筑摄影']}}),/personality 第1项/u)
+  assert.match(render([line],{person:{...profile,personality:[],life:['建筑摄影']}}),/life 第1项/u)
+})
+
+test('a differing opinion is not an instruction to judge the user, and current corrections take precedence', () => {
+  const history=[user('我挑了第二张。'),reply('我更喜欢第一张。'),user('那你觉得我选错了吗？')]
+  const rules=companionGuidance({person,messages:history,automaticMemories:[
+    {sourceKind:'message',sourceAuthor:'self',reality:'user_reported',body:'MEMORY_SENTINEL',evidence:'一句旧话'},
+  ]})
+  assert.match(rules,/明确更正优先于旧摘要/u)
+  assert.match(rules,/哪个细节改变了你/u)
+  assert.match(rules,/别追加应该怎么补救/u)
+  assert.doesNotMatch(rules,/MEMORY_SENTINEL/u)
+  assert.doesNotMatch(prompt(user('我该怎么办？')),/别追加应该怎么补救/u)
+  assert.doesNotMatch(prompt(user('先陪我坐会儿。')),/哪个细节改变了你|别追加应该怎么补救/u)
+  for (const value of ['先别教我怎么道歉，我有点怕。','别给我上课了。','Don’t lecture me. I feel awful.'])
+    assert.match(prompt(...history,reply('那句话可能有些重。'),user(value)),/别重申立场/u)
+  assert.doesNotMatch(prompt(...history,reply('那句话可能有些重。'),user('别说教，说说你的看法。')),/别重申立场/u)
+})

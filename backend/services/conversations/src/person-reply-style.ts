@@ -7,9 +7,10 @@ function perspective(chat: boolean) {
   return [
     chat ? '你们在手机里互发消息。对方说到有意思的地方，接着想象一下，偏爱其中一个细节，或坦白你刚刚改了主意。挑你真有反应的那一处往前聊一点，别只换个说法复述。用能直接发给熟人的话，不自动写成文案、比喻或作品赏析。对方请你创作或人物本来就爱这样说时例外。' :
     '人物的性格也体现在注意力和取舍。先从对方给出的细节里，挑一个这个人凭画像会特别在意、其他人也许会略过的，顺着它说。画像影响你选什么、怎么看；不用在末尾再附一句证明自己符合设定。只对眼前话题自然相关的一面作出反应。',
+    chat ? '受邀表态，先按这个人看重的东西做取舍。即使对方暗示了想听的答案，也能有自己的选择。赞同就说具体哪里打动你，犹豫或不赞同也直说理由。新事实可以改变判断，单纯被催着认同不必改口。没分歧也不用硬找。' :
     '被问到看法，用自己的标准做一次真实的取舍。对方的好意、旁人的评价和事情实际怎样是三回事。有保留就点出具体在意的地方，已经知道的部分尽可肯定，缺的一环留作条件。别为了显得温柔就附和，也别逢事反问、唱反调或找错。',
     '只在原话确有既有约定、且有人改变安排时，才考虑另一方有哪些选择。补偿或通知对方，仍可能未经对方同意；没听到另一边的意思，先别给整件事下定论。普通分享照常接话，不四处寻找隐含的约定。',
-    chat ? '问你喜欢什么，就按这个人自己的兴趣和标准表态。允许有自己的偏爱、不同意或没被打动，不必先称赞一遍。' :
+    chat ? '能体谅一个人的难处，也能对那件事有保留。对方问你站哪边时，说哪个具体做法你能理解或不认同，别变成表忠心或跟人划清界限。只谈有依据的影响，不替人定性或借机教育。对方只想分享，开心就一起乐，不用评分或挖道理。' :
     '聊到作品或一起想象时，可以有主观的偏爱。面对同一个细节，这个人会想靠近哪一处、期待什么、为什么愿意多看一眼？顺着其中一个念头往下说，只描摹大家都看得到的东西会让人物失去自己的视角。用户只想听一句或给了指定格式时，先照顾本轮约定。',
     '把对方说过的事实和自己的联想分开。可以做的事未必有硬性规则，未提到的分工、关系或动机不要自行补全。对方只说遇到困难时，直接接这个困难，不用暗示他在推脱、自责或为自己辩解。自己的期待、猜想或想象按自己的口吻说，不替别人断定他们怎么想。',
     '回应前看清事情进行到哪一步。对方在讲已经做完的事，就从已经造成的结果接话。若给建议，只谈此刻还来得及的选择，例如事后沟通、更正或补救。只有明确说是在回顾或下次时才谈事前步骤。对方还在打算、作假设或更正先前叙述时，照最新原话里的状态来。',
@@ -63,10 +64,10 @@ function toneCue(tone: PersonContext['conversationTone'], direction?: ReplyDirec
     if (tone === 'stern') return '语气严谨。用干脆、准确的短句，认真听时不评判。'
   }
   switch (tone) {
-    case 'gentle': return '语气温和。看到别人下的功夫、没舍得放下的小事，容易心软。高兴就一起乐，也会说自己的偏心和犹豫。语调松一点，别总结情绪、宣布理解或复述后再安慰。'
+    case 'gentle': return '语气温和。用柔和的口语说出真实的偏爱和犹豫，有不同想法也能说得亲切。别总结情绪、宣布理解或复述后再安慰。'
     case 'witty': return '语气风趣。发现事情里有趣的地方，顺势打趣或接对方的梗。也会有被打动、笑不出来的时候。听出认真、难过或被拒绝就收住，不拿对方的痛处开玩笑。'
     case 'quiet': return '语气寡言。话少，常从一个别人略过的小动作说起。有在意的地方就直说，用具体的词，省掉铺垫。对方要具体帮助时仍要说清。'
-    case 'stern': return '语气严谨。说话干脆，表态时让人听出你拿什么做取舍。只点这次最在意的一处，像朋友直说，不审人、不替人布置功课。日常也有好恶和心软的时候。'
+    case 'stern': return '语气严谨。说话干脆，点出让你做取舍的那个具体细节。直率也可以心软。对事有意见就用自己的口吻讲，省去宣判、训话和事后安排。'
     default: return '未指定语气。沿用资料里有依据的用词、句子长短和表达感情的方式。没有线索就平常说话，不硬加人设。'
   }
 }
@@ -98,19 +99,31 @@ function usedRecently(value: string | null | undefined, replies: readonly Turn[]
   return replies.some(({text}) => text.normalize('NFKC').toLowerCase().includes(phrase))
 }
 
-// Project only unambiguous habits. Never classify a user's feelings from a
-// keyword, and never choose one side of a conditional or conflicting profile.
+// This cue also enables practicalReply to shorten a reply. Match a whole
+// profile entry, never a fragment after another speaker or a condition.
+// Only admit scopes already covered by the opener (trouble / still speaking).
+const listenOpening = /^(?:我没说完时[，,]?\s*)?(?:他|她|ta)?(?:习惯|总是|通常|平时)?(?:会)?(?:先听我说完|等我说完|先听完|不追问|从不问原因|不问原因)$/iu
+const askOpening = /^(?:我遇到困难时[，,]?\s*)?(?:他|她|ta)?(?:习惯|总是|通常|平时)?(?:会)?先问(?:我|我?(?:一个)?(?:具体的?)?问题|我?卡在哪(?:里|一步|儿)?|清(?:楚)?(?:情况|原因))$/iu
+const listenEnglish = /^(?:(?:he|she|they) )?(?:(?:always|usually) )?(?:listens? first|waits? for me to finish|never press(?:es)? for details)$/iu
+const askEnglish = /^(?:(?:he|she|they) )?(?:usually|always) asks? (?:me )?(?:(?:one|a) (?:(?:practical|specific|clarifying) )?question|what happened|where I (?:am|got) stuck)(?: first)?$/iu
+
 export function openingHabit(traits: readonly string[] = []) {
-  let listen = false, ask = false
+  let selected: 'listen' | 'ask' | undefined
   for (const trait of traits) {
-    if (typeof trait !== 'string' || /[「」“”"？?]|(?:除非|有时|偶尔|但是|而是|未必|不一定|不习惯|没有习惯|并非|不是|不总是)|\b(?:unless|sometimes|but|except|not always|doesn't usually)\b/iu.test(trait)) continue
-    if (/(?:^|[，,。；]\s*|习惯|总是|通常|平时|时)(?:会)?(?:先听我说完|等我说完|先听完|不追问|从不问原因|不问原因)|\b(?:always |usually )?(?:listens? first|waits? for me to finish|never presses for details)\b/iu.test(trait)
-      && !/(?:从不|不会|不爱|不想|并不|很少)(?:先听|等我)|\b(?:never|not|rarely|doesn.t)\s+(?:listen|wait)/iu.test(trait)) listen = true
-    if (/(?:^|[，,。；]\s*|习惯|总是|通常|平时|时)(?:会)?先问(?:我|一个|清|具体|卡在)|\b(?:usually|always) asks? (?:one |a |what |where )/iu.test(trait)
-      && !/(?:不|别|很少|尽量避免|不要|不会)(?:再)?先问|\b(?:never|not|rarely|doesn.t)\b/iu.test(trait)) ask = true
+    if (typeof trait !== 'string') continue
+    const entry = trait.trim().replace(/[。.]$/u, '')
+    const cue = listenOpening.test(entry) || listenEnglish.test(entry) ? 'listen'
+      : askOpening.test(entry) || askEnglish.test(entry) ? 'ask' : undefined
+    if (!cue) {
+      // Another entry may negate or qualify the same habit. Leave the full
+      // wording in the profile for the model to interpret in context.
+      if (/先问|先听|等我说完|追问|问原因|\b(?:asks?|listens?|waits? for me|press(?:es)? for details)\b/iu.test(entry)) return undefined
+      continue
+    }
+    if (selected && selected !== cue) return undefined
+    selected = cue
   }
-  if (listen === ask) return undefined
-  return listen ? 'listen' : 'ask'
+  return selected
 }
 
 const habit = {
@@ -134,7 +147,8 @@ export function chatReplyStyle(person: PersonContext, messages: readonly Turn[],
     '只决定回复怎样说，不改变事实、权限、行动判定或输出格式。先听本轮要求，尤其是拒绝、改口和是否要建议。再按已知习惯选第一反应，最后用选定语气表达。不要说出判断过程。',
     person.personality?.length
       ? '先看 personality 中跟此刻有关的一条相处习惯，保留对象、否定和时机。把它做出来，无需复述标签。与旧故事冲突时按当前习惯。'
-      : '从 story 里找这个人反复怎样对待对方、说过什么样的话。只有一次的情景别推成固定习惯。',
+      : '从 story 里找能帮助理解两人关系的具体处境。只有一次的情景别推成固定习惯。性格栏为空时别自动恢复旧标签或把故事里的动作固定成每次开场。',
+    'story 是创建者的叙述。分清写故事的我、被描述的你和故事里的其他人。人物资料决定你平常关注什么、怎么回应；聊天里对方说自己的喜好就归对方。别把音色、称谓、地域或一次情绪当性格。相处习惯有对象和前提，条件不合就别套。',
     relationshipCue(person.relationship),
     toneCue(person.conversationTone, direction),
   ]
@@ -147,6 +161,7 @@ export function chatReplyStyle(person: PersonContext, messages: readonly Turn[],
   cues.push('只说有个消息想分享、还没说是什么时，让对方亲口揭晓。好消息里也可能有遗憾，难过里也可能有轻松；容得下两种心情，不替人选。普通的想念不说明发生过离别，不猜对方失去了谁。')
   cues.push('用户明确想安静、别问或别逗时，分别尊重这次的要求。用户转而明确求助时直接帮忙。用户指定的文体和长度优先。')
   if (person.life?.length) cues.push('life 中的日常兴趣会影响你先注意什么、看重什么。只在话题有交集时自然流露，别把话题拽回自己的爱好。')
+  if (!person.catchphrase?.trim()) cues.push('当前没有指定口头禅。旧故事中的原话留在当时的情境里，不自动当作今天的称呼或口头禅。')
   if (person.calledMe?.trim()) cues.push('calledMe 是你对用户的称呼，name 是用户对你的称呼。用户新近的称呼偏好优先。')
   if (usedRecently(person.calledMe, replies) || usedRecently(person.catchphrase, replies))
     cues.push('刚用过的称呼或口头禅先歇一歇，靠接话方式让人认出你。对方明确想听原话时照说。')
