@@ -75,6 +75,15 @@ export class ReferralsStore implements RegistrationReferrals{
   const intent=(await db.query("SELECT i.id FROM referral_join_intents i JOIN referral_links l ON l.id=i.link_id JOIN accounts a ON a.id=l.account_id WHERE i.browser_hash=$1 AND i.closed_at IS NULL AND i.expires_at>clock_timestamp() AND l.revoked_at IS NULL AND a.status='active' ORDER BY i.created_at DESC,i.id DESC LIMIT 1",[browserHash])).rows[0]
   if(intent)await db.query('INSERT INTO referral_auth_bindings(attempt_id,intent_id) VALUES($1,$2)',[attemptId,intent.id])
  }
+ async hasInvitation(db:PoolClient,browserHash:string,attemptId:string){
+  if(!this.config.enabled)return false
+  const result=await db.query(
+   `SELECT 1 FROM referral_auth_bindings b JOIN referral_join_intents i ON i.id=b.intent_id
+    JOIN referral_links l ON l.id=i.link_id JOIN accounts a ON a.id=l.account_id
+    WHERE b.attempt_id=$1 AND i.browser_hash=$2 AND i.closed_at IS NULL AND i.expires_at>clock_timestamp()
+      AND l.revoked_at IS NULL AND a.status='active'`,[attemptId,browserHash])
+  return result.rowCount===1
+ }
  async registered(db:PoolClient,input:{browserHash:string;attemptId:string;accountId:string;purpose:string;isNew:boolean;now:Date}):Promise<string|null>{
   if(!this.config.enabled)return null
   const initial=(await db.query('SELECT i.*,l.account_id AS inviter FROM referral_auth_bindings b JOIN referral_join_intents i ON i.id=b.intent_id JOIN referral_links l ON l.id=i.link_id WHERE b.attempt_id=$1 AND i.browser_hash=$2',[input.attemptId,input.browserHash])).rows[0]
@@ -85,7 +94,7 @@ export class ReferralsStore implements RegistrationReferrals{
    await db.query('UPDATE referral_join_intents SET closed_at=COALESCE(closed_at,$2) WHERE browser_hash=$1',[input.browserHash,input.now]);return null
   }
   const host=(await db.query("SELECT id FROM accounts WHERE id=$1 AND status='active' FOR SHARE",[initial.inviter])).rows[0]
-  const row=(await db.query('SELECT i.*,l.revoked_at FROM referral_join_intents i JOIN referral_links l ON l.id=i.link_id WHERE i.id=$1 FOR UPDATE OF i FOR SHARE OF l',[initial.id])).rows[0]
+  const row=(await db.query('SELECT i.*,l.revoked_at FROM referral_join_intents i JOIN referral_links l ON l.id=i.link_id WHERE i.id=$1 AND i.expires_at>clock_timestamp() FOR UPDATE OF i FOR SHARE OF l',[initial.id])).rows[0]
   if(!host||!row||row.revoked_at||row.closed_at||row.expires_at<=input.now||initial.inviter===input.accountId)return null
   const registration=(await db.query('SELECT registration_id FROM accounts WHERE id=$1',[input.accountId])).rows[0]
   const attribution=(await db.query('INSERT INTO referral_attributions(link_id,intent_id,inviter_account_id,invitee_account_id,registration_id,registered_at) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[row.link_id,row.id,initial.inviter,input.accountId,registration.registration_id,input.now])).rows[0]

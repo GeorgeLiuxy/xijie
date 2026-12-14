@@ -121,9 +121,9 @@ def verify(browser, origin, locale, width, height, sms_disabled=False):
                     rect('.visit-header').top >= 44
             }"""), "Panorama controls overlap the clock or status bar"
             get('.visit-pin[data-visible="true"]').tap()
-            expect(room).to_have_attribute("data-near", "true")
+            expect(get(".visit-memory-index")).to_contain_text("登录后，可以翻阅你珍藏的回忆")
             expect(get(".visit-memory-body")).not_to_be_visible()
-            get(".visit-near-actions").get_by_role("button", name="登录后查看回忆").tap()
+            get(".visit-memory-index").get_by_role("button", name="登录后继续").tap()
         else:
             get(".guest-atlas-head .atlas-step").tap()
         expect(get(".guest-worlds")).to_have_count(0)
@@ -254,10 +254,12 @@ def verify_runtime_channels(browser, origin):
     channels["enabled"] = False
     providers.clear()
     page.reload()
-    expect(button("重试")).to_be_visible()
+    # A successful empty channel list now offers immediate local guest access.
+    expect(page.locator(".auth-guest-welcome button")).to_have_count(2)
+    expect(button("重试")).to_have_count(0)
     expect(page.locator(".auth-form input")).to_have_count(0)
     channels["smsEnabled"] = True
-    button("重试").click()
+    page.reload()
     expect(page.locator(".auth-sms")).to_be_visible()
     password = alternative(page, "密码")
     expect(password).to_have_count(0)

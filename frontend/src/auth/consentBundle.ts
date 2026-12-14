@@ -3,7 +3,7 @@ import { consentPurposes, permissionIntentKey, type Purpose } from './consentPur
 type Policy = { id: string; kind: Purpose; version: number; documentUrl: string; privateFeedProcessingEnabled?: boolean }
 type Decision = { policyId: string; version: number; purpose: Purpose; decision: 'acknowledge' | 'grant'; expectedAuthorizationVersion: number; grantScope?: 'direct_chat' }
 type Step = { key: string; body: Decision }
-type Intent = { signature: string; steps: Step[] }
+type Intent = { signature: string; steps: Step[]; storageOnly?: boolean }
 export type ConsentSnapshot = {
   documents: Array<{ purpose: string; text: string }>; allowed: Record<string, boolean>; noticeAcknowledged: boolean; complete: boolean; signature: string
   policies: Record<Purpose, Policy>; versions: Record<Purpose, number>
@@ -13,7 +13,9 @@ export class ConsentError extends Error { constructor(readonly status: number, r
 type Context = { sessionId: string; onUnauthorized: () => void; onChanged?: () => void }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const natural = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0
-export type ConsentScope = 'all' | 'story' | 'personPhotos' | 'directChat'
+export type ConsentScope = 'all' | 'story' | 'personPhotos' | 'postPhotos' | 'directChat' | 'onboarding'
+const policySignature = (purposes: Purpose[], policies: ConsentSnapshot['policies']) =>
+  JSON.stringify(purposes.map(purpose => [purpose, policies[purpose]?.id, policies[purpose]?.version]))
 const validStep = (step: Step, purposes: Purpose[]) => !!step && uuid.test(step.key) && uuid.test(step.body?.policyId) && natural(step.body.version) && step.body.version > 0
   && natural(step.body.expectedAuthorizationVersion) && purposes.includes(step.body.purpose)
   && step.body.decision === (step.body.purpose === 'privacy_notice' ? 'acknowledge' : 'grant')
@@ -21,17 +23,28 @@ const validStep = (step: Step, purposes: Purpose[]) => !!step && uuid.test(step.
 /** One explicit agreement, with real per-purpose receipts and resumable operation identities. */
 export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh-CN' | 'en', scope: ConsentScope = 'all') {
   if (!uuid.test(context.sessionId)) throw new ConsentError(400, 'INVALID_SESSION')
-  const directChat = scope === 'directChat'
-  const requestedFor = (production: boolean) => consentPurposes.filter(({ purpose }) => directChat
-    ? purpose === 'ai_text_processing' || production && purpose === 'production_model_execution'
-    : scope === 'all' || purpose === 'private_story_storage' || scope === 'personPhotos' && purpose === 'private_person_photo_storage')
+  const onboarding = scope === 'onboarding'
+  const directChat = scope === 'directChat' || onboarding
+  const requestedFor = (production: boolean, includeChat = true) => consentPurposes.filter(({ purpose }) => {
+    if (scope === 'all') return true
+    if (scope === 'postPhotos') return purpose === 'private_photo_storage'
+    if (purpose === 'private_story_storage') return scope !== 'directChat'
+    if (purpose === 'private_person_photo_storage') return scope === 'personPhotos'
+    return directChat && includeChat && (purpose === 'ai_text_processing' || production && purpose === 'production_model_execution')
+  })
   const permitted: Purpose[] = ['privacy_notice', ...requestedFor(true).map(item => item.purpose)]
   const storageKey = 'xijie.consent-bundle.intent.' + context.sessionId + (scope === 'all' ? '' : '.' + scope)
+  const displayed = new WeakSet<ConsentSnapshot>()
+  // The policy index and account decisions are always fetched afresh. Only immutable, versioned
+  // document text is reused while this session's welcome sheet is open.
+  const readDocuments = new Map<string, string>()
   let intent: Intent | undefined, writing = false, unauthorizedNotified = false
   try {
     const value = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as Intent | null
     if (value && typeof value.signature === 'string' && value.signature.length < 12000 && Array.isArray(value.steps) && value.steps.length <= permitted.length
       && value.steps.every(step => validStep(step, permitted) && step.body.grantScope === (directChat && step.body.purpose === 'ai_text_processing' ? 'direct_chat' : undefined))
+      && (!onboarding || typeof value.storageOnly === 'boolean' && value.steps.every(step => step.body.expectedAuthorizationVersion === 0
+        && (!value.storageOnly || step.body.purpose === 'privacy_notice' || step.body.purpose === 'private_story_storage')))
       && new Set(value.steps.map(step => step.body.purpose)).size === value.steps.length) intent = value
   } catch { /* Local data never establishes a grant. */ }
   const remember = (value?: Intent) => {
@@ -53,17 +66,37 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
     }
     return response
   }
-  async function load(): Promise<ConsentSnapshot> {
+  async function isFirstUse(): Promise<boolean> {
+    if (!onboarding) return false
+    const { data, meta } = await (await request('/v1/accounts/me/consents?limit=1')).json()
+    signal.throwIfAborted()
+    const versions = meta?.currentAuthorizationVersions, decisions = meta?.currentDecisions
+    if (!Array.isArray(data) || !versions || typeof versions !== 'object' || Array.isArray(versions)
+      || !decisions || typeof decisions !== 'object' || Array.isArray(decisions)) throw new ConsentError(502, 'INVALID_RESPONSE')
+    // A lost receipt may already have placed one or more decisions in the history.
+    return !!intent || data.length === 0 && Object.keys(decisions).length === 0
+      && versions.privacy_notice === 0 && versions.private_story_storage === 0 && versions.ai_text_processing === 0
+      && Object.values(versions).every(version => version === 0)
+  }
+  async function load(storageOnly = false): Promise<ConsentSnapshot> {
     const [policyResponse, consentResponse] = await Promise.all([request('/v1/policies/current?locale=' + locale), request('/v1/accounts/me/consents?limit=1')])
     const policies = (await policyResponse.json()).data as Policy[]
     const meta = (await consentResponse.json()).meta as Record<string, any>
     if (!Array.isArray(policies) || !meta?.currentAuthorizationVersions || !meta.currentDecisions) throw new ConsentError(502, 'INVALID_RESPONSE')
-    if (directChat) {
+    // A post photo flow must never renew a changed privacy notice or text storage implicitly.
+    if (scope === 'postPhotos' && (meta.storyStorage?.allowed !== true || meta.storyStorage.privateFeedAllowed !== true
+      || meta.currentDecisions.privacy_notice !== 'acknowledge' || !(meta.currentAuthorizationVersions.privacy_notice > 0)))
+      throw new ConsentError(409, 'POST_STORAGE_REQUIRED')
+    if (scope === 'directChat') {
       if (typeof meta.requiresProductionModelConsent !== 'boolean' || !meta.directTextProcessing) throw new ConsentError(409, 'DIRECT_CHAT_SCOPE_UNSUPPORTED')
       if (meta.directChatModelAvailable !== undefined && typeof meta.directChatModelAvailable !== 'boolean') throw new ConsentError(502, 'INVALID_RESPONSE')
       if (meta.storyStorage?.allowed !== true) throw new ConsentError(409, 'DIRECT_CHAT_STORAGE_REQUIRED')
     }
-    const requested = requestedFor(meta.requiresProductionModelConsent === true)
+    // A first sign-in may precede both the storage grant and the rollout of private chat.
+    // Only offer a private chat choice if this account can use it and the server supports its exact scope.
+    const offerChat = !onboarding || !storageOnly && meta.directChatModelAvailable === true
+      && typeof meta.requiresProductionModelConsent === 'boolean' && !!meta.directTextProcessing
+    const requested = requestedFor(meta.requiresProductionModelConsent === true, offerChat)
     const purposes: Purpose[] = ['privacy_notice', ...requested.map(item => item.purpose)]
     const selected = {} as Record<Purpose, Policy>, versions = {} as Record<Purpose, number>, allowed: Record<string, boolean> = {}
     for (const purpose of purposes) {
@@ -83,18 +116,21 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
       }
     }
     const documents = await Promise.all(purposes.map(async purpose => {
-      const text = await (await request(selected[purpose].documentUrl)).text()
+      const url = selected[purpose].documentUrl
+      const text = readDocuments.get(url) ?? await (await request(url)).text()
       if (!text.trim() || text.length > 500000) throw new ConsentError(502, 'INVALID_RESPONSE')
+      if (onboarding) readDocuments.set(url, text)
       return { purpose, text }
     }))
     signal.throwIfAborted()
     const noticeAcknowledged = meta.currentDecisions.privacy_notice === 'acknowledge' && versions.privacy_notice > 0
-    const signature = JSON.stringify(purposes.map(purpose => [purpose, selected[purpose].id, selected[purpose].version]))
+    const signature = policySignature(purposes, selected)
     const snapshot: ConsentSnapshot = { documents, allowed, noticeAcknowledged, complete: noticeAcknowledged && requested.every(item => allowed[item.purpose]), signature, policies: selected, versions,
-      ...(directChat ? { directChatModelAvailable: meta.directChatModelAvailable } : {}) }
+      ...(directChat ? { directChatModelAvailable: onboarding ? offerChat : meta.directChatModelAvailable } : {}) }
     // An unresolved earlier withdrawal can still change a currently allowed purpose.
     if (legacyIntents(snapshot).some(item => item.steps.some(step => step.body.expectedAuthorizationVersion === versions[step.body.purpose]
       && step.body.policyId === selected[step.body.purpose].id && step.body.version === selected[step.body.purpose].version))) snapshot.complete = false
+    if (onboarding || scope === 'postPhotos') displayed.add(snapshot)
     return snapshot
   }
   function legacyIntents(snapshot: ConsentSnapshot) {
@@ -126,7 +162,7 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
           || result.authorizationVersion !== step.body.expectedAuthorizationVersion + 1) throw new ConsentError(502, 'INVALID_RESPONSE')
         remember({ ...intent, steps: intent.steps.slice(1) })
       }
-      const snapshot = await load()
+      const snapshot = await load(onboarding && intent.storageOnly)
       if (snapshot.signature !== intent.signature || !snapshot.complete) {
         remember(); throw new ConsentError(412, 'CONSENT_CHANGED')
       }
@@ -143,17 +179,25 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
     writing = true
     try { return await run() } finally { writing = false }
   }
-  return {
-    load,
-    get hasPending() { return !!intent },
-    grant: (shown: ConsentSnapshot) => exclusive(async () => {
+  // The welcome flow can fill missing decisions, never renew an expired policy or reverse a withdrawal.
+  function previousDecisionChanged(snapshot: ConsentSnapshot) {
+    return onboarding && Object.entries(snapshot.versions).some(([purpose, version]) =>
+      version > 0 && !(purpose === 'privacy_notice' ? snapshot.noticeAcknowledged : snapshot.allowed[purpose]))
+  }
+  const grant = (shown: ConsentSnapshot, storageOnly: boolean) => exclusive(async () => {
       if (intent) throw new ConsentError(409, 'CONSENT_PENDING')
-      const current = await load()
-      if (directChat && (current.directChatModelAvailable === false || shown?.directChatModelAvailable === false)) throw new ConsentError(503, 'DIRECT_CHAT_MODEL_UNAVAILABLE')
-      if (!shown || current.signature !== shown.signature) throw new ConsentError(412, 'CONSENT_CHANGED')
-      if (directChat && Object.entries(current.versions).some(([purpose, version]) => shown.versions[purpose as Purpose] !== version))
+      if (!shown || storageOnly && !onboarding || (onboarding || scope === 'postPhotos') && !displayed.has(shown)) throw new ConsentError(412, 'CONSENT_CHANGED')
+      const current = await load(storageOnly)
+      if (scope === 'directChat' && (current.directChatModelAvailable === false || shown.directChatModelAvailable === false)) throw new ConsentError(503, 'DIRECT_CHAT_MODEL_UNAVAILABLE')
+      const reviewed = storageOnly ? policySignature(['privacy_notice', 'private_story_storage'], shown.policies) : shown.signature
+      if (current.signature !== reviewed || previousDecisionChanged(current)) throw new ConsentError(412, 'CONSENT_CHANGED')
+      if ((directChat || scope === 'postPhotos') && Object.entries(current.versions).some(([purpose, version]) => shown.versions[purpose as Purpose] !== version))
         throw new ConsentError(412, 'CONSENT_CHANGED')
       const old = legacyIntents(current)
+      if (scope === 'postPhotos' && old.some(item => item.steps.some(step => step.body.expectedAuthorizationVersion === current.versions[step.body.purpose])))
+        throw new ConsentError(409, 'POST_PHOTO_PENDING_PERMISSION')
+      if (onboarding && old.some(item => item.steps.some(step => step.body.expectedAuthorizationVersion === current.versions[step.body.purpose])))
+        throw new ConsentError(409, 'DIRECT_CHAT_PENDING_PERMISSION')
       if (directChat && old.some(item => current.allowed[item.purpose] && item.steps.some(step =>
           step.body.expectedAuthorizationVersion === current.versions[step.body.purpose]))) throw new ConsentError(409, 'DIRECT_CHAT_PENDING_PERMISSION')
       // A still-pending old notice write must not invalidate a newly completed agreement later.
@@ -163,19 +207,28 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
       const step = (purpose: Purpose): Step => ({ key: crypto.randomUUID(), body: { purpose, policyId: current.policies[purpose].id, version: current.policies[purpose].version,
         decision: purpose === 'privacy_notice' ? 'acknowledge' : 'grant', expectedAuthorizationVersion: current.versions[purpose],
         ...(directChat && purpose === 'ai_text_processing' ? {grantScope: 'direct_chat' as const} : {}) } })
-      const requested = requestedFor(!!current.policies.production_model_execution)
+      const requested = consentPurposes.filter(item => current.policies[item.purpose])
       const steps = [...(acknowledge ? [step('privacy_notice')] : []), ...requested.filter(item => acknowledge || !current.allowed[item.purpose]
         || old.some(value => value.purpose === item.purpose && value.steps.some(v => v.body.purpose === item.purpose && v.body.expectedAuthorizationVersion === current.versions[item.purpose]
           && v.body.policyId === current.policies[item.purpose].id && v.body.version === current.policies[item.purpose].version))).map(item => step(item.purpose))]
       if (!steps.length) { clearSuperseded(current); return current }
-      remember({ signature: current.signature, steps })
+      remember({ signature: current.signature, steps, ...(onboarding ? { storageOnly } : {}) })
       return execute()
-    }),
+    })
+  return {
+    isFirstUse,
+    load: () => load(onboarding && intent?.storageOnly),
+    get hasPending() { return !!intent },
+    grant: (shown: ConsentSnapshot) => grant(shown, onboarding && shown?.directChatModelAvailable !== true),
+    grantStorage: (shown: ConsentSnapshot) => grant(shown, true),
     retry: () => exclusive(async () => {
       if (!intent) throw new ConsentError(409, 'CONSENT_INTENT_MISSING')
-      const current = await load()
-      if (directChat && current.directChatModelAvailable === false) throw new ConsentError(503, 'DIRECT_CHAT_MODEL_UNAVAILABLE')
-      if (current.signature !== intent.signature || intent.steps.some(step => !current.policies[step.body.purpose])) { remember(); throw new ConsentError(412, 'CONSENT_CHANGED') }
+      const current = await load(onboarding && intent.storageOnly)
+      if (scope === 'directChat' && current.directChatModelAvailable === false) throw new ConsentError(503, 'DIRECT_CHAT_MODEL_UNAVAILABLE')
+      if (current.signature !== intent.signature || previousDecisionChanged(current) || intent.steps.some(({ body }) =>
+        current.policies[body.purpose]?.id !== body.policyId || current.policies[body.purpose].version !== body.version)) {
+        remember(); throw new ConsentError(412, 'CONSENT_CHANGED')
+      }
       return execute()
     }),
   }

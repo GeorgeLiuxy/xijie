@@ -6,9 +6,9 @@ import { NestFactory } from '@nestjs/core'
 import { preparePrivacyNotice } from '../scripts/privacy-notice.mjs'
 import { IdentityErrors, IdentityModule, identityHeaders } from '../dist/http.js'
 
-function release(publicContact, previousVersion = 5) {
+function release(publicContact, previousVersion = 5, operationsAnalytics) {
   const value = preparePrivacyNotice({
-    publicContact, previousVersion,
+    publicContact, previousVersion, operationsAnalytics,
     'zh-CN': { operator: '隔离测试机构', dataUses: '保存在本机', recipientsAndRegions: '不离开测试环境', retention: '测试结束时清除。\n\n第二段保留说明。' },
     en: { operator: 'QA & Review', dataUses: 'Local records', recipientsAndRegions: 'Test environment', retention: 'Remove after testing.\n\nSecond paragraph.' },
   })
@@ -17,7 +17,7 @@ function release(publicContact, previousVersion = 5) {
 
 async function server(t, state) {
   const config = { origin: 'http://127.0.0.1', secure: false }
-  const module = IdentityModule.register(config, {}, {}, { publicPrivacyNotice: async () => state.current })
+  const module = IdentityModule.register(config, {}, {}, { publicPrivacyNotice: async () => state.current }, undefined, state.rights)
   const app = await NestFactory.create(module, { logger: false })
   t.after(() => app.close())
   app.use(identityHeaders)
@@ -25,6 +25,23 @@ async function server(t, state) {
   await app.listen(0, '127.0.0.1')
   return (await app.getUrl()) + '/v1/policies/'
 }
+
+test('both policy pages link to localized support and only an enabled deletion page offers self-service', async t => {
+  const current = release('https://app.reunion.chat/privacy-help')
+  for (const rights of [undefined, {}]) {
+    const root = await server(t, { current, rights })
+    for (const locale of ['zh-CN', 'en']) {
+      for (const path of ['privacy', 'delete-account']) {
+        const res = await fetch(root + path + '?locale=' + locale)
+        assert.equal(res.status, 200)
+        const html = await res.text()
+        assert.ok(html.includes('href="https://app.reunion.chat/privacy-help?locale=' + locale + '"'))
+        assert.equal(html.includes('href="/?action=delete-account"'), !!rights && path === 'delete-account')
+        assert.doesNotMatch(html, /<form|<script|<input|<iframe/)
+      }
+    }
+  }
+})
 
 test('anonymous HTML follows the live privacy publication and opens a contact channel without submitting data', async t => {
   const domain = 'qa-' + randomUUID() + '.org'
@@ -63,6 +80,29 @@ test('anonymous HTML follows the live privacy publication and opens a contact ch
   assert.doesNotMatch(updated, /mailto:/)
   assert.equal((await fetch(root + 'delete-account', { method: 'POST' })).status, 404)
   assert.equal((await fetch(root + 'delete-account?locale=en&locale=zh-CN')).status, 400)
+})
+
+test('reviewed operations disclosures reach both languages and the deletion page without changing previous releases', async t => {
+  const contact = 'rights@qa-' + randomUUID() + '.org'
+  const state = { current: release(contact, 5, true) }
+  assert.deepEqual(release(contact, 5, false), release(contact))
+  assert.throws(() => release(contact, 5, 'false'), /boolean/)
+  assert.doesNotMatch(release(contact).document_en, /Usage analytics/)
+  const root = await server(t, state)
+  for (const locale of ['zh-CN', 'en']) {
+    const zh = locale === 'zh-CN'
+    for (const path of ['privacy', 'delete-account']) {
+      const res = await fetch(root + path + '?locale=' + locale)
+      assert.equal(res.status, 200)
+      const html = await res.text()
+      assert.match(html, zh ? /30 个自然日/ : /30 calendar days/)
+      assert.match(html, zh ? /2 分钟/ : /two minutes/)
+      if (path === 'privacy') {
+        assert.match(html, zh ? /使用统计默认关闭/ : /Usage analytics are off by default/)
+        assert.match(html, zh ? /不包含对话或回忆/ : /no chats or memories/)
+      }
+    }
+  }
 })
 
 test('an absent, development, unsafe or inconsistent notice cannot advertise a deletion destination', async t => {

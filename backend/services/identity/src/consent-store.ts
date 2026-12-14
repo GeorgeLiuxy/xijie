@@ -156,19 +156,35 @@ export class ConsentStore {
     return result.rows[0]?.body ?? null
   }
 
-  private async current(accountId: string, db: Pool | PoolClient = this.pool) {
-    const result = await db.query<PolicyStateRow>(
+  private async currentForAccounts(accountIds: string[], db: Pool | PoolClient) {
+    const result = await db.query<PolicyStateRow & {account_id:string}>(
       `WITH policies AS (${currentPolicies()})
-       SELECT p.id, p.kind, p.version, p.ai_automatic_memory_enabled, p.private_feed_enabled, p.private_feed_processing_enabled, p.world_event_history_enabled, c.authorization_version, e.notice_authorization_version,
+       SELECT a.account_id, p.id, p.kind, p.version, p.ai_automatic_memory_enabled, p.private_feed_enabled, p.private_feed_processing_enabled, p.world_event_history_enabled, c.authorization_version, e.notice_authorization_version,
           EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='consent_events'::regclass AND conname='consent_events_direct_chat_decision') AS supports_direct_chat,
           CASE WHEN (e.policy_id, e.policy_version) = (p.id, p.version) THEN e.decision END AS decision
-       FROM policies p
-       LEFT JOIN current_consents c ON c.account_id = $1 AND c.purpose = p.kind
+       FROM unnest($1::uuid[]) AS a(account_id) CROSS JOIN policies p
+       LEFT JOIN current_consents c ON c.account_id = a.account_id AND c.purpose = p.kind
        LEFT JOIN consent_events e ON (e.account_id, e.purpose, e.authorization_version) =
          (c.account_id, c.purpose, c.authorization_version)`,
-      [accountId],
+      [accountIds],
     )
     return result.rows
+  }
+
+  private current(accountId: string, db: Pool | PoolClient = this.pool) {
+    return this.currentForAccounts([accountId], db)
+  }
+
+  async authorizationsForAccounts(accountIds: string[]) {
+    const groups = new Map<string, PolicyStateRow[]>()
+    if (accountIds.length) {
+      for (const row of await this.currentForAccounts(accountIds, this.pool)) {
+        const group = groups.get(row.account_id)
+        if (group) group.push(row)
+        else groups.set(row.account_id, [row])
+      }
+    }
+    return new Map(Array.from(groups, ([id, rows]) => [id, authorizations(rows)] as const))
   }
 
   async storyStorage(accountId: string) {

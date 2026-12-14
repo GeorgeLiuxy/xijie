@@ -53,6 +53,12 @@ for (const mode of ['dev', 'preview']) {
       assert.equal((await get(name)).status, 404, name)
     }
     await mkdir(join(themes, revision))
+    await writeFile(join(themes,revision,'w-71a7fce03510-day.webp'),'art')
+    await writeFile(join(themes,revision,'w-71a7fce03510.mp3'),'sound')
+    assert.equal(await (await get(revision+'/w-71a7fce03510-day.webp')).text(),'art')
+    assert.equal((await get(revision+'/w-71a7fce03510.mp3')).headers.get('content-type'),'audio/mpeg')
+    assert.equal((await get('builtin/tide.mp3')).status,404)
+    assert.equal((await get(revision+'/w-71a7fce03510.js')).status,404)
     await writeFile(join(themes, revision, 'tide-night.webp'), 'new image')
     await writeFile(join(themes, '.current-token.tmp'), JSON.stringify(revision))
     await rename(join(themes, '.current-token.tmp'), join(themes, 'current.json'))

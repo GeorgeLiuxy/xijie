@@ -6,6 +6,7 @@ import {test} from 'node:test'
 import pg from 'pg'
 import {NestFactory} from '@nestjs/core'
 import {IdentityStore} from '../dist/store.js'
+import {LoginPolicyStore,loginPlatformScope} from '../dist/login-policy.js'
 import {ConsentStore} from '../dist/consent-store.js'
 import {ReferralsStore,referralExport,eraseReferrals} from '../dist/referrals.js'
 import {readReferralsConfig} from '../dist/referrals-config.js'
@@ -22,9 +23,13 @@ async function fixture(t){
  async function begin(options={}){
   const browser=options.browser??proof(),browserHash=hash(browser),session=proof(),claimId=randomUUID(),principal={issuer:'https://id.example.test/oidc',subject:options.subject??randomUUID(),authenticatedAt:new Date()}
   const draft={id:randomUUID(),browserHash,sessionHash:options.sessionHash??null,key:randomUUID(),purpose:options.purpose??'sign_in',stateHash:hash(proof()),nonce:proof(),verifier:proof(),authorizationUrl:'https://id.example.test/oidc/auth',expiresAt:new Date(Date.now()+60000)}
+  if(options.sms)draft.key='sms:'+draft.key
+  if(options.provider)draft.provider=options.provider
+  if(options.password)draft.password=true
   await identity.begin(draft);assert(await identity.claim({browserHash,stateHash:draft.stateHash,claimId}))
-  const complete=async(callback)=>{assert(await identity.finish({browserHash,attemptId:draft.id,claimId,sessionHash:hash(session),principal},callback));const actor=await identity.current(options.purpose==='reauthenticate'?options.sessionHash:hash(session));return{...actor,browser,hash:hash(session),proof:session,subject:principal.subject}}
-  return{...draft,browser,complete}
+  const finish=callback=>identity.finish({browserHash,attemptId:draft.id,claimId,sessionHash:hash(session),principal},callback)
+  const complete=async(callback)=>{assert(await finish(callback));const actor=await identity.current(options.purpose==='reauthenticate'?options.sessionHash:hash(session));return{...actor,browser,hash:hash(session),proof:session,subject:principal.subject}}
+  return{...draft,browser,complete,finish}
  }
  const login=async options=>(await begin(options)).complete()
  const create=async(actor,name='Synthetic friend',key=randomUUID())=>referrals.create(actor.hash,actor.id,key,name)
@@ -43,6 +48,88 @@ test('referrals default closed, require independent key and reject production ac
   process.env.REFERRALS_PUBLIC_ORIGIN='https://example.test/private';assert.throws(()=>readReferralsConfig('http://localhost:5184'))
   delete process.env.REFERRALS_PUBLIC_ORIGIN;process.env.NODE_ENV='production';assert.throws(()=>readReferralsConfig('http://localhost:5184'))
  }finally{for(const n of names)if(saved[n]===undefined)delete process.env[n];else process.env[n]=saved[n]}
+})
+
+test('registration policy applies at commit and invite-only requires a live, captured, single-use attribution', async t => {
+ const f=await fixture(t)
+ await f.pool.query(await readFile(new URL('../db/040_login_policy.sql',import.meta.url),'utf8'))
+ const policies=new LoginPolicyStore(f.pool,{referrals:f.config,socialProviders:{}},{
+  capabilities:async()=>({phone:{smsEnabled:true,enabled:false,resetEnabled:false},targets:[]})
+ })
+ f.identity.useLoginPolicy(policies)
+ async function publish(registration,maintenance=false) {
+  const {revision,policy}=await policies.admin()
+  await policies.publish({expectedRevision:revision,policy:{...policy,registration,maintenance},actor:'test-owner'})
+ }
+ const counts=async()=> (await f.pool.query(`SELECT
+  (SELECT count(*) FROM accounts) accounts, (SELECT count(*) FROM auth_identities) identities,
+  (SELECT count(*) FROM app_sessions) sessions, (SELECT count(*) FROM outbox_events) events,
+  (SELECT count(*) FROM referral_attributions) attributions`)).rows[0]
+ const denied=async attempt=>{
+  const before=await counts()
+  assert.equal(await attempt.finish(),false)
+  assert.equal((await f.pool.query('SELECT state FROM auth_attempts WHERE id=$1',[attempt.id])).rows[0].state,'cancelled')
+  assert.deepEqual(await counts(),before)
+ }
+ const host=await f.login({sms:true})
+ const started=await f.begin({sms:true})
+ await publish('closed')
+ await denied(started)
+ const existing=await f.login({sms:true,subject:host.subject})
+ assert.equal(existing.accountId,host.accountId)
+ const beforeMaintenance=await f.begin({sms:true,subject:host.subject})
+ await publish('closed',true)
+ await denied(beforeMaintenance)
+ assert.equal((await f.identity.current(existing.hash)).id,existing.id)
+ const reauth=await f.login({sms:true,purpose:'reauthenticate',subject:host.subject,browser:host.browser,sessionHash:host.hash})
+ assert.equal(reauth.id,host.id)
+
+ await publish('invite')
+ const noInvitation=await f.begin({sms:true})
+ await f.invite(host,noInvitation.browser)
+ assert.equal(await f.identity.canRegisterSms(noInvitation.browserHash,noInvitation.id),false)
+ await denied(noInvitation)
+ const revoked=await f.invite(host)
+ const stale=await f.begin({sms:true,browser:revoked.browser})
+ assert.equal(await f.identity.canRegisterSms(stale.browserHash,stale.id),true)
+ await f.referrals.revoke(host.hash,host.id,randomUUID(),revoked.link.id,revoked.link.version)
+ assert.equal(await f.identity.canRegisterSms(stale.browserHash,stale.id),false)
+ await denied(stale)
+ const invite=await f.invite(host)
+ const valid=await f.begin({sms:true,browser:invite.browser})
+ assert.equal(await f.identity.canRegisterSms(valid.browserHash,valid.id),true)
+ assert.equal(await f.identity.canRegisterSms(hash(proof()),valid.id),false)
+ const guest=await valid.complete()
+ assert.equal((await f.pending())[0].inviteeAccountId,guest.accountId)
+ await f.identity.logout(guest.hash)
+ await denied(await f.begin({sms:true,browser:invite.browser}))
+ assert.equal((await f.pending()).length,1)
+ assert.equal((await f.login({sms:true,subject:guest.subject})).accountId,guest.accountId)
+})
+
+test('auth completion uses the platform captured at start, not a different callback platform',async t=>{
+ const f=await fixture(t)
+ for(const file of ['025_social_auth_attempts.sql','029_google_social_auth.sql','030_password_auth.sql','040_login_policy.sql']){
+  await f.pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
+ }
+ const platforms=['android','web']
+ const channels=['sms','password','google'].map(id=>({id,enabled:true,platforms}))
+ f.identity.useLoginPolicy({current:async()=>({maintenance:false,registration:'open',channels})})
+ const android=await new Promise((resolve,reject)=>loginPlatformScope('android',()=>f.begin({sms:true}).then(resolve,reject)))
+ const web=await f.begin({sms:true})
+ platforms.shift()
+ assert.equal(await android.finish(),false)
+ assert.equal(await web.finish(),true)
+ const social=await f.begin({provider:'google'})
+ const password=await f.begin({password:true})
+ channels.find(c=>c.id==='google').enabled=false
+ assert.equal(await social.finish(),false)
+ assert.equal(await password.finish(),true)
+ const pendingPassword=await f.begin({password:true})
+ channels.find(c=>c.id==='password').enabled=false
+ assert.equal(await pendingPassword.finish(),false)
+ // The generic OIDC path must not masquerade as SMS.
+ assert.equal(await (await f.begin()).finish(),false)
 })
 
 test('owner links are encrypted, permanent-keyed and concurrent-safe without granting private purposes',async t=>{

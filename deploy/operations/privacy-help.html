@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>隐私帮助 · Elynear</title>
+<link rel="icon" href="/elynear.png">
+<link rel="stylesheet" href="/privacy.css">
+<script type="module" src="/privacy-help.js"></script>
+</head>
+<body class="privacy-help">
+<main class="casework">
+<header><strong><img src="/elynear.png" alt="" width="42" height="42"> Elynear</strong><a id="lang" href="?locale=en">English</a></header>
+<h1 data-en="Privacy support">隐私帮助</h1>
+<p data-en="You can write to us without signing in. Keep the private code to read our reply.">无需登录即可留言。请保管好查询码，凭码查看客服回复。</p>
+<a href="/?action=delete-account" data-en="Sign in to delete your account →">登录后自助注销账号 →</a>
+<noscript><p>提交工单需要 JavaScript。请在隐私政策中查看邮箱。 Enable JavaScript to submit a request, or see the policy for email support.</p></noscript>
+<section id="entry" hidden>
+<nav><button id="create" aria-pressed="true" data-en="New request">提交工单</button><button id="lookup" aria-pressed="false" data-en="Check a request">查询进度</button></nav>
+<section id="new">
+<label for="topic" data-en="What can we help with?">需要哪方面的帮助？</label>
+<select id="topic"><option value="deletion" data-en="Account deletion">账号注销</option><option value="access" data-en="Access or export my data">查看或导出资料</option><option value="privacy" data-en="Other privacy question">其他隐私问题</option></select>
+<label for="question" data-en="Message">问题描述</label>
+<textarea id="question" rows="4" maxlength="600" autocomplete="off"></textarea>
+<p data-en="Do not send passwords, verification or recovery codes, personal memories or IDs. Requests stay separate from accounts. Contacting us does not delete your account.">请勿填写密码、验证码、恢复码、私人回忆或证件资料。工单与账号分开保存，提交工单不会直接注销账号。</p>
+<p data-en="Requests expire after 30 days. Delete sooner with your code. A code hash remains for up to 24 hours to prevent duplicate submissions.">工单保留 30 天，也可凭码提前删除。删除后仅保留查询码摘要最多 24 小时，防止重复提交。</p>
+<button class="primary" id="submit" data-en="Send request">提交工单</button>
+</section>
+<section id="existing" hidden>
+<label for="code" data-en="Private code">工单查询码</label>
+<input type="password" id="code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="60">
+<button class="primary" id="read" data-en="View reply">查看回复</button>
+</section>
+</section>
+<section id="details" hidden>
+<h2 id="state"></h2>
+<label for="secret" data-en="Save this private code. Anyone with it can read or delete the request.">请妥善保存查询码。持码人可以查看或删除这份工单。</label>
+<input readonly id="secret" autocomplete="off" spellcheck="false">
+<div class="tools"><button id="copy" data-en="Copy code">复制查询码</button><button id="refresh" data-en="Refresh">刷新</button></div>
+<div id="messages"></div>
+<section id="follow" hidden><label for="text" data-en="Reply without sharing credentials or private material">补充说明，请勿提供凭据或私人资料</label><textarea id="text" rows="3" maxlength="600"></textarea>
+<button id="reply" class="primary" data-en="Reply">发送回复</button></section>
+<p id="expires"></p>
+<div class="tools"><button id="back" data-en="Done">返回</button><button id="forget" class="danger" data-en="Delete request">删除工单</button></div>
+</section>
+<p id="notice" role="status" aria-live="polite"></p>
+<footer><a id="policy" href="/v1/policies/privacy?locale=zh-CN" data-en="Privacy policy">隐私政策</a><a href="/" data-en="Back to Elynear">返回西界</a></footer>
+</main></body></html>

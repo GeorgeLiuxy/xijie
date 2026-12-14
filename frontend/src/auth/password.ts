@@ -1,15 +1,33 @@
 export type SocialProvider = 'apple' | 'google' | 'wechat'
-export type AuthPurpose = 'sign_in' | 'switch' | 'reauthenticate'
+export type AuthPurpose = 'sign_in' | 'switch' | 'reauthenticate' | 'link_google'
 export type PasswordPolicy = {
   enabled: boolean; resetEnabled: boolean; smsEnabled?: boolean
   policy: { minimumLength: number; maximumLength: number; minimumCharacterTypes: number; asciiOnly: boolean; rejectsPwned: boolean; rejectsRepetition: boolean; rejectsUserInfo: boolean }
 }
-export type AuthenticationMethods = { password: { canManage: boolean; phoneBound: boolean; maskedPhone: string | null }; reauthenticationMethods: { sms: boolean; social: SocialProvider[] } }
+export type AuthenticationMethods = { password: { canManage: boolean; phoneBound: boolean; maskedPhone: string | null }; account?: {identifier:string;canBindEmail?:boolean;email?:string;hasPassword?:boolean;googleLinked?:boolean}; reauthenticationMethods: { sms: boolean; social: SocialProvider[]; account?:boolean;email?:boolean } }
+type EmailSignIn = {identifier:string; acceptedTerms:string; purpose:'sign_in'|'switch'}
+export type AccountAction =
+  | { action:'login'; body:{identifier:string;password:string;acceptedTerms:string;purpose:'sign_in'|'switch'} }
+  | { action:'register'; body:{identifier?:string;password:string;acceptedTerms:string;code?:string} }
+  | { action:'recover'; body:{identifier:string;password:string;code:string} }
+  | { action:'change'; body:{currentPassword:string;password:string} }
+  | { action:'reauthenticate'; body:{password:string} }
+  | { action:'email-code'; body:{identifier:string;purpose:'register'|'recover'|'login'} }
+  | { action:'email-login'; body:EmailSignIn & {code:string} }
+  | { action:'email-create'; body:EmailSignIn & {ticket:string} }
+  | { action:'email-link'; body:EmailSignIn & {ticket:string;accountIdentifier:string;password:string} }
+  | { action:'email-set-code'|'email-reauth-code'; body:Record<string,never> }
+  | { action:'email-set-password'; body:{code:string;password:string} }
+  | { action:'email-reauthenticate'; body:{code:string} }
+  | { action:'bind-code'; body:{identifier:string} }
+  | { action:'bind'; body:{identifier:string;code:string;currentPassword:string} }
+export type AccountResult = {status:'verified'|'reauthenticated'|'sent'|'reset'|'bound'|'choice'; recoveryCode?:string;assignedIdentifier?:string;ticket?:string}
 export type PasswordChallenge = { id: string; purpose: 'manage' | 'reset'; expiresAt: string; resendAt: string }
 export type PasswordProgress = { id: string; purpose: PasswordChallenge['purpose']; status: 'awaiting_code' | 'verified' | 'saving' | 'unknown' | 'completed' | 'expired'; expiresAt: string }
-export type AccountAuthenticationControls = { service: PasswordService; providers: Record<SocialProvider, boolean>; reauthenticate(provider: SocialProvider, signal: AbortSignal): Promise<void>; completed: number }
+export type AccountAuthenticationControls = { service: PasswordService; providers: Record<SocialProvider, boolean>; reauthenticate(provider: SocialProvider, signal: AbortSignal): Promise<void>; completed: number; googleLink?: {start(signal:AbortSignal):Promise<void>; cancel():Promise<void>; pending:boolean; revision:number} }
 export type PasswordService = {
   scopeKey: string
+  account(input:AccountAction,key:string,signal:AbortSignal): Promise<AccountResult>
   policy(signal: AbortSignal): Promise<PasswordPolicy>
   authentication(signal: AbortSignal): Promise<AuthenticationMethods>
   signIn(input: { dial: string; phone: string; password: string; acceptedTerms?:string; purpose: 'sign_in' | 'switch' }, key: string, signal: AbortSignal): Promise<{ status: 'verified' }>
@@ -34,8 +52,15 @@ export function validPasswordPolicy(v: unknown): v is PasswordPolicy {
 }
 export function validAuthentication(v: unknown): v is AuthenticationMethods {
   return record(v) && record(v.password) && typeof v.password.canManage === 'boolean' && typeof v.password.phoneBound === 'boolean'
+    && (v.account === undefined || record(v.account) && typeof v.account.identifier === 'string' && v.account.identifier.length > 0 && v.account.identifier.length <= 254
+      && (v.account.canBindEmail === undefined || typeof v.account.canBindEmail === 'boolean')
+      && (v.account.hasPassword === undefined || typeof v.account.hasPassword === 'boolean')
+      && (v.account.googleLinked === undefined || typeof v.account.googleLinked === 'boolean')
+      && (v.account.email === undefined || typeof v.account.email === 'string' && v.account.email.length <= 254 && v.account.email.includes('@')))
     && (v.password.maskedPhone === null || typeof v.password.maskedPhone === 'string' && v.password.maskedPhone.length <= 80)
     && record(v.reauthenticationMethods) && typeof v.reauthenticationMethods.sms === 'boolean' && Array.isArray(v.reauthenticationMethods.social)
+    && (v.reauthenticationMethods.account === undefined || typeof v.reauthenticationMethods.account === 'boolean')
+    && (v.reauthenticationMethods.email === undefined || typeof v.reauthenticationMethods.email === 'boolean')
     && v.reauthenticationMethods.social.every(provider) && new Set(v.reauthenticationMethods.social).size === v.reauthenticationMethods.social.length
 }
 export function validChallenge(v: unknown): v is PasswordChallenge {
@@ -49,7 +74,7 @@ export function passwordFailure(error: unknown, zh: boolean) {
   if (value?.code === 'TERMS_CHANGED') return zh ? '服务条款已更新。请查看新版条款，重新勾选同意后登录。' : 'The terms have changed. Review the new version and select the agreement again.'
   if (value?.code === 'AUTH_INVALID_CREDENTIALS') return zh ? '手机号或密码不正确，请重新输入。' : 'The phone number or password is incorrect. Try again.'
   if (value?.code === 'AUTH_PHONE_NOT_BOUND') return zh ? '当前账号未绑定手机号，请使用原第三方方式登录。' : 'This account has no linked phone number. Use your original sign-in method.'
-  if (value?.code === 'AUTH_PASSWORD_POLICY_REJECTED') return zh ? '这个密码未符合安全要求，请参考密码规则修改，避免常见密码和个人信息。' : 'This password does not meet the security requirements. Follow the password rules and avoid common passwords and personal information.'
+  if (value?.code === 'AUTH_PASSWORD_POLICY_REJECTED') return zh ? '这个密码不符合安全要求，请换一个。' : 'This password does not meet the requirements. Choose a different one.'
   if (value?.code === 'AUTH_RESULT_UNKNOWN') return zh ? '这次操作的结果暂未确认，请保留当前页面重试。' : 'The result is not confirmed yet. Keep this page open and retry.'
   if (value?.code === 'AUTH_CHALLENGE_EXPIRED' || value?.status === 410) return zh ? '验证已过期，请重新获取验证码。' : 'Verification expired. Request a new code.'
   if (value?.code === 'AUTH_RATE_LIMITED' || value?.status === 429) return zh ? '操作太频繁，请稍后再试。' : 'Too many attempts. Try again shortly.'
@@ -58,8 +83,8 @@ export function passwordFailure(error: unknown, zh: boolean) {
 }
 export function passwordRules(value: PasswordPolicy, zh: boolean) {
   const p = value.policy
-  return zh ? `密码长度 ${p.minimumLength}–${p.maximumLength} 位${p.minimumCharacterTypes > 1 ? `，至少包含 ${p.minimumCharacterTypes} 类字符` : ''}。${p.asciiOnly ? '支持英文字母、数字和常用符号（包括空格）。' : ''}请勿使用常见密码或个人信息。`
-    : `Use ${p.minimumLength}–${p.maximumLength} characters${p.minimumCharacterTypes > 1 ? ` from at least ${p.minimumCharacterTypes} character groups` : ''}. ${p.asciiOnly ? 'English letters, numbers and standard symbols, including spaces, are supported. ' : ''}Avoid common passwords and personal information.`
+  return zh ? `${p.minimumLength}–${p.maximumLength} 位${p.asciiOnly ? '，可用英文字母、数字、空格或符号' : ''}${p.minimumCharacterTypes > 1 ? `，至少包含 ${p.minimumCharacterTypes} 类字符` : ''}。`
+    : `Use ${p.minimumLength}–${p.maximumLength} characters${p.minimumCharacterTypes > 1 ? ` from at least ${p.minimumCharacterTypes} character groups` : ''}.${p.asciiOnly ? ' English letters, digits, spaces and symbols are supported.' : ''}`
 }
 export function socialFailure(error: unknown, zh: boolean) {
   if ((error as {code?:string})?.code === 'TERMS_CHANGED') return passwordFailure(error, zh)

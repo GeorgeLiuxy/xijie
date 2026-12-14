@@ -1,0 +1,46 @@
+# BEGIN elynear-ops
+http://admin.reunion.chat {
+	bind 88.135.152.54
+	header -Server
+	redir https://admin.reunion.chat{uri} 308
+}
+
+https://admin.reunion.chat {
+	# Keep the stricter staff CSP from Node. The shared app snippet overrides it.
+	bind 88.135.152.54
+	tls {
+		issuer acme {
+			dir https://acme-v02.api.letsencrypt.org/directory
+		}
+	}
+	header {
+		-Server
+		Strict-Transport-Security "max-age=86400"
+		X-Robots-Tag "noindex, nofollow"
+	}
+	route {
+		@ambiguous vars_regexp opsUnsafe {http.request.orig_uri} "(?i)^[^?]*(%|//|/[.][.]?(/|[?]|$))"
+		respond @ambiguous 404
+		@allowed path / /logo.png /editor.css /console.css /console.js /admin/login /admin/session /admin/logout /admin/password /admin/users /admin/orders /admin/audit /campaigns /analytics /themes /editor.js /themes/editor.js /themes/editor.css /art/* /admin/state /admin/analytics /admin/save /admin/publish /admin/stop /admin/rollback /admin/themes/state /admin/themes/save /admin/themes/activate /admin/themes/version/* /admin/themes/assets/* /login-settings /login-settings.js /login-settings.css /admin/login-policy /text-settings /text-settings.js /text-settings.css /admin/text-settings /memory-settings /memory-settings.js /admin/memory-settings /privacy-cases /privacy-cases.js /privacy.css /admin/privacy-cases /reports /reports.js /reports.css /admin/content-reports /image-reviews /image-reviews.js /image-reviews.css /admin/image-reviews /governance /governance.js /governance.css /admin/governance
+		handle @allowed {
+			@small not path /admin/themes/save
+			request_body @small {
+				max_size 4KB
+			}
+			request_body /admin/themes/save {
+				max_size 252MB
+			}
+			reverse_proxy 127.0.0.1:8793 {
+				header_up X-Ops-Client {http.request.remote.host}
+				header_up -Authorization
+				header_up X-Forwarded-Proto https
+				transport http {
+					dial_timeout 2s
+					response_header_timeout 180s
+				}
+			}
+		}
+		respond 404
+	}
+}
+# END elynear-ops

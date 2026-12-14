@@ -1,8 +1,12 @@
 import { type Pool, type PoolClient } from 'pg'
+import { createHash } from 'node:crypto'
+import { GOOGLE_ISSUER, type GoogleProof } from './google-proof.js'
+import { currentLoginPlatform, type LoginPolicyStore } from './login-policy.js'
 
-export type ClientPurpose = 'sign_in' | 'switch' | 'reauthenticate'
-export type StorePrincipal = { issuer: string; subject: string; authenticatedAt: Date;authenticationTimeVerified?:boolean }
+export type ClientPurpose = 'sign_in' | 'switch' | 'reauthenticate' | 'link_google'
+export type StorePrincipal = { issuer: string; subject: string; authenticatedAt: Date;authenticationTimeVerified?:boolean; google?:GoogleProof }
 export type AttemptDraft = {
+  accountMethod?: 'account' | 'email'
   acceptedTerms?: string
   password?:boolean
   provider?:'apple'|'google'|'wechat'
@@ -21,6 +25,7 @@ export type AttemptDraft = {
 }
 
 type StoreCode = 'UNAUTHENTICATED' | 'CONFLICT' | 'IDEMPOTENCY_CONFLICT' | 'AUTH_RATE_LIMITED' | 'TERMS_CHANGED'
+  | 'REAUTHENTICATION_REQUIRED' | 'AUTH_GOOGLE_ACCOUNT_LINK_REQUIRED' | 'AUTH_GOOGLE_ALREADY_LINKED' | 'AUTH_GOOGLE_TRIAL_UNAVAILABLE'
 export class StoreError extends Error {
   constructor(readonly code: StoreCode) { super(code) }
 }
@@ -28,6 +33,9 @@ export class StoreError extends Error {
 type Slot = { id: string; generation: number }
 type AttemptState = 'pending' | 'completed' | 'cancelled' | 'expired'
 type Attempt = {
+  account_method: 'account' | 'email' | null
+  login_platform: ReturnType<typeof currentLoginPlatform> | null
+  sms: boolean
   accepted_terms_sha256: string | null
   credential_kind:'password'|null
   social_provider:'apple'|'google'|'wechat'|null
@@ -48,6 +56,7 @@ type Attempt = {
 }
 type Claim = {
   id: string; purpose: ClientPurpose; clientRegistrationKey: string
+  google:boolean
   nonce: string; verifier: string; createdAt: Date
 }
 type CurrentSession = {
@@ -63,13 +72,19 @@ type CurrentSession = {
   version: number
   registeredAt: Date
 }
-type Identity = { id: string; account_id: string }
+type Identity = { id: string; account_id: string; linked_google_subject_hash?:string|null; status?:string }
 export interface RegistrationReferrals {
   capture(db:PoolClient,browserHash:string,attemptId:string,purpose:string):Promise<void>
+  hasInvitation(db:PoolClient,browserHash:string,attemptId:string):Promise<boolean>
   registered(db:PoolClient,input:{browserHash:string;attemptId:string;accountId:string;purpose:string;isNew:boolean;now:Date}):Promise<string|null>
 }
 
+type LoginPolicyReader = Pick<LoginPolicyStore, 'current'>
+
 const attemptColumns = `id, purpose, client_registration_key, initiating_session_id, expected_generation, state, nonce,
+  to_jsonb(auth_attempts)->>'account_method' AS account_method,
+  to_jsonb(auth_attempts)->>'login_platform' AS login_platform,
+  idempotency_key LIKE 'sms:%' AS sms,
   to_jsonb(auth_attempts)->>'credential_kind' AS credential_kind,
   to_jsonb(auth_attempts)->>'accepted_terms_sha256' AS accepted_terms_sha256,
   to_jsonb(auth_attempts)->>'social_provider' AS social_provider,
@@ -84,9 +99,19 @@ const terminalValues = `nonce = NULL, pkce_verifier = NULL, authorization_url = 
 
 export class IdentityStore {
   private referrals?:RegistrationReferrals
+  private loginPolicy?: LoginPolicyReader
   private credentialFences=false
+  private googleIssuer?:string
+  private googleAllowedEmails?:ReadonlySet<string>
+  private googleEmailIndex?:(email:string)=>string
+  configureGoogle(issuer:string, allowedEmails?:ReadonlySet<string>, emailIndex?:(email:string)=>string) {
+    this.googleIssuer=issuer
+    this.googleAllowedEmails=allowedEmails
+    this.googleEmailIndex=emailIndex
+  }
   constructor(readonly pool: Pool, private readonly sessionSeconds = 8 * 60 * 60) {}
   useReferrals(referrals:RegistrationReferrals){this.referrals=referrals}
+  useLoginPolicy(policy: LoginPolicyReader) { this.loginPolicy = policy }
   useCredentialFences(){this.credentialFences=true}
 
   private async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
@@ -127,6 +152,13 @@ export class IdentityStore {
     return result.rowCount === 1
   }
 
+  private async requireLocalRecheck(db:PoolClient, sessionId:string|null) {
+    const fresh = await db.query(
+      `SELECT 1 FROM app_sessions s JOIN account_credentials c ON c.account_id=s.account_id
+       WHERE s.id=$1 AND s.local_reauthenticated_at BETWEEN clock_timestamp()-interval '10 minutes' AND clock_timestamp()`, [sessionId])
+    if (!fresh.rowCount) throw new StoreError('REAUTHENTICATION_REQUIRED')
+  }
+
   private async closeAttempt(client: PoolClient, id: string, state: Exclude<AttemptState, 'pending'>, now: Date) {
     await client.query(
       `UPDATE auth_attempts SET state = $2, finished_at = $3, ${terminalValues}
@@ -150,11 +182,15 @@ export class IdentityStore {
       const now = await this.now(client)
       const sessions = await client.query<{ id: string }>(
         `SELECT s.id FROM app_sessions s ${sessionJoins}
-         WHERE s.slot_id = $1 AND s.credential_hash = $2 AND ${validSession} AND s.expires_at > $3`,
-        [slot.id, draft.sessionHash, now],
+         WHERE s.slot_id = $1 AND (s.credential_hash = $2 OR $4::boolean) AND ${validSession} AND s.expires_at > $3`,
+        [slot.id, draft.sessionHash, now, !!draft.accountMethod && draft.purpose === 'sign_in'],
       )
       const initiatingSessionId = sessions.rows[0]?.id ?? null
       if (draft.purpose !== 'sign_in' && !initiatingSessionId) throw new StoreError('UNAUTHENTICATED')
+      if (draft.purpose === 'link_google') {
+        if (!draft.nativeHandoff || draft.provider !== 'google' || draft.acceptedTerms !== undefined) throw new StoreError('CONFLICT')
+        await this.requireLocalRecheck(client,initiatingSessionId)
+      }
       if (draft.purpose === 'sign_in' && initiatingSessionId) throw new StoreError('CONFLICT')
 
       const attempts = await client.query<Attempt>(
@@ -164,7 +200,7 @@ export class IdentityStore {
       const prior = attempts.rows[0]
       const registration = draft.clientRegistrationKey ?? 'web-local'
       if (prior) {
-        if (prior.purpose !== draft.purpose || prior.credential_kind!==(draft.password?'password':null)||prior.client_registration_key !== registration || prior.social_provider!==(draft.provider??null)||prior.native_handoff!==(draft.nativeHandoff===true)||
+        if (prior.account_method !== (draft.accountMethod ?? null) || prior.purpose !== draft.purpose || prior.credential_kind!==(draft.password?'password':null)||prior.client_registration_key !== registration || prior.social_provider!==(draft.provider??null)||prior.native_handoff!==(draft.nativeHandoff===true)||
             prior.initiating_session_id !== initiatingSessionId || prior.accepted_terms_sha256 !== (draft.acceptedTerms ?? null)) {
           throw new StoreError('IDEMPOTENCY_CONFLICT')
         }
@@ -191,6 +227,8 @@ export class IdentityStore {
         [draft.id, slot.id, registration, draft.purpose, initiatingSessionId, draft.key, slot.generation + 1,
           draft.stateHash, draft.nonce, draft.verifier, draft.authorizationUrl, now, draft.expiresAt],
       )
+      if (this.loginPolicy) await client.query('UPDATE auth_attempts SET login_platform=$2 WHERE id=$1', [draft.id, currentLoginPlatform()])
+      if (draft.accountMethod) await client.query('UPDATE auth_attempts SET account_method=$2 WHERE id=$1', [draft.id, draft.accountMethod])
       if(draft.provider)await client.query('UPDATE auth_attempts SET social_provider=$2 WHERE id=$1',[draft.id,draft.provider])
       if(draft.password)await client.query("UPDATE auth_attempts SET credential_kind='password' WHERE id=$1",[draft.id])
       if(draft.nativeHandoff)await client.query('UPDATE auth_attempts SET native_handoff=true WHERE id=$1',[draft.id])
@@ -204,7 +242,7 @@ export class IdentityStore {
         if (!bound.rowCount) throw new StoreError('TERMS_CHANGED')
       }
       await onAccepted?.(client,draft.id)
-      await this.referrals?.capture(client,draft.browserHash,draft.id,draft.purpose)
+      if (draft.purpose !== 'link_google') await this.referrals?.capture(client,draft.browserHash,draft.id,draft.purpose)
       return { id: draft.id, expiresAt: draft.expiresAt, authorizationUrl: draft.authorizationUrl }
     })
   }
@@ -239,17 +277,39 @@ export class IdentityStore {
          WHERE id = $1`, [attempt.id, input.claimId, now],
       )
       return {
-        id: attempt.id, purpose: attempt.purpose, clientRegistrationKey: attempt.client_registration_key,
+        id: attempt.id, purpose: attempt.purpose, clientRegistrationKey: attempt.client_registration_key, google:attempt.social_provider==='google',
         nonce: attempt.nonce,
         verifier: attempt.pkce_verifier, createdAt: attempt.created_at,
       }
     })
   }
 
+  // Called only after Logto has verified an SMS code and found no provider user.
+  // Do not hold a database lock across the provider request. finish() checks
+  // current policy and consumes the invitation in the account transaction.
+  async canRegisterSms(browserHash: string, attemptId: string): Promise<boolean> {
+    const reader = this.loginPolicy
+    if (!reader) return true
+    return this.transaction(async db => {
+      const policy = await reader.current(db)
+      if (!policy) return true
+      if (policy.maintenance || policy.registration === 'closed') return false
+      const { rows: [attempt] } = await db.query<Pick<Attempt, 'login_platform' | 'purpose'>>(
+        `SELECT a.login_platform, a.purpose FROM auth_attempts a JOIN app_session_slots s ON s.id=a.slot_id
+         WHERE a.id=$1 AND s.binding_hash=$2 AND a.state='pending' AND a.expires_at>clock_timestamp()
+           AND a.expected_generation=s.generation AND a.idempotency_key LIKE 'sms:%'`,
+        [attemptId, browserHash],
+      )
+      const platform = attempt?.login_platform
+      if (!platform || !policy.channels.some(c => c.id === 'sms' && c.enabled && c.platforms.includes(platform))) return false
+      return policy.registration === 'open' || (attempt.purpose === 'sign_in' && !!await this.referrals?.hasInvitation(db, browserHash, attemptId))
+    })
+  }
+
   async finish(input: {
     browserHash: string; attemptId: string; claimId: string; principal: StorePrincipal
     sessionHash: string; requestId?: string
-  }, onAccepted?: (client: PoolClient) => Promise<void>): Promise<boolean> {
+  }, onAccepted?: (client: PoolClient, accountId: string) => Promise<void>): Promise<boolean> {
     return this.transaction(async client => {
       const slot = await this.lockSlot(client, input.browserHash)
       if (!slot) return false
@@ -261,7 +321,29 @@ export class IdentityStore {
           attempt.expected_generation !== slot.generation) return false
 
       // Serialize first registration of one trusted provider subject across independent browser slots.
-      const { issuer, subject, authenticatedAt } = input.principal
+      let { issuer, subject } = input.principal
+      const { authenticatedAt, google } = input.principal
+      const googleSubjectHash=google && createHash('sha256').update(google.subject).digest('hex')
+      let promotion: string | undefined
+      // Both routes must serialize on the verified Google subject BEFORE locking a Logto
+      // identity or an account. Email never selects the target of a sign-in.
+      if (googleSubjectHash && google && attempt.social_provider==='google') {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,50))',[googleSubjectHash])
+        if (this.googleIssuer && (issuer===GOOGLE_ISSUER || issuer===this.googleIssuer)) {
+          const matches=await client.query<{id:string;issuer:string;subject:string}>(
+            'SELECT id,issuer,subject FROM auth_identities WHERE issuer IN ($1,$2) AND linked_google_subject_hash=$3',
+            [this.googleIssuer, GOOGLE_ISSUER, googleSubjectHash])
+          if(matches.rows.length>1)throw new StoreError('AUTH_GOOGLE_ALREADY_LINKED')
+          const bound=matches.rows[0]
+          if (issuer===GOOGLE_ISSUER) {
+            if (subject!==google.subject || !attempt.native_handoff || !['sign_in','switch'].includes(attempt.purpose)) throw new StoreError('CONFLICT')
+            if (bound) {issuer=bound.issuer; subject=bound.subject}
+          } else if (bound?.issuer===GOOGLE_ISSUER && bound.subject===google.subject) {
+            // First browser sign-in after Android: retain the same identity and session FKs.
+            promotion=bound.id
+          }
+        }
+      }
       const subjectLock = JSON.stringify(['xijie-auth', issuer, subject])
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [subjectLock])
       let pendingCredential=false
@@ -275,14 +357,24 @@ export class IdentityStore {
         }
       }
       const identities = await client.query<Identity>(
-        'SELECT id, account_id FROM auth_identities WHERE issuer = $1 AND subject = $2', [issuer, subject],
+        "SELECT id, account_id,status,to_jsonb(i)->>'linked_google_subject_hash' AS linked_google_subject_hash FROM auth_identities i WHERE issuer=$1 AND subject=$2", [issuer, subject],
       )
       let identity = identities.rows[0]
+      if (promotion) {
+        if (identity) throw new StoreError('AUTH_GOOGLE_ALREADY_LINKED')
+        identity=(await client.query<Identity>(
+          'SELECT id, account_id,status,linked_google_subject_hash FROM auth_identities WHERE id=$1 AND issuer=$2 AND linked_google_subject_hash=$3',
+          [promotion,GOOGLE_ISSUER,googleSubjectHash])).rows[0]
+        if (!identity) throw new StoreError('CONFLICT')
+      }
       const startingSessions = await client.query<{ account_id: string }>(
         'SELECT account_id FROM app_sessions WHERE id = $1', [attempt.initiating_session_id],
       )
       const accountIds = [identity?.account_id, startingSessions.rows[0]?.account_id].filter(id => id !== undefined)
       await client.query('SELECT id FROM accounts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [accountIds])
+      // Lock the policy before sampling the clock so a concurrent release
+      // cannot extend an expired login lease.
+      const policy = attempt.purpose === 'reauthenticate' ? null : await this.loginPolicy?.current(client)
       const now = await this.now(client)
       if (attempt.expires_at <= now) {
         await this.closeAttempt(client, attempt.id, 'expired', now)
@@ -301,9 +393,88 @@ export class IdentityStore {
       if(pendingCredential&&attempt.credential_kind!=='password'&&(!input.principal.authenticationTimeVerified||!Number.isFinite(authenticatedAt.getTime())||authenticatedAt<new Date(Math.floor(attempt.created_at.getTime()/1000)*1000)||authenticatedAt.getTime()>now.getTime()+30000)){
         await this.closeAttempt(client,attempt.id,'cancelled',now);return false
       }
+      // Recheck the original channel and platform, never the callback browser.
+      // Reauthentication cannot create a new account and must remain usable for erasure.
+      const platform = attempt.login_platform
+      const channel = attempt.account_method ?? attempt.social_provider ?? attempt.credential_kind ?? (attempt.sms ? 'sms' : null)
+      if (policy && (policy.maintenance || !platform || (!identity && attempt.purpose!=='link_google' && policy.registration === 'closed') ||
+          !policy.channels.some(c => c.id === channel && c.enabled && c.platforms.includes(platform)))) {
+        await this.closeAttempt(client, attempt.id, 'cancelled', now)
+        return false
+      }
+      if (this.googleAllowedEmails && (issuer===this.googleIssuer || issuer===GOOGLE_ISSUER) &&
+          (attempt.social_provider !== 'google' || !google || !this.googleAllowedEmails.has(google.email))) {
+        throw new StoreError('AUTH_GOOGLE_TRIAL_UNAVAILABLE')
+      }
+      if (googleSubjectHash) {
+        const bound=await client.query<{id:string}>('SELECT id FROM auth_identities WHERE issuer=$1 AND linked_google_subject_hash=$2',[issuer,googleSubjectHash])
+        if (bound.rows[0] && bound.rows[0].id!==identity?.id) throw new StoreError('AUTH_GOOGLE_ALREADY_LINKED')
+      }
+      if (attempt.social_provider==='google' && !google ||
+          identity?.linked_google_subject_hash && (attempt.social_provider!=='google' || googleSubjectHash!==identity.linked_google_subject_hash)) {
+        await this.closeAttempt(client,attempt.id,'cancelled',now)
+        return false
+      }
+      const promoteGoogle = async () => {
+        if (!promotion) return
+        const updated=await client.query(
+          "UPDATE auth_identities SET issuer=$2,subject=$3 WHERE id=$1 AND issuer=$4 AND status='active' AND linked_google_subject_hash=$5",
+          [promotion,issuer,subject,GOOGLE_ISSUER,googleSubjectHash])
+        if (!updated.rowCount) throw new StoreError('CONFLICT')
+      }
+      const linking=attempt.purpose==='link_google'
+      const startingOwner=startingSessions.rows[0]?.account_id
+      const googleIndex=google && this.googleEmailIndex?.(google.email)
+      // Before this release only the Logto subject was recorded. Pin long-standing
+      // Google-only identities at the next proven sign-in, keeping existing mixed-method accounts usable.
+      const pinLegacy=!!(google && identity && !identity.linked_google_subject_hash && !linking &&
+        (await client.query(`SELECT bool_and(a.social_provider IS NOT DISTINCT FROM 'google') AS google_only
+          FROM app_sessions s JOIN auth_attempts a ON a.id=s.auth_attempt_id WHERE s.auth_identity_id=$1`,[identity.id])).rows[0].google_only)
+      if (googleIndex && (!identity || linking || pinLegacy)) {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,49))',[googleIndex])
+        const owners=await client.query<{account_id:string}>(
+          `SELECT account_id FROM account_login_aliases WHERE identifier_hash=$1 AND method='email'
+           UNION SELECT i.account_id FROM account_google_emails g JOIN auth_identities i ON i.id=g.identity_id WHERE g.identifier_hash=$1`,[googleIndex])
+        if (owners.rows.some(owner=>owner.account_id!== (linking ? startingOwner : identity?.account_id))) {
+          throw new StoreError(linking||pinLegacy?'AUTH_GOOGLE_ALREADY_LINKED':'AUTH_GOOGLE_ACCOUNT_LINK_REQUIRED')
+        }
+      }
+      if (linking) {
+        if (!attempt.native_handoff || attempt.social_provider!=='google' || !startingOwner || !googleSubjectHash ||
+            !input.principal.authenticationTimeVerified || !Number.isFinite(authenticatedAt.getTime()) ||
+            authenticatedAt.getTime()<Math.floor(attempt.created_at.getTime()/1000)*1000 || authenticatedAt.getTime()>now.getTime()+30000) return false
+        await this.requireLocalRecheck(client,attempt.initiating_session_id)
+        if (identity && (identity.account_id!==startingOwner || identity.status!=='active' || identity.linked_google_subject_hash!==googleSubjectHash)) {
+          throw new StoreError('AUTH_GOOGLE_ALREADY_LINKED')
+        }
+        if (!identity) {
+          const created=await client.query<Identity>(
+            `INSERT INTO auth_identities(account_id,issuer,subject,created_at,verified_at,linked_google_subject_hash)
+             VALUES($1,$2,$3,$4,$4,$5) ON CONFLICT DO NOTHING RETURNING id,account_id`,[startingOwner,issuer,subject,now,googleSubjectHash])
+          identity=created.rows[0]
+          if (!identity) throw new StoreError('AUTH_GOOGLE_ALREADY_LINKED')
+          if (googleIndex) await client.query('INSERT INTO account_google_emails(identifier_hash,identity_id) VALUES($1,$2)',[googleIndex,identity.id])
+        }
+        await promoteGoogle()
+        await this.closeAttempt(client,attempt.id,'completed',now)
+        await onAccepted?.(client,identity.account_id)
+        return true
+      }
       const isNew=!identity
-      if (!identity) identity = await this.registerIdentity(client, input.principal, input.requestId ?? attempt.id, now,
-        {browserHash:input.browserHash,attemptId:attempt.id,purpose:attempt.purpose})
+      if (!identity) {
+        const invitedOnly = policy?.registration === 'invite'
+        if (invitedOnly) await client.query('SAVEPOINT invited_registration')
+        const created = await this.registerIdentity(client, input.principal, input.requestId ?? attempt.id, now,
+          {browserHash:input.browserHash,attemptId:attempt.id,purpose:attempt.purpose}, invitedOnly)
+        if (!created) {
+          // Only a committed referral attribution proves this invitation belonged
+          // to the attempt and was still valid at the instant of registration.
+          await client.query('ROLLBACK TO SAVEPOINT invited_registration')
+          await this.closeAttempt(client, attempt.id, 'cancelled', now)
+          return false
+        }
+        identity = created
+      }
       const accounts = await client.query<{ access_version: number;credential_fenced_at:string|null;credential_password_pending:string|null }>(
         `SELECT a.access_version,to_jsonb(a)->>'credential_fenced_at' AS credential_fenced_at,to_jsonb(a)->>'credential_password_pending' AS credential_password_pending FROM accounts a
          JOIN auth_identities i ON i.account_id = a.id
@@ -321,6 +492,11 @@ export class IdentityStore {
       if(account.credential_password_pending&&attempt.credential_kind!=='password'&&(!input.principal.authenticationTimeVerified||!Number.isFinite(authenticatedAt.getTime())||authenticatedAt<new Date(Math.floor(attempt.created_at.getTime()/1000)*1000)||authenticatedAt.getTime()>now.getTime()+30000)){
         await this.closeAttempt(client,attempt.id,'cancelled',now);return false
       }
+      await promoteGoogle()
+      if (googleSubjectHash && (isNew || pinLegacy)) {
+        await client.query('UPDATE auth_identities SET linked_google_subject_hash=$1 WHERE id=$2',[googleSubjectHash,identity.id])
+        if (googleIndex) await client.query('INSERT INTO account_google_emails(identifier_hash,identity_id) VALUES($1,$2)',[googleIndex,identity.id])
+      }
       // A fresh independent SMS/social proof restores access, without declaring the older password write successful.
       if(!isNew)await this.referrals?.registered(client,{browserHash:input.browserHash,attemptId:attempt.id,accountId:identity.account_id,purpose:attempt.purpose,isNew:false,now})
 
@@ -329,7 +505,7 @@ export class IdentityStore {
         await this.clearPasswordGate(client,issuer,subject,identity.account_id,attempt.credential_kind)
         await client.query('UPDATE app_sessions SET reauthenticated_at=$2 WHERE id=$1',[attempt.initiating_session_id,authenticatedAt])
         await this.closeAttempt(client,attempt.id,'completed',now)
-        await onAccepted?.(client)
+        await onAccepted?.(client, identity.account_id)
         return true
       }
 
@@ -357,7 +533,7 @@ export class IdentityStore {
       }
       await client.query('UPDATE auth_identities SET verified_at = $2 WHERE id = $1', [identity.id, now])
       await this.closeAttempt(client, attempt.id, 'completed', now)
-      await onAccepted?.(client)
+      await onAccepted?.(client, identity.account_id)
       return true
     })
   }
@@ -371,8 +547,8 @@ export class IdentityStore {
 
   private async registerIdentity(
     client: PoolClient, principal: StorePrincipal, requestId: string, now: Date,
-    referral:{browserHash:string;attemptId:string;purpose:string},
-  ): Promise<Identity> {
+    referral:{browserHash:string;attemptId:string;purpose:string}, invitedOnly: boolean,
+  ): Promise<Identity | null> {
     const accounts = await client.query<{ id: string }>(
       'INSERT INTO accounts (registered_at, updated_at) VALUES ($1, $1) RETURNING id', [now],
     )
@@ -383,6 +559,7 @@ export class IdentityStore {
       [accountId, principal.issuer, principal.subject, now],
     )
     const referralAttributionId=await this.referrals?.registered(client,{...referral,accountId,isNew:true,now})
+    if (invitedOnly && !referralAttributionId) return null
     await client.query(
       `INSERT INTO outbox_events (
          type, schema_version, account_id, aggregate_type, aggregate_id, aggregate_version, occurred_at, request_id, payload

@@ -19,8 +19,9 @@ function harness(remote,lang='zh-CN',runEffects=false){
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return[states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){if(!runEffects)return;const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))queued.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useLayoutEffect(){},useMemo:fn=>fn()}
  const context=vm.createContext({...hooks,React:{createElement:element},useI18n:()=>({lang,t:k=>k}),isZh:()=>lang!=='en',quickReplies:()=>['今天有点想你。'],requestAnimationFrame(fn){fn()},useNativeBack(){},useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useServiceConversation:()=>remote,useConversationDraft:()=>[draft,(v,mode=false)=>{draft=v;dictated=mode},dictated],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),nid:()=>1,fmtTime:()=>'',fmtDuration:()=>'',fxPrefs:{calm:true},haptic(){},photoReply(){templateCalls++;throw Error('No service template')},fileToDataUrl(){throw Error('No local service photo')},I,Gift:'Gift',Lens:'Lens',PrivatePhoto:'PrivatePhoto',Act:'Act',HorizonSignal:'HorizonSignal',MessageRow:'MessageRow',GiftMessageCard:'GiftMessageCard',Toast:'Toast',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){}})
  context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
+ context.useMemoryDraft=()=>({value:undefined,change(){},complete(){}})
  const component=vm.runInContext(code+'\n({TalkTab,Bubble})',context)
- context.EncounterChatTurn='EncounterChatTurn';context.useEncounterChat=()=>remote.encounterChat??{ask:()=> 'pass',close(){}}
+ context.EncounterChatTurn='EncounterChatTurn';context.useEncounterChat=()=>remote.encounterChat??{ask:()=> 'pass',canAsk:()=>false,close(){}}
  return {render(props){si=ri=ei=0;const tree=component.TalkTab(props);while(queued.length)queued.shift()();return tree},bubble(props){si=ri=ei=0;return component.Bubble(props)},get draft(){return draft},set draft(v){draft=v},get writes(){return writes},get templateCalls(){return templateCalls},timers}
 }
 const props=()=>({person:{id:1,serverId:'synthetic',name:'合成TA',world:'courtyard',memories:[]},neighbors:[],draftOwner:'account.synthetic',serviceAccount:true,serviceConversation:{},overlayRoot:{current:null},onUpdate(){throw Error('local person update')},onPersist(){throw Error('local transcript write')},onLetter(){},onGather(){},onGift(){},onProfile(){},onEcho(){}})
@@ -237,12 +238,30 @@ test('keyboard dictation and tap-to-speak both leave a reviewable draft', async 
   }
 })
 
+test('a paused chat shows one inline recheck while preserving the editable draft in both languages',()=>{
+ for(const lang of ['zh-CN','en']){
+  let checks=0
+  const remote={...remoteState(),replyNotice:{checking:false,failed:false,draftOnly:()=>true,recheck(){checks++}}}
+  const h=harness(remote,lang),tree=all(h.render(props())),notice=tree.find(n=>n.props?.id==='chat-reply-availability')
+  assert.ok(notice);assert.equal(tree.find(n=>n.type==='textarea').props['aria-describedby'],notice.props.id)
+  const refresh=all(notice).find(n=>n.type==='button')
+  assert.equal(tree.some(n=>n.props?.['aria-label']==='talk.send'),false)
+  assert.ok(tree.some(n=>n.props?.['aria-label']==='talk.more'))
+  assert.equal(refresh.props.children.join(''),lang==='en'?'Check again':'重新检查')
+  refresh.props.onClick();assert.equal(checks,1);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.writes,0)
+ }
+})
+
 test('photo review uses the existing recovery area without losing text or presenting original-file selection as a review bypass',async()=>{
  for(const lang of ['zh-CN','en'])for(const code of ['MEDIA_REVIEW_PENDING','MEDIA_REVIEW_UNAVAILABLE','CONTENT_REJECTED']){
   let stopped=0;const remote={...remoteState(),pendingPhoto:true,photoReviewCode:code,stopPhotoRetry:async()=>{stopped++;return true}},h=harness(remote,lang),p=props()
   const tree=all(h.render(p)),area=tree.find(n=>n.props?.className==='chat-photo-recovery')
   assert(area);assert.equal(area.props.role,'status');assert(!tree.some(n=>n.type==='button'&&(n.props.children??[]).join('')===(lang==='en'?'Choose original photo again':'重选原照片')))
-  const stop=tree.find(n=>n.type==='button'&&(n.props.children??[]).join('')===(lang==='en'?'Stop retrying this photo':'停止重试这张照片'))
+  const actions={MEDIA_REVIEW_PENDING:['取消发送','Cancel sending'],MEDIA_REVIEW_UNAVAILABLE:['停止重试这张照片','Stop retrying this photo'],CONTENT_REJECTED:['移除照片','Remove photo']}
+  const text=all(area).find(n=>n.type==='p').props.children.join('')
+  if(code==='MEDIA_REVIEW_PENDING')assert.match(text,/自动发送|send here once approved/)
+  if(code==='CONTENT_REJECTED')assert.match(text,/换一张|choose another/)
+  const stop=tree.find(n=>n.type==='button'&&(n.props.children??[]).join('')===actions[code][lang==='en'?1:0])
   assert(stop);await stop.props.onClick();assert.equal(stopped,1);assert.equal(h.draft,'保留的文字草稿');assert.equal(h.writes,0);assert.equal(h.templateCalls,0)
  }
 })

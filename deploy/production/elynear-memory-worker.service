@@ -1,0 +1,47 @@
+[Unit]
+Description=Elynear automatic memory extraction and operator control
+After=network-online.target postgresql@16-main.service elynear@identity.service elynear@memories.service elynear@people.service elynear@conversations.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ely-memory
+Group=ely-memory
+WorkingDirectory=/srv/elynear/current/backend/services/memories
+EnvironmentFile=/etc/elynear/services/memories.env
+Environment=ELYNEAR_MEMORY_POLICY_FILE=/run/elynear-memory/policy/live.json
+Environment=ELYNEAR_MEMORY_SOCKET=/run/elynear-memory/staff/control.sock
+Environment=MODEL_EXECUTION_ENABLED=false
+Environment=NODE_ENV=production
+BindReadOnlyPaths=/etc/elynear/hosts:/etc/hosts
+LoadCredential=memory-master:/etc/elynear/memory/memory-master
+RuntimeDirectory=elynear-memory
+RuntimeDirectoryMode=0755
+StateDirectory=elynear-memory
+StateDirectoryMode=0700
+ExecStartPre=+/usr/bin/install -d -o ely-memory -g ely-memory-read -m 2750 /run/elynear-memory/policy
+ExecStartPre=+/usr/bin/install -d -o ely-memory -g ely-ops -m 2750 /run/elynear-memory/staff
+ExecStartPre=/usr/bin/install -d -m 0700 /run/elynear-memory/private
+ExecStartPre=/usr/bin/install -m 0400 %d/memory-master /run/elynear-memory/private/memory-master
+ExecStart=/usr/bin/env CREDENTIALS_DIRECTORY=/run/elynear-memory/private /usr/local/bin/node dist/automatic-worker.js
+Restart=on-failure
+RestartSec=8
+TimeoutStopSec=40
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=384M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

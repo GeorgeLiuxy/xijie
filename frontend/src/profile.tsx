@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n, fmtFullDate } from './i18n'
 import { clarity, nid, type Memory, type Person, type Post } from './model'
 import { worldPreview, WorldScene } from './worlds'
@@ -12,20 +12,120 @@ import { GiftProfile } from './gifts/GiftProfile'
 import type { GiftOpenOptions } from './gifts/types'
 import type { MemoryService } from './serviceMemories'
 import { MemoryReader } from './MemoryReader'
+import { useBookmarkedMemories } from './MemoryBookmarks'
+import { useBrowserBackStep } from './mobile/back'
 import { AutomaticMemoryControls } from './AutomaticMemoryControls'
-import { letterMessage, type LetterService, type LetterSnapshot } from './serviceLetters'
+import { letterMessage, unreadReplies, type LetterService, type LetterSnapshot } from './serviceLetters'
 import type {ReminderService,ReminderSetting} from './serviceReminders'
 import type {MemoryImportService} from './serviceMemoryImports'
+
+function focusReply(list: HTMLElement | null, letterId: string) {
+  const target = Array.from(list?.querySelectorAll<HTMLElement>('[data-letter-reply]') ?? [])
+    .find(element => element.dataset.letterReply === letterId)
+  if (!target) return false
+  target.scrollIntoView({ block: 'start' })
+  target.focus({ preventScroll: true })
+  return true
+}
+
+// A letter's heading can be visible even when its answer is many screens away.
+// Require the actual reply text to stay in the foreground through a short pause.
+type UnreadReply = { letterId: string; id: string }
+function watchReplyBodies(list: HTMLElement, unread: UnreadReply[], seen: ReadonlySet<string>, onSeen: (ids: string[]) => void) {
+  const byLetter = new Map(unread.filter(reply => !seen.has(reply.id)).map(reply => [reply.letterId, reply.id]))
+  if (!byLetter.size) return
+  const candidates = new Map<HTMLElement, string>()
+  for (const reply of list.querySelectorAll<HTMLElement>('[data-letter-reply]')) {
+    const id = byLetter.get(reply.dataset.letterReply ?? '')
+    const body = reply.querySelector<HTMLElement>('[data-reply-body]')
+    if (id && body) candidates.set(body, id)
+  }
+  const visible = new Set<HTMLElement>()
+  const since = new Map<HTMLElement, { top: number; time: number }>()
+  const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const body = entry.target as HTMLElement
+      if (entry.isIntersecting) visible.add(body)
+      else { visible.delete(body); since.delete(body) }
+    }
+  }) : undefined
+  for (const body of candidates.keys()) {
+    if (observer) observer.observe(body)
+    else visible.add(body)
+  }
+  const reset = () => since.clear()
+  // A long reply may stay intersecting throughout a swipe. Also check the
+  // unclipped body position for layout shifts that don't fire a scroll event.
+  const viewport = list.parentElement
+  viewport?.addEventListener('scroll', reset, { passive: true })
+  document.addEventListener('visibilitychange', reset)
+  window.addEventListener('blur', reset)
+  const timer = window.setInterval(() => {
+    if (!viewport || !visible.size || document.visibilityState !== 'visible' || !document.hasFocus() || list.closest('[inert]')) return reset()
+    const bounds = viewport.getBoundingClientRect()
+    const ids: string[] = []
+    const now = performance.now()
+    for (const body of visible) {
+      const rect = body.getBoundingClientRect()
+      const top = Math.max(rect.top, bounds.top, 0)
+      const bottom = Math.min(rect.bottom, bounds.bottom, window.innerHeight)
+      if (bottom <= top || bottom - top < Math.min(64, rect.height * .8) ||
+        !body.contains(document.elementFromPoint((rect.left + rect.right) / 2, (top + bottom) / 2))) {
+        since.delete(body)
+        continue
+      }
+      const start = since.get(body)
+      if (!start || Math.abs(rect.top - start.top) > 1) since.set(body, { top: rect.top, time: now })
+      else if (now - start.time >= 650) ids.push(candidates.get(body)!)
+    }
+    if (ids.length) onSeen(ids)
+  }, 250)
+  return () => {
+    window.clearInterval(timer)
+    observer?.disconnect()
+    viewport?.removeEventListener('scroll', reset)
+    window.removeEventListener('blur', reset)
+    document.removeEventListener('visibilitychange', reset)
+  }
+}
+
+function useLetterReading(open: boolean, covered: boolean, unread: UnreadReply[], service?: LetterService, snapshot?: LetterSnapshot, initialId?: string) {
+  const list = useRef<HTMLDivElement>(null)
+  const focused = useRef<string | undefined>(undefined)
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set())
+  const next = unread.find(reply => !seen.has(reply.id))
+  const active = open && !covered
+  useEffect(() => {
+    if (!open || snapshot?.status === 'error') setSeen(current => current.size ? new Set() : current)
+  }, [open, snapshot?.status])
+  useEffect(() => {
+    if (!active || !initialId || focused.current === initialId) return
+    const frame = requestAnimationFrame(() => {
+      if (focusReply(list.current, initialId)) focused.current = initialId
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [active, initialId])
+  useEffect(() => {
+    if (!active || !list.current || !unread.length || (service && snapshot?.status !== 'ready')) return
+    if (service && snapshot && seen.size) void service.markRead(snapshot, seen)
+    return watchReplyBodies(list.current, unread, seen, ids => setSeen(previous => new Set([...previous, ...ids])))
+  }, [active, service, snapshot, unread, seen])
+  return {
+    list, seen, next, count: unread.length,
+    jump: () => { if (next) focusReply(list.current, next.letterId) },
+    markAll: () => setSeen(new Set(unread.map(reply => reply.id))),
+  }
+}
 
 /* ------------------------------------------------------------------ *
  * 资料卡：像微信的联系人页。会话之外的一切——TA 的空间、记忆、信匣、
  * 时光、所在世界与设置——都从这里进入。
  * ------------------------------------------------------------------ */
 
-export function Profile({ person, people, posts, large, readAloud, giftOwner, onGift, onBack, onChat, onCall, onSpace, onWorld, onUpdate, onDelete, onEcho, onToggleLarge, onToggleRead, serviceAccount = false, managed, memoryService, letterService, letterSnapshot, initialLetterId, reminderService,memoryImports }: {
+export function Profile({ person, people, posts, large, readAloud, giftOwner, onGift, onBack, onChat, onCall, onSpace, onWorld, onUpdate, onDelete, onEcho, onToggleLarge, onToggleRead, serviceAccount = false, managed, memoryService, letterService, letterSnapshot, initialLetterId, initialBookmarks, initialTime, reminderService,memoryImports }: {
   person: Person; people: Person[]; posts: Post[]; large: boolean; readAloud: boolean; serviceAccount?: boolean; managed?: PersonManagement; memoryService?: MemoryService
   giftOwner: string; onGift: (options?: GiftOpenOptions) => void
-  letterService?: LetterService; letterSnapshot?: LetterSnapshot; initialLetterId?: string
+  letterService?: LetterService; letterSnapshot?: LetterSnapshot; initialLetterId?: string; initialBookmarks?: boolean; initialTime?: boolean
   reminderService?:ReminderService
   memoryImports?:MemoryImportService
   onBack: () => void; onChat: () => void; onCall: (mode: 'voice' | 'video') => void; onSpace: () => void; onWorld: () => void
@@ -37,45 +137,49 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
   const [toast, setToast] = useState<string | null>(null)
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(null), 2400); return () => clearTimeout(timer) }, [toast])
   const unavailable = () => setToast(lang.startsWith('zh') ? '这项功能暂时无法使用，资料未作修改。' : 'This feature is not connected yet. Your information has not changed.')
-  const [sheet, setSheet] = useState<null | 'mem' | 'letters' | 'time' | 'gear' | 'story'>(initialLetterId ? 'letters' : null)
+  const [sheet, setSheet] = useState<null | 'mem' | 'letters' | 'time' | 'gear' | 'story'>(
+    initialLetterId ? 'letters' : initialBookmarks ? 'mem' : initialTime ? 'time' : null)
+  const [bookmarksOnly, setBookmarksOnly] = useState(!!initialBookmarks)
+  const bookmarks = useBookmarkedMemories(person)
+  const bookmarkFilter = useRef<HTMLButtonElement>(null)
+  const zh = lang.startsWith('zh')
   const [keep, setKeep] = useState(false)
   const [readingMemoryId, setReadingMemoryId] = useState<number | null>(null)
   const readingMemory = person.memories.find(memory => memory.id === readingMemoryId)
+  useBrowserBackStep(sheet === 'mem')
+  useEffect(() => {
+    // A deleted or withdrawn item must not reopen when a subsequent refresh succeeds.
+    if (readingMemoryId !== null && !readingMemory) setReadingMemoryId(null)
+  }, [readingMemoryId, readingMemory])
+  const memoryStatus = person.memoryReadState === 'loading' ? (lang.startsWith('zh') ? '正在读取珍藏…' : 'Loading memories…')
+    : person.memoryReadState === 'error' ? (lang.startsWith('zh') ? '暂时无法读取珍藏，稍后会自动重试。' : 'Could not load memories. Retrying shortly.') : null
   const [letter, setLetter] = useState<boolean | Memory>(false)
   const writeLetter = useRef<HTMLButtonElement>(null)
-  const selectedLetter = useRef<HTMLDivElement>(null)
-  const focusedLetter = useRef<string | undefined>(undefined)
   const mine = posts.filter((p) => p.author === person.id).sort((a, b) => b.at - a.at)
   const thumbs = [...new Set(mine.flatMap(p => p.images.map(src => postPhotoSource(p, src, night))))].slice(0, 4)
   const letters = person.letters ?? []
-  const containsInitialLetter = !!initialLetterId && letters.some(value => value.serverId === initialLetterId)
+  const containsInitialLetter = !!initialLetterId && letters.some(value => value.serverId === initialLetterId && value.reply)
   const reply = letters.some((l) => l.replyNew)
+  const unread = useMemo(() => sheet !== 'letters' ? [] : serviceAccount
+    ? letterSnapshot ? unreadReplies(letterSnapshot) : []
+    : letters.filter(l => l.replyNew && l.reply).map(l => ({ letterId: String(l.id), id: String(l.id) })),
+    [sheet, serviceAccount, letterSnapshot, serviceAccount ? undefined : person.letters])
+  const inbox = useLetterReading(sheet === 'letters', !!letter || !!readingMemory, unread, letterService, letterSnapshot,
+    containsInitialLetter ? initialLetterId : undefined)
   const closeLetter = () => {
     setLetter(false)
     requestAnimationFrame(() => writeLetter.current?.focus({ preventScroll: true }))
   }
 
   useEffect(() => {
-    if (!serviceAccount && sheet === 'letters' && reply) onUpdate({ letters: letters.map((l) => ({ ...l, replyNew: false })) })
-  }, [serviceAccount, sheet, reply]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (sheet === 'letters' && !letter && letterService && letterSnapshot?.status === 'ready') void letterService.markRead(letterSnapshot)
-  }, [sheet, letter, letterService, letterSnapshot])
-  useEffect(() => {
-    if (sheet !== 'letters' || letter || !containsInitialLetter || focusedLetter.current === initialLetterId) return
-    const frame = requestAnimationFrame(() => {
-      const target = selectedLetter.current
-      if (!target) return
-      focusedLetter.current = initialLetterId
-      target.scrollIntoView({ block: 'nearest' })
-      target.focus({ preventScroll: true })
-    })
-    return () => cancelAnimationFrame(frame)
-  }, [sheet, letter, initialLetterId, containsInitialLetter])
+    if (!serviceAccount && unread.some(value => inbox.seen.has(value.id))) {
+      onUpdate({ letters: letters.map(l => inbox.seen.has(String(l.id)) ? { ...l, replyNew: false } : l) })
+    }
+  }, [serviceAccount, unread, inbox.seen])
 
   return (
     <div className={`person-profile absolute inset-0 overflow-hidden wb-${person.world}`}>
-      <div className="contents" inert={!!letter || sheet === 'story'}>
+      <div className="contents" inert={!!letter || !!readingMemory || sheet === 'story'}>
       <div className="absolute inset-0 overflow-y-auto scroll-quiet">
         {/* 封面：TA 所在的世界 */}
         <div className="profile-cover relative overflow-hidden">
@@ -108,7 +212,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
           </button>
           <div className="rounded-2xl glass-light divide-y divide-line overflow-hidden">
             <PRow icon={I.Story} label={lang.startsWith('zh') ? '你写的人物故事' : 'Your original story'} value={lang.startsWith('zh') ? '原文' : ''} onClick={() => setSheet('story')} />
-            <PRow icon={I.Keep} label={t('profile.memories')} value={String(person.memories.length)} onClick={() => setSheet('mem')} />
+            <PRow icon={I.Keep} label={t('profile.memories')} value={memoryStatus ? '—' : String(person.memories.length)} onClick={() => setSheet('mem')} />
             <PRow icon={I.Mail} label={t('profile.letters')} value={reply ? t('profile.reply') : serviceAccount && letterSnapshot?.status !== 'ready' ? '—' : String(letters.length)} accent={reply} onClick={() => setSheet('letters')} />
             <GiftProfile owner={giftOwner} person={person} onOpen={onGift} enabled={!serviceAccount} />
             <PRow icon={I.Calendar} label={t('profile.time')} value={person.birthday ?? person.years ?? ''} onClick={() => setSheet('time')} />
@@ -136,20 +240,39 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
 
       {sheet === 'mem' && (
         <Sheet tall onClose={() => setSheet(null)} title={t('profile.memories')}>
-          <button onClick={() => setKeep(true)} className="w-full h-12 rounded-2xl border border-dashed border-line text-[14.5px] text-ink-soft inline-flex items-center justify-center gap-2 active:bg-black/[0.03]"><I.Keep className="h-[18px] w-[18px] text-sun-deep" />{t('space.keep')}</button>
-          {memoryService && person.serverId && <div className="mt-3">
+          {(bookmarks.enabled || bookmarksOnly) && <div role="group" className="memory-filters" aria-label={zh ? '筛选记忆' : 'Filter memories'}>
+            <button type="button" aria-pressed={!bookmarksOnly} onClick={() => setBookmarksOnly(false)}>
+              {zh ? '全部' : 'All'}
+            </button>
+            <button ref={bookmarkFilter} type="button" aria-pressed={bookmarksOnly} onClick={() => setBookmarksOnly(true)}>
+              <I.Keep weight={bookmarksOnly ? 'fill' : 'regular'} />{zh ? '本机书签' : 'Bookmarks'}
+              {!memoryStatus && bookmarks.enabled && !bookmarks.unavailable && <span>{bookmarks.memories.length}</span>}
+            </button>
+          </div>}
+          {!bookmarksOnly && <button onClick={() => setKeep(true)} className="w-full h-12 rounded-2xl border border-dashed border-line text-[14.5px] text-ink-soft inline-flex items-center justify-center gap-2 active:bg-black/[0.03]"><I.Keep className="h-[18px] w-[18px] text-sun-deep" />{t('space.keep')}</button>}
+          {!bookmarksOnly && memoryService && person.serverId && <div className="mt-3">
             <AutomaticMemoryControls personId={person.serverId} service={memoryService} />
           </div>}
           <div className="mt-3 space-y-3">
-            {person.memories.length === 0 && <p className="py-3 text-center text-[13px] text-muted">{t('space.mem.empty')}</p>}
-            {person.memories.map((m) => (
-              <div key={m.id} role={memoryService ? 'button' : undefined} tabIndex={memoryService ? 0 : undefined}
-                onClick={memoryService ? () => setReadingMemoryId(m.id) : undefined}
-                onKeyDown={memoryService ? event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setReadingMemoryId(m.id) } } : undefined}
-                className="rounded-2xl glass-light px-4 py-3.5">
-                <h4 className="font-serif text-[18px] text-ink [overflow-wrap:anywhere]">{m.title}</h4>
-                <p className="mt-1 text-[14.5px] leading-relaxed text-ink-soft whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
-              </div>
+            {bookmarksOnly ? <p role="status" className="text-[13px] leading-relaxed text-ink-soft">
+              {memoryStatus ?? (!bookmarks.enabled || bookmarks.unavailable
+                ? (zh ? '暂时无法读取本机书签。' : 'Device bookmarks are unavailable.')
+                : bookmarks.memories.length
+                  ? (zh ? '书签仅保存在这台设备上，最近标记的排在前面。' : 'Bookmarks stay on this device, newest first.')
+                  : (zh ? '这里还没有书签。在「全部」中打开一段记忆，点「加书签」就能在这里找到它。'
+                    : 'No bookmarks yet. Open a memory in All and tap Bookmark to find it here.'))}
+            </p> : person.memories.length === 0 && <p role="status" className="py-3 text-center text-[13px] text-muted">{memoryStatus ?? t('space.mem.empty')}</p>}
+            {(bookmarksOnly ? bookmarks.memories : person.memories).map(m => (
+              <button type="button" key={m.id} onClick={() => setReadingMemoryId(m.id)}
+                className="memory-directory-entry w-full rounded-2xl glass-light px-4 py-3.5 text-left">
+                <span className="flex gap-2 items-start">
+                  <span className="min-w-0 flex-1 font-serif text-[18px] text-ink [overflow-wrap:anywhere]">{m.title}</span>
+                  {bookmarks.memories.includes(m)
+                    ? <span role="img" aria-label={zh ? '已加书签' : 'Bookmarked'}><I.Keep weight="fill" className="h-5 w-5 text-sky-deep" /></span>
+                    : <I.Chevron className="mt-1 h-4 w-4 shrink-0 text-muted" />}
+                </span>
+                <span className={`mt-1 text-[14.5px] leading-relaxed text-ink-soft whitespace-pre-wrap [overflow-wrap:anywhere] ${bookmarksOnly ? 'line-clamp-3' : 'block'}`}>{m.body}</span>
+              </button>
             ))}
           </div>
           {keep && <MemorySheet title={t('keep.title')} draft={{ id: 0, title: '', body: '' }} editing onClose={() => setKeep(false)}
@@ -165,12 +288,25 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
         </Sheet>
       )}
       {sheet === 'letters' && (
-        <Sheet tall onClose={() => setSheet(null)} title={t('profile.letters')}>
+        <Sheet tall onClose={() => setSheet(null)}
+          footer={letterSnapshot?.readError ? <p role="status" className="text-center text-[13px] text-ink-soft">{lang.startsWith('zh') ? '暂时无法确认已读状态，稍后会自动重试。' : 'The read status is not confirmed yet. It will retry automatically.'}</p> : undefined}
+          title={<div className="flex items-center gap-3">
+          {t('profile.letters')}
+          {inbox.next && <button type="button" onClick={inbox.jump}
+            aria-label={lang.startsWith('zh') ? `查看下一封未读回信，还有 ${inbox.count} 封未读` : `Go to next unread reply, ${inbox.count} unread`}
+            className="inline-flex min-h-11 items-center gap-1 font-sans text-[13px] text-sky-deep">
+            {inbox.seen.size ? (lang.startsWith('zh') ? '下一封未读' : 'Next unread')
+              : lang.startsWith('zh') ? `${inbox.count} 封未读` : `${inbox.count} unread`}<I.Chevron className="h-3.5 w-3.5" />
+          </button>}
+        </div>}>
           <button ref={writeLetter} onClick={() => setLetter(true)} className="w-full h-12 rounded-full btn-dark text-[15.5px] font-medium inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"><I.Mail className="h-[19px] w-[19px]" weight="fill" />{t('space.write')}</button>
-          <div className="mt-4 space-y-4">
-            {serviceAccount && letterSnapshot?.status !== 'ready' && <p role="status" className="py-3 text-center text-[13px] text-muted">{letterSnapshot?.status === 'error' ? letterMessage(letterSnapshot.error, lang.startsWith('zh'), 'read') : lang.startsWith('zh') ? '正在读取信匣…' : 'Loading the letterbox…'}</p>}
+          {inbox.count > 1 && <button type="button" onClick={inbox.markAll} disabled={serviceAccount && (letterSnapshot?.status !== 'ready' || !!letterSnapshot.readError)}
+            className="ml-auto block min-h-11 text-[13px] text-ink-soft disabled:opacity-50">
+            {lang.startsWith('zh') ? '全部标为已读' : 'Mark all as read'}
+          </button>}
+          <div ref={inbox.list} className="mt-4 space-y-4">
+            {serviceAccount && !letters.length && letterSnapshot?.status !== 'ready' && <p role="status" className="py-3 text-center text-[13px] text-muted">{letterSnapshot?.status === 'error' ? letterMessage(letterSnapshot.error, lang.startsWith('zh'), 'read') : lang.startsWith('zh') ? '正在读取信匣…' : 'Loading the letterbox…'}</p>}
             {(!serviceAccount || letterSnapshot?.status === 'ready') && letters.length === 0 && <p className="py-3 text-center text-[13px] text-muted">{t('space.letters.empty')}</p>}
-            {letterSnapshot?.readError && <p role="status" className="py-3 text-center text-[13px] text-muted">{lang.startsWith('zh') ? '暂时无法确认已读状态，稍后会自动重试。' : 'The read status is not confirmed yet. It will retry automatically.'}</p>}
             {initialLetterId && letterSnapshot?.status === 'ready' && !containsInitialLetter && <p role="status" className="py-2 text-center text-[13px] text-muted">{lang.startsWith('zh') ? '这封回信已无法打开。' : 'This reply is no longer available.'}</p>}
             {letters.map(l => {
               const binding = l.sourceMemory
@@ -179,7 +315,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
                 : undefined
               const onReadSource = source ? () => setReadingMemoryId(source.id) : undefined
               return initialLetterId && l.serverId === initialLetterId
-                ? <div key={l.id} ref={selectedLetter} tabIndex={-1} className="space-y-3 rounded-2xl focus-visible:outline-2 focus-visible:outline-sky-deep">
+                ? <div key={l.id} className="space-y-3">
                   <LetterCard l={l} person={person} onReadSource={onReadSource} />
                   <button type="button" onClick={onChat} className="w-full min-h-11 rounded-full glass-light text-[14px] text-ink">{lang.startsWith('zh') ? '继续聊聊' : 'Continue chatting'}</button>
                 </div>
@@ -203,7 +339,12 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
       </div>
       {sheet === 'story' && <PersonStoryReader person={person} managed={managed} serviceAccount={serviceAccount} onClose={() => setSheet(null)} />}
       {toast && <Toast text={toast} />}
-      {readingMemory && <MemoryReader memory={readingMemory} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => setReadingMemoryId(null)} onWriteLetter={letterService ? setLetter : undefined} />}
+      {readingMemory && <MemoryReader memory={readingMemory} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => {
+        setReadingMemoryId(null)
+        if (bookmarksOnly && !bookmarks.memories.includes(readingMemory)) {
+          requestAnimationFrame(() => bookmarkFilter.current?.focus({ preventScroll: true }))
+        }
+      }} onWriteLetter={letterService ? setLetter : undefined} />}
       {letter && <LetterComposer serviceAccount={serviceAccount} service={letterService} person={person} draftOwner={giftOwner} memory={typeof letter === 'object' ? letter : undefined} onClose={closeLetter} onSent={(l) => onUpdate({ letters: [l, ...letters] })} />}
     </div>
   )

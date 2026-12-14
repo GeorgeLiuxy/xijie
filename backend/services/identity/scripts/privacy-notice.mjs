@@ -9,6 +9,19 @@ const locales = ['zh-CN', 'en']
 const noticeId = '014ab349-a7c7-4764-98ec-c00cbec15e15'
 const fields = ['operator', 'dataUses', 'recipientsAndRegions', 'retention']
 
+// Include this only on deployments offering both the home slot and opt-in reporting.
+// Keep the retention details in the section also rendered on the deletion page.
+const operations = {
+  'zh-CN': {
+    use: '使用统计默认关闭。你可以在当前设备上分别为访客和各个账号选择是否开启。开启后，西界接收每日随机标识、活跃时间、平台、版本、渠道和异常类型，用于了解使用情况和改善稳定性。登录时，服务器核验会话，按天对账号和会话标识做带密钥的摘要，用于去重。统计不包含对话或回忆。你可以随时关闭，停止后续上报。\n\n首页推荐按平台、语言和版本匹配，无需发送登录凭据。西界使用短时回执统计推荐的送达和展示次数。这些计数独立于可选的使用统计。',
+    retention: '使用统计和首页推荐的每日汇总按上海时间保留最近 30 个自然日，系统在启动或读写统计时清理过期记录。关闭统计不会立即清除此前的记录。推荐回执最长有效 2 分钟，按内容版本和平台累计的送达及展示次数不关联账号，单独保留。',
+  },
+  en: {
+    use: 'Usage analytics are off by default. On each device you can choose separately for guests and each account. If enabled, Elynear receives a daily random ID, activity times, platform, versions, distribution channel and error categories to understand usage and improve reliability. When you are signed in, the server verifies the session and uses daily keyed hashes of account and session IDs to avoid counting either twice. Reports contain no chats or memories. You can turn reporting off at any time to stop new reports.\n\nHome recommendations are matched by platform, language and version without sending sign-in credentials. Short-lived receipts count deliveries and views independently of optional usage analytics.',
+    retention: 'We keep usage records and daily recommendation totals for the most recent 30 calendar days in Shanghai time. Older rows are cleared on startup or when statistics are read or written. Turning off reporting does not immediately erase previous records. Recommendation receipts are valid for up to two minutes. Cumulative deliveries and views by content version and platform are kept separately without account links.',
+  },
+}
+
 function content(value, key) {
   if (typeof value !== 'string' || !value.trim() || value.length > 50_000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value) || placeholder.test(value)) throw Error('Missing or invalid public text: ' + key)
   return value.trim().replace(/\r\n?/g, '\n')
@@ -18,12 +31,21 @@ export function preparePrivacyNotice(config) {
   if (!Number.isSafeInteger(config?.previousVersion) || config.previousVersion < 4 || config.previousVersion >= 2_147_483_647) throw Error('previousVersion must identify the last published privacy notice (v4 or later).')
   const version = config.previousVersion + 1
   const contact = contactText(config.publicContact)
+  if (config.operationsAnalytics !== undefined && typeof config.operationsAnalytics !== 'boolean') throw Error('operationsAnalytics must be a boolean.')
   const bodies = {}
   for (const locale of locales) {
     const info = Object.fromEntries(fields.map(field => [field, content(config[locale]?.[field], locale + '.' + field)]))
     if (/^(?:example(?: company)?|company name|operator|运营者|西界服务运营者|公司名称|示例公司)$/i.test(info.operator)) throw Error('Supply the actual operator name in ' + locale)
     if (info.operator.includes('\n')) throw Error('Supply a single operator name in ' + locale)
     const zh = locale === 'zh-CN'
+    if (config.operationsAnalytics) {
+      info.dataUses += '\n\n' + operations[locale].use
+      info.retention += '\n\n' + operations[locale].retention
+    }
+    // These delimiters are used to extract the deletion page. Ambiguous copy
+    // must fail before publication, not turn a reviewed page into a 503.
+    const delimiters = zh ? ['保存期限与删除安排', '你的选择与联系途径'] : ['Retention and deletion', 'Your choices and how to reach us']
+    if (delimiters.some(label => Object.values(info).some(value => ('\n\n' + value + '\n').includes('\n\n' + label + '\n')))) throw Error('Duplicate document heading in ' + locale)
     const facts = [info.dataUses, info.recipientsAndRegions, info.retention].join(' ')
     if (!(zh ? /\p{Script=Han}/u : /[A-Za-z]{2,}/).test(facts)) throw Error('Supply processing information in ' + locale)
     bodies[locale] = [

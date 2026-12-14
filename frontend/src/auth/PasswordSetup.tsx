@@ -42,7 +42,7 @@ function operationFailure(error: unknown, zh: boolean) {
   return passwordFailure(error, zh)
 }
 
-function passwordField(input: React.ComponentPropsWithRef<'input'>, label: string, visible: boolean, toggle: () => void) {
+export function passwordField(input: React.ComponentPropsWithRef<'input'>, label: string, visible: boolean, toggle: () => void) {
   const Icon = visible ? EyeSlash : Eye
   return <div className="relative">
     <input {...input} type={visible ? 'text' : 'password'} spellCheck={false} autoCapitalize="none" className={`${input.className ?? ''} pe-12! [&::-ms-reveal]:hidden`} />
@@ -100,7 +100,9 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
     setChallenge(undefined); currentChallenge.current = undefined; sendKey.current = undefined; verifyKey.current = undefined; saveKey.current = undefined; submitted.current = false; setUnknown(false)
     setMessage(text)
   }
-  const ready = !!policy && policy.resetEnabled && (mode !== 'manage' || !!account?.password.canManage)
+  // A signed-in owner uses an independently verified, bound phone. The public
+  // recovery switch only controls the unauthenticated reset flow.
+  const ready = !!policy?.enabled && (mode === 'manage' ? !!account?.password.canManage : policy.resetEnabled)
   async function sendCode() {
     if (!ready || challenge && now < Date.parse(challenge.resendAt)) return
     const issue = mode === 'reset' ? phoneInputError(dial, phone, zh) : undefined
@@ -177,7 +179,7 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
   return <section className={variant === 'auth' ? 'auth-recovery' : 'space-y-4'} aria-busy={busy || loading} aria-label={mode === 'manage' ? zh ? '设置或修改登录密码' : 'Set or change sign-in password' : zh ? '找回密码' : 'Reset password'}>
     <h3 className={variant === 'auth' ? 'auth-step-heading' : 'font-serif text-xl'}>{mode === 'manage' ? zh ? '设置或修改登录密码' : 'Set or change sign-in password' : zh ? '找回密码' : 'Reset password'}</h3>
     {loading ? <p role="status">{zh ? '正在读取账号设置…' : 'Loading account settings…'}</p> : !policy ? <button className={secondary} onClick={() => setReload(v => v + 1)}>{zh ? '重新读取' : 'Try again'}</button>
-      : !policy.resetEnabled ? <p>{zh ? '密码设置暂未开通，请使用原登录方式。' : 'Password setup is not available yet. Use your original sign-in method.'}</p>
+      : !policy.enabled || mode === 'reset' && !policy.resetEnabled ? <p>{zh ? '密码设置暂未开通，请使用原登录方式。' : 'Password setup is not available yet. Use your original sign-in method.'}</p>
       : mode === 'manage' && !account?.password.canManage ? <p>{account && !account.password.phoneBound ? zh ? '当前账号未绑定手机号，请使用原第三方方式登录。' : 'This account has no linked phone number. Use your original sign-in method.' : zh ? '暂时无法读取当前账号的登录方式，请返回后重试。' : 'Your sign-in methods could not be read. Go back and try again.'}</p>
       : <form ref={feedback.form} className="space-y-4" onSubmit={event => { event.preventDefault(); void (step === 'phone' ? sendCode() : step === 'code' ? verifyCode() : save()) }}>
         {step === 'phone' ? mode === 'manage' ? <p>{zh ? `验证码将发送至 ${account?.password.maskedPhone ?? '当前绑定手机号'}。` : `A code will be sent to ${account?.password.maskedPhone ?? 'your linked phone number'}.`}</p> : <>
@@ -200,10 +202,10 @@ export function PasswordSetup({ service, mode, initial, onComplete, onBack, vari
           </div>
           <button className={secondary} type="button" disabled={busy || cooldown > 0} onClick={() => void sendCode()}>{cooldown > 0 ? zh ? `${cooldown}s 后重发` : `Resend in ${cooldown}s` : zh ? '重新获取验证码' : 'Request another code'}</button>
         </> : <>
-          <p id={`${passwordId}-rules`} className="text-sm leading-relaxed">{passwordRules(policy, zh)}</p>
           <div className={field}>
             <label htmlFor={passwordInput.id}>{zh ? '新密码' : 'New password'}</label>
             {passwordField({ ...passwordInput, className: inputClass('password'), autoComplete: 'new-password', value: password, maxLength: policy.policy.maximumLength, onChange: e => { setPassword(e.currentTarget.value); feedback.clear('password', 'confirmation') }, readOnly: busy || unknown }, visible ? zh ? '隐藏新密码' : 'Hide new password' : zh ? '显示新密码' : 'Show new password', visible, () => setVisible(value => !value))}
+            <p id={`${passwordId}-rules`} className="text-xs leading-relaxed text-(--color-ink-soft)">{passwordRules(policy, zh)}</p>
             {feedback.message('password')}
           </div>
           <div className={field}>

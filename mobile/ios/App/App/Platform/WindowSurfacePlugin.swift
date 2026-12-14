@@ -1,11 +1,54 @@
 import Capacitor
+import MarketplaceKit
 import UIKit
 
 @objc(WindowSurfacePlugin)
 public final class WindowSurfacePlugin: CAPPlugin, CAPBridgedPlugin {
     public let identifier = "WindowSurfacePlugin"
     public let jsName = "WindowSurface"
-    public let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "setBackground", returnType: CAPPluginReturnPromise)]
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "setBackground", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getClientInfo", returnType: CAPPluginReturnPromise)
+    ]
+
+    private static func distributionChannel() async -> String {
+        #if DEBUG
+        return "debug"
+        #else
+        if #available(iOS 17.4, *), let distributor = try? await AppDistributor.current {
+            switch distributor {
+            case .appStore: return "app-store"
+            case .testFlight: return "testflight"
+            default: break
+            }
+        }
+        return "unknown"
+        #endif
+    }
+
+    @objc func getClientInfo(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard let authority = try? CaptureAuthority(self.webView, configuredServer: self.bridge?.config.serverURL),
+                  let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                  let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                  !version.isEmpty, !build.isEmpty else {
+                call.reject("Client information is unavailable.", "UNAVAILABLE")
+                return
+            }
+            let channel = await Self.distributionChannel()
+            do {
+                // Distributor lookup can suspend while the WebView navigates.
+                try authority.checkPage()
+                guard self.webView === authority.webView else {
+                    call.reject("Client information is unavailable.", "UNAVAILABLE")
+                    return
+                }
+                call.resolve(["appVersion": version, "build": build, "channel": channel])
+            } catch {
+                call.reject("Client information is unavailable.", "UNAVAILABLE")
+            }
+        }
+    }
 
     @objc func setBackground(_ call: CAPPluginCall) {
         guard let hex = call.getString("color"), hex.utf8.count == 7, hex.first == "#",

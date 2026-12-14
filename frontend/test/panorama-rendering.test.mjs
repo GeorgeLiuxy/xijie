@@ -15,9 +15,9 @@ const engine = await compile('Panorama.tsx', '\nexport { attach }')
 const math = {}
 runInNewContext(await compile('panoramaMath.ts'), { exports: math })
 
-function mount(dpr, calm, initial = {}) {
+function mount(dpr, calm, initial = {}, rejectScene) {
   let now = 100, index = 0, resize, taps = 0
-  const tasks = new Map(), draws = [], sizes = [], points = [], uploads = [], pendingImages = []
+  const tasks = new Map(), draws = [], sizes = [], points = [], uploads = [], pendingImages = [], layers = []
   let releases = 0
   const schedule = (fn, ms = 16) => {
     tasks.set(++index, { fn, at: now + ms })
@@ -41,9 +41,13 @@ function mount(dpr, calm, initial = {}) {
     Object.defineProperty(canvas, key, { get: () => size, set: value => { sizes.push(value); size = value } })
   }
   const renderer = {
-    upload(scene, images, capture) { uploads.push({ scene, capture }) }, dispose() {}, releaseSnapshot() { releases++ },
-    draw(camera, aspect, hour, elapsed, fade, fast, crossing) {
-      draws.push({ ...camera, hour, fade, fast, crossing, width: canvas.width, height: canvas.height })
+    upload(scene, images, capture, append) {
+      if (scene === rejectScene) throw Error('upload failed')
+      if (append === undefined) uploads.push({ scene, capture })
+      layers.push({ scene, append, ready: Array.from(images, Boolean) })
+    }, dispose() {}, releaseSnapshot() { releases++ },
+    draw(camera, aspect, hour, elapsed, fade, fast, crossing, season) {
+      draws.push({ ...camera, hour, fade, fast, crossing, season: Array.from(season), width: canvas.width, height: canvas.height })
     },
   }
   const api = {}, cancel = id => tasks.delete(id)
@@ -73,11 +77,160 @@ function mount(dpr, calm, initial = {}) {
   }
   return {
     advance, send, draws, sizes, points, resize, tasks, taps: () => taps, last: () => draws.at(-1),
-    uploads, pendingImages, releases: () => releases, dataset: parentElement.dataset,
+    uploads, layers, pendingImages, releases: () => releases, dataset: parentElement.dataset,
     update: next => view.update(props = { ...props, ...next }), dispose: view.dispose,
     hide: hidden => { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')) },
   }
 }
+
+test('season transitions are bounded, interruptible, and reuse the existing camera and textures', () => {
+  const p = mount(2, false, { scene: 'courtyard', hour: 0 })
+  p.advance(500)
+  const initial = p.last(), layers = p.layers.length
+  assert.deepEqual(initial.season, [0, 0, 0, 0])
+  p.update({ season: 'spring' })
+  p.advance(240)
+  const halfway = p.last().season[0]
+  assert.ok(halfway > .3 && halfway < .7)
+  p.update({ season: 'winter' })
+  p.advance(16)
+  assert.ok(Math.abs(p.last().season[0] - halfway) < .01)
+  p.advance(600)
+  assert.deepEqual(p.last().season, [0, 0, 0, 1])
+  assert.equal(p.tasks.size, 0)
+  p.update({ season: 'original' })
+  p.advance(600)
+  assert.deepEqual(p.last(), initial)
+  assert.equal(p.layers.length, layers)
+  assert.equal(p.uploads.length, 1)
+  assert.deepEqual(p.sizes, [780, 1688])
+  assert.equal(p.tasks.size, 0)
+  p.dispose()
+})
+
+test('calm season changes draw once, suspend behind a journal, and stay in the cabin', () => {
+  const p = mount(1, true, { scene: 'tide', hour: 18 })
+  p.advance(300)
+  const count = p.draws.length
+  p.update({ season: 'summer' })
+  p.advance(500)
+  assert.equal(p.draws.length, count + 1)
+  assert.deepEqual(p.last().season, [0, 1, 0, 0])
+  p.update({ paused: true })
+  p.update({ season: 'autumn' })
+  p.advance(500)
+  assert.equal(p.draws.length, count + 1)
+  p.update({ paused: false })
+  p.advance(200)
+  assert.deepEqual(p.last().season, [0, 0, 1, 0])
+  p.update({ scene: 'cabin' })
+  p.advance(1000)
+  assert.deepEqual(p.last().season, [0, 0, 1, 0])
+  assert.equal(p.last().hour, 18)
+  assert.equal(p.tasks.size, 0)
+  p.dispose()
+})
+
+test('first frame waits only for the visible exposures, missing light never paints black', () => {
+  const images = { day: 'defer-day', sunset: 'defer-sunset', night: 'defer-night' }
+  const p = mount(2, true, { images })
+  p.pendingImages[0]()
+  assert.equal(p.last().hour, 12)
+  assert.deepEqual(p.layers[0].ready, [true,false,false])
+  p.update({hour: 22})
+  p.advance(100)
+  assert.equal(p.last().hour, 12)
+  p.pendingImages[2]()
+  p.advance(100)
+  assert.equal(p.last().hour, 22)
+  assert.equal(p.layers[1].append, 2)
+  p.hide(true)
+  p.pendingImages[1]()
+  p.advance(20000)
+  assert.equal(p.layers.length, 2)
+  p.hide(false)
+  p.advance(100)
+  assert.equal(p.layers[2].append, 1)
+  assert.equal(p.tasks.size, 0)
+  p.dispose()
+  const dawn = mount(2, true, { hour: 6, images })
+  dawn.pendingImages[1]()
+  assert.equal(dawn.draws.length, 0)
+  dawn.pendingImages[0]()
+  assert.deepEqual(dawn.layers[0].ready, [true,true,false])
+  dawn.dispose()
+  dawn.pendingImages[2]()
+  dawn.advance(200)
+  assert.equal(dawn.layers.length, 1)
+})
+
+test('failure of the next scene still reports fallback while an older room is visible', () => {
+  let errors = 0
+  const p = mount(2, false, { onFailure() { errors++ } }, 'cabin')
+  p.update({ scene: 'cabin' })
+  p.advance(1000)
+  assert.equal(errors, 1)
+  assert.equal(p.tasks.size, 0)
+  p.dispose()
+})
+
+test('custom worlds stop drawing at rest but respond to time and camera changes', () => {
+  const p = mount(2, false, {scene: 'w-123456789abc'})
+  p.advance(1000)
+  assert.equal(p.draws.length, 1)
+  assert.equal(p.tasks.size, 0)
+  p.update({hour: 22})
+  p.advance(50)
+  assert.equal(p.last().hour, 22)
+  p.send('wheel', -20)
+  p.advance(2000)
+  assert.ok(p.last().fov < 111)
+  assert.equal(p.last().fast, false)
+  assert.equal(p.tasks.size, 0)
+  p.dispose()
+})
+
+test('night in the courtyard sleeps at rest, then wakes for the camera and the first light', () => {
+  const p = mount(2, false, { scene: 'courtyard', hour: 0 })
+  p.advance(2000)
+  assert.equal(p.draws.length, 1)
+  assert.equal(p.tasks.size, 0)
+  p.send('wheel', -16)
+  p.advance(2500)
+  assert.ok(p.last().fov < p.draws[0].fov)
+  assert.equal(p.tasks.size, 0)
+  p.update({ hour: 5 })
+  const dawn = p.draws.length
+  p.advance(500)
+  assert.ok(p.draws.length > dawn + 1)
+  p.update({ hour: 23 })
+  p.advance(500)
+  assert.equal(p.last().hour, 23)
+  assert.equal(p.tasks.size, 0)
+  p.dispose()
+})
+
+test('a first exposure decoded in the background waits for visibility and honors the new time', () => {
+  const images = { day: 'defer-day', sunset: 'defer-sunset', night: 'defer-night' }
+  for (const leave of [true, false]) {
+    const p = mount(2, true, { images })
+    p.hide(true)
+    p.pendingImages.forEach(finish => finish())
+    p.update({ hour: 23 })
+    p.advance(20000)
+    assert.equal(p.layers.length, 0)
+    if (leave) p.dispose()
+    p.hide(false)
+    p.advance(100)
+    assert.equal(p.uploads.length, leave ? 0 : 1)
+    if (!leave) {
+      assert.deepEqual(p.layers[0].ready, [false, false, true])
+      assert.equal(p.last().hour, 23)
+      p.dispose()
+    }
+    assert.equal(p.tasks.size, 0)
+  }
+})
 
 test('drag and inertia share one smaller buffer, then restore the original size', () => {
   const p = mount(3, false)

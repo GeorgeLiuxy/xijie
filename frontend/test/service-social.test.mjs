@@ -21,7 +21,7 @@ const echoFixture=()=>{
  return {item,person,author,excerpt}
 }
 const sources={}
-for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','postPhotoSource.ts','PrivatePhoto.tsx','devicePostDraft.ts','guestJournal.ts'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
+for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','sessionDrafts.tsx','postPhotoSource.ts','PrivatePhoto.tsx','devicePostDraft.ts','guestJournal.ts'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
 const uiSource=ts.createSourceFile('ui.tsx',await readFile(new URL('../src/ui.tsx',import.meta.url),'utf8'),ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX)
 const toastSource=uiSource.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='Toast').getText(uiSource)
 sources['toast.tsx']=ts.transpileModule(toastSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
@@ -38,13 +38,15 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
   ...(options.observer?{IntersectionObserver:options.observer}:{}),
   window:{setTimeout:later,clearTimeout:cancel,addEventListener:(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},removeEventListener:(name,fn)=>listeners.get(name)?.delete(fn)},localStorage:{getItem:options.localRead??(()=>null)},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
  const synthetic=(names,values)=>new vm.SyntheticModule(names,function(){for(const name of names)this.setExport(name,values[name])},{context:runtime})
- const react=synthetic(['useState','useRef','useMemo','useEffect','useContext','useSyncExternalStore'],{
+ const draftContext={Provider:'DraftsProvider'}
+ const react=synthetic(['useState','useRef','useMemo','useEffect','createContext','useContext','useSyncExternalStore'],{
+  createContext:()=>draftContext,
   useSyncExternalStore:(_subscribe,read)=>read(),
   useState(initial){const fiber=current,index=fiber.stateIndex++;if(!(index in fiber.states))fiber.states[index]=typeof initial==='function'?initial():initial;return [fiber.states[index],value=>{if(fiber.unmounted)afterUnmount++;fiber.states[index]=typeof value==='function'?value(fiber.states[index]):value}]},
   useRef(initial){const index=current.refIndex++;return current.refs[index]??(current.refs[index]={current:initial})},
   useMemo(fn,deps){const index=current.memoIndex++,old=current.memos[index];if(!old||deps.some((value,i)=>value!==old.deps[i]))current.memos[index]={deps:[...deps],value:fn()};return current.memos[index].value},
   useEffect(fn,deps){const fiber=current,index=fiber.effectIndex++,old=fiber.effects[index];if(!old||!deps||deps.some((value,i)=>value!==old.deps[i]))effects.push(()=>{old?.cleanup?.();fiber.effects[index]={deps:deps?[...deps]:null,cleanup:fn()}})},
-  useContext:()=>options.night??false,
+  useContext:context=>context===draftContext?options.drafts:options.night??false,
  })
  const jsx=(type,props,key)=>({type,props:props??{},key})
  const i18n=synthetic(['WORLD_IDS','isZh','useI18n'],{WORLD_IDS:['courtyard','tide','isles'],isZh:()=>true,useI18n:()=>({lang:'zh-CN',t:key=>key})})
@@ -58,12 +60,15 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
   './mobile/back':synthetic(['useNativeBack','useBrowserBackStep'],{useNativeBack:()=>{},useBrowserBackStep:()=>{}}),
   './moments-theme.css':synthetic([],{}),
   './PrivatePhoto':synthetic(['PrivatePhoto'],{PrivatePhoto:'PrivatePhoto'}),
+  './MemoryReader':synthetic(['MemoryReader'],{MemoryReader:'MemoryReader'}),
   './ContentReports':synthetic(['useContentReports'],{useContentReports:()=>options.reports}),
   './auth/MaterialGuidance':synthetic(['MaterialGuidance'],{MaterialGuidance:'MaterialGuidance'}),
  }
  const mediaModule=new vm.SourceTextModule(sources['serviceMedia.ts'],{context:runtime});await mediaModule.link(spec=>Promise.reject(new Error('Unexpected media runtime import '+spec)));await mediaModule.evaluate()
  modules['./serviceMedia']=file==='moments.tsx'?synthetic(['socialPhotoDataUrl'],{socialPhotoDataUrl:options.photoReader??(async()=> 'data:synthetic')}):mediaModule
  if(file==='moments.tsx'){
+  modules['./sessionDrafts']=new vm.SourceTextModule(sources['sessionDrafts.tsx'],{context:runtime})
+  modules['./auth/PrivacyStatement']=synthetic(['PrivacyStatement'],{PrivacyStatement:()=>null})
   modules['./postPhotoSource']=new vm.SourceTextModule(sources['postPhotoSource.ts'],{context:runtime})
   const guest=new vm.SourceTextModule(sources['guestJournal.ts'],{context:runtime})
   await guest.link(()=>assert.fail('Unexpected guest import'));await guest.evaluate()
@@ -89,6 +94,31 @@ function nodes(value){if(!value||typeof value!=='object')return [];if(Array.isAr
 const find=(tree,predicate)=>{const result=nodes(tree).find(predicate);assert(result,'Expected original component/control');return result}
 const composer=tree=>find(tree,node=>typeof node.type==='function'&&node.type.name==='Composer')
 
+test('private session drafts protect new edits from late receipts, logout and account changes',async()=>{
+ const options={}
+ const h=await harness('sessionDrafts.tsx',undefined,undefined,options)
+ const login=(owner,session)=>{options.drafts=h.renderType(h.api.SessionDrafts,{owner,session}).props.value}
+ const read=()=>h.renderType(h.api.useMemoryDraft,'same-person')
+ login('account.a','session1')
+ read().change({title:'original',body:'first'})
+ const sent=read()
+ read().change({title:'new',body:'next'})
+ sent.complete()
+ assert.equal(read().value.body,'next')
+ h.dispatch('xijie:private-drafts-erased',{accountId:'b'})
+ assert.equal(read().value.body,'next')
+ h.dispatch('xijie:private-drafts-erased',{accountId:'a'})
+ assert.equal(read().value,undefined)
+ read().change({body:'old'})
+ login('account.a','session2')
+ assert.equal(read().value,undefined)
+ read().change({body:'private'})
+ login('account.b','session3')
+ assert.equal(read().value,undefined)
+ assert.equal(h.storage.size,0)
+ h.unmount()
+})
+
 test('a local preview can save its draft without requesting service material policies',async()=>{
  for (const accountId of [undefined,'account-a']) {
   const view=await harness('moments.tsx')
@@ -101,6 +131,30 @@ test('a local preview can save its draft without requesting service material pol
   assert.equal(parts.some(node=>node.type==='MaterialGuidance'), Boolean(accountId))
   view.unmount()
  }
+})
+
+test('a review restriction drops cached content immediately and an older in-flight feed cannot restore it',async()=>{
+ const post=makePost(), first=defer(), latest=defer(),ctx=makeContext()
+ let reads=0
+ const h=await harness('serviceSocial.ts',async()=>{
+   reads++
+   if(reads===1)return json([post])
+   return reads===2?first.promise:latest.promise
+ })
+ const {service}=h.render(ctx,[])
+ await service.refresh()
+ assert.equal(h.render(ctx,[]).posts[0].serverId,post.id)
+ const stale=service.refresh()
+ service.invalidateVisibility()
+ assert.equal(h.render(ctx,[]).posts.length,0)
+ first.resolve(json([post]))
+ await stale
+ assert.equal(h.render(ctx,[]).posts.length,0)
+ latest.resolve(json([]))
+ await settle()
+ assert.equal(h.render(ctx,[]).readStatus,'ready')
+ assert.equal(h.render(ctx,[]).posts.length,0)
+ h.unmount()
 })
 
 test('full feed and full comment pagination retain stable UUID mappings instead of displaying previews as complete',async()=>{
@@ -475,6 +529,87 @@ test('render-time original withdrawal prevents a stale echo control from submitt
  h.renderWithoutEffects(ctx,[{...f.person,memories:[]}]);assert.equal(await state.service.comment(id,'迟到点击'),false);assert.equal(posts,0);h.unmount()
 })
 
+function displayedEcho(index=0){
+ const f=echoFixture(), person={...f.person,id:f.person.id+index,memoryReadState:'ready',
+  memories:[{...f.person.memories[0],id:f.person.memories[0].id+index,personServerId:f.person.serverId}]}
+ const post={id:42+index,serverId:f.item.id,kind:'echo',author:person.id,personServerId:person.serverId,text:'回响',quote:f.excerpt,
+  sourceMemoryId:f.item.sourceMemoryId,sourceMemoryVersion:4,images:[],at:Date.now(),likes:[],comments:[]}
+ return {person,post}
+}
+
+test('only a live echo with its matching owner and confirmed edition can open the source in place',async()=>{
+ const {person,post}=displayedEcho()
+ const h=await harness('moments.tsx'),input={...props,people:[person],posts:[post],memoryService:{}}
+ const button=options=>{
+  const element=nodes(h.render(options)).find(node=>node.type.name==='PostItem')
+  return element&&nodes(h.renderType(element.type,element.props)).find(node=>node.type==='button'&&node.props['aria-haspopup']==='dialog')
+ }
+ const reader=options=>nodes(h.render(options)).find(node=>node.type==='MemoryReader')
+ const open=()=>button(input).props.onClick({currentTarget:{focus(options){assert.equal(options.preventScroll,true)}}})
+ open()
+ const view=reader(input)
+ assert.equal(view.props.memory,person.memories[0])
+ assert.equal(view.props.service,input.memoryService)
+ assert.equal(view.props.echoExcerpt,post.quote)
+ assert.equal(view.props.personId,person.serverId)
+ assert.equal(view.props.onWriteLetter,undefined)
+ view.props.onClose()
+ assert.equal(reader(input),undefined)
+ const stale=h.renderWithoutEffects({...input,postDraft:h.sessionDraft('fixture'),people:[{...person,memories:[]}]})
+ assert.equal(nodes(stale).some(n=>n.type.name==='PostItem'),false,'An invalidated echo cannot fall back to the cached excerpt')
+ h.flushEffects()
+ const preview={...input,memoryService:undefined,posts:[{...post,serverId:undefined,sourceMemoryId:undefined}]}
+ assert.ok(find(h.render(preview),n=>n.type.name==='PostItem'))
+ assert.equal(button(preview),undefined)
+ for(const change of [{memoryService:undefined},{readStatus:'error'},{echoStatus:'error'},{echoStatus:'loading'},
+    {people:[{...person,memories:[]}]},
+    {people:[{...person,memoryReadState:'loading'}]},
+    {people:[{...person,memories:[{...person.memories[0],personServerId:randomUUID()}]}]},
+    ...[{kind:'mine'},{serverId:undefined},{sourceMemoryVersion:5},{personServerId:randomUUID()},
+       {sourceMemoryId:undefined},{quote:'不属于此篇的引文'}].map(patch=>({posts:[{...post,...patch}]}))]){
+  open()
+  assert.equal(reader({...input,...change}),undefined)
+  assert.equal(button({...input,...change}),undefined)
+  assert.equal(reader(input),undefined)
+ }
+ open()
+ assert.equal(reader({...input,memoryService:{}}),undefined)
+ assert.equal(reader(input),undefined)
+ open()
+ assert.equal(reader({...input,posts:[]}),undefined)
+ assert.equal(reader(input),undefined)
+ h.unmount()
+})
+
+test('an unrelated memory failure keeps a verified echo open, while the affected owner immediately loses access',async()=>{
+ const a=displayedEcho(),b=displayedEcho(1),h=await harness('moments.tsx')
+ let attempts=0
+ const input={...props,posts:[a.post,b.post],memoryService:{},echoStatus:'ready',onRetryRead:()=>{attempts++}}
+ const partial=state=>({...input,readStatus:state,people:[a.person,{...b.person,memoryReadState:state}]})
+ const rows=tree=>nodes(tree).filter(n=>n.type.name==='PostItem')
+ const reader=tree=>nodes(tree).find(n=>n.type==='MemoryReader')
+ const loading=h.render(partial('loading'))
+ assert.deepEqual(rows(loading).map(n=>n.props.p.id),[a.post.id])
+ rows(loading)[0].props.onReadEcho()
+ assert.equal(reader(h.render(partial('loading'))).props.personId,a.person.serverId)
+ const failed=h.render(partial('error'))
+ assert.deepEqual(rows(failed).map(n=>n.props.p.id),[a.post.id])
+ assert.equal(reader(failed).props.personId,a.person.serverId)
+ const withdrawn=h.renderWithoutEffects({...input,postDraft:h.sessionDraft('fixture'),readStatus:'error',
+  people:[{...a.person,memoryReadState:'error'},b.person]})
+ assert.equal(reader(withdrawn),undefined)
+ assert.deepEqual(rows(withdrawn).map(n=>n.props.p.id),[b.post.id])
+ h.flushEffects()
+ const recovered=h.render(partial('error'))
+ assert.equal(reader(recovered),undefined)
+ find(recovered,n=>n.type==='button'&&n.props.onClick===input.onRetryRead).props.onClick()
+ assert.equal(attempts,1)
+ const ready=h.render({...input,readStatus:'ready',people:[a.person,b.person]})
+ assert.equal(rows(ready).length,2)
+ assert.equal(nodes(ready).some(n=>n.props.onClick===input.onRetryRead),false)
+ h.unmount()
+})
+
 test('clicking two comments by the same AI persona preserves separate original drafts and sends the exact target',async()=>{
  const f=echoFixture(),a=randomUUID(),b=randomUUID(),seen=[]
  const post={id:42,kind:'echo',author:f.person.id,text:'回响',quote:f.excerpt,images:[],at:Date.now(),world:'tide',likes:[],comments:[{id:71,serverId:a,author:f.person.id,authorName:'原称呼',text:'第一条回应',ai:true,at:Date.now()},{id:72,serverId:b,author:f.person.id,authorName:'原称呼',text:'第二条回应',ai:true,at:Date.now()}]}
@@ -528,6 +663,24 @@ test('the original failure action retries only current job versions, deduplicate
  assert.equal(h.render(ctx,people).noticeAction,undefined);h.unmount()
 })
 
+test('a late first memory read reveals its echo without dismissing an active retry',async()=>{
+ const f=echoFixture(),ctx=makeContext(),id=randomUUID()
+ const h=await harness('serviceSocial.ts',async()=>new Response(JSON.stringify({data:[f.item],meta:{nextCursor:null,generationStatus:{pending:0,failed:1,retryableJobIds:[id]}}})))
+ const waiting=[{...f.person,memories:[],memoryReadState:'loading'}],ready=[{...f.person,memoryReadState:'ready'}]
+ await h.render(ctx,waiting).service.refresh(true)
+ assert.ok(h.render(ctx,waiting).noticeAction)
+ assert.equal(h.render(ctx,waiting).posts.length,0)
+ const owners=h.render(ctx,waiting).echoOwners
+ assert.deepEqual([...owners],[f.person.serverId])
+ h.render(ctx,ready)
+ assert.equal(h.render(ctx,ready).echoOwners,owners)
+ assert.equal(h.render(ctx,ready).posts.length,1)
+ assert.ok(h.render(ctx,ready).noticeAction)
+ h.render(ctx,[])
+ assert.equal(h.render(ctx,[]).echoOwners.length,0)
+ h.unmount()
+})
+
 test('a source invalidation while the failure action reads its job prevents even the retry POST',async()=>{
  const f=echoFixture(),id=randomUUID(),ctx=makeContext(),wait=defer(),entered=defer();let allowed=true,posts=0
  const people=[f.person],h=await harness('serviceSocial.ts',async(route,init)=>{
@@ -558,7 +711,7 @@ test('a retry denied by the AI purpose directs the user to AI permission instead
   allowed=false;return denied(403,'AI_PERMISSION_REQUIRED')
  }),state=h.render(ctx,people)
  await state.service.refresh();await state.service.retryFailed();const current=h.render(ctx,people)
- assert.match(current.notice,/隐私与 AI 说明/);assert.match(current.notice,/同意说明/);assert(!current.notice.includes('文字保存'));assert.equal(current.noticeAction,undefined);h.unmount()
+ assert.match(current.notice,/隐私与 AI 说明/);assert.match(current.notice,/AI 对话与记忆/);assert(!current.notice.includes('文字保存'));assert.equal(current.noticeAction,undefined);h.unmount()
 })
 
 const photoSource=label=>'data:image/jpeg;base64,'+Buffer.from('synthetic-jpeg-'+label).toString('base64')
@@ -582,7 +735,7 @@ function photoWire(options={}){
     if(resource.position===1&&uploadFailure){uploadFailure=false;throw new TypeError('Synthetic interrupted upload')}
     resource.uploaded=true;return new Response(null,{status:204})
    }
-   if(match[2]==='complete'){assert(resource.uploaded);assert.equal(body.uploadSlotId,resource.slot);resource.status='ready';return json(dto(resource))}
+   if(match[2]==='complete'){assert.equal(body.uploadSlotId,resource.slot);if(!resource.uploaded)return denied(409,'MEDIA_UPLOAD_NOT_COMPLETE');resource.status='ready';return json(dto(resource))}
    if(!match[2])return options.denyMediaAfterPost&&savedPosts.size?denied(403,'PHOTO_STORAGE_PERMISSION_REQUIRED'):json(dto(resource))
   }
   if(route==='/v1/posts'&&init.method==='POST'){
@@ -613,7 +766,68 @@ test('a partial photo failure preserves completed uploads and the original keys,
  assert.equal(await state.service.post('保留图稿',sources),false);assert.equal(wire.savedPosts.size,0);assert.equal(wire.resources.size,2)
  assert.equal(await state.service.post('保留图稿',sources),true);assert.equal(wire.resources.size,2);assert.equal(wire.savedPosts.size,1)
  const puts=wire.calls.filter(call=>call.method==='PUT');assert.equal(puts.filter(call=>call.route.includes([...wire.resources.keys()][0])).length,1)
- assert.equal(puts[1].key,puts[2].key);assert.equal(puts[1].route,puts[2].route);h.unmount()
+ assert.equal(puts[1].key,puts[2].key);assert.equal(puts[1].route,puts[2].route)
+ const confirmations=wire.calls.filter(call=>call.route.endsWith('/complete')&&call.route.includes([...wire.resources.keys()][1]))
+ assert.equal(confirmations.length,2)
+ assert.equal(confirmations[0].key,confirmations[1].key)
+ assert.ok(wire.calls.indexOf(confirmations[0])<wire.calls.indexOf(puts[2]))
+ h.unmount()
+})
+
+test('pause and an upload timeout both keep the editor usable without sending until a deliberate retry',async t=>{
+ for(const mode of ['pause','timeout'])await t.test(mode,async()=>{
+  const ctx=makeContext(),wire=photoWire(),waiting=defer(),held=defer()
+  let interrupted=false
+  const api=await harness('serviceSocial.ts',async(path,init)=>{
+   const result=await wire.fetcher(path,init)
+   if(init.method==='PUT'&&!interrupted){
+    interrupted=true
+    waiting.resolve(init.signal)
+    if(mode==='pause')await held.promise
+    else await new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true}))
+   }
+   return result
+  },new Map(),{fakeTimers:true})
+  const ui=await harness('moments.tsx',undefined,new Map(),{photoReader:async file=>photoSource(file.name)})
+  const session=await harness('moments.tsx')
+  const draft=session.sessionDraft('account.'+ctx.accountId,ctx.accountId)
+  await settle()
+  const input={...props,postDraft:draft,onPost:api.render(ctx,[]).service.post}
+  const form=()=>composer(ui.render(input))
+  const button=label=>{
+   const page=form()
+   return find(ui.renderType(page.type,page.props).props.footer,n=>n.type==='button'&&n.props.children===label).props
+  }
+  find(ui.render(input),node=>node.props['aria-label']==='moments.post').props.onClick()
+  form().props.onText('两张照片')
+  await form().props.onAddPhotos([{name:'one'},{name:'two'}])
+  const originals=draft.read().images
+  form().props.onPost()
+  const signal=await waiting.promise
+  assert.equal(draft.read().transfer.index,0)
+  if(mode==='pause'){button('暂停').onClick();held.resolve()}
+  else api.fireTimers(30000)
+  assert.equal(signal.aborted,true)
+  await settle()
+  assert.equal(draft.read().posting,false)
+  assert.equal(draft.read().text,'两张照片')
+  assert.equal(draft.read().images,originals)
+  assert.equal(wire.savedPosts.size,0)
+  assert.equal(wire.calls.some(call=>call.route.endsWith('/complete')),false)
+  assert.equal(api.render(ctx,[]).notice,null)
+  api.dispatch('online');api.dispatch('focus');await settle()
+  assert.equal(wire.savedPosts.size,0)
+  const retry=button(mode==='pause'?'继续发表':'重试发表')
+  assert.equal(retry.disabled,false)
+  retry.onClick();retry.onClick()
+  for(let i=0;i<200&&draft.read().posting;i++)await new Promise(resolve=>setTimeout(resolve,2))
+  assert.equal(wire.savedPosts.size,1)
+  assert.equal(wire.calls.filter(call=>call.method==='PUT').length,2)
+  assert.equal(wire.calls.filter(call=>call.route==='/v1/posts').length,1)
+  assert.deepEqual([...wire.savedPosts.values()][0].mediaIds,[...wire.resources.keys()])
+  assert.equal(draft.read().images.length,0)
+  ui.unmount();session.unmount();api.unmount()
+ })
 })
 
 test('nine photos preserve all ordered identities and a tenth photo is rejected before any upload',async()=>{
@@ -700,7 +914,7 @@ test('different image contents with the same caption have separate post identiti
 test('photo permission is independent: rejected upload keeps text posts and directs to private photo permission',async()=>{
  const item=makePost(),ctx=makeContext(),h=await harness('serviceSocial.ts',async(route)=>route.startsWith('/v1/feed?')?json([item]):denied(403,'PHOTO_STORAGE_PERMISSION_REQUIRED')),state=h.render(ctx,[])
  await state.service.refresh();assert.equal(await state.service.post('照片草稿',[photoSource('one')]),false)
- const after=h.render(ctx,[]);assert.equal(after.posts.length,1);assert.match(after.notice,/隐私与 AI 说明/);assert.match(after.notice,/同意说明/);assert(!after.notice.includes('AI 文字'));h.unmount()
+ const after=h.render(ctx,[]);assert.equal(after.posts.length,1);assert.match(after.notice,/隐私与 AI 说明/);assert.match(after.notice,/私人动态照片/);assert(!after.notice.includes('AI 文字'));h.unmount()
 })
 
 test('media descriptor order, bounds and post ownership are validated before showing photos',async()=>{
@@ -933,4 +1147,160 @@ test('a private photo post waits for safety approval and keeps its original cont
  decision='CONTENT_REJECTED';assert.equal(await state.service.post('需要保留的动态',photos),false);assert.match(h.render(ctx,[]).notice,/未通过/)
  assert.equal(wire.resources.size,1);assert.equal(wire.calls.filter(c=>c.method==='PUT').length,1);assert.equal(wire.savedPosts.size,0)
  decision=undefined;assert.equal(await state.service.post('需要保留的动态',photos),true);assert.equal(wire.savedPosts.size,1);assert.equal(wire.resources.size,1);h.unmount()
+})
+
+// Drive the actual composer, device journal, social adapter and media client together.
+async function reviewingPost(options = {}) {
+ const wire = photoWire(options), ctx = makeContext(), review = { status: 'pending' }
+ const fetcher = async (path, init) => {
+  const result = await wire.fetcher(path, init)
+  if (!result.ok || !(path.endsWith('/complete') || /^\/v1\/media\/[a-f0-9-]+$/.test(path))) return result
+  if (review.gate && !path.endsWith('/complete')) await review.gate.promise
+  const value = (await result.json()).data
+  if (review.status === 'approved' && !path.endsWith('/complete')) return json(value)
+  return json({ ...value, status: review.status === 'rejected' ? 'rejected' : 'verifying',
+   failureCode: review.status === 'rejected' ? 'CONTENT_REJECTED' : review.status === 'processing' ? undefined : 'MEDIA_REVIEW_PENDING' })
+ }
+ const api = await harness('serviceSocial.ts', fetcher, new Map(), {fakeTimers: true})
+ let record
+ const device = {devicePostKey: () => 'key', DraftChanged: class extends Error {}, readDevicePost: async () => record,
+  writeDevicePost: async (_key, _prior, next) => record = {...next, revision: randomUUID()}}
+ const ui = await harness('moments.tsx', undefined, new Map(), {device, photoReader: async file => photoSource(file.name)})
+ const session = await harness('moments.tsx', undefined, new Map(), {device})
+ const draft = session.sessionDraft('account.' + ctx.accountId, ctx.accountId, ctx.sessionId)
+ await settle()
+ const input = {...props, postDraft: draft, onPost: api.render(ctx, []).service.post}
+ const form = () => composer(ui.render(input)).props
+ const open = label => find(ui.render(input), node => node.props['aria-label'] === label).props.onClick()
+ const until = async predicate => {
+  for (let i = 0; i < 500 && !predicate(); i++) await new Promise(resolve => setTimeout(resolve, 2))
+  assert(predicate(), 'The expected review transition did not occur')
+ }
+ open('moments.post')
+ form().onText('我的配图')
+ await form().onAddPhotos([{name:'first'}, {name:'second'}])
+ await draft.enableAutoSave()
+ const editor = form()
+ editor.onPost()
+ await until(() => draft.read().review === 'waiting')
+ assert(!nodes(ui.render(input)).some(node => node.type?.name === 'Composer'))
+ const action = label => find(ui.render(input), node => node.type === 'button' && node.props.children === label).props.onClick()
+ const second = async () => {
+  await until(() => wire.calls.filter(c => c.route.endsWith('/complete')).length === 2)
+  await settle()
+ }
+ assert.equal(record.sending, undefined)
+ const publish = () => wire.calls.filter(call => call.route === '/v1/posts')
+ const close = () => { ui.unmount(); api.unmount(); session.unmount() }
+ return { wire, review, api, ui, session, draft, form, input, editor, action, second, publish, until, open, close, record: () => record, device, ctx }
+}
+
+test('the editor checks the same attachment until approved and posts the ordered batch once without a second tap', async () => {
+ const {wire, review, api, ui, draft, editor, second, input, publish, until, close, record} = await reviewingPost()
+ assert.equal(wire.resources.size, 1)
+ const first = [...wire.resources.keys()][0], count = wire.calls.length
+ editor.onPost()
+ api.fireTimers(1000); await settle()
+ review.status = 'processing'; api.fireTimers(2000); await settle()
+ assert(wire.calls.slice(count).every(call => call.method === 'GET' && call.route === '/v1/media/' + first))
+ assert.equal(publish().length, 0); assert.equal(ui.haptics.length, 0)
+ review.status = 'approved'; api.fireTimers(4000)
+ await second()
+ assert.equal(wire.resources.size, 2); assert.equal(publish().length, 0)
+ api.fireTimers(1000); await until(() => !draft.read().posting)
+ assert.equal(publish().length, 1); assert.equal(publish()[0].body.body, '我的配图')
+ assert.deepEqual(publish()[0].body.mediaIds, [...wire.resources.keys()])
+ assert.equal(wire.calls.filter(c => c.method === 'PUT').length, 2)
+ assert.equal(record().body, undefined); assert.equal(ui.haptics.length, 1)
+ assert(!nodes(ui.render(input)).some(node => node.type?.name === 'Composer'))
+ close()
+})
+
+test('cancel, page exit, withdrawal, draft edits and session replacement fence late review approval before the next upload', async () => {
+ for (const mode of ['cancel','exit','withdraw','edit','switch']) {
+  const {wire, review, api, ui, session, action, draft, form, publish, until, close, record} = await reviewingPost()
+  review.gate = defer(); review.status = 'approved'; api.fireTimers(1000)
+  await until(() => wire.calls.some(c => c.method === 'GET'))
+  if (mode === 'exit') session.dispatch('pagehide')
+  if (mode === 'cancel') action('取消并编辑')
+  if (mode === 'withdraw') session.dispatch('xijie:consents-changed')
+  if (mode === 'edit') draft.update({text:'另一版'})
+  if (mode === 'switch') api.render(makeContext(), [])
+  review.gate.resolve(); await until(() => !draft.read().posting)
+  api.fireTimers(2000); await settle()
+  if (mode !== 'cancel') action('查看草稿')
+  assert.equal(form().text, mode === 'edit' ? '另一版' : '我的配图')
+  assert.equal(form().imgs.length, 2); assert.equal(record().sending, undefined)
+  assert.equal(wire.resources.size, 1); assert.equal(publish().length, 0); assert.equal(ui.haptics.length, 0)
+  form().onText('可以继续写'); assert.equal(form().text, '可以继续写')
+  close()
+ }
+})
+
+test('rejected photos are identified inline, keep the rest of the draft and require an explicit replacement', async () => {
+ const {wire, review, api, ui, action, draft, form, input, publish, until, close, record} = await reviewingPost()
+ review.status = 'rejected'; api.fireTimers(1000)
+ await until(() => !draft.read().posting)
+ action('查看草稿')
+ const sheet = composer(ui.render(input))
+ assert.match(find(ui.renderType(sheet.type, sheet.props), node => node.props.role === 'alert').props.children, /第 1 张照片未通过审核/)
+ form().onPost(); await settle()
+ assert.equal(record().sending, undefined); assert.equal(wire.resources.size, 1); assert.equal(publish().length, 0)
+ form().onRemovePhoto(0); await form().onAddPhotos([{name:'replacement'}])
+ assert.equal(form().text, '我的配图'); assert.equal(form().imgs.length, 2)
+ assert.equal(wire.resources.size, 1); assert.equal(publish().length, 0)
+ close()
+})
+
+test('a lost Social receipt after approval keeps the exact retry journal and never auto-posts again', async () => {
+ const {review, api, ui, action, draft, form, publish, until, second, close, record} = await reviewingPost({losePost:true})
+ review.status = 'approved'; api.fireTimers(1000)
+ await second(); api.fireTimers(1000)
+ await until(() => !draft.read().posting)
+ for (const ms of [1000,2000,4000,8000,15000]) api.fireTimers(ms)
+ await settle(); assert.equal(publish().length, 1)
+ assert.equal(record().sending, true); assert.equal(record().retry.key, publish()[0].key)
+ assert.deepEqual(Array.from(record().retry.mediaIds), publish()[0].body.mediaIds)
+ assert.equal(draft.read().review, 'unknown'); action('查看草稿')
+ assert.equal(ui.haptics.length, 0); assert.equal(form().text, '我的配图')
+ close()
+})
+
+test('leaving the feed keeps a confirmed post in the signed-in draft and an approved batch publishes once across routes', async () => {
+ const {review, api, ui, draft, input, publish, until, second, close} = await reviewingPost()
+ ui.unmount()
+ const next = await harness('moments.tsx')
+ const list = () => next.render({...input, filter:'me'})
+ assert(nodes(list()).some(node => node.props.children === '取消并编辑'))
+ review.status = 'approved'; api.fireTimers(1000)
+ await second(); api.fireTimers(1000)
+ await until(() => !draft.read().posting)
+ assert.equal(publish().length, 1); assert.equal(ui.afterUnmount, 0)
+ assert.equal(draft.read().text, ''); assert(!nodes(list()).some(node => node.props.children === '取消并编辑'))
+ next.unmount(); close()
+})
+
+test('a real page exit leaves a saved photo draft editable on restart, without approval to publish it in the new lifetime', async () => {
+ const {session, api, device, ctx, publish, close} = await reviewingPost()
+ session.dispatch('pagehide'); close(); await settle()
+ const restarted = await harness('moments.tsx', undefined, new Map(), {device})
+ const draft = restarted.sessionDraft('account.' + ctx.accountId, ctx.accountId, ctx.sessionId)
+ await settle(); api.fireTimers(1000); await settle()
+ assert.equal(draft.read().text, '我的配图'); assert.equal(draft.read().images.length, 2)
+ assert.equal(draft.read().device, 'idle'); assert.equal(draft.read().review, undefined)
+ assert.equal(draft.read().posting, false); assert.equal(publish().length, 0)
+ restarted.unmount()
+})
+
+test('a denied post upload requests in-editor photo permission without publishing or sending the user to settings',async()=>{
+ const ctx=makeContext(),calls=[]
+ const h=await harness('serviceSocial.ts',async route=>{ calls.push(route); return denied(403,'PHOTO_STORAGE_PERMISSION_REQUIRED') })
+ const state=h.render(ctx,[])
+ let requested=0
+ const review={signal:new AbortController().signal,current:()=>true,permissionRequired(){ requested++ }}
+ assert.equal(await state.service.post('照片草稿',[photoSource('one')],undefined,review),false)
+ assert.equal(requested,1)
+ assert.deepEqual(calls,['/v1/media'])
+ assert(!h.render(ctx,[]).notice)
+ h.unmount()
 })

@@ -179,8 +179,14 @@ class MediaController {
     }
   }
 
+  private async uploadWriter(r: Request) {
+    const writer = await this.writer(r)
+    if (writer.session.enforcement?.publishingRestricted) throw new MediaError(403, 'PUBLISHING_RESTRICTED')
+    return writer
+  }
+
   @Post() async create(@Req() r: Request, @Body() body: unknown) {
-    const a = await this.writer(r)
+    const a = await this.uploadWriter(r)
 
     return {
       data: await this.store.create(
@@ -216,7 +222,7 @@ class MediaController {
 
     @Res({ passthrough: true }) response: Response,
   ) {
-    const a = await this.writer(r)
+    const a = await this.uploadWriter(r)
 
     if (!Buffer.isBuffer(body)) throw invalid()
 
@@ -248,7 +254,7 @@ class MediaController {
 
     @Res({ passthrough: true }) response: Response,
   ) {
-    const a = await this.writer(r),
+    const a = await this.uploadWriter(r),
       x = object(body, ["uploadSlotId"])
 
     return tagged(
@@ -273,7 +279,7 @@ class MediaController {
 
     @Body() body: unknown,
   ) {
-    const a = await this.writer(r)
+    const a = await this.uploadWriter(r)
 
     if (body !== undefined) object(body, [])
 
@@ -439,6 +445,13 @@ class InternalMediaController {
 
     @Inject(MediaStore) readonly store: MediaStore,
   ) {}
+  @Get('media-reviews/:id/violation')
+  async violation(@Req() request: Request, @Param('id') id: string) {
+    secret(request, this.config.contentReviewToken)
+    if (Object.keys(request.query).length) throw invalid()
+    return { data: await this.store.moderation.violation(identifier(id)) }
+  }
+
   @Post('people/drafts/:id/voice-bindings') @HttpCode(200) async bindVoice(@Req()r:Request,@Param('id')id:string,@Body()body:unknown){secret(r,this.config.peopleToken);if(Object.keys(r.query).length)throw invalid();const v=object(body,['voiceId']);return{data:await this.store.voices.bind(identifier(r.get('X-Xijie-Account-Id')),identifier(id),identifier(v.voiceId))}}
 
   @Post('conversations/:conversationId/messages/:clientMessageId/media-bindings') @HttpCode(200) async bindConversation(@Req() r:Request,@Param('conversationId') conversationId:string,@Param('clientMessageId') clientMessageId:string,@Body() body:unknown){
@@ -470,12 +483,13 @@ class InternalMediaController {
   ) {
     secret(r, this.config.peopleToken)
 
-    const x = object(body, ["mediaIds"])
+    const x = object(body, ["mediaIds", "allowPending"])
 
     if (
+      (x.allowPending !== undefined && x.allowPending !== true) ||
       !Array.isArray(x.mediaIds) ||
       x.mediaIds.length > 6 ||
-      new Set(x.mediaIds).size !== x.mediaIds.length
+      new Set(x.mediaIds.map(id => identifier(id).toLowerCase())).size !== x.mediaIds.length
     )
       throw invalid()
 
@@ -484,6 +498,7 @@ class InternalMediaController {
         identifier(r.get("X-Xijie-Account-Id")),
         identifier(id),
         x.mediaIds.map(identifier),
+        x.allowPending === true,
       ),
     }
   }

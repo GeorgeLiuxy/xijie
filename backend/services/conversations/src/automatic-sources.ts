@@ -10,7 +10,9 @@ type ContextRow={id:string;version:number;author_kind:'self'|'persona';text:stri
 // Classification is part of source eligibility, not an eventual cleanup step.
 // New pipeline text remains private to that pipeline until a successful plain
 // chat decision with no event lineage. Failed/unknown decisions are not chat.
-const automaticSourceEligible=`NOT j.direct_chat_only AND m.source_domain='private_text' AND j.failure_code IS DISTINCT FROM '${SELF_HARM_SUPPORT_REQUIRED}' AND j.world_event_context_refs='[]'::jsonb AND
+const automaticSourceEligible=`NOT j.direct_chat_only AND m.source_domain='private_text' AND j.failure_code IS DISTINCT FROM '${SELF_HARM_SUPPORT_REQUIRED}'
+ AND j.failure_code IS DISTINCT FROM 'MODEL_EXECUTION_UNAVAILABLE' AND j.failure_code IS DISTINCT FROM 'MODEL_NOT_CONFIGURED'
+ AND j.world_event_context_refs='[]'::jsonb AND
  ((j.world_action_authorization_version IS NULL AND j.world_action_decision IS NULL)
   OR(j.world_action_authorization_version>0 AND j.world_action_decision='chat' AND j.state='succeeded'))`
 export function automaticEventQuery(query:Record<string,unknown>){

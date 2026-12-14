@@ -4,6 +4,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url'
 import {parseEnv} from 'node:util'
 import {spawn} from 'node:child_process'
 import {publicAppOrigin} from './android-links.mjs'
+import {validateRightsDeployment} from './rights-ready.mjs'
 
 const repo=resolve(dirname(fileURLToPath(import.meta.url)),'../..')
 const entrypoints={identity:['main','rights-worker','reports-worker'],people:['main'],conversations:['main','worker'],memories:['main','worker','automatic-worker'],social:['main','echo-worker','albums-worker'],media:['main','worker'],gifts:['main','worker','return-worker']}
@@ -34,15 +35,20 @@ export async function plan(filename){
   if(serviceDatabases.has(p.service)&&serviceDatabases.get(p.service)!==destination)throw new Error('A service and its workers must use the same dedicated database')
   serviceDatabases.set(p.service,destination)
   databases.set(destination,p.service)
-  for(const [key,value]of Object.entries(env))if(key.endsWith('_SERVICE_TOKEN')&&value){
+  if(env.XIJIE_LOGIN_POLICY_TOKEN !== undefined &&
+    (p.service !== 'identity' || !/^[a-f0-9]{64}$/.test(env.XIJIE_LOGIN_POLICY_TOKEN))) throw new Error('Invalid identity login policy credential')
+  if (p.service !== 'identity' && ['XIJIE_ACCOUNT_SECRET','XIJIE_ACCOUNT_EMAIL_URL','XIJIE_ACCOUNT_EMAIL_TOKEN','XIJIE_ACCOUNT_PASSWORDLESS_EMAIL_ENABLED','XIJIE_ACCOUNT_RESEND_API_KEY','XIJIE_ACCOUNT_EMAIL_FROM'].some(k=>env[k]!==undefined))
+   throw new Error('Account credentials belong to the identity service')
+  for(const [key,value]of Object.entries(env))if((key.endsWith('_SERVICE_TOKEN')||key==='XIJIE_LOGIN_POLICY_TOKEN'||key==='XIJIE_ACCOUNT_SECRET')&&value){
    if(!/^[a-f0-9]{64}$/i.test(value))throw new Error('Invalid independent service credential')
    const normalized=value.toLowerCase()
    if(roleTokens.has(key)&&roleTokens.get(key)!==normalized||tokenRoles.has(normalized)&&tokenRoles.get(normalized)!==key)throw new Error('Service role credentials must be independent and consistent across processes')
    roleTokens.set(key,normalized);tokenRoles.set(normalized,key)
   }
-  const cwd=resolve(repo,'backend/services',p.service),entry=resolve(cwd,'dist',p.entry+'.js')
-  await stat(entry)
-  result.push({...p,cwd,entry,env})
+  const cwd=resolve(repo,'backend/services',p.service),executable=resolve(cwd,'dist',p.entry+'.js')
+  await stat(executable)
+  // Keep the logical entry name available to all cross-process validators.
+  result.push({...p,cwd,executable,env})
  }
  if(!result.length)throw new Error('No runtime process is enabled')
  validatePlayWorkers(result)
@@ -53,7 +59,9 @@ async function check(items){
   const configUrl = pathToFileURL(resolve(item.cwd,'dist/config.js'))
   const rights = item.service === 'identity' && item.env.DATA_RIGHTS_ENABLED === 'true'
     ? `(await import(${JSON.stringify(new URL('rights-config.js',configUrl).href)})).readRightsConfig(config);` : ''
-  const code=`try{const m=await import(${JSON.stringify(configUrl.href)});const config=m.readConfig();${rights}}catch{console.error('Configuration validation failed for ${item.id}. Check private environment fields.');process.exitCode=1}`
+  const account = item.service === 'identity' && item.entry === 'main'
+    ? `(await import(${JSON.stringify(new URL('account-credentials.js',configUrl).href)})).accountConfig();` : ''
+  const code=`try{const m=await import(${JSON.stringify(configUrl.href)});const config=m.readConfig();${rights}${account}}catch{console.error('Configuration validation failed for ${item.id}. Check private environment fields.');process.exitCode=1}`
   await new Promise((ok,bad)=>{const child=spawn(process.execPath,['--input-type=module','-e',code],{cwd:item.cwd,env:item.env,windowsHide:true,stdio:['ignore','ignore','inherit']});child.on('error',bad);child.on('exit',n=>n===0?ok():bad(new Error('Service configuration rejected')))})
  }
 }
@@ -128,11 +136,16 @@ function validatePlayAccountServices(items) {
 async function main(){
  const [command,...args]=process.argv.slice(2),index=args.indexOf('--config')
  const play = command === 'check-play'
- if (!['check','check-play','start','migrate'].includes(command) || index !== 0 || !args[1]
+ if (!['check','check-play','check-rights','start','migrate'].includes(command) || index !== 0 || !args[1]
      || (play ? args.length !== 4 || args[2] !== '--origin' || !args[3] : args.length !== 2)) {
-  throw new Error('Usage: node deploy/production/launch.mjs check|start|migrate --config FILE or check-play --config FILE --origin ORIGIN')
+  throw new Error('Usage: node deploy/production/launch.mjs check|check-rights|start|migrate --config FILE or check-play --config FILE --origin ORIGIN')
  }
  const items=await plan(args[index+1]);await check(items)
+ if (command === 'check-rights') {
+  validateRightsDeployment(items)
+  console.log('Static data rights configuration passed. Run check-db with the worker environment and check-routes with the API environment before acceptance.')
+  return
+ }
  if (play) {
   validatePlayDeployment(items, args[3])
   console.log('Static Play deployment configuration passed. Domain ownership, app signing and live login are not verified.')
@@ -147,7 +160,7 @@ async function main(){
  const children=[],completed=[];let stopping=false
  const stop=()=>{if(stopping)return;stopping=true;for(const child of children)if(child.exitCode===null)child.kill('SIGTERM')}
  process.once('SIGINT',stop);process.once('SIGTERM',stop)
- for(const item of items){const child=spawn(process.execPath,[item.entry],{cwd:item.cwd,env:item.env,windowsHide:true,stdio:'inherit'});children.push(child);completed.push(new Promise(resolve=>{child.once('error',()=>{process.exitCode=1;stop();resolve()});child.once('exit',code=>{if(!stopping){process.exitCode=code||1;console.error('Runtime process exited: '+item.id);stop()}resolve()})}))}
+ for(const item of items){const child=spawn(process.execPath,[item.executable],{cwd:item.cwd,env:item.env,windowsHide:true,stdio:'inherit'});children.push(child);completed.push(new Promise(resolve=>{child.once('error',()=>{process.exitCode=1;stop();resolve()});child.once('exit',code=>{if(!stopping){process.exitCode=code||1;console.error('Runtime process exited: '+item.id);stop()}resolve()})}))}
  console.log('Private production processes launched; loopback listeners only. TLS ingress is managed separately.')
  await Promise.all(completed)
 }

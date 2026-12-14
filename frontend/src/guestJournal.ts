@@ -29,6 +29,9 @@ function stored(value: unknown): GuestJournal | undefined {
     || journal.transfer !== undefined && (!journal.owner || !journal.transfer || !uuid.test(journal.transfer.personId)
       || journal.transfer.memoryId !== undefined && !uuid.test(journal.transfer.memoryId)
       || !journal.transfer.memoryId && !journal.original)) throw new Error('Unreadable guest journal')
+  // Previous builds retained a completed, account-bound record in the only
+  // guest slot. It has no more work to resume and must not block a new draft.
+  if (journal.owner && journal.personHandoff && !journal.original && journal.personDraft && 'id' in journal.personDraft) return
   return journal
 }
 
@@ -83,18 +86,35 @@ export function watchGuestJournal(listener: () => void) {
   }
 }
 
-export function saveGuestPerson(name: string, story: string, expectedId?: string) {
+export class GuestJournalChanged extends Error {}
+
+// The same guestId can hold many revisions. Compare the material the user
+// actually reviewed in the same IndexedDB write transaction as the claim.
+function reviewed(current: GuestJournal | undefined, expected: GuestJournal) {
+  if (!current || current.guestId !== expected.guestId || current.owner !== expected.owner ||
+      current.name !== expected.name || current.story !== expected.story ||
+      current.original?.id !== expected.original?.id || current.original?.title !== expected.original?.title ||
+      current.original?.body !== expected.original?.body || current.personHandoff !== expected.personHandoff ||
+      current.transfer?.personId !== expected.transfer?.personId || current.transfer?.memoryId !== expected.transfer?.memoryId)
+    throw new GuestJournalChanged('Guest material changed')
+  return current
+}
+
+export function saveGuestPerson(name: string, story: string, expected?: GuestJournal) {
   return change(current => {
-    if (current?.guestId !== expectedId || current?.owner || !field(name, 80) || !field(story, 20000)) throw new Error('Guest person cannot be saved')
+    if (expected) reviewed(current, expected)
+    else if (current) throw new GuestJournalChanged('Guest material changed')
+    if (current?.owner || !field(name, 80) || !field(story, 20000)) throw new Error('Guest person cannot be saved')
     return { ...current, guestId: current?.guestId ?? crypto.randomUUID(), name: name.trim(), story: story.trim() }
   })
 }
 
-export function saveGuestOriginal(guestId: string, title: string, body: string) {
+export function saveGuestOriginal(expected: GuestJournal, title: string, body: string) {
   return change(current => {
+    const prior = reviewed(current, expected)
     const displayTitle = title.trim() || guestMemoryTitle(body)
-    if (current?.guestId !== guestId || current.owner || !field(displayTitle, 120) || !field(body, 10000)) throw new Error('Guest original cannot be saved')
-    return { ...current, original: { id: current.original?.id ?? crypto.randomUUID(), title: displayTitle, body: body.trim() } }
+    if (prior.owner || !field(displayTitle, 120) || !field(body, 10000)) throw new Error('Guest original cannot be saved')
+    return { ...prior, original: { id: prior.original?.id ?? crypto.randomUUID(), title: displayTitle, body: body.trim() } }
   })
 }
 
@@ -106,9 +126,7 @@ export function guestMemoryTitle(body: string) {
 
 export function clearGuestJournal(expected: GuestJournal) {
   return change(current => {
-    if (!current || current.owner || current.guestId !== expected.guestId || current.name !== expected.name || current.story !== expected.story
-      || current.original?.id !== expected.original?.id || current.original?.title !== expected.original?.title || current.original?.body !== expected.original?.body)
-      throw new Error('Guest material changed')
+    if (reviewed(current, expected).owner) throw new GuestJournalChanged('Guest material changed')
     return undefined
   })
 }
@@ -118,8 +136,11 @@ function own(current: GuestJournal | undefined, guestId: string, accountId: stri
   return { ...current, owner: accountId }
 }
 
-export function acceptGuestPerson(guestId: string, accountId: string) {
-  return change(current => own(current, guestId, accountId))
+export function acceptGuestPerson(expected: GuestJournal, accountId: string, authorized: () => boolean) {
+  return change(current => {
+    if (!authorized()) throw new GuestJournalChanged('Guest transfer unavailable')
+    return own(reviewed(current, expected), expected.guestId, accountId)
+  })
 }
 
 export function prepareGuestPersonDraft(guestId: string, accountId: string, body: DraftBody) {
@@ -149,9 +170,10 @@ export function completeGuestPerson(guestId: string, accountId: string, draftId:
   })
 }
 
-export function beginGuestTransfer(guestId: string, accountId: string, personId: string) {
+export function beginGuestTransfer(expected: GuestJournal, accountId: string, personId: string, authorized: () => boolean) {
   return change(current => {
-    const owned = own(current, guestId, accountId)
+    if (!authorized()) throw new GuestJournalChanged('Guest transfer unavailable')
+    const owned = own(reviewed(current, expected), expected.guestId, accountId)
     if (!uuid.test(personId) || !owned.original || owned.transfer && owned.transfer.personId !== personId) throw new Error('Guest transfer changed')
     return { ...owned, transfer: owned.transfer ?? { personId } }
   })

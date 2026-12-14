@@ -1,4 +1,5 @@
 import 'reflect-metadata'
+import { processPhotoUpdates } from './photo-updates.js'
 import { NestFactory } from '@nestjs/core'
 import { Pool } from 'pg'
 import { readConfig } from './config.js'
@@ -26,6 +27,16 @@ try {
   app.useGlobalFilters(new PeopleErrors())
   app.enableShutdownHooks()
   await app.listen(config.port, config.host)
+  let scanningPhotos=false
+  const scanPhotos=async()=>{
+    if(scanningPhotos)return
+    scanningPhotos=true
+    try{await processPhotoUpdates(store,config)}
+    catch{console.error('Pending person photos could not be checked. They will be retried.')}
+    finally{scanningPhotos=false}
+  }
+  void scanPhotos()
+  const photoTimer=setInterval(()=>void scanPhotos(),5000).unref()
   const reminderStore=new ReminderStore(pool)
   let scanningReminders=false
   const scanReminders=async()=>{if(scanningReminders)return;scanningReminders=true;try{await reminderStore.tick(account=>reminderAccount(config,account))}catch{console.error('Due person reminders could not be checked. They will be retried.')}finally{scanningReminders=false}}
@@ -34,7 +45,7 @@ try {
   const cleanup = setInterval(() => {
     void store.sweepCommands().catch(() => console.error('Expired draft idempotency records could not be cleared.'))
   }, 60 * 60_000).unref()
-  app.getHttpServer().once('close', () => { clearInterval(cleanup);clearInterval(reminderTimer); void pool.end() })
+  app.getHttpServer().once('close', () => { clearInterval(cleanup);clearInterval(reminderTimer);clearInterval(photoTimer); void pool.end() })
   console.log('People service listening on ' + config.host + ':' + config.port)
 } catch (error) {
   await pool.end()

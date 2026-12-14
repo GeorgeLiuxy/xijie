@@ -133,12 +133,23 @@ function securityMetadata(domain, rowsByTable) {
   const operational = new Set(['chat_reply_speech','call_sessions','call_grants','person_voice_assets','person_voice_jobs','person_voice_upload_slots','model_executions','content_reports','person_reminder_settings','commerce_operator_commands','financial_retention_records','shared_album_adoptions','shared_album_rewards','shared_album_source_cleanup','referral_links','referral_join_intents','referral_auth_bindings','story_jobs','offline_life_plans','offline_life_runs','commerce_reconciliation_jobs','app_sessions','auth_attempts','app_session_slots','auth_sms_challenges','generation_jobs','photo_reply_jobs','letter_reply_jobs','gather_reply_jobs','gather_reply_slots','memory_generation_jobs','automatic_memory_jobs','social_generation_jobs','memory_candidates','data_exports','data_export_grants','data_request_receipts','data_requests','media_jobs','media_upload_slots','gifts_jobs','gift_return_jobs','gift_received_projection_jobs'])
   for(const name of ['encounter_plans','native_auth_handoffs','native_wechat_transactions','auth_password_logins','auth_password_challenges','auth_credential_fences'])operational.add(name)
   operational.add('media_moderation_cases')
+  operational.add('person_photo_updates')
   operational.add('play_environment')
   const resourceKinds = { shared_albums:'shared_album',shared_album_contributions:'shared_album_contribution',shared_album_commands:'shared_album_command',shared_album_decisions:'shared_album_decision',shared_album_adoptions:'shared_album_adoption',shared_album_rewards:'shared_album_reward',shared_album_source_cleanup:'shared_album_source_cleanup',shared_memory_receipts:'shared_memory_receipt', referral_links:'referral_link',referral_commands:'referral_command',referral_join_intents:'referral_join_intent',referral_auth_bindings:'referral_auth_binding',referral_attributions:'referral_attribution',referral_reward_awards:'referral_reward_award',referral_reward_receipts:'referral_reward_receipt',album_reward_receipts:'album_reward_receipt',commerce_quotes:'commerce_quote',commerce_orders:'commerce_order',commerce_payment_attempts:'commerce_payment_attempt',commerce_refunds:'commerce_refund',commerce_refund_reservations:'commerce_refund_reservation',commerce_verified_evidence:'commerce_verified_evidence',commerce_commands:'commerce_command',commerce_reconciliation_jobs:'commerce_reconciliation_job',story_branches:'story_branch',story_messages:'story_message',story_jobs:'story_job',story_events:'story_event',offline_life_plans:'offline_life_plan',offline_life_runs:'offline_life_run', person_world_events:'person_world_event',persons:'person',person_drafts:'person_draft',person_world_movements:'person_world_movement',messages:'message',memories:'memory',memory_candidates:'memory_candidate',generation_jobs:'generation_job',memory_generation_jobs:'memory_generation_job',automatic_memory_sources:'automatic_memory_source',automatic_memory_entries:'automatic_memory_entry',automatic_memory_jobs:'automatic_memory_job',automatic_memory_receipts:'automatic_memory_receipt',data_requests:'data_request',auth_identities:'identity',account_erasure_fences:'erasure',memory_account_write_gates:'erasure',memory_erasure_receipts:'erasure_receipt',posts:'post',post_comments:'post_comment',post_reactions:'post_reaction',social_person_sync:'social_person_sync',social_account_write_gates:'erasure',social_generation_jobs:'social_generation_job',social_memory_sources:'social_memory_source',social_memory_receipts:'social_memory_receipt',social_memory_event_acks:'social_memory_event_ack' }
-  Object.assign(resourceKinds,{call_sessions:'voice_call',call_grants:'voice_call_grant',person_draft_voice:'person_voice_binding',person_draft_voice_epochs:'person_voice_epoch',person_voice_assets:'person_voice',person_voice_jobs:'person_voice_job',person_voice_upload_slots:'person_voice_upload_slot',person_voice_grants:'person_voice_grant',person_voice_commands:'person_voice_command',memory_import_batches:'memory_import_batch',memory_import_items:'memory_import_item',account_profile_commands:'account_profile_command',model_execution_days:'model_execution_day',model_executions:'model_execution',content_reports:'content_report',content_report_commands:'content_report_command',content_report_audit:'content_report_audit',person_reminder_settings:'person_reminder_setting',person_reminder_notifications:'person_reminder_notification',person_reminder_commands:'person_reminder_command',commerce_operator_commands:'commerce_operator_command',financial_retention_records:'financial_retention',social_commands:'social_command'})
+  Object.assign(resourceKinds,{call_sessions:'voice_call',call_grants:'voice_call_grant',person_draft_voice:'person_voice_binding',person_draft_voice_epochs:'person_voice_epoch',person_voice_assets:'person_voice',person_voice_jobs:'person_voice_job',person_voice_upload_slots:'person_voice_upload_slot',person_voice_grants:'person_voice_grant',person_voice_commands:'person_voice_command',memory_import_batches:'memory_import_batch',memory_import_items:'memory_import_item',account_profile_commands:'account_profile_command',model_execution_days:'model_execution_day',model_memory_account_days:'model_memory_account_day',model_executions:'model_execution',content_reports:'content_report',content_report_commands:'content_report_command',content_report_audit:'content_report_audit',person_reminder_settings:'person_reminder_setting',person_reminder_notifications:'person_reminder_notification',person_reminder_commands:'person_reminder_command',commerce_operator_commands:'commerce_operator_command',financial_retention_records:'financial_retention',social_commands:'social_command'})
+  Object.assign(resourceKinds,{governance_actions:'governance_action'})
+  const governanceOwners=new Map((rowsByTable.get('public.governance_actions')??[]).map(record=>{
+    const row=decoded(record,'public.governance_actions')
+    return [row.id,row.account_id]
+  }))
   Object.assign(resourceKinds,{media_moderation_cases:'media_moderation_case',media_moderation_commands:'media_moderation_command',media_moderation_audit:'media_moderation_audit'})
   for (const [name, records] of rowsByTable) {
     const table = name.split('.').at(-1)
+    if(table==='person_photo_updates')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{
+      const row=decoded(record,name)
+      if(row.state==='pending')delete row.next_check
+      return stable(row)
+    }))})
     if(table==='play_environment')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='chat_reply_speech')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
     if(table==='person_voice_assets')core.push({name:name+':provenance',count:records.length,digest:digestRecords(records.map(record=>{const row=decoded(record,name);delete row.recovery_blocked;return stable(row)}))})
@@ -151,6 +162,11 @@ function securityMetadata(domain, rowsByTable) {
     if (!operational.has(table) && table !== 'accounts' && !(domain === 'logto' && logtoSessionTables.has(table))) core.push({ name, count: records.length, digest: digestRecords(records) })
     for (const record of records) {
       const row = decoded(record, name)
+      if(table==='person_photo_updates')resources.push({accountId:row.account_id,kind:'person_photo_update',id:row.draft_id,version:row.photo_version,state:row.state,digest:hash(record)})
+      if (table === 'governance_events') resources.push({
+        accountId:governanceOwners.get(row.action_id),kind:'governance_event',id:row.action_id+':'+row.version,
+        version:row.version,state:'recorded',digest:hash(record)
+      })
       if (table === 'encounter_events') {
         for (const owner of [row.a_account,row.b_account]) resources.push({accountId:owner,kind:'encounter_event',id:row.id,version:1,state:'recorded',digest:hash(record)})
       }
@@ -158,7 +174,7 @@ function securityMetadata(domain, rowsByTable) {
       if (table.endsWith('_schema_migrations')) migrations.push({ table:name, name:row.name, sha256:row.sha256, appliedAt:row.applied_at })
       if (domain === 'identity' && table === 'accounts') accounts.push({ id:row.id, status:states.has(row.status)?row.status:'unknown', version:row.version, accessVersion:row.access_version })
       const kind = resourceKinds[table] ?? ({photo_reply_jobs:'photo_reply_job',message_media:'message_media',media_conversation_grants:'media_conversation_grant',gather_reply_jobs:'gather_reply_job',gather_reply_participants:'gather_participant',gather_reply_slots:'gather_reply_slot',letters:'letter',letter_reply_jobs:'letter_reply_job',letter_replies:'letter_reply',letter_read_cursors:'letter_read_cursor',gift_delivery_photos:'gift_delivery_photo',gift_photo_commands:'gift_photo_command',gift_return_jobs:'gift_return_job',gift_received_projection_jobs:'gift_received_projection_job',received_gifts:'received_gift',gift_notifications:'gift_notification',gift_mutation_receipts:'gift_mutation_receipt',gifts_jobs:'gift_job',gift_deliveries:'gift_delivery',asset_lots:'asset_lot',ledger_transactions:'ledger_transaction',ledger_entries:'ledger_entry',gifts_account_write_gates:'erasure',gifts_erase_receipts:'erasure_receipt',media_objects:'media',media_upload_slots:'media_upload_slot',media_use_grants:'media_use_grant',media_person_grants:'media_person_grant',media_gift_grants:'media_gift_grant',person_draft_media:'person_draft_media',media_jobs:'media_job',media_account_write_gates:'erasure',media_erase_receipts:'erasure_receipt',post_media:'post_media'}[table]) ?? (domain === 'logto' && table === 'users' ? 'provider_user' : undefined)
-      if (kind) resources.push({ accountId:row.account_id ?? (table === 'users' ? row.id : null), kind, id:row.id ?? (['person_draft_voice','person_draft_voice_epochs'].includes(table)?row.draft_id:table==='person_voice_grants'?row.voice_id:table==='person_voice_commands'?row.operation+':'+row.idempotency_key:table==='memory_import_items'?row.batch_id+':'+row.item_id:table==='model_execution_days'?row.utc_day:table==='person_reminder_settings'?row.person_id:['account_profile_commands','person_reminder_commands'].includes(table)?row.idempotency_key:table==='content_report_commands'?row.operation+':'+row.idempotency_key:table==='social_commands'?row.operation+':'+row.target+':'+row.idempotency_key:table==='shared_album_commands'?hash(stable([row.actor,row.idempotency_key])):table==='shared_album_rewards'?row.album_id:['shared_album_adoptions','shared_album_source_cleanup','shared_memory_receipts'].includes(table)?row.contribution_id:table==='referral_commands'?row.idempotency_key:table==='referral_auth_bindings'?row.attempt_id:table==='referral_reward_receipts'?(domain==='identity'?row.attribution_id:row.referral_id)+':'+row.role:table==='commerce_commands'?row.acceptance_key:table==='commerce_refund_reservations'?row.refund_id+':'+row.lot_id:table==='offline_life_plans'?row.person_id:table==='message_media'?row.message_id:table==='media_conversation_grants'?row.media_id:table==='gather_reply_participants'||table==='gather_reply_slots'?row.job_id+':'+row.person_id:table==='letter_read_cursors'?row.person_id:table==='gift_mutation_receipts'||table==='gift_photo_commands'?row.acceptance_key:table==='gift_delivery_photos'?row.delivery_id:table==='ledger_entries'?row.transaction_id+':'+row.line_no:table==='automatic_memory_receipts'?row.origin+':'+row.event_id:table==='social_person_sync'?row.person_id:table==='post_reactions'?row.post_id:table==='post_media'?row.post_id+':'+row.media_id:table==='media_gift_grants'?row.media_id+':'+row.photo_version:table==='media_use_grants'||table==='media_person_grants'?row.media_id:table==='person_draft_media'?row.draft_id+':'+row.media_id:table==='social_memory_sources'?row.memory_id:table==='social_memory_receipts'||table==='social_memory_event_acks'?row.event_id:row.account_id),
+      if (kind) resources.push({ accountId:row.account_id ?? (table === 'users' ? row.id : null), kind, id:row.id ?? (['person_draft_voice','person_draft_voice_epochs'].includes(table)?row.draft_id:table==='person_voice_grants'?row.voice_id:table==='person_voice_commands'?row.operation+':'+row.idempotency_key:table==='memory_import_items'?row.batch_id+':'+row.item_id:['model_execution_days','model_memory_account_days'].includes(table)?row.utc_day:table==='person_reminder_settings'?row.person_id:['account_profile_commands','person_reminder_commands'].includes(table)?row.idempotency_key:table==='content_report_commands'?row.operation+':'+row.idempotency_key:table==='social_commands'?row.operation+':'+row.target+':'+row.idempotency_key:table==='shared_album_commands'?hash(stable([row.actor,row.idempotency_key])):table==='shared_album_rewards'?row.album_id:['shared_album_adoptions','shared_album_source_cleanup','shared_memory_receipts'].includes(table)?row.contribution_id:table==='referral_commands'?row.idempotency_key:table==='referral_auth_bindings'?row.attempt_id:table==='referral_reward_receipts'?(domain==='identity'?row.attribution_id:row.referral_id)+':'+row.role:table==='commerce_commands'?row.acceptance_key:table==='commerce_refund_reservations'?row.refund_id+':'+row.lot_id:table==='offline_life_plans'?row.person_id:table==='message_media'?row.message_id:table==='media_conversation_grants'?row.media_id:table==='gather_reply_participants'||table==='gather_reply_slots'?row.job_id+':'+row.person_id:table==='letter_read_cursors'?row.person_id:table==='gift_mutation_receipts'||table==='gift_photo_commands'?row.acceptance_key:table==='gift_delivery_photos'?row.delivery_id:table==='ledger_entries'?row.transaction_id+':'+row.line_no:table==='automatic_memory_receipts'?row.origin+':'+row.event_id:table==='social_person_sync'?row.person_id:table==='post_reactions'?row.post_id:table==='post_media'?row.post_id+':'+row.media_id:table==='media_gift_grants'?row.media_id+':'+row.photo_version:table==='media_use_grants'||table==='media_person_grants'?row.media_id:table==='person_draft_media'?row.draft_id+':'+row.media_id:table==='social_memory_sources'?row.memory_id:table==='social_memory_receipts'||table==='social_memory_event_acks'?row.event_id:row.account_id),
         version:table==='person_world_movements'?row.world_version:row.version ?? 0, state:table==='media_moderation_cases'?row.state:table==='person_world_movements'?'committed':table==='post_reactions'?(row.active?'active':'inactive'):row.erased_at ? 'erased' : row.removed_at ? 'removed' : states.has(row.status ?? row.state) ? row.status ?? row.state : 'recorded', digest:hash(record) })
       if (table === 'current_consents') resources.push({ accountId:row.account_id,kind:'consent',id:row.purpose,version:row.authorization_version,state:'recorded',digest:hash(record) })
     }
@@ -202,7 +218,19 @@ export async function capture(runtime, target) {
   const selects = tables.map(t=>{
     // Compare Play ciphertext and bindings inside PostgreSQL. Only the row
     // digest and the quarantine control cross the database boundary.
+    // The semantic projection is deliberately omitted by pg_dump. Never serialize its vectors.
+    if(target.domain==='memories'&&t.schema==='public'&&t.name==='memory_semantic_index')return "SELECT 'public.memory_semantic_index' AS name,'[]'::jsonb AS records"
     let row='to_jsonb(r)'
+    // Unpublished selections are not photo grants. Keep the media list and
+    // change ID inside PostgreSQL, binding them to the per-draft digest.
+    if(target.domain==='people'&&t.name==='person_photo_updates'){
+      row="jsonb_build_object('account_id',r.account_id,'draft_id',r.draft_id,'photo_version',r.photo_version,'state',r.state,'next_check',r.next_check,'digest',encode(sha256(convert_to((to_jsonb(r)-'next_check')::text,'UTF8')),'hex'))"
+    }
+    // Appeal notes and reviewer identities stay inside PostgreSQL.
+    if(target.domain==='identity'&&['governance_actions','governance_events'].includes(t.name)){
+      const identity=t.name==='governance_actions'?"'id',r.id,'account_id',r.account_id":"'action_id',r.action_id"
+      row="jsonb_build_object("+identity+",'version',r.version,'digest',encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex'))"
+    }
     if(target.domain==='gifts'&&Object.hasOwn(playColumns,t.name)){
       row=t.name==='play_environment'
         ? "jsonb_build_object('recovery_blocked',r.recovery_blocked,'digest',encode(sha256(convert_to((to_jsonb(r)-'recovery_blocked')::text,'UTF8')),'hex'))"
@@ -279,6 +307,8 @@ export async function quarantine(runtime, target) {
         "UPDATE public.referral_join_intents SET closed_at=GREATEST(created_at,clock_timestamp()) WHERE closed_at IS NULL",'DELETE FROM public.referral_auth_bindings')
     }
     const modelTables=['model_execution_days','model_executions'];if(modelTables.some(n=>available.has('public.'+n))){required(modelTables);commands.push("UPDATE public.model_executions SET lease_until=claimed_at+interval '1 microsecond' WHERE finished_at IS NULL AND lease_until>clock_timestamp()")}
+    const governanceTables=['governance_actions','governance_events']
+    if(governanceTables.some(n=>available.has('public.'+n)))required(governanceTables)
     const reportTables=['content_reports','content_report_commands','content_report_audit'];if(reportTables.some(n=>available.has('public.'+n))){required(reportTables);commands.push("UPDATE public.content_reports SET recovery_blocked=true,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state='reviewing' AND NOT recovery_blocked")}
   } else if(target.domain==='conversations') {
     required(['generation_jobs','messages','conversations'])
@@ -317,6 +347,7 @@ export async function quarantine(runtime, target) {
     const importTables=['memory_import_batches','memory_import_items'];if(importTables.some(name=>available.has('public.'+name)))required(importTables)
     commands.push("UPDATE public.memory_generation_jobs SET state='blocked',lease_until=NULL,attempt_id=NULL,finished_at=GREATEST(created_at,clock_timestamp()),failure_code='RESTORE_REVIEW_REQUIRED',retryable=false,dispatch_generation=dispatch_generation+1,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state IN ('queued','running','failed')",
       "UPDATE public.memory_candidates SET state='withdrawn',version=version+1,state_changed_at=GREATEST(created_at,clock_timestamp()) WHERE state='ready'")
+    if(available.has('public.memory_semantic_index'))commands.push('DELETE FROM public.memory_semantic_index')
     const automaticTables=['automatic_memory_sources','automatic_memory_jobs','automatic_memory_entries','automatic_memory_receipts']
     if(automaticTables.some(name=>available.has('public.'+name))){
       // Pre-005 databases have none of these tables. A partial migration is unsafe.
@@ -365,7 +396,22 @@ export async function quarantine(runtime, target) {
     const financialTables=['financial_retention_records','commerce_operator_commands'];if(financialTables.some(n=>available.has('public.'+n))){required(financialTables);required(commerceTables);commands.push("UPDATE public.commerce_operator_commands SET state='blocked',lease_until=NULL,finished_at=GREATEST(created_at,clock_timestamp()),result_code='RESTORE_REVIEW_REQUIRED' WHERE state='running'","UPDATE public.commerce_reconciliation_jobs SET recovery_blocked=true WHERE state<>'succeeded' AND NOT recovery_blocked","UPDATE public.financial_retention_records SET recovery_blocked=true WHERE NOT recovery_blocked")}
     commands.push("UPDATE public.gifts_jobs SET state='blocked',attempt_id=NULL,lease_until=NULL,finished_at=GREATEST(created_at,clock_timestamp()),updated_at=GREATEST(updated_at,clock_timestamp()),failure_code='RESTORE_REVIEW_REQUIRED',version=version+1 WHERE state IN ('queued','running','failed')")
   }
-  else if(target.domain==='people'){required(['persons','person_drafts']);const voices=['person_draft_voice','person_draft_voice_epochs'];if(voices.some(n=>available.has('public.'+n)))required(voices);const reminderTables=['person_reminder_settings','person_reminder_notifications','person_reminder_commands'];if(reminderTables.some(n=>available.has('public.'+n))){required(reminderTables);commands.push("UPDATE public.person_reminder_settings SET enabled=false,next_check_at=NULL,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE enabled OR next_check_at IS NOT NULL")}}
+  else if(target.domain==='people'){
+    required(['persons','person_drafts'])
+    const voices=['person_draft_voice','person_draft_voice_epochs']
+    if(voices.some(n=>available.has('public.'+n)))required(voices)
+    const reminderTables=['person_reminder_settings','person_reminder_notifications','person_reminder_commands']
+    if(reminderTables.some(n=>available.has('public.'+n))){
+      required(reminderTables)
+      commands.push("UPDATE public.person_reminder_settings SET enabled=false,next_check_at=NULL,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE enabled OR next_check_at IS NOT NULL")
+    }
+    if(available.has('public.person_photo_updates')||before.migrations.some(m=>m.name==='012_person_photo_updates.sql')){
+      required(['person_draft_media','person_photo_updates'])
+      // The People worker claims only due rows. Freeze even future leases,
+      // retaining the exact selection without publishing or rejecting it.
+      commands.push("UPDATE public.person_photo_updates SET next_check='infinity' WHERE state='pending' AND next_check<>'infinity'")
+    }
+  }
   else if(target.domain==='logto') {
     counts.recognizedOidcStores=0
     counts.recognizedSessionExtensionStores=0
@@ -388,6 +434,10 @@ export async function quarantine(runtime, target) {
   const after=await capture(runtime,target)
   if(stable(before.core)!==stable(after.core))throw new Error('Recovery quarantine altered preserved business content')
   const assertions={ownedIsolatedTarget:true,coreContentUnchanged:true,queueJobsZero:after.queueCounts.every(queue=>queue.states.every(state=>state.count==='0'))}
+  if(target.domain==='memories'&&available.has('public.memory_semantic_index')){
+    const rows=await runtime.query(target,'SELECT count(*)::text AS memory_vectors FROM public.memory_semantic_index')
+    assertions.memoryIndexCleared=Number(rows[0]?.memory_vectors)===0
+  }
   if(target.domain==='identity'){
     const rows=await runtime.query(target,`SELECT (SELECT count(*) FROM public.accounts WHERE status='active')::text AS active_accounts,
       (SELECT count(*) FROM public.app_sessions WHERE status<>'revoked' OR reauthenticated_at IS NOT NULL)::text AS usable_sessions,
@@ -439,6 +489,10 @@ export async function quarantine(runtime, target) {
   if(target.domain==='identity'&&available.has('public.content_reports')){
     const rows=await runtime.query(target,"SELECT count(*)::text AS executable_report_actions FROM public.content_reports WHERE state='reviewing' AND NOT recovery_blocked")
     Object.assign(counts,rows[0]);assertions.reportActionsBlocked=rows[0].executable_report_actions==='0'||rows[0].executable_report_actions===0
+  }
+  if(target.domain==='people'&&available.has('public.person_photo_updates')){
+    const [row]=await runtime.query(target,"SELECT count(*)::text AS executable_photo_updates FROM public.person_photo_updates WHERE state='pending' AND next_check<>'infinity'")
+    Object.assign(counts,row);assertions.photoUpdatesStopped=String(row.executable_photo_updates)==='0'
   }
   if(target.domain==='people'&&available.has('public.person_reminder_settings')){
     const rows=await runtime.query(target,"SELECT count(*)::text AS executable_reminders FROM public.person_reminder_settings WHERE enabled OR next_check_at IS NOT NULL")

@@ -1,6 +1,8 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Bell, Eye, EyeSlash, Gift, MagnifyingGlass, Planet, Sparkle, Ticket, UserPlus } from '@phosphor-icons/react'
+import { Bell, Eye, EyeSlash, Gift, MagnifyingGlass, PencilSimpleLine, Planet, Sparkle, Ticket, UserPlus, WifiSlash } from '@phosphor-icons/react'
 import { conversationDate, conversationRows, serviceConversationRows } from './conversationList'
+import { hasConversationDraft } from './conversationHistory'
+import { atlasPlanets } from './atlas/AtlasCarousel'
 import { useConversationSearch, type ConversationAnchor, type SearchSession } from './serviceConversationSearch'
 import { useUnreadLetterReply, type ConversationSummary } from './serviceConversations'
 import { readConversationWorlds, type WorldCard } from './servicePeople'
@@ -11,6 +13,9 @@ import type { Chats, Person } from './model'
 import { I, NightCtx, haptic, useStatusTone } from './ui'
 import { useNativeBack } from './mobile/back'
 import { ContextSheet } from './mobile/ContextSheet'
+import type { HomeSnapshot, HomeRow } from './mobile/offlineHome'
+import { HomeCampaign } from './operations/HomeCampaign'
+import { StandingNotice } from './Governance'
 import './conversations.css'
 
 export type HomeRecommendation = 'atlas' | 'invite'
@@ -33,6 +38,8 @@ const recommendations = {
 const homePositions = new WeakMap<object, { owner: string; top: number }>()
 
 type HomeProps = {
+  suggestion?: (recent: Person) => React.ReactNode
+  cached?: HomeSnapshot
   returnKey?: object
   people: Person[]
   chats: Chats
@@ -42,6 +49,8 @@ type HomeProps = {
   searchSession?: SearchSession
   peopleLoad?: 'loading' | 'ready' | 'error'
   onRetryPeople?: () => void
+  connection?: 'offline' | 'stale' | 'retrying'
+  onRetrySummaries?: () => void
   canSeek?: boolean
   giftOwner: string
   query: string
@@ -51,6 +60,7 @@ type HomeProps = {
   onPrepareConversation?: () => void
   onGather: (world: WorldId, messageId?: number, anchor?: ConversationAnchor, worldId?: string) => void
   onSeek: () => void
+  onVisit?: (world: WorldId, personId?: number) => void
   onLetter: (id: number) => void
   onReadLetterReply?: (personId: number, letterId: string) => void
   onGuestTransfer?: () => void
@@ -102,7 +112,7 @@ function HomeGiftActivity({ giftOwner, people, chats, searching, onGiftActivity 
   </button>
 }
 
-export function Home({ returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', onRetryPeople, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates }: HomeProps) {
+export function Home({ cached, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
   const night = useContext(NightCtx)
@@ -124,6 +134,7 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
   }
   const [searchMode, setSearchMode] = useState<'closed' | 'open' | 'restored'>(() => query.trim() ? 'restored' : 'closed')
   const [actions, setActions] = useState(false)
+  const [detail, setDetail] = useState<HomeRow>()
   const [choice, setChoice] = useState<Choice | null>(null)
   const [recipientQuery, setRecipientQuery] = useState('')
   const actionGroup = useRef<HTMLDivElement>(null)
@@ -142,7 +153,8 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
   useEffect(() => {
     if (!searchSession || !missingWorlds.length) return
     const controller = new AbortController()
-    void readConversationWorlds(searchSession.sessionId, controller.signal, missingWorlds).then(worlds => {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)])
+    void readConversationWorlds(searchSession.sessionId, signal, missingWorlds).then(worlds => {
       if (!controller.signal.aborted) setSearchWorlds({ key: worldKey, worlds })
     }).catch(() => { if (!controller.signal.aborted) setSearchWorlds({ key: worldKey, worlds: [], failed: true }) })
     return () => controller.abort()
@@ -156,15 +168,33 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
   const circles = WORLD_IDS.filter(world => people.filter(p => p.world === world).length > 1)
   const searchOpen = searchMode !== 'closed'
   const searching = Boolean(query.trim())
+  const recent = !cached && !searchOpen && !searching && !hidePreviews && peopleLoad === 'ready' && !connection
+    ? rows.find(row => row.person)?.person : undefined
+  const firstWorld = !serviceAccount || conversationWorlds.some(w => w.code === 'tide' && w.enabled)
+    ? 'tide' : conversationWorlds.find(w => w.enabled)?.code
+  const drafts = useMemo(() => {
+    const ids = new Set<number>()
+    if (!hidePreviews && !searchOpen) for (const p of people) {
+      const thread = serviceAccount ? p.serverId : p.id
+      if (thread !== undefined && hasConversationDraft(giftOwner, thread, serviceAccount)) ids.add(p.id)
+    }
+    return ids
+  }, [people, giftOwner, serviceAccount, hidePreviews, searchOpen])
   const unreadLetter = useUnreadLetterReply(serviceAccount && onReadLetterReply && peopleLoad === 'ready' && people.length ? searchSession?.sessionId : undefined, searchSession?.onUnauthorized)
   const letterWriter = unreadLetter ? people.find(person => person.serverId === unreadLetter.personId) : undefined
-  const searchReady = !serviceAccount || !searching || search.status === 'ready' && worldsReady
+  const searchReady = !!cached || !serviceAccount || !searching || search.status === 'ready' && worldsReady
+  const titleFor = (row: HomeRow) => row.group ? t('gather.title', { world: t('world.' + row.world) }) : row.name
+  const previewFor = (row: HomeRow) => row.preview
+    ? (row.self ? (zh ? '我：' : 'You: ') : '') + row.preview : t('world.' + row.world)
+  const localRows = cached?.rows.filter(row => !searching ||
+    [titleFor(row), t('world.' + row.world), hidePreviews ? '' : row.preview].some(text =>
+      text.toLocaleLowerCase(lang).includes(query.trim().toLocaleLowerCase(lang))))
   const systemTitle = zh ? '系统通知' : 'System notices'
   const systemPreview = serviceSystemPreview ?? (serviceAccount
     ? (zh ? '查看通知' : 'View notices')
     : (zh ? '基础赠礼券已到账' : 'A standard gift voucher was added'))
   const showSystem = Boolean(onSystem && systemCount > 0 && [systemTitle, systemPreview].some(value => value.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
-  const rowCount = rows.length + Number(showSystem)
+  const rowCount = localRows?.length ?? rows.length + Number(showSystem)
   const write = zh ? '写消息' : 'Write a message'
   const clear = zh ? '清除搜索' : 'Clear search'
   const searchLabel = zh ? '搜索人物或消息' : 'Search people or messages'
@@ -267,7 +297,7 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
     </ContextSheet>
   }
 
-  return <><section ref={nativeBackRoot} className="meet-page" inert={!!choice} onKeyDown={event => {
+  return <><section ref={nativeBackRoot} className="meet-page" inert={!!choice || !!detail} onKeyDown={event => {
     if (searchOpen && event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault()
       closeSearch()
@@ -296,6 +326,7 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
           onKeyDown={e => { if (actions && e.key === 'Escape') { setActions(false); opener.current?.focus() } }}>
           <button ref={opener} className="meet-add" aria-expanded={actions} aria-controls={actions ? 'meet-actions' : undefined}
             aria-label={invitation?.unread ? moreWithInvite : moreLabel} onClick={() => {
+              if (cached) { onSeek(); return }
               if (!actions && invitation?.unread) invitation.onRead()
               haptic(6); setActions(!actions)
             }}><I.Plus />{invitation?.unread && <span className="meet-invite-dot" aria-hidden />}</button>
@@ -321,7 +352,22 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
         </div>
       </div>}
     </header>
+    {connection && <div className="meet-connection mx-5 mb-2 flex items-center gap-2 rounded-2xl bg-paper/75 px-3 text-[13px] leading-5 text-ink-soft">
+      {connection === 'offline' && <WifiSlash size={18} className="shrink-0" aria-hidden />}
+      <p role="status" className="flex-1 py-2">{cached && connection === 'offline'
+        ? (zh ? '网络不可用，显示本机内容。联网后自动更新。' : 'Offline. Showing saved content until you reconnect.')
+        : cached && connection === 'stale'
+        ? (zh ? '暂时连不上，正在显示本机内容。' : 'Unable to connect. Showing saved content.')
+        : connection === 'offline'
+        ? (zh ? '网络已断开，联网后会自动更新。' : 'Offline. Updates will resume when connected.')
+        : connection === 'retrying' ? (zh ? '正在更新对话…' : 'Refreshing conversations…')
+        : (zh ? '对话暂时未能更新。' : 'Could not refresh conversations.')}</p>
+      {connection === 'stale' && <button type="button" className="min-h-11 min-w-11 font-medium text-sky-deep" onClick={onRetrySummaries}>
+        {zh ? '重试' : 'Try again'}
+      </button>}
+    </div>}
     <div ref={homeList} className="meet-list meet-home-list scroll-quiet">
+      {!searching && !cached && <StandingNotice />}
       {searching && searchReady && (!serviceAccount || peopleLoad === 'ready' || people.length > 0) && <div className="meet-count" aria-live="polite" aria-atomic="true">
         <h2>{zh ? '搜索结果' : 'Search results'}</h2>
         <span aria-hidden="true" className="meet-rule" /><span>{String(rowCount).padStart(2, '0')}</span>
@@ -336,12 +382,25 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
         <span className="meet-copy"><b>{zh ? '找回访客时写的回忆' : 'Bring back your guest memory'}</b>
           <small>{zh ? '先查看，再决定是否保存到这里' : 'Review it before keeping it here'}</small></span>
       </button>}
+      {!cached && !searchOpen && !searching && <HomeCampaign zh={zh} />}
+      {localRows?.map((row, index) => <button key={index} className="meet-row meet-conversation" onClick={() => setDetail(row)}>
+        {row.group ? <span className="meet-circle"><I.Gather /></span> :
+          <span className="contents" aria-hidden><Lens world={row.world} avatar="" name={row.name} size={52} dark={night} /></span>}
+        <span className="meet-copy"><b>{matchText(titleFor(row), query)}</b>
+          {!hidePreviews && <small>{matchText(previewFor(row), query)}</small>}</span>
+        {row.at && <span className="meet-time">{conversationDate(lang, new Date(row.at))}</span>}
+      </button>)}
+      {cached && !searching && !cached.rows.length && <div className="meet-empty">
+        <p>{zh ? '本机还没有保存对话，联网后会自动加载。' : 'No conversations saved on this device yet. They’ll load when connected.'}</p>
+      </div>}
       {rows.map(row => <button key={row.key} className="meet-row meet-conversation" data-unread={row.unread || undefined} onFocus={onPrepareConversation} onPointerDown={onPrepareConversation} onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
         onClick={() => row.person ? onOpen(row.person.id, row.messageId, row.anchor) : onGather(row.world, row.messageId, row.anchor, row.worldId)}>
-        {row.person ? <Lens world={row.world} avatar={row.person.avatar} name={row.person.name} size={52} dark={night} />
+        {row.person ? <span className="contents" aria-hidden="true"><Lens world={row.world} avatar={row.person.avatar} name={row.person.name} size={52} dark={night} /></span>
           : <span className="meet-circle"><I.Gather /></span>}
         <span className="meet-copy"><b>{matchText(row.title, query)}</b>
-          {hidePreviews ? row.unread && <small>{zh ? '有新回复' : 'New reply'}</small> : <small>{matchText(row.preview, query)}</small>}</span>
+          {hidePreviews ? row.unread && <small>{zh ? '有新回复' : 'New reply'}</small>
+            : row.person && drafts.has(row.person.id) ? <small className="meet-has-draft"><PencilSimpleLine size={15} aria-hidden />{zh ? '有草稿' : 'Draft'}{row.unread && (zh ? ' · 有新回复' : ' · New reply')}</small>
+            : <small>{matchText(row.preview, query)}</small>}</span>
         {(row.time || row.unread) && <span className="meet-time">{row.time}{row.unread && <span className="meet-unread" aria-label={zh ? '有新回复' : 'Unread reply'} role="img" />}</span>}
       </button>)}
       {showSystem && <button className="meet-row" onClick={() => onSystem?.()}>
@@ -350,11 +409,12 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
         <I.Chevron className="meet-chevron" />
       </button>}
       {!serviceAccount && <HomeGiftActivity giftOwner={giftOwner} people={people} chats={chats} searching={searching} onGiftActivity={onGiftActivity} />}
+      {recent && suggestion?.(recent)}
       {searching && onSearchMemories && <button type="button" className="meet-row" onClick={() => onSearchMemories(query.trim())}>
         <span className="meet-circle"><I.Keep aria-hidden /></span>
         <span className="meet-copy"><b>{zh ? `用「${query.trim()}」搜珍藏` : `Search memories for “${query.trim()}”`}</b></span><I.Chevron className="meet-chevron" />
       </button>}
-      {serviceAccount && searching && !searchReady && peopleLoad === 'ready' && <div className="meet-empty">
+      {serviceAccount && connection !== 'offline' && searching && !searchReady && peopleLoad === 'ready' && <div className="meet-empty">
         <p role="status">{search.status === 'error' || worldError
           ? search.error === 'INVALID_QUERY' ? (zh ? '搜索词最多 160 个字，请检查后重试。' : 'Use a search phrase of up to 160 characters.')
             : search.error === 'HISTORY_TOO_LARGE' ? (zh ? '历史记录较多，暂时无法完成搜索。' : 'This history is too large to search right now.')
@@ -362,24 +422,45 @@ export function Home({ returnKey, people, chats, serviceAccount = false, convers
           : (zh ? '正在搜索对话…' : 'Searching conversations…')}</p>
         {(search.status === 'error' || worldError) && <button className="meet-empty-link" onClick={() => { if (worldError) { setSearchWorlds({ key: '', worlds: [] }); setWorldRetry(value => value + 1) }; search.retry() }}>{zh ? '重试' : 'Try again'}</button>}
       </div>}
-      {serviceAccount && peopleLoad === 'loading' && !people.length && <div className="meet-empty">
+      {serviceAccount && connection !== 'offline' && peopleLoad === 'loading' && !people.length && <div className="meet-empty">
         <p role="status">{zh ? '正在加载联系人…' : 'Loading contacts…'}</p>
       </div>}
-      {serviceAccount && peopleLoad === 'error' && <div className="meet-empty">
+      {serviceAccount && peopleLoad === 'error' && connection !== 'offline' && <div className="meet-empty">
         <p role="status">{zh ? '暂时无法加载联系人。' : 'Contacts could not be loaded.'}</p>
         {onRetryPeople && <button className="meet-empty-link" onClick={onRetryPeople}>{zh ? '重试' : 'Try again'}</button>}
       </div>}
-      {searchReady && (!serviceAccount || peopleLoad === 'ready') && (searching ? rowCount === 0 : !people.length) && <div className="meet-empty">
-        <h2>{searching
-          ? (zh ? '没有找到匹配的会话' : 'No matching conversations')
-          : (zh ? '还没有联系人' : 'No contacts yet')}</h2>
-        {searching && <p>{zh ? '试试另一个名字或消息关键词。' : 'Try a different name or word from a message.'}</p>}
-        {!searching && <p>{zh ? '找到 TA 后，就可以在这里聊天。' : 'Find someone to start a conversation here.'}</p>}
-        {searching ? <button className="meet-empty-link" onClick={() => onQuery('')}>{clear}</button>
-          : <button className="meet-cta btn-dark" onClick={onSeek}>{t('home.menu.seek')}<I.Chevron /></button>}
+      {searchReady && peopleLoad === 'ready' && searching && rowCount === 0 && <div className="meet-empty">
+        <h2>{zh ? '没有找到匹配的会话' : 'No matching conversations'}</h2>
+        <p>{zh ? '试试另一个名字或消息关键词。' : 'Try a different name or word from a message.'}</p>
+        <button className="meet-empty-link" onClick={() => onQuery('')}>{clear}</button>
+      </div>}
+      {!cached && peopleLoad === 'ready' && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
+        <span className="sr-only">{zh ? '还没有联系人' : 'No contacts yet'}</span>
+        {firstWorld && onVisit && <button className="meet-horizon" onClick={() => onVisit(firstWorld)} aria-label={t(`world.${firstWorld}`)}>
+          <img src={atlasPlanets[night ? 'night' : 'day'][firstWorld]} alt="" data-world={firstWorld} draggable={false} />
+        </button>}
+        <h2>{zh ? '今天，想见谁？' : 'Who’s on your mind?'}</h2>
+        <p>{zh ? '写下一件还记得的小事，和 AI 呈现的 TA 聊聊。' : 'Start with a small memory. Talk with an AI portrayal of someone you remember.'}</p>
+        <button className="meet-cta btn-dark" onClick={onSeek}>{t('home.menu.seek')}<I.Chevron /></button>
+        {firstWorld && onVisit && <button className="meet-visit" onClick={() => onVisit(firstWorld)}>
+          <Planet aria-hidden />{firstWorld === 'tide' ? (zh ? '先去渡口坐坐' : 'Sit by the water first') : (zh ? '先去看看风景' : 'Explore the scenery first')}
+        </button>}
       </div>}
     </div>
   </section>
+  {cached && detail && <ContextSheet label={titleFor(detail)} onClose={() => setDetail(undefined)}>
+    <section className="meet-page meet-picker">
+      <div className="meet-picker-head">
+        <button className="meet-back glass-light" data-context-close onClick={() => setDetail(undefined)} aria-label={t('common.back')}><I.Back /></button>
+        <h1>{titleFor(detail)}</h1>
+      </div>
+      <div className="meet-list scroll-quiet px-6">
+        <p className="py-3 text-sm text-ink-soft">{t('world.' + detail.world)} · {zh ? '上次更新' : 'Last updated'} {new Date(cached.savedAt).toLocaleString(lang)}</p>
+        {!hidePreviews && detail.preview && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{previewFor(detail)}</p>}
+        <p className="py-4 text-sm text-ink-soft">{zh ? '联网后可查看完整对话并发送消息。' : 'Reconnect to open the full conversation and send messages.'}</p>
+      </div>
+    </section>
+  </ContextSheet>}
   {picker}</>
 }
 

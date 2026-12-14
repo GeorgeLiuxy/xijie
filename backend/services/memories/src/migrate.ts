@@ -12,9 +12,11 @@ try {
       "CREATE TABLE IF NOT EXISTS memories_schema_migrations(name text PRIMARY KEY,sha256 text NOT NULL,applied_at timestamptz NOT NULL DEFAULT clock_timestamp())",
     )
     const directory = new URL("../db/", import.meta.url)
-    for (const name of (await readdir(directory))
-      .filter((value) => /^\d+_.+\.sql$/.test(value))
-      .sort()) {
+    const migrations = (await readdir(directory)).filter(value => /^\d+_.+\.sql$/.test(value)).sort()
+    if (process.env.MEMORY_SEMANTIC_ENABLED?.trim() === 'true') {
+      migrations.push('semantic/001_person_index.sql')
+    }
+    for (const name of migrations) {
       const sql = (await readFile(new URL(name, directory), "utf8")).replace(
           /\r\n/g,
           "\n",

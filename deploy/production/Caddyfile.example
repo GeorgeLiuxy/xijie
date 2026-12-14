@@ -12,6 +12,10 @@ https://app.example.test:8443 {
     route {
         @internal path /internal/* /v1/ops/*
         respond @internal 404
+        # Only for the app.reunion.chat Android HTTPS internal build. Keep disabled
+        # for Play and other origins. Replace <release> with the directory name
+        # shared by index.html and native-return.html under /srv/elynear/web/.
+        # import android-internal/Caddyfile.return <release>
         @conversationSearch {
             path /v1/search
             query scope=conversations
@@ -60,9 +64,16 @@ https://app.example.test:8443 {
             }
             @themeImage {
                 method GET HEAD
-                path_regexp themeImage ^/(builtin|v[0-9]{13}-[a-f0-9]{12})/(courtyard|cabin|isles|tide)-(day|sunset|night)[.]webp$
+                path_regexp themeImage ^/(builtin|v[0-9]{13}-[a-f0-9]{12})/(courtyard|cabin|isles|tide|w-[a-f0-9]{12})-(day|sunset|night)[.]webp$
             }
             handle @themeImage {
+                file_server
+            }
+            @themeMusic {
+                method GET HEAD
+                path_regexp themeMusic ^/v[0-9]{13}-[a-f0-9]{12}/(courtyard|cabin|isles|tide|w-[a-f0-9]{12})[.]mp3$
+            }
+            handle @themeMusic {
                 file_server
             }
             handle {
@@ -78,6 +89,8 @@ https://app.example.test:8443 {
             file_server
         }
         respond /.well-known/* 404
+        # Missing modules must report 404, never the SPA's HTML fallback.
+        file_server /assets/*
         try_files {path} /index.html
         file_server
     }

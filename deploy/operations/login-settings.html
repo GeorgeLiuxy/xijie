@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>登录与注册 · 西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/login-settings.css">
+  <script type="module" src="/login-settings.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <img src="/logo.png" width="39" height="39" alt="西界">
+      <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+      <nav id="panels" aria-label="运营工作区" hidden></nav>
+      <span id="operator"></span>
+      <button id="exit" hidden>退出</button>
+    </div>
+  </header>
+  <div id="staffNotice" role="alert" hidden><p>暂时无法打开工作区，请刷新后重试。</p><a href="/">返回运营中心</a></div>
+  <main hidden>
+    <div class="heading">
+      <h1>登录与注册</h1>
+      <span id="revision"></span>
+      <button id="refresh">刷新</button>
+      <button id="history" disabled>版本记录</button>
+      <button id="saveDraft" disabled>保存草稿</button>
+      <button class="primary" id="publish" disabled>发布设置</button>
+    </div>
+    <p id="status" role="status"></p>
+    <div id="settings" hidden>
+      <section class="editor">
+        <div id="sections" role="group" aria-label="登录设置">
+          <button id="channelsTab" aria-pressed="true" aria-controls="channelPanel">登录方式</button>
+          <button id="securityTab" aria-pressed="false" aria-controls="securityPanel">注册与安全</button>
+          <button id="servicesTab" aria-pressed="false" aria-controls="servicesPanel">服务接入</button>
+        </div>
+        <div id="draftBar" hidden>
+          <span id="draftInfo"></span>
+          <button id="discardDraft">丢弃草稿</button>
+        </div>
+        <div id="channelPanel">
+          <p class="sub" id="channelHint">拖动或使用箭头排序。未接入的渠道可先预览、保存，接入后再发布。</p>
+          <fieldset id="channels" aria-label="渠道顺序与平台">
+            <div class="columns" aria-hidden="true">
+              <span>展示顺序</span><span>Android</span><span>iOS</span><span>Web</span><span>启用</span>
+            </div>
+            <div id="rows"></div>
+          </fieldset>
+        </div>
+        <div id="securityPanel" hidden>
+          <p class="sub">注册限制只影响新用户。暂停登录时，所有平台须保留免登录体验。</p>
+          <fieldset id="access" aria-label="访问策略">
+            <div class="pair">
+              <label>默认登录方式<select id="preferred"></select></label>
+              <label>新用户注册<select id="registration">
+                <option value="open">开放注册</option>
+                <option value="invite">仅限受邀用户</option>
+                <option value="closed">暂停注册</option>
+              </select></label>
+            </div>
+            <p id="registrationHint"></p>
+            <div class="option">
+              <label for="resetEnabled">通过短信找回手机号密码<small id="resetHint"></small></label>
+              <input class="switch" id="resetEnabled" type="checkbox" role="switch">
+            </div>
+            <div class="option">
+              <label for="maintenance">登录维护<small>临时暂停登录与注册，保留已登录会话和免登录体验。</small></label>
+              <input class="switch" id="maintenance" type="checkbox" role="switch">
+            </div>
+          </fieldset>
+        </div>
+        <div id="servicesPanel" hidden>
+          <div class="heading"><h2>服务状态</h2><button id="checkServices">重新检测</button></div>
+          <p id="checkedAt"></p>
+          <p class="sub">此处显示身份服务报告的能力。密钥由服务器管理员配置，正式开放前还需实测投递、授权和回跳。</p>
+          <div id="serviceList"></div>
+        </div>
+      </section>
+      <aside>
+        <section>
+          <div class="heading"><h2>入口预览</h2><span id="previewState"></span></div>
+          <div id="compare" role="group" aria-label="对照线上效果" hidden>
+            <button id="planned" aria-pressed="true">草稿</button>
+            <button id="online" aria-pressed="false">线上</button>
+          </div>
+          <div id="platforms" role="group" aria-label="预览平台">
+            <button data-platform="android" aria-pressed="true">Android</button>
+            <button data-platform="ios" aria-pressed="false">iOS</button>
+            <button data-platform="web" aria-pressed="false">Web</button>
+          </div>
+          <label id="previewMarket" hidden>预览市场<select id="market"><option value="global">海外</option><option value="mainland">中国大陆</option></select></label>
+          <div id="mock">
+            <img src="/logo.png" height="64" width="64" alt="">
+            <strong>Elynear</strong>
+            <div id="options" aria-live="polite"></div>
+          </div>
+          <p id="summary"></p>
+          <label id="simulate" hidden><input id="afterMaintenance" type="checkbox">预览维护结束后的入口</label>
+          <p class="error" id="validation" role="alert"></p>
+          <button id="showServices" hidden>查看接入要求</button>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <dialog id="versions" aria-labelledby="versionsTitle">
+    <div class="heading"><h2 id="versionsTitle">版本记录</h2><button id="closeHistory">关闭</button></div>
+    <div id="historyList"></div>
+  </dialog>
+  <dialog id="confirmDialog" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle"></h2>
+    <p id="confirmText"></p>
+    <div class="actions"><button id="cancel">取消</button><button id="confirm" class="primary">确认发布</button></div>
+  </dialog>
+</body>
+</html>

@@ -5,6 +5,7 @@ param(
     [string]$Jdk = $env:JAVA_HOME,
     [string]$Sdk = $env:ANDROID_HOME,
     [string]$WechatAppId = $env:XIJIE_WECHAT_ANDROID_APP_ID,
+    [ValidateSet('global','mainland')][string]$Market = 'global',
     [switch]$Play,
     [switch]$Unsigned,
     [switch]$Offline
@@ -36,7 +37,7 @@ foreach ($folder in @($assets,$webOutput)) {
     if (-not $absolute.StartsWith([IO.Path]::GetFullPath((Join-Path $mobileRoot '.tmp')) + [IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid release staging path.' }
     Get-ChildItem -LiteralPath $absolute -Force | Remove-Item -Recurse -Force
 }
-$names = @('JAVA_HOME','ANDROID_HOME','ANDROID_SDK_ROOT','ANDROID_USER_HOME','CAP_PUBLISH','TEMP','TMP','VITE_XIJIE_AUTH_MODE','XIJIE_IDENTITY_URL','FIGMA_PUBLIC_URL')
+$names = @('JAVA_HOME','ANDROID_HOME','ANDROID_SDK_ROOT','ANDROID_USER_HOME','CAP_PUBLISH','TEMP','TMP','VITE_XIJIE_AUTH_MODE','VITE_XIJIE_MARKET','XIJIE_IDENTITY_URL','FIGMA_PUBLIC_URL')
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
 $signing = @('XIJIE_ANDROID_KEYSTORE','XIJIE_ANDROID_KEY_ALIAS','XIJIE_ANDROID_STORE_PASSWORD','XIJIE_ANDROID_KEY_PASSWORD')
@@ -46,17 +47,19 @@ try {
     $env:ANDROID_USER_HOME=Join-Path $mobileRoot '.android-user-home'; $env:CAP_PUBLISH='false'
     $env:TEMP=Join-Path $mobileRoot '.tmp'; $env:TMP=$env:TEMP
     $env:VITE_XIJIE_AUTH_MODE='service'; $env:XIJIE_IDENTITY_URL=$appOrigin.GetLeftPart([UriPartial]::Authority)
+    $Market = $Market.ToLowerInvariant()
+    $env:VITE_XIJIE_MARKET=$Market
     Remove-Item Env:FIGMA_PUBLIC_URL -ErrorAction SilentlyContinue
     if ($Unsigned) { foreach ($name in $signing) { [Environment]::SetEnvironmentVariable($name,$null,'Process') } }
     Push-Location $repoRoot
     try { & node node_modules/vite/bin/vite.js build --mode production --outDir $webOutput 2>&1 | Tee-Object -FilePath (Join-Path $mobileRoot 'artifacts/build-release-web.log'); if ($LASTEXITCODE -ne 0) { throw 'Service frontend build failed.' } } finally { Pop-Location }
     $public=Join-Path $assets 'public'; New-Item -ItemType Directory -Force -Path $public | Out-Null
     Get-ChildItem -LiteralPath $webOutput -Force | Copy-Item -Destination $public -Recurse -Force
-    @{'appId'='app.elysium.xijie';'appName'='西界';'webDir'='public';'loggingBehavior'='none';'android'=@{'allowMixedContent'=$false;'webContentsDebuggingEnabled'=$false};'includePlugins'=@();'server'=@{'url'=$appOrigin.GetLeftPart([UriPartial]::Authority);'errorPath'='release-offline.html'}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $assets 'capacitor.config.json') -Encoding utf8NoBOM
+    @{'appId'='app.elysium.xijie';'appName'='西界';'webDir'='public';'loggingBehavior'='none';'android'=@{'allowMixedContent'=$false;'webContentsDebuggingEnabled'=$false;'appendUserAgent'="ElynearMarket/$Market"};'includePlugins'=@();'server'=@{'url'=$appOrigin.GetLeftPart([UriPartial]::Authority);'errorPath'='release-offline.html'}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $assets 'capacitor.config.json') -Encoding utf8NoBOM
     '[]' | Set-Content -LiteralPath (Join-Path $assets 'capacitor.plugins.json') -Encoding utf8NoBOM
     # The offline page is served from Capacitor's local origin. A relative retry
     # would open local assets instead of reconnecting to the configured service.
-    $offlinePage = Get-Content -LiteralPath (Join-Path $mobileRoot 'android/release-offline.html') -Raw -Encoding utf8
+    $offlinePage = Get-Content -LiteralPath (Join-Path $mobileRoot 'release-offline.html') -Raw -Encoding utf8
     $retry = [System.Net.WebUtility]::HtmlEncode($appOrigin.GetLeftPart([UriPartial]::Authority) + '/')
     $offlinePage.Replace('{{APP_HOME}}', $retry) | Set-Content -LiteralPath (Join-Path $public 'release-offline.html') -Encoding utf8NoBOM
     ('sdk.dir=' + $Sdk.Replace('\','/')) | Set-Content -LiteralPath (Join-Path $mobileRoot 'android/local.properties') -Encoding utf8NoBOM
@@ -72,6 +75,7 @@ try {
     $apkName=if($Unsigned){'app-release-unsigned.apk'}else{'app-release.apk'}
     $label=if($Unsigned){'unsigned'}else{'signed'}
     if ($Play) { $label="play-$label" }
+    if ($Market -eq 'mainland') { $label="mainland-$label" }
     Copy-Item -LiteralPath (Join-Path $mobileRoot "android/app/build/outputs/apk/release/$apkName") -Destination (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk") -Force
     Copy-Item -LiteralPath (Join-Path $mobileRoot 'android/app/build/outputs/bundle/release/app-release.aab') -Destination (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.aab") -Force
     Get-FileHash -LiteralPath (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk") -Algorithm SHA256

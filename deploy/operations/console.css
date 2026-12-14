@@ -1,0 +1,236 @@
+#login label + label, dialog label + label, dialog .actions {margin-top:18px}
+#staff, #lookup, .meta {display:flex;align-items:center;gap:10px;min-width:0}
+#staff {margin-left:auto}
+#operator {color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#openPassword {border-color:transparent;background:transparent}
+#workspace {grid-template-columns:minmax(0,1fr)}
+#workspace .environment {margin:0;color:#5744bd}
+#lookup {margin-bottom:20px}
+#recordId {max-width:430px;margin:0}
+#lookup button {min-height:44px}
+.meta {justify-content:space-between}
+#zone {white-space:nowrap}
+#records {margin:16px 0 0;table-layout:fixed}
+#records :is(th,td) {text-align:left;padding:14px 8px;overflow-wrap:anywhere}
+#records :is(th,td):first-child {padding-left:0}
+#records :is(th,td):last-child {padding-right:0}
+#records tbody tr:last-child td {border:0}
+#records tbody tr:hover {background:#fafaff}
+#records[data-view="users"] :first-child:is(th,td) {width:49%}
+#records[data-view="orders"] :is(th,td):nth-child(-n+2) {width:25%}
+#records[data-view="orders"] :is(th,td):last-child {width:16%}
+#records .id {font:13px/1.6 ui-monospace,Consolas,monospace;user-select:all}
+.userLink {color:#5744bd;white-space:normal;overflow-wrap:anywhere;text-align:left;padding:0;border:0;background:none;border-radius:3px}
+.userLink:hover:enabled {background:none;text-decoration:underline}
+#orderNote {border-top:1px solid var(--line);padding-top:14px}
+#records .positive {color:#147358}
+#records .negative {color:var(--danger)}
+#passwordUser {margin:6px 0 18px}
+#passwordError {margin:16px 0 0}
+#passwordHint {margin:6px 0 18px}
+@media (max-width:900px) {
+  .bar:has(#panels:not([hidden])) {flex-wrap:wrap;height:auto;padding-top:12px}
+  #panels {order:1;width:100%;margin:0}
+  #panels button {flex:1;padding-bottom:12px}
+  #staff {max-width:calc(100% - 145px)}
+  #records, #records tbody {display:block}
+  #records thead {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+  #records tbody tr {display:grid;gap:8px;border-top:1px solid var(--line);padding:16px 0}
+  #records tbody tr:last-child {padding-bottom:0}
+  #records[data-view] tbody tr td:nth-child(n) {display:grid;grid-template-columns:72px minmax(0,1fr);align-items:center;border:0;padding:0;width:auto}
+  #records td::before {content:attr(data-label);color:var(--muted);font:13px/1.5 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;user-select:none}
+  .userLink {min-height:32px}
+}
+@media (max-width:540px) {
+  #operator {display:none}
+  #staff {gap:4px}
+  #openPassword {padding-inline:4px}
+  #lookup {display:grid;grid-template-columns:1fr auto}
+  #recent {grid-column:1/-1}
+  #recordId {font-size:16px}
+}
+
+#staffNotice {width:min(450px,calc(100% - 32px));margin:12vh auto;text-align:center}
+#staffNotice p {margin:0 0 18px}
+#staffNotice a {color:var(--accent)}
+
+#pageSlot,.opsPage {display:contents}
+#routeFeedback {margin:24px var(--gutter);color:var(--muted);font-size:14px}
+#routeFeedback button {margin-left:8px}
+.opsWorkspace > header:has(> .bar) {display:block;padding:0}
+
+/* Authenticated staff share the same shell, including the standalone theme editor. */
+.opsWorkspace {
+  --rail:224px;
+  --bar-height:64px;
+  --gutter:clamp(20px,2.6vw,46px);
+  padding-inline-start:var(--rail);
+  background:#f7f8fb;
+}
+html:has(.opsWorkspace) {scroll-padding-top:76px}
+.opsSkip {display:none}
+.opsWorkspace .opsSkip {display:block;position:fixed;top:6px;left:8px;z-index:6;padding:9px 16px;border-radius:6px;background:white;color:var(--accent);transform:translateY(-160%)}
+.opsWorkspace .opsSkip:focus {transform:none}
+.opsWorkspace > header {
+  position:sticky;top:0;z-index:5;
+  margin-inline-start:calc(-1 * var(--rail));height:var(--bar-height);
+  background:white;border-bottom:1px solid var(--line);
+}
+.opsWorkspace header > .bar,.opsWorkspace > header:has(> .logo) {
+  display:flex;align-items:center;flex-wrap:nowrap;gap:9px;
+  width:auto;height:var(--bar-height);margin-block:0;
+  padding:0 var(--gutter) 0 19px;font-weight:400;
+}
+.opsWorkspace header > .bar {margin-inline:0}
+.opsWorkspace header :is(.bar > img,.logo) {width:34px;height:34px;border-radius:9px;flex:none;margin:0}
+.opsWorkspace header :is(.brand,.wordmark) {margin:0;font:26px/1 Georgia,serif;letter-spacing:-1.5px}
+.opsWorkspace header .divider {display:none}
+.opsWorkspace header :is(.brand-label,#workspaceName) {
+  display:inline;white-space:nowrap;padding:0;border:0;color:var(--muted);font-size:12px;
+}
+.opsLocation {position:absolute;left:calc(var(--rail) + var(--gutter));display:flex;align-items:center;gap:11px;font-size:13px}
+.opsLocationGroup {color:var(--muted)}
+.opsLocationPage {font-weight:600;color:var(--ink)}
+.opsLocationPage::before {
+  content:"";display:inline-block;width:5px;height:5px;margin-right:12px;vertical-align:3px;
+  transform:rotate(45deg);border-top:1px solid #9a9db0;border-right:1px solid #9a9db0;
+}
+.opsWorkspace header #staff,.opsWorkspace header #operator {margin-left:auto}
+.opsWorkspace header #staff > #operator {margin-left:0}
+.opsWorkspace header #operator {font-size:13px;font-weight:500;color:#555c72;max-width:180px}
+.opsWorkspace header #exit,.opsWorkspace header #openPassword {
+  margin:0;border-radius:8px;min-height:36px;font-size:13px;line-height:1.4;flex:none;
+}
+.opsWorkspace header #exit {border:1px solid var(--line);padding:7px 12px;color:var(--ink)}
+.opsWorkspace :is(#pageSlot,.opsPage) > main:not(#studio) {width:min(1320px,calc(100% - 2 * var(--gutter)));padding-block-start:28px}
+.opsWorkspace .opsPage > .staff-cases {padding-inline:0}
+.opsWorkspace #settings > aside {top:calc(var(--bar-height) + 12px)}
+.opsWorkspace #studio {min-height:calc(100vh - var(--bar-height))}
+
+#panels.opsNav {
+  display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;
+  width:var(--rail);min-width:0;margin:0;gap:21px;padding:20px 13px 24px;
+  background:white;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+}
+.opsWorkspace > #panels.opsNav {
+  position:fixed;inset:var(--bar-height) auto 0 0;z-index:4;
+  border-right:1px solid var(--line);
+}
+.opsNavGroup {display:grid;gap:3px}
+#panels .opsNavLabel {
+  margin:0 0 3px;padding:0 12px;color:#687087;
+  font-size:12px;font-weight:600;line-height:1.6;letter-spacing:.04em;
+}
+#panels .opsNavLink {
+  display:flex;align-items:center;justify-content:flex-start;gap:12px;margin:0;
+  width:100%;height:auto;min-height:36px;padding:7px 12px;border:0;border-radius:7px;
+  background:transparent;color:#43495f;font:inherit;font-size:14px;font-weight:500;
+  line-height:1.5;white-space:nowrap;text-decoration:none;text-align:left;
+  transition:background-color .12s,color .12s;
+}
+#panels .opsNavLink:hover {background:#f4f5f9;color:#292d43}
+#panels .opsNavLink[aria-current=page] {background:#eeecfc;color:#503eb2;font-weight:650}
+#panels .opsNavLink::before,#panels .opsNavLink::after {display:none}
+.opsNavIcon {width:18px;height:18px;flex:none;color:inherit}
+#opsMenuToggle {display:none}
+#opsNavDrawer {
+  position:fixed;inset:0 auto 0 0;width:min(300px,calc(100% - 40px));max-width:none;
+  height:100%;max-height:100%;margin:0;padding:0;overflow:hidden;
+  border:0;border-radius:0;background:white;color:var(--ink);
+}
+#opsNavDrawer[open] {display:flex;flex-direction:column}
+#opsNavDrawer::backdrop {background:rgb(26 27 48 / .38)}
+.opsMenuOpen {overflow:hidden}
+.opsDrawerBar {
+  display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;
+  height:60px;padding:0 14px 0 22px;border-bottom:1px solid var(--line);
+}
+.opsDrawerBar strong {font-size:16px}
+#opsMenuClose,#opsMenuToggle {align-items:center;justify-content:center;gap:6px;background:white}
+#opsMenuClose {display:flex;min-width:44px;min-height:44px;padding:5px;border:0}
+:is(#opsMenuToggle,#opsMenuClose) svg {width:18px;height:18px;flex:none}
+#opsNavDrawer #panels {width:100%;padding-bottom:max(20px,env(safe-area-inset-bottom))}
+#opsNavDrawer .opsNavLink {min-height:44px}
+@media (max-width:1200px) and (min-width:961px) {
+  .opsWorkspace {--rail:202px;--gutter:20px}
+  .opsWorkspace #settings {grid-template-columns:minmax(0,1fr)}
+  .opsWorkspace #settings > aside {position:static}
+}
+@media (max-width:960px) {
+  .opsWorkspace {--rail:0px;--bar-height:58px;--gutter:16px}
+  .opsWorkspace .opsLocation {display:none}
+  .opsWorkspace > #panels.opsNav {display:none}
+  .opsWorkspace :is(#pageSlot,.opsPage) > main:not(#studio) {padding-block-start:20px}
+  .opsWorkspace header > .bar,.opsWorkspace > header:has(> .logo) {padding-inline:12px;gap:8px}
+  #opsMenuToggle {display:inline-flex;min-height:42px;border:0;padding:6px;order:-1}
+}
+@media (max-width:620px) {
+  .opsWorkspace header :is(.brand-label,#workspaceName) {display:none}
+  .opsWorkspace header #staff {gap:2px;max-width:none}
+  .opsWorkspace header #operator {display:block;max-width:24vw}
+  .opsWorkspace header #staff #operator {display:none}
+  .opsWorkspace header #exit {min-height:42px;padding-inline:9px}
+  .opsWorkspace header #openPassword {min-height:42px;padding-inline:6px}
+  .opsWorkspace header :is(.brand,.wordmark) {font-size:23px}
+  .opsWorkspace header :is(.bar > img,.logo) {width:28px;height:28px}
+}
+@media (prefers-reduced-motion:no-preference) {
+  #opsNavDrawer[open] {animation:ops-slide-in .16s ease-out}
+  @keyframes ops-slide-in {from{transform:translateX(-24px);opacity:0}to{transform:none;opacity:1}}
+}
+
+/* Staff record workspace. */
+#workspace .recordHeading {align-items:center;justify-content:space-between;gap:12px}
+.recordTitle,.recordMeta,.recordMeta>div,.lookupControls,.recordKey {display:flex;align-items:center}
+.recordTitle {gap:10px}
+#workspace .recordTitle .environment {background:#ececf4;color:#575b72;font-size:12px;padding:2px 8px;border-radius:5px}
+#viewSummary {margin-top:6px;line-height:1.65}
+#workspace #refresh {margin:0}
+#workspace #lookup {display:block;margin:0;padding:0}
+#lookupLabel {color:var(--ink);margin-bottom:8px}
+.lookupControls {gap:8px;flex-wrap:wrap}
+.lookupInput {flex:1 1 220px;max-width:440px;position:relative}
+.lookupInput::before,.lookupInput::after {content:"";position:absolute;pointer-events:none}
+.lookupInput::before {width:11px;height:11px;border:1.7px solid #72758c;border-radius:50%;left:14px;top:14px}
+.lookupInput::after {width:6px;height:1.7px;background:#72758c;left:24px;top:26px;transform:rotate(45deg)}
+#workspace #recordId {max-width:none;padding-left:38px;height:44px;margin:0}
+#workspace #recordId[aria-invalid=true] {border-color:var(--danger)}
+#lookupError {color:var(--danger);margin-top:8px}
+#workspace #search {padding-inline:22px}
+#recordResults {min-width:0;padding:0;overflow:hidden;border-radius:12px;box-shadow:none}
+.recordMeta {padding:17px 20px;justify-content:space-between;gap:12px}
+.recordMeta>div {gap:9px;min-width:0}
+#resultsTitle {font-size:16px}
+#resultCount {font-size:12px;color:var(--muted);white-space:nowrap}
+#recordResults #records {margin:0}
+#recordResults #records thead {background:#f7f8fb}
+#recordResults #records th {border-top:1px solid var(--line);font-size:12px}
+#recordResults #records :is(th,td) {padding:12px 10px}
+#recordResults #records :is(th,td):first-child {padding-left:20px}
+#recordResults #records :is(th,td):last-child {padding-right:20px}
+.recordKey {align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.recordKey .id {overflow-wrap:anywhere}
+#workspace .recordCopy {padding:2px 6px;min-height:28px;color:var(--accent);background:transparent;border-color:transparent;font-size:12px}
+#workspace .recordCopy:is(:hover,:focus-visible) {background:var(--soft)}
+#recordState {border-top:1px solid var(--line);display:grid;place-content:center;justify-items:center;gap:6px;padding:30px 16px;min-height:150px;text-align:center}
+#recordState[data-state=empty]::before {content:"";display:block;margin-bottom:7px;width:33px;height:38px;border:1.5px solid #adb0c5;border-radius:5px;background:linear-gradient(#c0c3d4 0 0) 7px 11px / 16px 2px no-repeat,linear-gradient(#c0c3d4 0 0) 7px 18px / 11px 2px no-repeat}
+#recordState #feedback {font-weight:550;color:var(--ink)}
+#recordState #feedback.error {color:var(--danger)}
+#recordState[data-state=ready] {position:absolute;clip-path:inset(50%);width:1px;height:1px;min-height:0;padding:0;overflow:hidden;border:0}
+#recordResults :is(#orderNote,#copyNotice) {margin:0;padding:10px 20px;background:#fafafe;border-top:1px solid var(--line)}
+#recordResults #copyNotice {color:var(--accent)}
+@media (max-width:900px) {
+  .recordMeta {padding:14px 16px}
+  #recordResults #records tbody tr {padding:13px 16px}
+  #recordResults #records[data-view] tbody tr td:nth-child(n) {padding:0}
+}
+@media (max-width:540px) {
+  #workspace .recordHeading {align-items:flex-start}
+  #workspace .recordHeading h1 {font-size:24px}
+  .lookupControls {display:grid;grid-template-columns:minmax(0,1fr) auto}
+  #workspace #search {padding-inline:16px}
+  #workspace #recordId {font-size:16px}
+  #workspace #recent {justify-self:start;min-height:36px}
+  #workspace #recordResults #records td::before {font-size:12px}
+  #recordResults :is(#orderNote,#copyNotice) {padding-inline:16px}
+}

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArcRing, Lens } from './fx'
-import { extract, FACE_ALBUM, isZh, useI18n, worldWeather, WORLD_IDS, type WorldId } from './i18n'
+import { extract, FACE_ALBUM, isZh, TONES, type Tone, useI18n, worldWeather, WORLD_IDS, type WorldId } from './i18n'
 import { clarity, fileToDataUrl, nid, type Person } from './model'
 import { I, Sheet, Switch, Toast, haptic } from './ui'
 import { MemoryImport } from './MemoryImport'
@@ -29,7 +29,7 @@ function managementFailure(error: unknown, zh: boolean, editing = true): Managem
   }
   if (problem.code === 'FORBIDDEN' || problem.status === 403) return {
     kind: 'other', text: editing
-      ? zh ? '请先到「我」的「隐私与 AI 说明」同意资料使用说明，再回来保存。' : 'Open Me → Privacy & AI, agree to the statement, then return to save.'
+      ? zh ? '请在「我 → 隐私与 AI 说明」核对人物资料保存授权。' : 'Check character storage permissions in Me → Privacy & AI.'
       : zh ? '当前没有权限移除这位人物，请重新登录后再试。' : 'You cannot remove this person right now. Sign in again and retry.',
   }
   if (problem.code === 'INVALID_ARGUMENT' || problem.status === 400) return {
@@ -101,6 +101,32 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
     onUpdate(patch); say(isZh(lang) ? '已添加这份示例' : 'Sample added'); haptic([8, 30, 8])
   }
   const [profileBusy,setProfileBusy]=useState(false)
+  const [toneChange, setToneChange] = useState<{ value: Tone | null; reload: boolean; error?: string } | null>(null)
+  const toneLabel = (tone: Tone | null) => t(tone ? `tone.${tone}` : 'gear.tone.auto')
+  async function changeTone(value: Tone | null, reload = false) {
+    if (profileBusy || (!reload && value === (person.conversationTone ?? null))) return
+    if (serviceMode && !managed) { unavailable(); return }
+    setProfileBusy(true)
+    setToneChange({ value, reload })
+    try {
+      if (managed) {
+        if (reload) await managed.reload()
+        else await managed.save({ conversationTone: value })
+      } else onUpdate({ conversationTone: value })
+      if (mounted.current) {
+        setToneChange(null)
+        if (!reload) say(t('gear.saved'))
+      }
+    } catch (error) {
+      if (!mounted.current) return
+      const failure = managementFailure(error, zh)
+      const conflict = failure.kind === 'conflict'
+      const message = reload ? (zh ? '暂时无法读取最新资料。' : 'Could not load the latest profile.')
+        : conflict ? (zh ? '资料已在另一处修改。请读取最新资料后重新选择语气。' : 'This profile changed elsewhere. Reload it before choosing a tone again.')
+        : failure.text
+      setToneChange({ value, reload: reload || conflict, error: message })
+    } finally { if (mounted.current) setProfileBusy(false) }
+  }
   function openDetail(field: 'personality' | 'life' | 'unknowns', trait: string | null = null) {
     setAdding(field); setOriginalTrait(trait); setVal(trait ?? ''); setDetailFailure(null)
   }
@@ -252,6 +278,13 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
       <GearGroup title={t('gear.face')}>
         <div className="px-4 py-3.5">
           {serviceMode && <MaterialGuidance field="personPhoto" zh={zh} id="gear-photo-scope" />}
+          {serviceMode && person.photoUpdate && <div role="status" className="mb-2 flex items-center justify-between gap-2 text-sm text-ink-soft">
+            <span>{person.photoUpdate === 'pending'
+              ? (zh ? '照片处理好后会自动显示。重新选图将替换本次选择。' : 'Photos will appear when ready. A new selection replaces this one.')
+              : person.photoUpdate === 'rejected' ? (zh ? '这组照片中有图片违规，未添加新照片。请换图。' : 'A photo violated our rules. No new photos were added. Choose different photos.')
+              : (zh ? '新照片未能添加，请重新选择。' : 'Photos couldn’t be added. Please choose again.')}</span>
+            <button type="button" className="min-h-11 shrink-0 text-sky-deep" disabled={photoBusy || !!photoPending.current} onClick={() => void savePhotos(person.photoMedia ?? [])}>{person.photoUpdate === 'pending' ? (zh ? '取消添加' : 'Cancel') : (zh ? '知道了' : 'Dismiss')}</button>
+          </div>}
           <div className="flex gap-3 overflow-x-auto scroll-quiet pb-1">
             {(serviceMode ? (person.photoMedia ?? []).map((_, index) => person.photos?.[index] ?? '') : photos).map((src, index) => <button disabled={photoBusy || !!photoPending.current} key={serviceMode ? person.photoMedia?.[index].id : src.slice(-30)} onClick={() => serviceMode ? setSelectedPhoto(index) : onUpdate({ avatar: src })} aria-label={isZh(lang) ? `选择第${index + 1}张照片` : `Choose photo ${index + 1}`} aria-pressed={serviceMode ? index === 0 : person.avatar === src} className={`h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 transition-all ${(serviceMode ? index === 0 : person.avatar === src) ? 'ring-sun scale-105' : 'ring-line'}`}>{src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <I.Photo className="mx-auto h-5 w-5" />}</button>)}
             {!serviceMode && FACE_ALBUM.filter((a) => !photos.includes(a.src)).slice(0, 3).map((a, index) => <button key={a.src} onClick={() => serviceMode ? unavailable() : onUpdate({ avatar: a.src, photos: [...(person.photos ?? []), a.src] })} aria-label={isZh(lang) ? `选择第${photos.length + index + 1}张照片` : `Choose photo ${photos.length + index + 1}`} aria-pressed={person.avatar === a.src} className="h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 ring-line opacity-60"><img src={a.src} alt="" className="h-full w-full object-cover" /></button>)}
@@ -269,13 +302,38 @@ export function GearSheet({ person, people, large, readAloud, managed, serviceAc
       </GearGroup>
 
       <GearGroup title={t('gear.tone')} action={<button disabled={profileBusy} onClick={() => openDetail('personality')} className="text-[13px] text-sky-deep">{t('gear.add')}</button>}>
-        <div className="px-4 py-3.5">
+        <div className="px-4 py-1">
+          <label className="flex min-h-11 items-center justify-between gap-3 text-[14px] text-ink-soft">
+            {t('gear.tone.label')}
+            <select className="min-h-11 min-w-0 cursor-pointer bg-transparent text-right text-[14.5px] text-sky-deep disabled:opacity-60"
+              disabled={profileBusy || !!toneChange?.reload || !!moving || photoBusy || !!photoPending.current}
+              value={person.conversationTone ?? ''} onChange={event => {
+                const value = event.target.value
+                if (!value) void changeTone(null)
+                else {
+                  const tone = TONES.find(option => option === value)
+                  if (tone) void changeTone(tone)
+                }
+              }}>
+              <option value="">{toneLabel(null)}</option>
+              {TONES.map(tone => <option key={tone} value={tone}>{toneLabel(tone)}</option>)}
+            </select>
+          </label>
+          {toneChange && (toneChange.error
+            ? <div role="alert" className="text-sm text-coral">{toneChange.error}
+                <button type="button" disabled={profileBusy} className="ml-2 min-h-11 text-sky-deep" onClick={() => void changeTone(toneChange.value, toneChange.reload)}>
+                  {toneChange.reload ? zh ? '读取最新资料' : 'Reload profile' : t('gear.tone.retry', { tone: toneLabel(toneChange.value) })}
+                </button>
+              </div>
+            : <p role="status" className="pb-2 text-sm text-ink-soft">{toneChange.reload ? zh ? '正在读取…' : 'Loading…' : t('gear.tone.saving', { tone: toneLabel(toneChange.value) })}</p>)}
+        </div>
+        {(person.personality.length > 0 || !!person.catchphrase || adding === 'personality') && <div className="px-4 py-3.5">
           <div className="flex flex-wrap gap-2">{person.personality.map((trait, index) => <button key={index} disabled={profileBusy} aria-label={(zh?'调整习惯，':'Edit habit, ')+trait} onClick={()=>openDetail('personality',trait)} className="min-h-11 rounded-full bg-black/[0.04] px-3 py-1.5 text-left text-[13.5px] text-ink-soft">{trait}</button>)}</div>
           {person.catchphrase && <p className="mt-2.5 text-[14px] text-ink-soft">“{person.catchphrase}”</p>}
           {adding === 'personality' && <><AddInline serviceMode={serviceMode} busy={profileBusy} value={val} setValue={setVal} onDone={() => void saveDetail('personality')} placeholder={t('gear.tone.ph')} />
             {originalTrait !== null && <div className="flex gap-4"><button disabled={profileBusy} onClick={()=>setAdding(null)} className="min-h-11 text-sm text-muted">{t('common.cancel')}</button><button disabled={profileBusy} onClick={()=>void saveDetail('personality',true)} className="min-h-11 text-sm text-coral">{zh?'移除这条习惯':'Remove this habit'}</button></div>}</>}
           {adding === 'personality' && detailFeedback}
-        </div>
+        </div>}
       </GearGroup>
 
       <GearGroup title={t('gear.life')} action={<button disabled={profileBusy} onClick={() => openDetail('life')} className="text-[13px] text-sky-deep">{t('gear.add')}</button>}>

@@ -826,7 +826,7 @@ export class MediaStore {
     return value
   }
 
-  async bindPerson(accountId: string, draftId: string, mediaIds: string[]) {
+  async bindPerson(accountId: string, draftId: string, mediaIds: string[], allowPending = false) {
     const a = permitted(
       await this.dependencies.account(accountId),
       "person_photo",
@@ -834,36 +834,77 @@ export class MediaStore {
 
     await this.dependencies.personTarget(accountId, draftId)
 
-    for(const id of mediaIds){const row=await this.row(accountId,id);if(row.status==='ready')await this.reviewed(row)}
+    // Lazy review creation for legacy images must happen outside the binding
+    // transaction. Recheck the complete selection under locks before granting.
+    const saved = new Map<string, number>()
+    for (const id of mediaIds) {
+      const row = await this.row(accountId, id)
+      if (row.purpose !== "person_photo" || row.person_draft_id !== draftId)
+        throw new MediaError(409, "MEDIA_NOT_READY")
+      if (row.status === "ready") {
+        if (allowPending) {
+          try { capturedAuthority(a, row) }
+          catch (error) {
+            // A fresh grant may reopen a saved photo, never an abandoned upload.
+            if (!(error instanceof MediaError) || error.code !== "AUTHORIZATION_CHANGED" ||
+              !await this.personRefValid(accountId, row.id, draftId, row.version)) throw error
+            saved.set(row.id, row.version)
+          }
+        }
+        try { await this.reviewed(row) }
+        catch (error) {
+          if (!allowPending || !(error instanceof MediaError) || error.code !== "MEDIA_REVIEW_PENDING") throw error
+        }
+      }
+    }
 
     const value = await this.tx(
       accountId,
       async (db) => {
-        const rows: MediaRow[] = []
+        const rows = (await db.query<MediaRow>(
+          "SELECT * FROM media_objects WHERE account_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+          [accountId, mediaIds],
+        )).rows
+        if (rows.length !== mediaIds.length) throw missing()
+        if (rows.some(r => r.purpose !== "person_photo" || r.person_draft_id !== draftId))
+          throw new MediaError(409, "MEDIA_NOT_READY")
+        if (allowPending && rows.some(r => r.status === "rejected" && r.failure_code === "CONTENT_REJECTED"))
+          throw new MediaError(409, "CONTENT_REJECTED")
+        if (allowPending && rows.some(r => ["revoked", "deleted", "rejected"].includes(r.status)))
+          throw new MediaError(409, "MEDIA_BINDING_CONFLICT")
 
-        for (const id of [...mediaIds].sort()) {
-          const r = await this.row(accountId, id, db)
-
-          if (
-            r.purpose !== "person_photo" ||
-            r.person_draft_id !== draftId ||
-            r.status !== "ready"
-          )
-            throw new MediaError(409, "MEDIA_NOT_READY")
-
-          await this.reviewed(r,db)
+        let pending = false
+        const unbound: string[] = []
+        for (const r of rows) {
+          if (allowPending && !saved.has(r.id)) capturedAuthority(a, r)
+          if (allowPending && await this.moderation.pendingSelection(db, r)) {
+            pending = true
+          } else {
+            if (r.status !== "ready") throw new MediaError(409, "MEDIA_NOT_READY")
+            await this.reviewed(r, db)
+          }
 
           const grant = (
             await db.query(
-              "SELECT state FROM media_person_grants WHERE account_id=$1 AND media_id=$2",
-              [accountId, id],
+              "SELECT state,media_version FROM media_person_grants WHERE account_id=$1 AND media_id=$2 FOR UPDATE",
+              [accountId, r.id],
             )
           ).rows[0]
 
-          if (grant?.state === "revoked")
+          if ((grant && (grant.state !== "active" || grant.media_version !== r.version)) ||
+            (saved.has(r.id) && (!grant || saved.get(r.id) !== r.version)))
             throw new MediaError(409, "MEDIA_BINDING_CONFLICT")
 
-          rows.push(r)
+          if (!grant && r.status === "ready") unbound.push(r.id)
+        }
+
+        if (pending) {
+          // People rechecks the whole selection while waiting. Keep its ready
+          // siblings through the normal grace period, without granting access.
+          if (unbound.length) await db.query(`UPDATE media_objects SET updated_at=clock_timestamp()
+            WHERE account_id=$1 AND id=ANY($2::uuid[]) AND updated_at < clock_timestamp()-interval '5 minutes'`,
+            [accountId, unbound])
+          return { draftId, pending: true as const, mediaIds }
         }
 
         // Prebinding is additive. Only People knows which list actually committed.
@@ -883,13 +924,14 @@ export class MediaStore {
         return {
           draftId,
           expiresAt,
-          media: mediaIds.map((id) => metadata(rows.find((r) => r.id === id)!)),
+          media: mediaIds.map((id) => metadata(rows.find((r) => r.id === id.toLowerCase())!)),
         }
       },
       true,
     )
 
     sameAuthority(a, await this.dependencies.account(accountId), "person_photo")
+    if (allowPending) await this.dependencies.personTarget(accountId, draftId)
 
     return value
   }
@@ -1052,7 +1094,7 @@ export class MediaStore {
 
     // bind timestamp again under the gate protects a newer concurrent prebind.
 
-    const cutoff = r.last_bound_at ?? r.verified_at
+    const cutoff = r.last_bound_at ?? r.updated_at
 
     if (!cutoff || cutoff.getTime() >= Date.now() - 900000) return
 
@@ -1071,6 +1113,7 @@ export class MediaStore {
         if (
           fresh.status !== "ready" ||
           fresh.version !== r.version ||
+          (!r.last_bound_at && fresh.updated_at.getTime() !== r.updated_at.getTime()) ||
           (grant?.last_bound_at?.getTime() ?? null) !==
             (r.last_bound_at?.getTime() ?? null)
         )

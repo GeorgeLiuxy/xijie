@@ -38,6 +38,75 @@ async function harness(fetcher){
  return h
 }
 
+test('retrying the same save removes a stale failure without hiding an unrelated failure',async()=>{
+ const ctx=makeContext(),person=randomUUID(),draft={id:0,title:'第一勺',body:'吃西瓜'}
+ let failing=true
+ const h=await harness((_url,init)=>{
+  const {title,body}=JSON.parse(init.body)
+  return failing?denied(503):json(memory(person,{title,body}))
+ })
+ const {service}=h.render(ctx)
+ await service.save(person,draft)
+ assert.equal(h.render(ctx).notice,writeNotice)
+ failing=false
+ await service.save(person,{...draft,title:'另一篇'})
+ assert.equal(h.render(ctx).notice,writeNotice)
+ await service.save(person,draft)
+ assert.equal(h.render(ctx).notice,null)
+ h.unmount()
+})
+
+test('a queued memory refresh yields to newer targeted reads and stops when leaving the screen',async()=>{
+ const ctx=makeContext(),ids=Array.from({length:9},()=>randomUUID()),requests=[],hold=defer()
+ const h=await harness(async(path,init)=>{
+  const id=ids.find(id=>path.includes(id))
+  requests.push({id,signal:init.signal})
+  if(id===ids.at(-1))return json([memory(id)])
+  await hold.promise
+  return json([memory(id)])
+ })
+ const service=h.render(ctx).service,controller=new AbortController()
+ const batch=service.refresh([...ids,ids[0]],controller.signal)
+ assert.equal(requests.length,4)
+ await service.refresh([ids.at(-1)])
+ controller.abort()
+ assert.ok(requests.slice(0,4).every(r=>r.signal.aborted))
+ hold.resolve();await batch
+ assert.equal(requests.length,5)
+ assert.deepEqual(Object.keys(h.render(ctx).records),[ids.at(-1)])
+ assert.equal(h.render(ctx).notice,null)
+})
+
+test('only a successful empty response can confirm an empty memory list',async()=>{
+ const personId=randomUUID(),ctx=makeContext()
+ let response=denied(503)
+ const h=await harness(async()=>response)
+ const service=h.render(ctx).service
+ assert.equal(h.render(ctx).status[personId],undefined)
+ await service.refresh([personId])
+ assert.equal(h.render(ctx).status[personId],'error')
+ response=json([])
+ await service.refresh([personId])
+ assert.equal(h.render(ctx).status[personId],'ready')
+ assert.equal(h.render(ctx).records[personId].length,0)
+ assert.equal(h.render(makeContext()).status[personId],undefined)
+ h.unmount()
+})
+
+test('a delayed list never replaces a newer direct read of a queued person',async()=>{
+ const ctx=makeContext(),ids=Array.from({length:5},()=>randomUUID()),hold=defer()
+ let targeted=0
+ const h=await harness(async path=>{
+  if(path.includes(ids[4])) { targeted++; return json([memory(ids[4])]) }
+  await hold.promise;return json([])
+ })
+ const service=h.render(ctx).service,batch=service.refresh(ids)
+ await service.refresh([ids[4]])
+ hold.resolve();await batch
+ assert.equal(targeted,1)
+ assert.equal(h.render(ctx).records[ids[4]].length,1)
+})
+
 test('continuing network and 503 polling failures notify once, keep retrying, and retain confirmed originals',async t=>{
  for(const failure of ['network',503])await t.test(String(failure),async()=>{
   const personId=randomUUID(),original=memory(personId),ctx=makeContext();let offline=false,calls=0
@@ -167,4 +236,124 @@ test('old-session refresh failures cannot notify or invalidate the newly rendere
  const next={...ctx,accountId:randomUUID(),sessionId:randomUUID()};h.render(next,false)
  gate.resolve(denied(401));await old
  assert.equal(unauthorized,0);assert.equal(h.render(next).notice,null);assert.deepEqual(h.notices,[]);h.unmount()
+})
+
+const consentPath = '/v1/accounts/me/consents?limit=1'
+const permissions = (scope, overrides = {}) => new Response(JSON.stringify({data: [], meta: {
+  currentAuthorizationVersions: { ai_text_processing: 3 },
+  currentDecisions: { ai_text_processing: scope === 'off' ? 'revoke' : 'grant' },
+  aiTextProcessing: { authorizationVersion: 3, allowed: scope === 'full', automaticMemoryAllowed: scope === 'full' },
+  directTextProcessing: { authorizationVersion: 3, allowed: scope !== 'off' },
+  storyStorage: { allowed: true },
+  ...overrides,
+}}))
+
+test('chat-only and withdrawn permissions do not read automatic notes, even when the model is available', async () => {
+  const ctx = makeContext(), personId = randomUUID(), signal = new AbortController().signal
+  let access = 'chat', extra = { directChatModelAvailable: true }, calls = 0
+  const h = await harness(async (path, init) => {
+    assert.equal(path, consentPath)
+    assert.equal(init.headers.get('X-Xijie-Expected-Session'), ctx.sessionId)
+    assert.equal(init.method, undefined)
+    calls++
+    return permissions(access, extra)
+  })
+  const service = h.render(ctx).service
+  const open = () => service.listAutomatic(personId, null, signal)
+  assert.equal((await open()).access, 'chat')
+  access = 'off'
+  assert.equal((await open()).access, 'off')
+  access = 'full'
+  extra = { aiTextProcessing: { authorizationVersion: 3, allowed: true } }
+  assert.equal((await open()).access, 'off')
+  extra = { directTextProcessing: { authorizationVersion: 2, allowed: true } }
+  await assert.rejects(open(), { code: 'INVALID_RESPONSE' })
+  assert.equal(calls, 4)
+  h.unmount()
+})
+
+test('an obsolete or aborted consent response cannot open a note list', async () => {
+  for (const change of ['account', 'abort']) {
+    const pending = defer(), controller = new AbortController(), ctx = makeContext(), calls = []
+    const h = await harness(async path => { calls.push(path); return pending.promise })
+    const read = h.render(ctx).service.listAutomatic(randomUUID(), null, controller.signal)
+    if (change === 'account') h.render(makeContext())
+    else controller.abort()
+    pending.resolve(permissions('full'))
+    await assert.rejects(read, { name: 'AbortError' })
+    assert.deepEqual(calls, [consentPath])
+    h.unmount()
+  }
+})
+
+test('reviewing, correcting and turning off a note retain person, session, version and operation identity', async () => {
+  const ctx = makeContext(), personId = randomUUID(), signal = new AbortController().signal
+  const base = '/v1/persons/' + personId + '/memories/automatic'
+  const item = { id: randomUUID(), personId, topic: '见面', body: '东门', version: 3, userCorrected: false,
+    source: { kind: 'message', excerpt: '东门见', createdAt: '2026-12-11T09:00:00Z' } }
+  const calls = []
+  const h = await harness(async (path, init) => {
+    assert.equal(init.headers.get('X-Xijie-Expected-Session'), ctx.sessionId)
+    if (path === consentPath) return permissions('full', { directChatModelAvailable: false })
+    if (path === base + '?limit=12') return json([item])
+    assert.equal(path, base + '/' + item.id)
+    calls.push([init.method, init.headers.get('If-Match'), init.headers.get('Idempotency-Key')])
+    if (init.method === 'PATCH') {
+      const correction = JSON.parse(init.body)
+      item.topic = correction.title; item.body = correction.body; item.userCorrected = true
+    } else assert.equal(init.body, undefined)
+    return json({ id: item.id, personId, version: ++item.version, state: init.method === 'PATCH' ? 'active' : 'withdrawn' })
+  })
+  const service = h.render(ctx).service, edit = randomUUID(), stop = randomUUID()
+  const page = await service.listAutomatic(personId, null, signal)
+  assert.equal(page.access, 'review')
+  await service.controlAutomatic(page.items[0], edit, { title: '改地点', body: '西门' }, signal)
+  const updated = (await service.listAutomatic(personId, null, signal)).items[0]
+  assert.equal(updated.body, '西门')
+  assert.equal(updated.source.excerpt, '东门见')
+  await service.controlAutomatic(updated, stop, undefined, signal)
+  assert.deepEqual(calls, [['PATCH', '"v3"', edit], ['DELETE', '"v4"', stop]])
+  h.unmount()
+})
+
+test('explicit memory deletion requires the erase receipt and preserves a stable operation identity', async () => {
+  const ctx = makeContext(), personId = randomUUID(), id = randomUUID(), key = randomUUID()
+  const signal = new AbortController().signal, note = { id, personId, version: 9 }
+  let calls = 0
+  const h = await harness(async (path, init) => {
+    assert.equal(path, '/v1/persons/' + personId + '/memories/automatic/' + id + '?erase=1')
+    assert.equal(init.method, 'DELETE')
+    assert.equal(init.body, undefined)
+    assert.equal(init.headers.get('X-Xijie-Expected-Session'), ctx.sessionId)
+    assert.equal(init.headers.get('If-Match'), '"v9"')
+    assert.equal(init.headers.get('Idempotency-Key'), key)
+    return json({ id, personId, version: 10, state: 'withdrawn', ...(calls++ ? { erased: true } : {}) })
+  })
+  const service = h.render(ctx).service
+  await assert.rejects(service.controlAutomatic(note, key, { title: 'x', body: 'y' }, signal, true), { code: 'INVALID_ARGUMENT' })
+  await assert.rejects(service.controlAutomatic(note, key, undefined, signal, true), { code: 'INVALID_RESPONSE' })
+  await service.controlAutomatic(note, key, undefined, signal, true)
+  assert.equal(calls, 2)
+  h.unmount()
+})
+
+test('inactive notes are separated from active notes and can only be erased', async () => {
+  const ctx = makeContext(), personId = randomUUID(), id = randomUUID(), signal = new AbortController().signal
+  const base = '/v1/persons/' + personId + '/memories/automatic'
+  const note = { id, personId, topic: '约定', body: '海边', version: 4, stopped: true, userCorrected: false,
+    source: { kind: 'message', excerpt: '海边见', createdAt: '2026-12-11T09:00:00Z' } }
+  const h = await harness(async (path, init) => {
+    if (path === consentPath) return permissions('full')
+    if (path === base + '?limit=12' || path === base + '?limit=12&view=stopped') return json([note])
+    assert.equal(path, base + '/' + id + '?erase=1')
+    assert.equal(init.method, 'DELETE')
+    return json({ id, personId, version: 5, state: 'withdrawn', erased: true })
+  })
+  const service = h.render(ctx).service
+  await assert.rejects(service.listAutomatic(personId, null, signal), { code: 'INVALID_RESPONSE' })
+  const [inactive] = (await service.listAutomatic(personId, null, signal, true)).items
+  assert.equal(inactive.stopped, true)
+  await assert.rejects(service.controlAutomatic(inactive, randomUUID(), undefined, signal), { code: 'INVALID_ARGUMENT' })
+  await service.controlAutomatic(inactive, randomUUID(), undefined, signal, true)
+  h.unmount()
 })

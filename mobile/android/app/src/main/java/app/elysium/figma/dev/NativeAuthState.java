@@ -75,13 +75,9 @@ final class NativeAuthState {
                     || !value.optString("verifier").matches(PROOF_PATTERN) || !value.optString("launchProof").matches(PROOF_PATTERN)
                     || !value.optString("verifierChallenge").matches("[0-9a-f]{64}")) throw new Exception("Invalid private authorization");
                 String provider = value.optString("provider"), purpose = value.optString("purpose"), transport = value.optString("transport", "browser");
-                if (!(provider.equals("apple") || provider.equals("google") || provider.equals("wechat"))
-                    || !(purpose.equals("sign_in") || purpose.equals("switch") || purpose.equals("reauthenticate"))
-                    || !(transport.equals("browser") || transport.equals("wechat_sdk")) || transport.equals("wechat_sdk") && !provider.equals("wechat")) throw new Exception("Invalid private authorization");
+                if (!validRequest(provider, purpose, transport, !value.isNull("expectedSessionId"), !value.isNull("previousAccountId"))) throw new Exception("Invalid private authorization");
                 for (String field : new String[]{"expectedSessionId", "previousAccountId", "attemptId", "generation", "launchKey", "completeKey"})
                     if (value.has(field) && !value.isNull(field) && !value.optString(field).matches(UUID_PATTERN)) throw new Exception("Invalid private authorization");
-                if (purpose.equals("reauthenticate") && (value.isNull("expectedSessionId") || value.isNull("previousAccountId")
-                    || !value.has("expectedSessionId") || !value.has("previousAccountId"))) throw new Exception("Invalid private authorization");
                 if (value.has("ticket") && !value.optString("ticket").matches(PROOF_PATTERN)) throw new Exception("Invalid private authorization");
                 if (value.has("authState") && !value.optString("authState").matches(PROOF_PATTERN)) throw new Exception("Invalid private authorization");
                 if (value.has("authCode") && !validCode(value.optString("authCode"))) throw new Exception("Invalid private authorization");
@@ -96,9 +92,11 @@ final class NativeAuthState {
             if (!value.has("stage")) { value.put("stage", value.has("ticket") ? "verified" : value.optBoolean("failed") ? "failed" : value.has("attemptId") ? "waiting_provider" : "prepared"); migrated = true; }
             try {
                 String stage = value.getString("stage");
-                if ((value.has("expectedSessionId") && !value.isNull("expectedSessionId")) != (value.has("previousAccountId") && !value.isNull("previousAccountId"))) throw new Exception("Invalid private authorization");
                 if (!stage.equals("prepared") && !value.optString("attemptId").matches(UUID_PATTERN)) throw new Exception("Invalid private authorization");
                 if (stage.equals("verified") != value.has("ticket")) throw new Exception("Invalid private authorization");
+                boolean googleResult = "google_sdk".equals(value.optString("transport")) && (stage.equals("callback_received") || stage.equals("completing"));
+                if (googleResult ? !validGoogleToken(value.optString("googleToken")) : value.has("googleToken"))
+                    throw new Exception("Invalid private authorization");
                 if (value.optString("transport").equals("wechat_sdk")) {
                     boolean needsState = stage.equals("waiting_provider") || stage.equals("callback_received") || stage.equals("completing");
                     if (needsState && (!value.optString("appId").matches("wx[0-9a-fA-F]{16}") || !value.optString("authState").matches(PROOF_PATTERN))) throw new Exception("Invalid private authorization");
@@ -111,8 +109,22 @@ final class NativeAuthState {
         }
     }
 
+    static boolean validRequest(String provider, String purpose, String transport, boolean hasSession, boolean hasAccount) {
+        if (hasSession != hasAccount) return false;
+        if ("link_google".equals(purpose)) return hasSession && "google".equals(provider) && "browser".equals(transport);
+        boolean social = "apple".equals(provider) || "google".equals(provider) || "wechat".equals(provider);
+        boolean journey = "sign_in".equals(purpose) || "switch".equals(purpose) || ("reauthenticate".equals(purpose) && hasSession);
+        if ("google_sdk".equals(transport)) return "google".equals(provider) &&
+            (("sign_in".equals(purpose) && !hasSession) || ("switch".equals(purpose) && hasSession));
+        boolean route = "browser".equals(transport) || ("wechat_sdk".equals(transport) && "wechat".equals(provider));
+        return social && journey && route;
+    }
+
     static boolean same(JSONObject a, JSONObject b) {
         return a != null && b != null && a.optString("generation").equals(b.optString("generation")) && a.optString("startKey").equals(b.optString("startKey"));
+    }
+    static boolean validGoogleToken(String value) {
+        return value != null && value.length() <= 8192 && value.matches("[-A-Za-z0-9_]+[.][-A-Za-z0-9_]+[.][-A-Za-z0-9_]+");
     }
     static boolean validCode(String value) { return value != null && value.matches("[A-Za-z0-9_\\-]{1,512}"); }
     static boolean validFailure(String value) {
@@ -121,7 +133,7 @@ final class NativeAuthState {
     static void fail(JSONObject value, String code) throws Exception {
         if (!validFailure(code)) throw new Exception("Invalid authorization failure");
         value.put("stage", "failed").put("failed", true).put("failureCode", code);
-        value.remove("authCode"); value.remove("authState"); value.remove("appId"); value.remove("ticket");
+        value.remove("googleToken"); value.remove("authCode"); value.remove("authState"); value.remove("appId"); value.remove("ticket");
     }
     private NativeAuthState() {}
 }

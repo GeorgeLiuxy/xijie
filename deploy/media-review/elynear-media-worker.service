@@ -1,0 +1,32 @@
+[Unit]
+Description=Elynear private media processing
+After=network-online.target postgresql@16-main.service caddy.service container-elynear-storage.service elynear@media.service
+Wants=network-online.target postgresql@16-main.service caddy.service container-elynear-storage.service elynear@media.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=ely-media
+WorkingDirectory=/srv/elynear/releases/safety-8-20261210/backend/services/media
+EnvironmentFile=/etc/elynear/services/media.env
+BindReadOnlyPaths=/etc/elynear/hosts:/etc/hosts
+ExecStart=/usr/local/bin/node dist/worker.js
+Restart=always
+RestartSec=8
+TimeoutStopSec=30
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

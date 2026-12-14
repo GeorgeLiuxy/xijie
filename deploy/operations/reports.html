@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>内容审核 · 西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/reports.css">
+  <script type="module" src="/reports.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <img src="/logo.png" width="39" height="39" alt="西界">
+      <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+      <nav id="panels" aria-label="运营工作区" hidden></nav>
+      <span id="operator"></span>
+      <button id="exit" hidden>退出</button>
+    </div>
+  </header>
+  <div id="staffNotice" role="alert" hidden><p>暂时无法打开工作区，请刷新后重试。</p><a href="/">返回运营中心</a></div>
+  <main hidden>
+    <div class="heading"><h1>内容审核</h1><button id="reload">刷新队列</button></div>
+    <nav class="review-tabs" aria-label="内容审核分类">
+      <a href="/reports" aria-current="page">举报审核</a><a href="/image-reviews">图片审核</a><a href="/governance">违规治理</a>
+    </nav>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <div id="layout">
+      <section aria-label="举报队列" id="inbox">
+        <div id="filters" role="group" aria-label="审核状态">
+          <button data-status="open" aria-pressed="true">待审核</button>
+          <button data-status="reviewing" aria-pressed="false">处理中</button>
+          <button data-status="resolved" aria-pressed="false">已结案</button>
+        </div>
+        <div id="queue"></div>
+        <p id="empty"></p>
+        <div id="pager" hidden>
+          <button id="prev">上一页</button>
+          <span id="page"></span>
+          <button id="next">下一页</button>
+        </div>
+      </section>
+      <section id="desk" aria-labelledby="subject" tabindex="-1" hidden>
+        <div class="report-row"><h2 id="subject"></h2><span id="state"></span></div>
+        <p id="metadata"></p>
+        <p id="appeal"></p>
+        <p id="progress"></p>
+        <div id="access" hidden>
+          <div id="cover">
+            <svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true">
+              <rect x="6" y="13" width="20" height="15" rx="4"/><path d="M10 13V9a6 6 0 0 1 12 0v4M16 19v3"/>
+            </svg>
+            <h3>举报材料已隐藏</h3>
+            <p>仅在处理本条举报时查阅，系统会记录每次查看。</p>
+            <button class="primary" id="reveal">查看举报证据</button>
+          </div>
+          <div id="evidence" hidden>
+            <div class="report-row"><h3>被举报内容</h3><button id="conceal">收起证据</button></div>
+            <p id="source" class="quoted" dir="auto" tabindex="0"></p>
+            <h3 id="noteTitle">举报人说明</h3>
+            <p id="note" class="quoted" dir="auto"></p>
+          </div>
+        </div>
+        <div id="outcome" hidden>
+          <h3 id="resultTitle"></h3>
+          <p class="quoted" dir="auto" id="result"></p>
+          <a id="govern" hidden>评估账号处置 →</a>
+        </div>
+        <form id="decision" autocomplete="off" hidden>
+          <div class="choices">
+            <label>处理决定
+              <select id="action" required>
+                <option value="">选择处理方式</option>
+                <option value="dismiss">不予限制</option>
+                <option value="restrict_visibility">限制内容可见</option>
+              </select>
+            </label>
+            <label>判断依据<select id="reason" required></select></label>
+          </div>
+          <p id="impact"></p>
+          <div class="report-row">
+            <label for="reply">给举报人的处理说明</label><span id="count">0 / 500</span>
+          </div>
+          <textarea id="reply" rows="3" maxlength="500" required autocomplete="off" spellcheck="false" aria-describedby="privacy"
+            placeholder="简要说明审核结论和依据"></textarea>
+          <p id="privacy">请勿引用私人内容或透露他人身份信息。</p>
+          <button class="primary" id="submit" type="submit">核对处理决定</button>
+        </form>
+        <div id="uncertain" hidden>
+          <p>提交结果尚未确认。请使用原决定重试，或刷新队列核对状态。</p>
+          <button class="primary" id="retry">重试原决定</button>
+        </div>
+        <p id="detailNotice" role="alert"></p>
+      </section>
+    </div>
+  </main>
+  <dialog id="confirm" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle"></h2>
+    <p id="consequence"></p>
+    <h3>举报人将看到以下说明</h3>
+    <p id="preview" class="quoted" dir="auto"></p>
+    <div class="actions"><button id="cancel" autofocus>返回修改</button><button id="approve" class="primary">确认提交</button></div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,36 @@
+[Unit]
+Description=Elynear public recommendation and activity API
+After=network.target
+
+[Service]
+Type=simple
+User=ely-delivery
+Group=ely-delivery
+WorkingDirectory=/opt/elynear-ops/current/deploy/operations
+ExecStart=/usr/local/bin/node --max-old-space-size=96 delivery.mjs
+Restart=on-failure
+RestartSec=5
+UMask=0007
+MemoryMax=192M
+CPUQuota=45%
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/elynear-delivery
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+CapabilityBoundingSet=
+LockPersonality=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

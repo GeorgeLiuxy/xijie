@@ -1,0 +1,81 @@
+import { Pool } from 'pg'
+import { join } from 'node:path'
+import { readConfig, requiredEnv } from './config.js'
+import { Dependencies } from './dependencies.js'
+import { ConversationQueue, REPLY_QUEUE } from './queue.js'
+import { ConversationStore } from './store.js'
+import { createGenerationProvider, GenerationError } from './provider.js'
+import { GenerationEngine } from './engine.js'
+import { serveTextControl, textControl } from '../../../runtime/text-control.mjs'
+import { readTextPolicy } from '../../../runtime/managed-text.mjs'
+
+// Separate from the multi-purpose worker. No subscriptions to voice, stories,
+// images, letters, proactive encounters, or automatic-memory work.
+const config = readConfig()
+const pool = new Pool({connectionString:config.databaseUrl,connectionTimeoutMillis:5000,statement_timeout:5000})
+const queue = new ConversationQueue(config.databaseUrl,config.queueSchema)
+const control = textControl({
+  vault: join(requiredEnv('STATE_DIRECTORY'),'settings.bin'),
+  masterFile: join(requiredEnv('CREDENTIALS_DIRECTORY'),'text-master'),
+})
+const store = new ConversationStore(pool,new Dependencies(config),queue)
+const engine = new GenerationEngine(store,{
+  async generate(input) {
+    const managed = control.credentials(input.accountId)
+    if (!managed) throw new GenerationError('MODEL_EXECUTION_UNAVAILABLE',false,true)
+    return createGenerationProvider({managed}).generate(input)
+  },
+})
+let closing = false, checking = false, subscribed = false
+let timer:NodeJS.Timeout | undefined
+let socket:Awaited<ReturnType<typeof serveTextControl>> | undefined
+async function stop(failed = false) {
+  if (closing) return
+  closing = true
+  if (failed) process.exitCode = 1
+  clearInterval(timer)
+  control.close()
+  socket?.close()
+  engine.stop()
+  await queue.stop().catch(()=>{})
+  await pool.end()
+}
+pool.on('error',()=>console.error('Text worker lost its database connection.'))
+async function tick() {
+  if (checking || closing) return
+  checking = true
+  try {
+    await pool.query('SELECT 1 FROM generation_jobs LIMIT 1')
+    if (closing) return
+    control.heartbeat()
+    // Starting the operator endpoint must not claim or expire pre-existing
+    // replies. Admission and the per-turn checks still fence work in flight.
+    if (!readTextPolicy()) {
+      if (subscribed) await queue.boss.offWork(REPLY_QUEUE, {wait:false})
+      subscribed = false
+      return
+    }
+    if (!subscribed) {
+      await queue.work(id=>engine.run(id))
+      subscribed = true
+    }
+    await store.reconcileDeliveries()
+  } catch {
+    console.error('Text worker health check failed.')
+    await stop(true)
+  } finally { checking = false }
+}
+try {
+  await queue.start()
+  await tick()
+  if (!closing) {
+    socket = await serveTextControl(control,requiredEnv('ELYNEAR_TEXT_SOCKET'))
+    timer = setInterval(()=>void tick(),5000)
+    process.once('SIGTERM',()=>void stop())
+    process.once('SIGINT',()=>void stop())
+    console.log('Text reply worker ready.')
+  }
+} catch {
+  console.error('Text reply worker could not start.')
+  await stop(true)
+}

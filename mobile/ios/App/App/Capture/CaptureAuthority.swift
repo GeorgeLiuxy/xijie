@@ -32,7 +32,7 @@ struct CaptureAuthority {
         else { throw CaptureFailure(401, "UNAUTHENTICATED") }
     }
 
-    private func cookie() async throws -> String {
+    func cookie() async throws -> String {
         try checkPage()
         let cookies: [HTTPCookie] = await withCheckedContinuation { continuation in
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { continuation.resume(returning: $0) }
@@ -85,12 +85,19 @@ struct CaptureAuthority {
     }
 
     @discardableResult
-    func verifySession(_ owner: [String: String]) async throws -> String {
+    func verifySession(_ owner: [String: String], expiresAtMs: Int? = nil) async throws -> String {
         let token = try await cookie()
         let result = try await get("/v1/sessions/current", owner: owner, cookie: token)
         guard let session = result["data"] as? CaptureObject else { throw CaptureFailure.service }
         guard session["id"] as? String == owner["sessionId"], session["accountId"] as? String == owner["accountId"],
               try await cookie() == token else { throw CaptureFailure(409, "CAPTURE_OWNER_CHANGED") }
+        if let expiresAtMs {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            guard let timestamp = session["expiresAt"] as? String, let date = formatter.date(from: timestamp),
+                  Int((date.timeIntervalSince1970 * 1000).rounded()) == expiresAtMs, date > Date()
+            else { throw CaptureFailure(409, "CAPTURE_OWNER_CHANGED") }
+        }
         return token
     }
 

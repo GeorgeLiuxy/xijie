@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="data:,">
+<title>返回西界 · Elynear</title>
+<style>
+  :root { color-scheme:light dark; font:100%/1.6 system-ui,sans-serif; color:#172440; background:#fffdfa; --muted:#475574 }
+  body { display:grid; place-items:center; min-height:100vh; min-height:100svh; margin:0; padding-inline:24px;
+    background:radial-gradient(ellipse at 100% 0,#92cfff40,transparent 56%),radial-gradient(ellipse at 0 100%,#ff99651f,transparent 48%) }
+  main { width:min(100%,25rem); padding:36px 0; overflow-wrap:anywhere }
+  h1 { margin:0 0 24px; font:500 2rem/1.4 Georgia,serif; letter-spacing:.06em }
+  h1 span { font-size:.65em; letter-spacing:.03em }
+  p { margin:6px 0 }
+  p[lang=en] { font-size:.94rem; color:var(--muted) }
+  button { width:100%; margin-top:26px; padding:14px; background:#3758c8; color:white; font:600 1rem/1.45 system-ui,sans-serif; border:0; border-radius:20px; cursor:pointer }
+  button:focus-visible { outline:3px solid currentColor; outline-offset:-6px }
+  @media (prefers-color-scheme:dark) { :root { background:#10162b; color:#fff8f2; --muted:#d6dffa } }
+</style>
+<main>
+  <h1>西界 <span lang="en">Elynear</span></h1>
+  <p id="zh">请打开西界内测版，重新发起 Google 登录。</p>
+  <p id="en" lang="en">Open the Elynear beta app and start Google sign-in again.</p>
+  <button id="open" type="button" hidden>返回西界 <span lang="en">· Return to Elynear</span></button>
+</main>
+<script>
+  (() => {
+    const origin = 'https://app.reunion.chat'
+    const path = '/native-auth/complete'
+    if (location.origin !== origin || location.pathname !== path) return
+    let query = location.search
+    const exact = location.href === origin + path + query
+    // Scrub even malformed callbacks before offering any action.
+    history.replaceState(null, '', path)
+    if (!exact || !/\bAndroid\b/i.test(navigator.userAgent) ||
+        !/^\?attemptId=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}&(?:ticket=[A-Za-z0-9_-]{43}|status=failed)$/.test(query)) return
+
+    const zh = document.getElementById('zh')
+    const en = document.getElementById('en')
+    const button = document.getElementById('open')
+    const initial = [zh.textContent, en.textContent]
+    const failed = query.endsWith('&status=failed')
+    zh.textContent = failed ? '这次登录未完成。返回西界内测版后可以重试。' : '请回到西界内测版，完成这次登录。'
+    en.textContent = failed ? 'Sign-in did not finish. Return to the Elynear beta app to retry.' : 'Return to the Elynear beta app to finish signing in.'
+    button.hidden = false
+    function forget() {
+      query = ''
+      button.hidden = true
+      zh.textContent = initial[0]
+      en.textContent = initial[1]
+    }
+    // The server enforces the earlier of the attempt deadline and the 90s ticket lifetime.
+    const expires = Date.now() + 90000
+    window.addEventListener('pagehide', forget, { once:true })
+    setTimeout(forget, 90000)
+    button.addEventListener('click', event => {
+      if (!event.isTrusted || !navigator.userActivation?.isActive || !query) return
+      if (Date.now() >= expires) return forget()
+      const intent = 'intent://app.reunion.chat' + path + query +
+        '#Intent;scheme=https;package=app.elysium.figma.dev;S.browser_fallback_url=' + encodeURIComponent(origin + path) + ';end'
+      forget()
+      location.assign(intent)
+    })
+  })()
+</script>
+</html>

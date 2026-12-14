@@ -59,7 +59,7 @@ export function useConversationSearch(session: SearchSession | undefined, query:
     if (!key || !session) { setView({ key, status: 'idle', hits: [] }); return }
     let controller: AbortController | undefined, revision = 0, stopped = false, reading = false
     const refresh = () => {
-      if (stopped || reading || document.visibilityState === 'hidden') return
+      if (stopped || reading || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
       reading = true
       const version = ++revision, request = new AbortController(); controller = request
       const live = () => !stopped && !request.signal.aborted && version === revision && latest.current.key === key
@@ -76,9 +76,10 @@ export function useConversationSearch(session: SearchSession | undefined, query:
     const changed = () => { revision++; controller?.abort(); reading = false; setView({ key, status: 'loading', hits: [] }); refresh() }
     const timer = window.setTimeout(refresh, 180)
     window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
     window.addEventListener('xijie:consents-changed', changed)
     document.addEventListener('visibilitychange', refresh)
-    return () => { stopped = true; revision++; controller?.abort(); window.clearTimeout(timer); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
+    return () => { stopped = true; revision++; controller?.abort(); window.clearTimeout(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
   }, [key, retry])
   return { ...(view.key === key ? view : { key, status: key ? 'loading' as const : 'idle' as const, hits: [] }), retry: () => setRetry(value => value + 1) }
 }

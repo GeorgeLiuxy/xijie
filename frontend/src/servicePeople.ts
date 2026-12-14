@@ -80,7 +80,7 @@ export function displayConfirmedPerson(person: ServicePerson, world: WorldId, id
     life: person.life??[],sourceStory:person.story,
     voiceId:person.readyVoice?.id??null,readyVoice:person.readyVoice??null,voiceTarget:person.voiceTarget,conversationTone:person.conversationTone??null,voiceTimbre:person.voiceTimbre??null,
     foundAt: Date.parse(person.createdAt),
-    photoTarget: person.photoTarget, photoMedia: person.media ?? [],
+    photoTarget: person.photoTarget, photoUpdate: person.photoUpdate, photoMedia: person.media ?? [],
     age: 'adult', avatar: '', accent: 'sun', hasVoice: !!person.readyVoice, greeting: '',
     personality: person.personality??[], catchphrase: person.catchphrase??'', memories: [], unknowns: person.unknowns??[], stories: [], lastLine: '', weather: '',
   }
@@ -88,6 +88,40 @@ export function displayConfirmedPerson(person: ServicePerson, world: WorldId, id
 
 export class PersonWriteError extends Error {
   constructor(readonly status: number, readonly code: string) { super('The person request failed.') }
+}
+
+async function confirmedResponse(response: Response, personId: string, onUnauthorized: () => void) {
+  if (!response.ok) {
+    const value = await response.json().catch(() => null) as { error?: { code?: string } } | null
+    if (response.status === 401) onUnauthorized()
+    throw new PersonWriteError(response.status, value?.error?.code ?? 'REQUEST_FAILED')
+  }
+  const { data } = await response.json() as { data: ServicePerson }
+  if (data?.id !== personId || data.status !== 'active' || !uuid.test(data.worldId) || !Number.isSafeInteger(data.version) || data.version < 1) {
+    throw new PersonWriteError(502, 'INVALID_RESPONSE')
+  }
+  validateStructuredProfile(data)
+  return data
+}
+
+// Reading a story from a world has the same ownership checks as reading it
+// from the profile. The directory's copy only determines whether to offer it.
+export async function readPersonStory(sessionId: string, personId: string, signal: AbortSignal,
+  owns: () => boolean, onUnauthorized: () => void, expectedVersion?: number) {
+  const check = () => {
+    if (signal.aborted || !owns()) throw new DOMException('The profile view changed', 'AbortError')
+  }
+  check()
+  if (!sessionId || !uuid.test(personId)) throw new PersonWriteError(400, 'INVALID_PERSON')
+  const response = await fetch('/v1/persons/' + encodeURIComponent(personId), {
+    method: 'GET', signal, cache: 'no-store', credentials: 'same-origin', headers: { 'X-Xijie-Expected-Session': sessionId },
+  })
+  check()
+  const person = await confirmedResponse(response, personId, () => { check(); onUnauthorized() })
+  check()
+  if (expectedVersion !== undefined && person.version !== expectedVersion) throw new PersonWriteError(409, 'PERSON_CHANGED')
+  if (typeof person.story !== 'string' || !person.story.trim()) throw new PersonWriteError(502, 'INVALID_RESPONSE')
+  return person.story
 }
 
 const editable = {
@@ -147,7 +181,7 @@ export function usePersonManagement(sessionId: string | undefined, person: Perso
   const path = '/v1/persons/' + encodeURIComponent(personId)
 
   const owns = (signal: AbortSignal) => !signal.aborted && scope.alive && binding.current === scope
-  async function request(signal: AbortSignal, method: 'GET' | 'PATCH' | 'DELETE' | 'POST', body?: Record<string, string | null | string[]>, suffix = '') {
+  async function request(signal: AbortSignal, method: 'GET' | 'PATCH' | 'DELETE' | 'POST', body?: Record<string, string | null | string[] | boolean>, suffix = '') {
     const signature = JSON.stringify([method, personId, current.serverVersion, suffix, body])
     let key = scope.retryKeys.get(signature)
     if (method !== 'GET' && !key) { key = crypto.randomUUID(); scope.retryKeys.set(signature, key) }
@@ -159,18 +193,8 @@ export function usePersonManagement(sessionId: string | undefined, person: Perso
         ...(body && { 'Content-Type': 'application/json' }),
       }, ...(body && { body: JSON.stringify(body) }),
     })
-    if (!response.ok) {
-      const value = await response.json().catch(() => null) as { error?: { code?: string } } | null
-      if (response.status === 401 && owns(signal)) latest.current.onUnauthorized()
-      throw new PersonWriteError(response.status, value?.error?.code ?? 'REQUEST_FAILED')
-    }
-    if (method === 'DELETE') return null
-    const result = await response.json() as { data: ServicePerson }
-    if (result.data?.id !== personId || result.data.status !== 'active' || !uuid.test(result.data.worldId) || !Number.isSafeInteger(result.data.version) || result.data.version < 1) {
-      throw new PersonWriteError(502, 'INVALID_RESPONSE')
-    }
-    validateStructuredProfile(result.data)
-    return result.data
+    if (method === 'DELETE' && response.ok) return null
+    return confirmedResponse(response, personId!, () => { if (owns(signal)) latest.current.onUnauthorized() })
   }
 
   async function applySaved(signal: AbortSignal, saved: ServicePerson | null) {
@@ -205,28 +229,29 @@ export function usePersonManagement(sessionId: string | undefined, person: Perso
 
   return {
     voiceContext:callbacks.accountId&&uuid.test(callbacks.accountId)&&person.voiceTarget?.kind==='person_draft'&&uuid.test(person.voiceTarget.id)?{accountId:callbacks.accountId,sessionId,draftId:person.voiceTarget.id,onUnauthorized:()=>{if(binding.current===scope&&scope.alive)latest.current.onUnauthorized()}}:undefined,
-    readStory: async signal => {
-      if (!owns(signal)) throw new DOMException('The profile view changed', 'AbortError')
-      const saved = await request(signal, 'GET')
-      if (!owns(signal)) throw new DOMException('The profile view changed', 'AbortError')
-      if (typeof saved?.story !== 'string' || !saved.story.trim()) throw new PersonWriteError(502, 'INVALID_RESPONSE')
-      return saved.story
-    },
+    readStory: signal => readPersonStory(sessionId, personId, signal, () => owns(signal), () => latest.current.onUnauthorized()),
     save: patch => perform(async signal => {
       const saved = await request(signal, 'PATCH', personProfileInput(patch))
       await applySaved(signal, saved)
+      if (patch.conversationTone !== undefined && saved?.conversationTone !== patch.conversationTone) {
+        throw new PersonWriteError(409, 'VERSION_CONFLICT')
+      }
       if(patch.voiceId!==undefined&&(!saved||(saved.voiceId??null)!==patch.voiceId))throw new PersonWriteError(409,'VOICE_CHANGED')
     }),
     replacePhotos: selection => perform(async signal => {
       if (!photos?.client || !current.photoTarget || selection.length > 6) throw new PersonWriteError(400, 'INVALID_ARGUMENT')
       const mediaIds: string[] = []
+      let allowPending = false
       for (const choice of selection) {
         if (!owns(signal)) throw new DOMException('The profile view changed', 'AbortError')
         if (typeof choice !== 'string') { if (!mediaIds.includes(choice.id)) mediaIds.push(choice.id) }
-        else { for (const id of await photos.client.upload(await photos.prepare([choice]), current.photoTarget.id)) if (!mediaIds.includes(id)) mediaIds.push(id) }
+        else { for (const id of await photos.client.upload(await photos.prepare([choice]), current.photoTarget.id, undefined, id => {
+            allowPending = true
+            if (!mediaIds.includes(id)) mediaIds.push(id)
+          })) if (!mediaIds.includes(id)) mediaIds.push(id) }
       }
       if (!owns(signal)) throw new DOMException('The profile view changed', 'AbortError')
-      const saved = await request(signal, 'PATCH', { mediaIds })
+      const saved = await request(signal, 'PATCH', { mediaIds, ...(allowPending ? {allowPending:true} : {}) })
       await applySaved(signal, saved)
     }),
     move: world => perform(async signal => {

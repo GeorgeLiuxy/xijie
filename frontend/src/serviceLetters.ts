@@ -22,7 +22,7 @@ export type LetterService = {
   pending: () => LetterIntent | undefined
   send: (draft: LetterDraft) => Promise<LetterDTO>
   refresh: () => Promise<void>
-  markRead: (snapshot: LetterSnapshot) => Promise<void>
+  markRead: (snapshot: LetterSnapshot, seenReplyIds?: ReadonlySet<string>) => Promise<void>
   invalidate: () => void
   activate: () => void
   dispose: () => void
@@ -36,6 +36,15 @@ const canonicalZone = (value: string | undefined) => value === undefined ? undef
 const validRef = (value: LetterMemoryRef | undefined) => value === undefined || !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 2 && typeof value.id === 'string' && uuid.test(value.id) && value.id === value.id.toLowerCase() && Number.isInteger(value.version) && value.version >= 1 && value.version <= 2147483647
 const sameRef = (a?: LetterMemoryRef, b?: LetterMemoryRef) => a?.id === b?.id && a?.version === b?.version
 export const compareReplySequence = (a: string, b: string) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0)
+
+// A delayed answer can belong to an older outgoing letter. The server stores
+// one inclusive cursor per person, in reply order, not the letterbox's order.
+export function unreadReplies(snapshot: LetterSnapshot) {
+  return snapshot.records.flatMap(({ id, reply, unread }) =>
+    unread && reply ? [{ letterId: id, id: reply.id, sequence: reply.sequence }] : []
+  ).sort((a, b) => compareReplySequence(a.sequence, b.sequence))
+}
+
 export function validateLetter(value: LetterDTO, personId: string): LetterDTO {
   try { if (value?.timeZone !== undefined) canonicalZone(value.timeZone) } catch { throw invalid() }
   if (!value || !uuid.test(value.id) || value.personId !== personId || !uuid.test(value.clientLetterId) || !text(value.body, 10000)
@@ -185,14 +194,18 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
       } finally { sending = false }
     },
     refresh: () => refresh(),
-    async markRead(shown) {
+    async markRead(shown, seenReplyIds) {
       if (!live() || acknowledging || shown !== snapshot || shown.status !== 'ready' || shown.readError) return
-      const replies = shown.records.flatMap(letter => letter.reply ? [letter.reply] : [])
-      const highest = replies.reduce<LetterDTO['reply']>((best, item) => !best || compareReplySequence(item.sequence, best.sequence) > 0 ? item : best, undefined)
-      if (!highest || !shown.records.some(letter => letter.unread)) return
-      const pending = readIntent ?? { key: crypto.randomUUID(), throughReplyId: highest.id }
-      const through = replies.find(reply => reply.id === pending.throughReplyId)
-      if (!through) { readIntent = undefined; remember('.read'); return }
+      const replies = unreadReplies(shown)
+      // Omit the set only when acknowledging the whole snapshot explicitly.
+      const gap = seenReplyIds ? replies.findIndex(reply => !seenReplyIds.has(reply.id)) : -1
+      const highest = gap < 0 ? replies.at(-1) : replies[gap - 1]
+      if (!highest) return
+      const previous = readIntent && replies.find(reply => reply.id === readIntent?.throughReplyId)
+      // A lost acknowledgement must never expand the newly observed range.
+      if (previous && compareReplySequence(previous.sequence, highest.sequence) > 0) return
+      const through = previous ?? highest
+      const pending = previous && readIntent ? readIntent : { key: crypto.randomUUID(), throughReplyId: through.id }
       readIntent = pending; remember('.read', pending)
       const revision = authority; acknowledging = true
       try {
@@ -216,11 +229,11 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
 export function letterMessage(error: unknown, zh: boolean, mode: 'send' | 'read' = 'send') {
   const value = error instanceof LetterError ? error.code : typeof error === 'string' ? error : ''
   if (mode === 'read') {
-    if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '请到「我」里的「隐私与 AI 说明」同意相关说明，再回来打开信匣。' : 'Agree to the statement in Me → Privacy & AI, then return to open the letterbox.'
+    if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '请在「我 → 隐私与 AI 说明」查看「书信保存」。' : 'Check Letter storage in Me → Privacy & AI.'
     if (value === 'NOT_FOUND') return zh ? '这位人物或信匣已无法打开，请返回后重新选择。' : 'This person or letterbox is unavailable. Go back and choose again.'
     return zh ? '信匣暂时没能打开，请稍后再试。' : 'The letterbox could not be opened. Try again shortly.'
   }
-  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED' || value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请到「我」里的「隐私与 AI 说明」同意相关说明，再回来封存。' : 'Your letter is kept. Agree to the statement in Me → Privacy & AI, then return to seal it.'
+  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED' || value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请在「我 → 隐私与 AI 说明」查看「书信保存」和「书信回信」。' : 'Your letter is kept. Check Letter storage and Letter replies in Me → Privacy & AI.'
   if (value === 'LETTER_MEMORY_SOURCE_CHANGED') return zh ? '这段珍藏已变更或无法打开。信的内容已保留，可以重新选择原文或移除关联后再封存。' : 'This memory has changed or is unavailable. Your letter is kept. Choose the original again or remove the link before sealing.'
   if (value === 'INVALID_ARGUMENT') return zh ? '请检查信的内容（最多一万字）和送达时间，再试一次。' : 'Check the letter text (up to 10,000 characters) and delivery time, then try again.'
   if (value === 'LETTER_HISTORY_TOO_LARGE') return zh ? '信件较多，这次没能全部打开，请稍后重新打开信匣。' : 'There are many letters, and not all could be opened. Reopen the letterbox later.'
@@ -242,11 +255,11 @@ export function useServiceLetters(context?: LetterContext) {
   useEffect(() => {
     if (!service) return
     service.activate()
-    const refresh = () => { if (document.visibilityState !== 'hidden') void service.refresh() }
+    const refresh = () => { if (document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) void service.refresh() }
     const changed = () => service.invalidate()
     refresh(); const timer = window.setInterval(refresh, 5000)
-    window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', changed); document.addEventListener('visibilitychange', refresh)
-    return () => { service.dispose(); window.clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
+    window.addEventListener('online', refresh); window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', changed); document.addEventListener('visibilitychange', refresh)
+    return () => { service.dispose(); window.clearInterval(timer); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
   }, [service])
   const snapshot = view.key === key ? view.snapshot : { status: 'loading' as const, records: [] }
   return { service, snapshot, letters: (lang: Lang) => snapshot.records.map(value => {

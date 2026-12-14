@@ -1,5 +1,5 @@
 import {voiceColumns,replaceVoice} from './voices.js'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { PeopleError, notFound, type DraftFields, type DraftPosition, type DraftStatus, type PersonDraft, type Person, type PersonFields, type PersonPreview, type PreviewResult, type PhotoMetadata, type PhotoBinding, type PhotoRef, type ReadyVoice, type VoiceBinding, type VoiceRef, type World, type WorldMovement, type WorldContext, type WorldStageRequest, type ResolvedWorldStages, type GatherContext, type SocialPerson, type SocialAiPerson, type SocialMovementPage, type previewInput, type confirmInput } from './contracts.js'
 import { profileClues } from './profile-clues.js'
@@ -25,10 +25,11 @@ type Row = {
   version: number
   updated_at: Date
   expires_at: Date
+  photo_update?: 'pending'|'rejected'|'unavailable'
   photos: PhotoMetadata[]
 }
 
-const photoColumns=(table:string,draftId:string)=>`COALESCE((SELECT jsonb_agg(jsonb_build_object('id',m.media_id,'version',m.media_version,'mimeType',m.mime_type,'byteSize',m.byte_size,'width',m.width,'height',m.height) ORDER BY m.position) FROM person_draft_media m WHERE m.account_id=${table}.account_id AND m.draft_id=${table}.${draftId}),'[]'::jsonb) AS photos`
+const photoColumns=(table:string,draftId:string)=>`COALESCE((SELECT jsonb_agg(jsonb_build_object('id',m.media_id,'version',m.media_version,'mimeType',m.mime_type,'byteSize',m.byte_size,'width',m.width,'height',m.height) ORDER BY m.position) FROM person_draft_media m WHERE m.account_id=${table}.account_id AND m.draft_id=${table}.${draftId}),'[]'::jsonb) AS photos, (SELECT u.state FROM person_photo_updates u WHERE u.account_id=${table}.account_id AND u.draft_id=${table}.${draftId}) AS photo_update`
 const fields = 'id, display_name, relationship, story, real_name, called_me, birth_month_day, years_text, place, conversation_tone,voice_timbre,version, updated_at, expires_at, ' + photoColumns('person_drafts','id')+', '+voiceColumns('person_drafts','id')
 const draftStatusSql = "CASE WHEN confirmed_at IS NOT NULL THEN 'confirmed' WHEN expires_at <= clock_timestamp() THEN 'expired' ELSE 'draft' END"
 const row = fields + ', ' + draftStatusSql + ' AS status, '
@@ -49,6 +50,7 @@ function draft(result: Row): PersonDraft {
     ...(result.birth_month_day == null ? {} : { birthMonthDay: result.birth_month_day }),
     ...(result.years_text == null ? {} : { yearsText: result.years_text }),
     ...(result.place == null ? {} : { place: result.place }),
+    ...(result.status!=='expired'&&result.photo_update?{photoUpdate:result.photo_update}:{}),
     mediaIds: result.status==='expired'?[]:(result.photos??[]).map(m=>m.id),
     media: result.status==='expired'?[]:result.photos??[],
     photoTarget:{kind:'person_draft',id:result.id},
@@ -98,6 +100,7 @@ type PersonRow = {
   source_draft_id: string
   access_version: number
   status: 'active' | 'removed'
+  photo_update?: 'pending'|'rejected'|'unavailable'
   photos: PhotoMetadata[]
 }
 
@@ -111,6 +114,7 @@ function person(result: PersonRow): Person {
     voiceId:result.voice?.id??null,readyVoice:result.voice??null,hasVoice:!!result.voice,voiceTarget:{kind:'person_draft',id:result.source_draft_id},conversationTone:result.conversation_tone??null,voiceTimbre:result.voice_timbre??null,
     personality:result.personality,life:result.life,unknowns:result.unknowns,catchphrase:result.catchphrase,
     worldId: result.world_id, worldVersion: result.world_version, status: 'active', version: result.version,
+    ...(result.photo_update?{photoUpdate:result.photo_update}:{}),
     mediaIds:(result.photos??[]).map(m=>m.id),media:result.photos??[],photoTarget:{kind:'person_draft',id:result.source_draft_id},
     mediaLinks:(result.photos??[]).map((m,i)=>({id:m.id,personId:result.id,mediaId:m.id,purpose:i===0?'profile_photo':'person_source',createdAt:result.updated_at.toISOString()})),
     ...((result.photos??[])[0]?{avatarMediaLinkId:result.photos[0].id}:{}),
@@ -163,11 +167,49 @@ export class PeopleStore {
   }
 
   private async replacePhotos(db:PoolClient,accountId:string,draftId:string,ids:string[],binding?:PhotoBinding){
+    await db.query('DELETE FROM person_photo_updates WHERE account_id=$1 AND draft_id=$2',[accountId,draftId])
+    if(binding?.pending){
+      const {ids:selection,storyVersion,photoVersion}=binding.pending
+      if(!ids.length || ids.length!==selection.length || ids.some((id,i)=>id!==selection[i]))throw new PeopleError(409,'PHOTO_SELECTION_INVALID','Photo selection changed.')
+      // Apply removals immediately. New bytes stay inaccessible until approved.
+      await db.query('DELETE FROM person_draft_media WHERE account_id=$1 AND draft_id=$2 AND NOT (media_id=ANY($3::uuid[]))',[accountId,draftId,ids])
+      await db.query("INSERT INTO person_photo_updates(account_id,draft_id,state,media_ids,story_version,photo_version) VALUES($1,$2,'pending',$3,$4,$5)",[accountId,draftId,ids,storyVersion,photoVersion])
+      return
+    }
     const photos=binding?.media
     if(!photos||photos.length!==ids.length||photos.some((p,i)=>p.id!==ids[i]))throw new PeopleError(503,'MEDIA_UNAVAILABLE','The selected photos could not be verified.')
     if(photos.length&&(!binding?.expiresAt||!(await db.query<{valid:boolean}>('SELECT clock_timestamp()<$1::timestamptz AS valid',[binding.expiresAt])).rows[0].valid))throw new PeopleError(409,'MEDIA_BINDING_EXPIRED','The photo selection needs to be verified again.')
     await db.query('DELETE FROM person_draft_media WHERE account_id=$1 AND draft_id=$2',[accountId,draftId])
     for(const [i,p] of photos.entries())await db.query('INSERT INTO person_draft_media(account_id,draft_id,media_id,position,media_version,mime_type,byte_size,width,height) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',[accountId,draftId,p.id,i+1,p.version,p.mimeType,p.byteSize,p.width,p.height])
+  }
+
+  // Application of a parked selection is conditional on its original change ID.
+  // A newer edit, erasure or deletion always wins, even with a stale worker lease.
+  async applyPhotoUpdate(accountId:string,draftId:string,changeId:string,outcome:PhotoBinding|'rejected'|'unavailable'|'discard'){
+    const db=await this.pool.connect()
+    try{
+      await db.query('BEGIN')
+      await db.query("SELECT pg_advisory_xact_lock(hashtextextended('xijie:people:erasure:'||$1,0))",[accountId])
+      const task=(await db.query<{media_ids:string[]}>("SELECT media_ids FROM person_photo_updates WHERE account_id=$1 AND draft_id=$2 AND change_id=$3 AND state='pending' FOR UPDATE",[accountId,draftId,changeId])).rows[0]
+      if(!task){await db.query('ROLLBACK');return}
+      const target=(await db.query("SELECT confirmed_at,expires_at>clock_timestamp() AS fresh FROM person_drafts WHERE account_id=$1 AND id=$2 FOR UPDATE",[accountId,draftId])).rows[0]
+      const active=target?.confirmed_at && (await db.query("SELECT id FROM persons WHERE account_id=$1 AND source_draft_id=$2 AND status='active' FOR UPDATE",[accountId,draftId])).rows[0]
+      if(!target || (target.confirmed_at ? !active : !target.fresh) || outcome==='discard'){
+        await db.query('DELETE FROM person_photo_updates WHERE account_id=$1 AND draft_id=$2',[accountId,draftId])
+      }else if(typeof outcome==='string'){
+        await db.query("UPDATE person_photo_updates SET state=$3,media_ids='{}' WHERE account_id=$1 AND draft_id=$2",[accountId,draftId,outcome])
+      }else{
+        if(outcome.pending)throw new Error('Cannot activate unapproved photos')
+        await this.replacePhotos(db,accountId,draftId,task.media_ids,outcome)
+        // The explicit selection already advanced the draft. Finishing its photos
+        // must not invalidate a text preview in the middle of confirmation.
+        if(active){
+          const updated=(await db.query<PersonRow>('UPDATE persons SET version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3)) WHERE account_id=$1 AND id=$2 RETURNING '+personColumns,[accountId,active.id])).rows[0]
+          await this.personEvent(db,'PersonUpdated.v1',accountId,updated,randomUUID())
+        }
+      }
+      await db.query('COMMIT')
+    }catch(error){await db.query('ROLLBACK');throw error}finally{db.release()}
   }
 
   async photoTarget(accountId:string,draftId:string){
@@ -437,7 +479,7 @@ export class PeopleStore {
     )
     const record = result.rows[0]
     if (!record) throw notFound()
-    const {media,mediaIds,photoTarget,avatarMediaLinkId,mediaLinks,voiceId,readyVoice,hasVoice,voiceTarget,...text}=person(record)
+    const {photoUpdate,media,mediaIds,photoTarget,avatarMediaLinkId,mediaLinks,voiceId,readyVoice,hasVoice,voiceTarget,...text}=person(record)
     return { ...text,mediaLinks:[], accountId, accessVersion: record.access_version }
   }
 
@@ -445,7 +487,7 @@ export class PeopleStore {
     const result = await this.pool.query<PersonRow>(
       'SELECT ' + personColumns + " FROM persons WHERE account_id=$1 AND status='active' ORDER BY updated_at DESC,id DESC", [accountId],
     )
-    return result.rows.map(record => {const {media,mediaIds,photoTarget,avatarMediaLinkId,mediaLinks,voiceId,readyVoice,hasVoice,voiceTarget,...text}=person(record);return {...text,mediaLinks:[],accountId,accessVersion:record.access_version}})
+    return result.rows.map(record => {const {photoUpdate,media,mediaIds,photoTarget,avatarMediaLinkId,mediaLinks,voiceId,readyVoice,hasVoice,voiceTarget,...text}=person(record);return {...text,mediaLinks:[],accountId,accessVersion:record.access_version}})
   }
 
   private async lockPerson(db: PoolClient, accountId: string, id: string) {
@@ -498,6 +540,7 @@ export class PeopleStore {
         [accountId, id],
       )
       await db.query('DELETE FROM person_draft_media WHERE account_id=$1 AND draft_id=$2',[accountId,current.source_draft_id])
+      await db.query('DELETE FROM person_photo_updates WHERE account_id=$1 AND draft_id=$2',[accountId,current.source_draft_id])
       await this.invalidatePreviews(db, accountId, current.source_draft_id)
       await this.personEvent(db, 'PersonAccessRevoked.v1', accountId, result.rows[0], requestId)
       return {}

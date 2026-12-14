@@ -18,12 +18,12 @@ const draftLimits = { ...limits, realName: 80, calledMe: 80, birthMonthDay: 5, y
 type Field = keyof typeof draftLimits
 
 export type PhotoMetadata = { id:string; version:number; mimeType:'image/webp'; byteSize:number; width:number; height:number }
-export type PhotoBinding = {media:PhotoMetadata[];expiresAt?:string}
+export type PhotoBinding = {media:PhotoMetadata[];expiresAt?:string;pending?:{ids:string[];storyVersion:number;photoVersion:number}}
 export type PhotoRef = {draftId:string;mediaId:string;version:number}
 export type ReadyVoice={id:string;version:number;durationMs:number;mimeType:'audio/wav';byteSize:number;sha256:string}
 export type VoiceBinding={voice:ReadyVoice;expiresAt:string;bindingVersion:number}
 export type VoiceRef={draftId:string;voiceId:string;version:number;bindingVersion?:number}
-export type DraftFields = Partial<Record<Field, string | null>> & {mediaIds?:string[];voiceId?:string|null}
+export type DraftFields = Partial<Record<Field, string | null>> & {mediaIds?:string[];allowPending?:true;voiceId?:string|null}
 export type DraftStatus = 'draft' | 'expired' | 'confirmed'
 
 export type PersonDraft = {
@@ -38,6 +38,7 @@ export type PersonDraft = {
   birthMonthDay?: string
   yearsText?: string
   place?: string
+  photoUpdate?: 'pending'|'rejected'|'unavailable'
   mediaIds: string[]
   media: PhotoMetadata[]
   photoTarget: {kind:'person_draft';id:string}
@@ -58,10 +59,14 @@ export function draftFields(body: unknown, update: boolean): DraftFields {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
   const input = body as Record<string, unknown>
   const keys = Object.keys(input)
-  if (keys.some(key => !Object.hasOwn(draftLimits, key) && !(update && ['mediaIds','voiceId'].includes(key))) || (update && keys.length === 0)) throw invalid()
+  if (keys.some(key => !Object.hasOwn(draftLimits, key) && !(update && ['mediaIds','voiceId','allowPending'].includes(key))) || (update && keys.length === 0)) throw invalid()
 
   const fields: DraftFields = {}
   if (Object.hasOwn(input,'mediaIds')) fields.mediaIds=photoIds(input.mediaIds)
+  if(Object.hasOwn(input,'allowPending')){
+    if(input.allowPending!==true || !fields.mediaIds?.length)throw invalid()
+    fields.allowPending=true
+  }
   if(Object.hasOwn(input,'voiceId'))fields.voiceId=voiceIdentifier(input.voiceId)
   for (const field of Object.keys(draftLimits) as Field[]) {
     if (!Object.hasOwn(input, field)) continue
@@ -114,6 +119,7 @@ export type Person = {
   worldId: string
   worldVersion: number
   mediaLinks: {id:string;personId:string;mediaId:string;purpose:'profile_photo'|'person_source';createdAt:string}[]
+  photoUpdate?: 'pending'|'rejected'|'unavailable'
   mediaIds: string[]
   media: PhotoMetadata[]
   photoTarget: {kind:'person_draft';id:string}
@@ -132,16 +138,20 @@ export type Person = {
 
 const personLimits = {...draftLimits,catchphrase:500}
 type PersonField = keyof typeof personLimits
-export type PersonFields = Partial<Record<PersonField, string | null>> & {mediaIds?:string[];voiceId?:string|null;personality?:string[];life?:string[];unknowns?:string[]}
+export type PersonFields = Partial<Record<PersonField, string | null>> & {mediaIds?:string[];allowPending?:true;voiceId?:string|null;personality?:string[];life?:string[];unknowns?:string[]}
 const profileLists={personality:[30,200],life:[100,1000],unknowns:[30,500]} as const
 
 export function personFields(body: unknown): PersonFields {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid()
   const input = body as Record<string, unknown>
   const keys = Object.keys(input)
-  if (!keys.length || keys.some(key => !Object.hasOwn(personLimits, key) && !Object.hasOwn(profileLists,key) && !['mediaIds','voiceId'].includes(key))) throw invalid()
+  if (!keys.length || keys.some(key => !Object.hasOwn(personLimits, key) && !Object.hasOwn(profileLists,key) && !['mediaIds','voiceId','allowPending'].includes(key))) throw invalid()
   const result: PersonFields = {}
   if(Object.hasOwn(input,'mediaIds'))result.mediaIds=photoIds(input.mediaIds)
+  if(Object.hasOwn(input,'allowPending')){
+    if(input.allowPending!==true || !result.mediaIds?.length)throw invalid()
+    result.allowPending=true
+  }
   if(Object.hasOwn(input,'voiceId'))result.voiceId=voiceIdentifier(input.voiceId)
   for(const key of Object.keys(profileLists) as (keyof typeof profileLists)[]){
     if(!Object.hasOwn(input,key))continue

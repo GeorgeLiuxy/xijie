@@ -56,7 +56,25 @@ test('a visit retains manual or device time across remounts while new visits sta
 
 test('the right endpoint displays midnight and keeps the thumb at the end of the track', () => {
   const { html } = render({ manualHour: 24 })
-  assert.match(html, /<time>00:00<\/time>/)
+  assert.match(html, /<time>00:00<\/time><span>深夜<\/span>/)
+  assert.match(render({ manualHour: 0 }).html, /<time>00:00<\/time><span>深夜<\/span>/)
   assert.match(html, /left:100%/)
   assert.match(html, /value="1440"/)
+})
+
+test('season follows this visit across clock changes without taking over manual or device time', () => {
+  const visit = { manualHour: 18 }
+  const start = render(visit)
+  assert.equal(start.clock.season, 'original')
+  assert.match(start.html, /选择季节，当前为原景/)
+  start.clock.chooseSeason('winter')
+  const cabin = render(visit, false)
+  assert.match(cabin.html, /Choose season, currently Winter/)
+  assert.equal(cabin.clock.hour, 18)
+  cabin.clock.sync()
+  assert.equal(render(visit).clock.season, 'winter')
+  render(visit).clock.chooseSeason('original')
+  assert.equal(render(visit).clock.local, true)
+  assert.equal(render(visit).clock.hour, 19 + 31 / 60)
+  assert.equal(render({}).clock.season, 'original')
 })

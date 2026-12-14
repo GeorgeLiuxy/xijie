@@ -43,7 +43,7 @@ async function harness(fetcher, storage = new Map()) {
   const flush = () => { while (pending.length) pending.shift()() }
   return { api: module.namespace, media: media.namespace, storage, created, revoked, snapshots, document,
     client(f) { return new module.namespace.GiftPhotoClient({ accountId: f.accountId, sessionId: f.sessionId, live: () => live, onUnauthorized() {} }, value => snapshots.push(value)) },
-    leave() { live = false }, render(ctx, runEffects = true) { si = ri = mi = ei = 0; const result = module.namespace.useServiceGiftPhotos(ctx); if (runEffects) flush(); return result }, flush,
+    leave() { live = false }, render(ctx, runEffects = true, displaying = true) { si = ri = mi = ei = 0; const result = module.namespace.useServiceGiftPhotos(ctx, displaying); if (runEffects) flush(); return result }, flush,
     dispatch(name) { for (const fn of [...(listeners.get(name) ?? [])]) fn() }, get afterUnmount() { return afterUnmount }, unmount() { unmounted = true; effects.forEach(effect => effect?.cleanup?.()) } }
 }
 function server(f, custom = {}) {
@@ -76,6 +76,55 @@ function server(f, custom = {}) {
   }
   return { transport, calls, get view() { return view }, set view(value) { view = value } }
 }
+
+test('gift photos load only on display and release their URLs on leaving the screen', async () => {
+  const f = fixture(), s = server(f), h = await harness(s.transport)
+  s.view = { ...f.view, version: 2, photo: f.metadata, updatedAt: '2026-11-13T00:01:00.000Z' }
+  const home = () => h.render(f, true, false)
+  home(); h.dispatch('online'); h.dispatch('focus'); await settle()
+  assert.equal(s.calls.length, 0)
+  h.render(f); for (let i = 0; i < 10 && !h.created.length; i++) await settle()
+  const url = h.render(f).urls[f.id]
+  assert(url)
+  home(); assert.deepEqual(h.revoked, [url]); assert.deepEqual(Object.keys(home().urls), [])
+  const before = s.calls.length
+  h.dispatch('focus'); h.dispatch('xijie:consents-changed'); await settle()
+  assert.equal(s.calls.length, before)
+  h.render(f); for (let i = 0; i < 10 && h.created.length < 2; i++) await settle()
+  assert(h.render(f).urls[f.id]); assert.notEqual(h.render(f).urls[f.id], url)
+  h.unmount()
+})
+
+test('returning to the app coalesces photo reads and still rechecks after consent changes', async () => {
+  const f = fixture(), gate = defer()
+  let calls = 0
+  const h = await harness(async () => ++calls === 1 ? gate.promise : json([]))
+  h.render(f); h.dispatch('focus'); h.dispatch('online')
+  assert.equal(calls, 1)
+  h.dispatch('xijie:consents-changed'); await settle()
+  assert.equal(calls, 2)
+  gate.resolve(deny(403, 'GIFT_PHOTO_PERMISSION_REQUIRED')); await settle()
+  assert.equal(h.render(f).error, undefined)
+  h.document.visibilityState = 'hidden'; h.dispatch('visibilitychange'); h.dispatch('focus'); h.dispatch('online')
+  assert.equal(calls, 2)
+  h.document.visibilityState = 'visible'; h.dispatch('visibilitychange'); h.dispatch('focus'); await settle()
+  assert.equal(calls, 3)
+  h.unmount(); h.dispatch('focus'); h.dispatch('online')
+  assert.equal(calls, 3)
+})
+
+test('unchanged photo lists and repeated errors do not republish state while recovery clears the error', async () => {
+  let offline = false
+  const h = await harness(async () => offline ? deny(503, 'UNAVAILABLE') : json([]))
+  const client = h.client(fixture())
+  await client.refresh(); await client.refresh()
+  assert.equal(h.snapshots.length, 0)
+  offline = true; await client.refresh(); await client.refresh()
+  assert.equal(h.snapshots.length, 1); assert.equal(h.snapshots[0].error, 'UNAVAILABLE')
+  offline = false; await client.refresh()
+  assert.equal(h.snapshots.length, 2); assert.equal(h.snapshots[1].error, undefined)
+  client.dispose()
+})
 
 test('journeys require authoritative arrival and a compatible historical render template', async () => {
   const h = await harness(() => { throw Error('Unexpected request') }), f = fixture(), client = h.client(f)
@@ -234,4 +283,116 @@ test('a journey pending safety review keeps its original capture and only binds 
  decision='CONTENT_REJECTED';await assert.rejects(client.save(f.id,saved.version,captured,0),e=>e.code==='CONTENT_REJECTED')
  assert.equal(s.view,saved);assert.equal(client.pending(f.id),undefined);assert.equal(s.calls.filter(c=>c.path.endsWith('/photo')&&c.init.method==='PUT').length,1)
  client.dispose()
+})
+
+async function reviewedJourney(custom = {}) {
+  const f = fixture(), s = server(f, custom)
+  const review = { state: 'pending' }
+  const h = await harness(async (path, init) => {
+    const result = await s.transport(path, init)
+    if (!result.ok || !(path.endsWith('/complete') || path === '/v1/media/' + f.metadata.id)) return result
+    if (review.state === 'ready') return result
+    const value = (await result.json()).data
+    return json({ ...value, status: review.state === 'rejected' ? 'rejected' : 'verifying',
+      failureCode: review.state === 'rejected' ? 'CONTENT_REJECTED' : review.state === 'pending' ? 'MEDIA_REVIEW_PENDING' : undefined })
+  })
+  const client = h.client(f)
+  const submit = async (version = 1) => {
+    await assert.rejects(client.save(f.id, version, captured, 0), error => error.code === 'MEDIA_REVIEW_PENDING' && error.reviewMediaId === f.metadata.id)
+    assert.equal(h.snapshots.at(-1).reviewStatus[f.id], 'MEDIA_REVIEW_PENDING')
+    return client.pending(f.id)
+  }
+  const puts = () => s.calls.filter(call => call.path.endsWith('/photo') && call.init.method === 'PUT')
+  return { f, s, h, client, review, submit, puts }
+}
+
+test('leaving gifts during review continues a confirmed submission without downloading its image', async () => {
+  const { client, review, submit, puts, h } = await reviewedJourney()
+  await submit()
+  client.setDisplaying(false)
+  assert.equal(client.needsRefresh, true)
+  review.state = 'ready'; await client.refresh()
+  assert.equal(puts().length, 1)
+  assert.equal(client.needsRefresh, false)
+  assert.equal(h.created.length, 0)
+  client.dispose()
+})
+
+test('watching an arrived journey while its photo is pending or storage is off does not require another capture', async () => {
+  const { f, s, client, submit } = await reviewedJourney()
+  const intent = await submit(), initial = s.calls.length
+  assert.equal(await client.prepare(f.receipt), null)
+  assert.equal(s.calls.length, initial)
+  assert.deepEqual(client.pending(f.id), intent)
+  const off = await harness(async () => deny(403, 'GIFT_PHOTO_PERMISSION_REQUIRED'))
+  assert.equal(await off.client(f).prepare(f.receipt), null)
+  const denied = await harness(async () => deny(403, 'GIFT_STORAGE_PERMISSION_REQUIRED'))
+  await assert.rejects(denied.client(f).prepare(f.receipt), {code:'GIFT_STORAGE_PERMISSION_REQUIRED'})
+})
+
+test('visible gift refresh automatically binds once after approval and processing, reusing the requested capture and version', async () => {
+  const { f, s, h, client, review, submit, puts } = await reviewedJourney()
+  const intent = await submit(), initial = s.calls.length
+  await client.refresh()
+  review.state = 'processing'; await client.refresh()
+  review.state = 'ready'; client.setVisible(false); await client.refresh()
+  assert(s.calls.slice(initial).every(call => !call.init.method || call.init.method === 'GET'))
+  assert.equal(puts().length, 0)
+  assert.equal(h.snapshots.at(-1).reviewStatus[f.id], 'MEDIA_REVIEW_PENDING')
+  client.setVisible(true); await Promise.all([client.refresh(), client.refresh()]); await client.refresh()
+  assert.equal(puts().length, 1)
+  assert.equal(puts()[0].init.headers.get('Idempotency-Key'), intent.key)
+  assert.equal(puts()[0].init.headers.get('If-Match'), '"v1"')
+  assert.deepEqual(JSON.parse(puts()[0].init.body), { mediaId: f.metadata.id })
+  assert.equal(s.calls.filter(call => call.path.includes('/uploads/')).length, 1)
+  assert.equal(client.pending(f.id), undefined); assert.equal(h.storage.size, 0)
+  assert.equal(h.snapshots.at(-1).reviewStatus[f.id], undefined)
+  assert(h.snapshots.at(-1).urls[f.id]); client.dispose()
+})
+
+test('a rejected replacement or newer remote photo retires only the reviewed capture, keeping the authoritative photo', async () => {
+  for (const reason of ['CONTENT_REJECTED', 'VERSION_CONFLICT']) {
+    const { f, s, h, client, review, submit, puts } = await reviewedJourney()
+    s.view = { ...f.view, version: 2, photo: f.metadata, updatedAt: '2026-11-13T00:01:00.000Z' }
+    await client.refresh(); const oldUrl = h.snapshots.at(-1).urls[f.id]
+    await submit(2); await client.refresh()
+    assert.equal(h.snapshots.at(-1).urls[f.id], oldUrl)
+    if (reason === 'VERSION_CONFLICT') { s.view = { ...s.view, version: 3 }; review.state = 'ready' }
+    else review.state = 'rejected'
+    await client.refresh(); await client.refresh()
+    assert.equal(h.snapshots.at(-1).reviewStatus[f.id], reason)
+    if (reason === 'CONTENT_REJECTED') assert.equal(h.snapshots.at(-1).urls[f.id], oldUrl)
+    assert.equal(client.pending(f.id), undefined); assert.equal(h.storage.size, 0)
+    assert.equal(puts().length, 0); assert.equal(s.calls.filter(call => call.path.includes('/uploads/')).length, 1)
+    client.dispose()
+  }
+})
+
+test('a lost response after automatic binding never triggers background resubmission', async () => {
+  const { f, h, client, review, submit, puts } = await reviewedJourney({ bind: () => { throw new TypeError('Response lost') } })
+  const intent = await submit()
+  review.state = 'ready'; await client.refresh(); await client.refresh(); await client.refresh()
+  assert.equal(puts().length, 1); assert.equal(client.pending(f.id).key, intent.key)
+  assert.equal(client.pending(f.id).mediaId, f.metadata.id)
+  assert.equal(h.snapshots.at(-1).reviewStatus[f.id], 'GIFT_PHOTO_REQUEST_FAILED')
+  client.dispose()
+  const next = h.client(f); await next.refresh(); assert.equal(puts().length, 1); next.dispose()
+})
+
+test('a pending gift review cannot bind after withdrawal, account change, or a denied refresh', async () => {
+  for (const action of ['withdraw', 'switch', 'denied']) {
+    const gate = defer(), started = defer()
+    let denied = false
+    const { h, client, review, submit, puts } = await reviewedJourney({ before: async ({ path }) => {
+      if (denied && path.startsWith('/v1/gift-delivery-photos?')) return deny(403, 'GIFT_PHOTO_PERMISSION_REQUIRED')
+      if (/^\/v1\/media\/[a-f0-9-]+$/.test(path)) { started.resolve(); await gate.promise }
+    } })
+    await submit(); review.state = 'ready'
+    const poll = client.refresh(); await started.promise
+    if (action === 'withdraw') client.invalidate()
+    else if (action === 'switch') h.leave()
+    else { denied = true; await client.refresh(); denied = false }
+    gate.resolve(); await poll; await client.refresh()
+    assert.equal(puts().length, 0); client.dispose()
+  }
 })

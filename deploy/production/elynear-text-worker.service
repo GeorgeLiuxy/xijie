@@ -1,0 +1,50 @@
+[Unit]
+Description=Elynear private text replies and operator control
+After=network-online.target postgresql@16-main.service caddy.service elynear@identity.service elynear@conversations.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ely-text
+Group=ely-text
+WorkingDirectory=/srv/elynear/releases/companion-20261210/backend/services/conversations
+EnvironmentFile=/etc/elynear/services/conversations.env
+Environment=ELYNEAR_TEXT_POLICY_FILE=/run/elynear-text/policy/live.json
+Environment=ELYNEAR_TEXT_SOCKET=/run/elynear-text/staff/control.sock
+Environment=MODEL_EXECUTION_ENABLED=false
+Environment=NODE_ENV=production
+BindReadOnlyPaths=/etc/elynear/hosts:/etc/hosts
+LoadCredential=text-master:/etc/elynear/text/text-master
+RuntimeDirectory=elynear-text
+RuntimeDirectoryMode=0755
+StateDirectory=elynear-text
+StateDirectoryMode=0700
+ExecStartPre=+/usr/bin/install -d -o ely-text -g ely-text-read -m 2750 /run/elynear-text/policy
+ExecStartPre=+/usr/bin/install -d -o ely-text -g ely-ops -m 2750 /run/elynear-text/staff
+# LoadCredential may expose an ACL-masked 0440 file. Keep the worker's
+# owner-only check intact and stage a 0400 copy in its private runtime dir.
+ExecStartPre=/usr/bin/install -d -m 0700 /run/elynear-text/private
+ExecStartPre=/usr/bin/install -m 0400 %d/text-master /run/elynear-text/private/text-master
+ExecStart=/usr/bin/env CREDENTIALS_DIRECTORY=/run/elynear-text/private /usr/local/bin/node dist/text-worker.js
+Restart=always
+RestartSec=8
+TimeoutStopSec=35
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=
+LimitCORE=0
+MemoryMax=384M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import { nid, type Person, type Post, type PostComment, type PostPhoto } from './model'
-import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto } from './serviceMedia'
+import { MediaClient, MediaError, mediaReviewMessage, preparePhotos, validatePostPhoto, type PostPhotoReview } from './serviceMedia'
 
 type Self = { kind: 'self' }
 type Persona = { kind: 'persona'; personId: string; displayName: string; aiGenerated: true }
@@ -18,6 +18,7 @@ type CompletePost = { post: RemotePost; comments: RemoteComment[] }
 type Intent = { key: string; clientId: string; storageKey: string; mediaIds?: string[] }
 export type PostRetryIdentity = { fingerprint: string; key: string; clientId: string; mediaIds: string[] }
 export type PostRetryJournal = { previous?: PostRetryIdentity; remember: (intent: PostRetryIdentity) => Promise<boolean> }
+export type PostReview = PostPhotoReview & { submitting: () => void; permissionRequired?: () => void; interrupted?: () => boolean }
 async function fingerprintHash(fingerprint: string) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint))
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
@@ -28,9 +29,10 @@ type GenerationJob = { id: string; kind: 'memory_echo' | 'feed_reaction'; state:
 type Envelope<T> = { data: T; meta?: { nextCursor?: string | null; generationStatus?: GenerationStatus } }
 export type FeedReadStatus = 'loading' | 'ready' | 'error'
 export type SocialService = {
+  invalidateVisibility: () => void
   refresh: (announceFailures?: boolean) => Promise<void>
   retryFailed: () => Promise<void>
-  post: (text: string, images: string[], journal?: PostRetryJournal) => Promise<boolean>
+  post: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => Promise<boolean>
   remove: (postId: number, expectedVersion?: number) => Promise<boolean>
   readPhoto: (postId: number, photo: PostPhoto, signal: AbortSignal) => Promise<Blob>
   like: (postId: number) => Promise<boolean>
@@ -110,7 +112,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
   const key = context ? JSON.stringify([context.accountId, context.sessionId, feed]) : ''
   const rendered = useRef(key); rendered.current = key
   const callbacks = useRef({ context, people }); callbacks.current = { context, people }
-  const [state, setState] = useState<{ key: string; posts: Post[]; readStatus: FeedReadStatus }>({ key: '', posts: [], readStatus: 'loading' })
+  const [state, setState] = useState<{ key: string; posts: Post[]; readStatus: FeedReadStatus; echoOwners: string[] }>({ key: '', posts: [], readStatus: 'loading', echoOwners: [] })
   const noticeSequence = useRef(0)
   const [noticeState, setNotice] = useState<{ key: string; id: number; text: string; generation?: boolean } | null>(null)
   const [retryState, setRetryState] = useState<{ key: string; available: boolean; busy: boolean }>({ key: '', available: false, busy: false })
@@ -138,12 +140,14 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
     function publish() {
       if (!live()) return
       const posts: Post[] = []
+      const owners = new Set<string>()
       for (const { post: item, comments } of scope!.cache.values()) {
         const movement = item.worldMovement, echo = item.kind === 'memory_echo'
         const person = item.personId ? callbacks.current.people.find(person => person.serverId === item.personId) : undefined
         // Current People visibility also governs the local view while a new read is pending.
         if ((movement || echo) && !person) continue
         if (echo) {
+          owners.add(item.personId!)
           const original = person!.memories.find(memory => memory.serverId === item.sourceMemoryId)
           if (!original || original.serverVersion !== item.sourceMemoryVersion || !original.body.startsWith(item.sourceMemory!.excerpt)) continue
         }
@@ -162,7 +166,11 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
             quote: item.sourceMemory!.excerpt, sourceMemoryId: item.sourceMemoryId, sourceMemoryVersion: item.sourceMemoryVersion } : {}) })
       }
       posts.sort((a, b) => b.at - a.at || (b.serverId ?? '').localeCompare(a.serverId ?? ''))
-      setState({ key: scope!.key, posts, readStatus: scope!.readStatus })
+      const echoOwners = [...owners].sort()
+      const readStatus = scope!.readStatus
+      setState(previous => ({ key: scope!.key, posts, readStatus,
+        echoOwners: previous.key === scope!.key && previous.echoOwners.length === echoOwners.length &&
+          echoOwners.every((id, index) => previous.echoOwners[index] === id) ? previous.echoOwners : echoOwners }))
     }
     const report = (message: string) => { if (live()) setNotice({ key: scope!.key, id: ++noticeSequence.current, text: message }) }
     function clearGeneration() {
@@ -202,12 +210,12 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       const review = mediaReviewMessage(code, zh, writing)
       if (review) { report(review); return }
       report(known && error.status === 403 && error.code === 'PHOTO_STORAGE_PERMISSION_REQUIRED'
-        ? zh ? '请到「我」的「隐私与 AI 说明」同意说明，再回来发表。文字和照片已保留。' : 'Open Me → Privacy & AI, agree to the statement, then return to post. Your text and photos are kept.'
+        ? zh ? '请在「我 → 隐私与 AI 说明」查看「私人动态照片」。文字和照片已保留。' : 'Check Private post photos in Me → Privacy & AI. Your draft is kept.'
         : known && error.status === 403 && error.code === 'AI_PERMISSION_REQUIRED'
-        ? zh ? '请到「我」的「隐私与 AI 说明」同意说明后重试。' : 'Open Me → Privacy & AI and agree to the statement, then try again.'
+        ? zh ? '请在「我 → 隐私与 AI 说明」查看「AI 对话与记忆」。' : 'Check AI conversations and memory in Me → Privacy & AI.'
         : known && error.status === 403
         ? writing
-          ? zh ? '请到「我」的「隐私与 AI 说明」同意说明，再回来发表。填写内容已保留。' : 'Open Me → Privacy & AI, agree to the statement, then return to post. Your draft is kept.'
+          ? zh ? '填写内容已保留。请在「我 → 隐私与 AI 说明」核对文字保存授权。' : 'Your draft is kept. Check text storage in Me → Privacy & AI.'
           : zh ? '请在「我」的「隐私与 AI 说明」中查看动态的读取权限。' : 'Check your permission to view posts in Me → Privacy & AI.'
         : error instanceof MediaError
           ? zh ? '照片暂未处理完成，文字与照片已保留，请重试。' : 'The photos could not be confirmed. Your text and photos are kept; retry.'
@@ -229,6 +237,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         if (!response.ok) {
           const body = await response.json().catch(() => null)
           if (response.status === 401 && live()) callbacks.current.context?.onUnauthorized()
+          if (response.status === 403 && live() && ['PUBLISHING_RESTRICTED', 'ACCOUNT_SUSPENDED'].includes(body?.error?.code)) window.dispatchEvent(new CustomEvent('xijie:governance-change', {detail:scope!.context.sessionId}))
           throw new SocialError(response.status, body?.error?.code ?? 'REQUEST_FAILED')
         }
         const value = await response.json() as Envelope<T>
@@ -327,16 +336,33 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       }
       return item
     }
-    async function mutate(lock: string, execute: () => Promise<void>) {
+    async function mutate(lock: string, execute: () => Promise<void>, review?: PostReview) {
       if (!live() || scope!.busy.has(lock)) return false
       scope!.busy.add(lock)
       try { await execute(); return live() } catch (error) {
         if (live() && (error instanceof SocialError || error instanceof MediaError) && [401, 403, 404].includes(error.status) && error.code !== 'PHOTO_STORAGE_PERMISSION_REQUIRED') { scope!.cache.clear(); scope!.revision++; scope!.readStatus = 'error'; publish(); clearGeneration() }
+        if (review && (review.signal.aborted || !review.current() || error instanceof MediaError && error.code === 'CONTENT_REJECTED')) return false
+        if (review?.permissionRequired && error instanceof MediaError && error.status === 403 && error.code === 'PHOTO_STORAGE_PERMISSION_REQUIRED') {
+          review.permissionRequired()
+          return false
+        }
+        const transient = error instanceof MediaError
+          ? error.status === 408 || (error.status >= 500 && error.code !== 'MEDIA_REVIEW_UNAVAILABLE')
+          : !(error instanceof SocialError)
+        if (transient && review?.interrupted?.()) return false
         fail(error, true); return false
       } finally { scope!.busy.delete(lock) }
     }
     const service: SocialService = {
       refresh,
+      invalidateVisibility() {
+        if (!live()) return
+        scope!.revision++
+        scope!.cache.clear()
+        scope!.readStatus = 'loading'
+        publish()
+        void refresh()
+      },
       async retryFailed() {
         if (!live() || scope!.busy.has('retry') || !scope!.retryableJobs.size) return
         scope!.busy.add('retry'); setRetryState({ key: scope!.key, available: true, busy: true })
@@ -363,19 +389,24 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
           if (live()) { setRetryState({ key: scope!.key, available: scope!.retryableJobs.size > 0, busy: false }); await refresh(true) }
         }
       },
-      post: (body, images, journal) => mutate('post', async () => {
+      post: (body, images, journal, review) => mutate('post', async () => {
+        const check = () => {
+          if (!live() || review && (review.signal.aborted || !review.current())) throw new DOMException('Canceled', 'AbortError')
+        }
         body = body.trim()
         if ((!body && !images.length) || !text(body, 500)) throw new SocialError(400, 'INVALID_REQUEST')
         const prepared = await preparePhotos(images)
-        if (!live()) throw new DOMException('Canceled', 'AbortError')
+        check()
         const fingerprint = prepared.length ? JSON.stringify(['post', body, prepared.map(photo => [photo.sha256, photo.mimeType, photo.byteSize])]) : JSON.stringify(['post', body])
         const digest = journal ? await fingerprintHash(fingerprint) : undefined
         const recovered = journal?.previous && journal.previous.fingerprint === digest ? journal.previous : undefined
         const operation = recovered ?? await intent(fingerprint, digest)
-        if (!live()) throw new DOMException('Canceled', 'AbortError')
+        check()
         if (operation.mediaIds !== undefined && operation.mediaIds.length !== prepared.length) throw invalid()
-        const mediaIds = operation.mediaIds ?? (prepared.length ? await scope!.media.upload(prepared, operation.clientId) : [])
-        if (!live()) throw new DOMException('Canceled', 'AbortError')
+        const mediaIds = operation.mediaIds ?? (!prepared.length ? [] : review
+          ? await scope!.media.uploadPost(prepared, operation.clientId, review)
+          : await scope!.media.upload(prepared, operation.clientId))
+        check()
         // Once submission can have reached Social, its exact attachment list is
         // part of that immutable intent. Retry Social directly even if Media
         // reads have since been revoked; never replace an unknown committed post.
@@ -383,18 +414,20 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
           // Hand the exact request to the opted-in device draft before Social can receive it.
           // Retiring the tab's copy also lets a later deliberate post use a fresh identity.
           if (!await journal.remember({ fingerprint: digest, key: operation.key, clientId: operation.clientId, mediaIds })) throw new SocialError(409, 'DEVICE_DRAFT_UNCONFIRMED')
-          if (!live()) throw new DOMException('Canceled', 'AbortError')
+          check()
           if ('storageKey' in operation) finish(fingerprint, operation)
         } else if ('storageKey' in operation && prepared.length && operation.mediaIds === undefined) {
           operation.mediaIds = mediaIds
           try { sessionStorage.setItem(operation.storageKey, JSON.stringify({ key: operation.key, clientId: operation.clientId, mediaIds })) } catch { /* The live intent retains the binding. */ }
         }
+        check()
+        review?.submitting()
         const item = post((await request<RemotePost>('/v1/posts', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key }, body: JSON.stringify({ clientPostId: operation.clientId, body, mediaIds }) })).data)
         if (item.kind !== 'user' || item.body !== body || JSON.stringify(item.mediaIds) !== JSON.stringify(mediaIds)) throw invalid()
         apply(await complete(item))
         if (!journal && 'storageKey' in operation) finish(fingerprint, operation)
         scope!.media.finish(operation.clientId)
-      }),
+      }, review),
       remove: (id, expected) => mutate('remove:' + id, async () => {
         const cached = scope!.cache.values(), current = [...cached].find(item => identifier(item.post.id) === id)
         const previous = scope!.deleteTargets.get(id)
@@ -442,9 +475,28 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
     }
     return { service, publish, clearGeneration }
   }, [scope, zh])
-  useEffect(() => { implementation?.clearGeneration(); implementation?.publish() }, [implementation, people])
+  const previousPeople = useRef(people)
+  useEffect(() => {
+    // Loading a new person's memories can reveal an echo, but must not dismiss an
+    // existing retry. Removing or changing an already visible source still revokes it.
+    const prior = previousPeople.current
+    previousPeople.current = people
+    if (!implementation) return
+    const byId = new Map(people.map(person => [person.serverId, person]))
+    if (prior.some(person => {
+      const next = byId.get(person.serverId)
+      if (!next || next.serverVersion !== person.serverVersion || next.memoryReadState === 'error' && person.memoryReadState !== 'error') return true
+      if (!person.memories?.length || next.memories === person.memories) return false
+      const memories = new Map(next.memories.map(memory => [memory.serverId, memory]))
+      return person.memories.some(memory => {
+        const current = memories.get(memory.serverId)
+        return !current || current.serverVersion !== memory.serverVersion || current.body !== memory.body
+      })
+    })) implementation.clearGeneration()
+    implementation.publish()
+  }, [implementation, people])
   const noticeAction = noticeState?.key === key && noticeState.generation && retryState.key === key && retryState.available
     ? { label: zh ? '重试' : 'Retry', onClick: () => { void implementation?.service.retryFailed() }, disabled: retryState.busy } : undefined
   const readStatus: FeedReadStatus = state.key === key ? state.readStatus : 'loading'
-  return { service: implementation?.service, posts: state.key === key ? state.posts : [], readStatus, notice, noticeId: noticeState?.key === key ? noticeState.id : undefined, noticeAction }
+  return { service: implementation?.service, posts: state.key === key ? state.posts : [], echoOwners: state.key === key ? state.echoOwners : undefined, readStatus, notice, noticeId: noticeState?.key === key ? noticeState.id : undefined, noticeAction }
 }

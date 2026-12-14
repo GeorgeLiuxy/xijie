@@ -201,7 +201,7 @@ const ZH: Dict = {
   'seek.story.dictate': '口述', 'seek.story.listening': '正在听…',
   'seek.time.birthday': '生日', 'seek.time.birthday.ph': '月-日，如 03-15', 'seek.time.years': '年份', 'seek.time.years.ph': '如 1938 — 2021',
   'seek.place.ph': '故乡、常去的地方',
-  'seek.coords': '以 {n} 段记忆为坐标', 'seek.crossing': '穿越中', 'seek.skip': '跳过动画',
+  'seek.coords': '以 {n} 条线索为坐标', 'seek.crossing': '穿越中', 'seek.skip': '跳过动画',
   'seek.resonance': '记忆共鸣 · {world}', 'seek.with': '与{names}同在', 'seek.listen': '听 TA 的声音', 'seek.synth': '合成声音',
   'seek.like': '很像 TA', 'seek.refine': '再调整', 'seek.connected': '连接已建立',
   'refine.face': '面容 · 呈现年纪', 'refine.face.more': '补充照片', 'refine.voice': '声音', 'refine.voice.more': '补充录音',
@@ -230,7 +230,7 @@ const ZH: Dict = {
   'mem.title': '珍藏这段记忆', 'mem.note': '珍藏后，{name}在之后的对话里也会记得。', 'mem.discard': '不保留', 'mem.edit': '修改', 'mem.editDone': '完成', 'mem.confirm': '珍藏',
   /* letter */
   'letter.to': '致 {name}', 'letter.ph': '写下想说的话…', 'letter.reply': '请 TA 回信', 'letter.reply.ai': 'AI 撰写',
-  'letter.when.morning': '明早送达', 'letter.when.now': '即刻', 'letter.seal': '封存', 'letter.kept': '已收进你们的信匣',
+  'letter.when.morning': '明早回信', 'letter.when.now': '现在回信', 'letter.seal': '封存', 'letter.kept': '已收进你们的信匣',
   'letter.pending': '回信将于{when}送达 · AI 撰写', 'letter.when.tomorrow': '明早 8:00', 'letter.when.today': '今早 8:00',
   'letter.replyFrom': '{name}的回信 · AI 撰写', 'letter.mine': '{date} · 你写的信', 'letter.history': '往来信件',
   /* call */
@@ -245,6 +245,7 @@ const ZH: Dict = {
   'gear.feed.busy': '读取中', 'gear.feed.none': '这份素材里没有读到新的内容，先不替 TA 编造。',
   'gear.face': '面容与年纪', 'gear.face.note': '选择呈现 TA 的照片', 'gear.voice': '声音', 'gear.voice.on': '已合成 · 通话时可听', 'gear.voice.off': '暂无录音，先用文字陪伴',
   'gear.tone': '语气与性格', 'gear.tone.ph': '如：爱操心、笑起来眯眼', 'gear.life': '生活点滴', 'gear.life.ph': '如：爱喝浓茶',
+  'gear.tone.label': '聊天语气', 'gear.tone.auto': '跟随描述', 'gear.tone.saving': '正在保存「{tone}」…', 'gear.tone.retry': '重试「{tone}」',
   'gear.unknown': '留白', 'gear.unknown.note': '不知道的部分诚实留白，不替 TA 编造。', 'gear.unknown.ph': '如：年轻时的事我知道得不多', 'gear.add': '补充',
   'gear.world': '世界', 'gear.world.move': '迁往', 'gear.world.here': '当前', 'gear.world.moved': '已迁往{world}', 'gear.world.with': '与{names}同在',
   'gear.a11y': '辅助', 'gear.privacy': '隐私与 AI 说明', 'gear.privacy.chat': '对话', 'gear.privacy.chat.v': '仅保存在本机',
@@ -333,7 +334,7 @@ const EN: Dict = {
   'seek.story.dictate': 'Dictate', 'seek.story.listening': 'Listening…',
   'seek.time.birthday': 'Birthday', 'seek.time.birthday.ph': 'MM-DD, e.g. 03-15', 'seek.time.years': 'Years', 'seek.time.years.ph': 'e.g. 1938 — 2021',
   'seek.place.ph': 'Hometown, places they loved',
-  'seek.coords': '{n} memories as coordinates', 'seek.coords.one': '{n} memory as coordinates', 'seek.crossing': 'Crossing', 'seek.skip': 'Skip',
+  'seek.coords': '{n} clues to guide us', 'seek.coords.one': '{n} clue to guide us', 'seek.crossing': 'Crossing', 'seek.skip': 'Skip',
   'seek.resonance': 'Resonance · {world}', 'seek.with': 'Shared with {names}', 'seek.listen': 'Hear their voice', 'seek.synth': 'Synthesized',
   'seek.like': 'Feels like them', 'seek.refine': 'Refine', 'seek.connected': 'Connected',
   'refine.face': 'Face · presented age', 'refine.face.more': 'Add photos', 'refine.voice': 'Voice', 'refine.voice.more': 'Add a recording',
@@ -359,7 +360,7 @@ const EN: Dict = {
   'keep.title': 'Keep a memory', 'keep.t.ph': 'Title, e.g. That summer', 'keep.b.ph': 'Write the memory', 'keep.save': 'Keep',
   'mem.title': 'Keep this memory', 'mem.note': 'Once kept, {name} will remember it in later talks.', 'mem.discard': 'Discard', 'mem.edit': 'Edit', 'mem.editDone': 'Done', 'mem.confirm': 'Keep',
   'letter.to': 'To {name}', 'letter.ph': 'Write what you want to say…', 'letter.reply': 'Ask for a reply', 'letter.reply.ai': 'Written by AI',
-  'letter.when.morning': 'Next morning', 'letter.when.now': 'Now', 'letter.seal': 'Seal', 'letter.kept': 'Kept in your letterbox',
+  'letter.when.morning': 'Reply tomorrow morning', 'letter.when.now': 'Reply now', 'letter.seal': 'Seal', 'letter.kept': 'Kept in your letterbox',
   'letter.pending': 'A reply arrives {when} · Written by AI', 'letter.when.tomorrow': 'tomorrow at 8:00', 'letter.when.today': 'today at 8:00',
   'letter.replyFrom': 'Reply from {name} · Written by AI', 'letter.mine': '{date} · Your letter', 'letter.history': 'Letters',
   'call.primer': 'Talk with them by voice', 'call.primer.video': 'See their moving photo', 'call.primer.note': 'Uses your microphone; hang up anytime', 'call.connect': 'Connect',
@@ -372,6 +373,7 @@ const EN: Dict = {
   'gear.feed.busy': 'Reading', 'gear.feed.none': 'Nothing new in this material — we won’t invent anything.',
   'gear.face': 'Face & age', 'gear.face.note': 'Choose the photo that presents them', 'gear.voice': 'Voice', 'gear.voice.on': 'Synthesized · audible in calls', 'gear.voice.off': 'No recording yet — text for now',
   'gear.tone': 'Tone & character', 'gear.tone.ph': 'e.g. a worrier, eyes crinkle when smiling', 'gear.life': 'Everyday details', 'gear.life.ph': 'e.g. loves strong tea',
+  'gear.tone.label': 'Chat tone', 'gear.tone.auto': 'Use profile', 'gear.tone.saving': 'Saving “{tone}”…', 'gear.tone.retry': 'Retry “{tone}”',
   'gear.unknown': 'Left blank', 'gear.unknown.note': 'What we don’t know stays honestly blank.', 'gear.unknown.ph': "e.g. I don't know much about their youth", 'gear.add': 'Add',
   'gear.world': 'World', 'gear.world.move': 'Move', 'gear.world.here': 'Current', 'gear.world.moved': 'Moved to {world}', 'gear.world.with': 'With {names}',
   'gear.a11y': 'Assistance', 'gear.privacy': 'Privacy & AI notice', 'gear.privacy.chat': 'Conversations', 'gear.privacy.chat.v': 'Stored only on this device',
@@ -459,7 +461,8 @@ const LETTER_REPLY: Record<ContentLang, Record<Age, string>> = {
 export const letterReply = (l: Lang, a: Age): string => LETTER_REPLY[contentLang(l)][a]
 
 export const quickReplies = (l: Lang): string[] =>
-  isZh(l) ? ['我来看你了。', '今天有点想你。', '你那边还好吗？', '我一切都好，别惦记。'] : ['I came to see you.', 'Missing you a bit today.', 'How are things over there?', "I'm alright, don't worry."]
+  isZh(l) ? ['我来看你了。', '有个好消息！', '先听我说说。', '想听听你的看法。', '今天有点想你。', '你那边还好吗？', '我一切都好，别惦记。']
+    : ['I came to see you.', 'I have some good news.', 'Could you just listen for a bit?', 'I’d like your take on something.', 'Missing you a bit today.', 'How are things over there?', "I'm alright, don't worry."]
 
 /* 记忆回响：以 TA 的口吻引用你珍藏的记忆，不编造新的经历 */
 const ECHO: Record<ContentLang, string[]> = {

@@ -4,8 +4,11 @@ import ReactDOM from 'react-dom/client'
 import './index.css'
 import './mobile/legacy-theme.css'
 import { isNativeRuntime } from './mobile/back'
+import { startNativeLaunch } from './mobile/launch'
 
-if (isNativeRuntime()) document.documentElement.classList.add('native-app')
+const native = isNativeRuntime()
+if (native) document.documentElement.classList.add('native-app')
+if (native && location.pathname === '/') startNativeLaunch()
 
 const App = React.lazy(() => import('./App'))
 const MiniRecords = React.lazy(() => import('./mini/MiniRecords'))

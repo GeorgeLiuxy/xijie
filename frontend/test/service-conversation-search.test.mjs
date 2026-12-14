@@ -99,8 +99,12 @@ test('the actual Home summary effect clears cached previews on server denial and
  let chats={synthetic:[{kind:'me',text:'旧私有摘要'}]},denied=true,gate=defer(),calls=0
  class ConversationError extends Error{constructor(status){super('denied');this.status=status}}
  const listeners=new Map(),add=(n,f)=>listeners.set(n,f),remove=n=>listeners.delete(n)
- const context=vm.createContext({AbortController,Date,serviceSessionId:'synthetic',peopleLoad:'ready',route:{s:'home'},lang:'zh-CN',summariesRead:{current:null},peopleIds:{current:new Map()},readConversationSummaries:()=>{calls++;return denied?Promise.reject(new ConversationError(403)):gate.promise},readConversationWorlds:async()=>[],setConversationWorlds(){},setConversationSummaries(){},ConversationError,PeopleReadError:class extends Error{},setChats:value=>{chats=value},fmtTime:()=>'',nid:()=>1,refreshIdentity(){},isZh:()=>true,serviceNoticeTimer:{current:0},setServiceNotice(){},window:{setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
+ const context=vm.createContext({AbortController,AbortSignal,offline:false,setSummaryStatus(){},Date,serviceSessionId:'synthetic',peopleLoad:'ready',route:{s:'home'},lang:'zh-CN',summariesRead:{current:null},peopleIds:{current:new Map()},readConversationSummaries:()=>{calls++;return denied?Promise.reject(new ConversationError(403)):gate.promise},readConversationWorlds:async()=>[],setConversationWorlds(){},setConversationSummaries(){},ConversationError,PeopleReadError:class extends Error{},setChats:value=>{chats=value},fmtTime:()=>'',nid:()=>1,refreshIdentity(){},isZh:()=>true,serviceNoticeTimer:{current:0},setServiceNotice(){},window:{setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
+ let ready=true,clears=0
+ context.setSummariesReady=value=>{ready=value}
+ context.home={clear(){clears++}}
  const cleanup=vm.runInContext(compiled+'\neffect()',context);await settle();assert.equal(Object.keys(chats).length,0)
+ assert.equal(ready,false);assert.equal(clears,1)
  denied=false;listeners.get('focus')();await settle();chats={synthetic:[{kind:'me',text:'旧摘要'}]};denied=true;listeners.get('xijie:consents-changed')();await settle();assert.equal(Object.keys(chats).length,0)
- gate.resolve([{personId:'synthetic',lastMessage:{id:randomUUID(),preview:'迟到旧摘要',createdAt:'2026-11-13T00:00:00Z'}}]);await settle();assert.equal(Object.keys(chats).length,0);assert.equal(calls,3);cleanup()
+ gate.resolve([{personId:'synthetic',lastMessage:{id:randomUUID(),preview:'迟到旧摘要',createdAt:'2026-11-13T00:00:00Z'}}]);await settle();assert.equal(Object.keys(chats).length,0);assert.equal(calls,3);assert.equal(ready,false);assert.equal(clears,2);cleanup()
 })

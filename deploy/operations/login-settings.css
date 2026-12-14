@@ -1,0 +1,100 @@
+main {grid-template-columns:minmax(0,1fr)}
+main > .heading {flex-wrap:wrap}
+#settings {display:grid;grid-template-columns:minmax(0,1.9fr) minmax(300px,1fr);gap:18px;align-items:start}
+.editor {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
+#sections,#compare {display:flex;padding:3px;background:#f1f2fa;border-radius:12px}
+#sections button,#compare button {flex:1;padding:6px;background:none;border:0;color:var(--muted);min-height:34px}
+#sections [aria-pressed=true],#compare [aria-pressed=true] {color:var(--accent);background:white;box-shadow:0 1px 5px #30295515;border-radius:9px}
+#compare {margin-top:12px}
+#compare + #platforms {margin-top:7px}
+#draftBar {display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line);padding-bottom:12px;font-size:12px;color:var(--muted)}
+#draftBar button,#showServices {color:var(--accent);border:0;padding:0 4px;min-height:30px}
+#draftInfo {overflow-wrap:anywhere}
+#serviceList .option {align-items:baseline}
+#serviceList span {flex-shrink:0;font-size:12px;max-width:34%;text-align:right}
+#checkedAt {margin:9px 0;color:var(--muted);font-size:12px}
+#checkServices {margin-left:auto}
+#simulate {display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-top:12px}
+#simulate input {width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.pending {color:#925013}
+.sub {margin-top:4px}
+.columns,.channel {display:grid;grid-template-columns:minmax(190px,1fr) repeat(3,minmax(61px,12%)) minmax(52px,11%);align-items:center;text-align:center}
+.columns {font-size:12px;color:var(--muted);margin:22px 0 8px}
+.columns span:first-child {text-align:left}
+.channel {min-height:64px;border-top:1px solid var(--line);transition:background .15s}
+.channel.dragover {box-shadow:inset 0 2px 0 var(--accent);background:#f5f3ff}
+.channel[data-id="guest"] {background:#f8f9fe;border:0;border-radius:12px;margin-top:6px}
+.channel .name {display:flex;gap:10px;align-items:center;text-align:left;font-weight:600}
+.channel .reorder {display:flex;width:76px;align-items:center;font-size:17px;justify-content:center}
+.reorder button {background:transparent;min-height:34px;width:28px;padding:0;border:0;color:var(--muted);font-size:17px;font-weight:400}
+.reorder span {color:#9da4c1;font-size:22px;cursor:grab;user-select:none}
+.reorder .blank {cursor:default}
+small {display:block;color:var(--muted);font-size:12px;font-weight:400}
+.ready {color:#157055}
+.channel label {display:grid;place-items:center;min-height:44px;cursor:pointer}
+.channel label span {display:none}
+.channel input {width:17px;height:17px;accent-color:var(--accent);margin:0}
+input.switch {appearance:none;width:37px;height:22px;border:0;border-radius:18px;background:#d9dcec;margin:0;cursor:pointer;transition:background .16s}
+input.switch::after {content:"";display:block;width:16px;height:16px;border-radius:100%;margin:3px;background:white;box-shadow:0 1px 3px #27205028;transition:transform .16s}
+input.switch:checked {background:var(--accent)}
+input.switch:checked::after {transform:translateX(15px)}
+input:disabled,select:disabled {cursor:default;opacity:.55}
+#access {margin-top:16px}
+#registrationHint {margin-top:8px}
+.option {display:flex;align-items:center;justify-content:space-between;gap:14px;border-top:1px solid var(--line);margin-top:15px;padding-top:14px}
+.option label {flex:1;cursor:pointer}
+.option small {margin-top:3px}
+aside {position:sticky;top:16px;min-width:0}
+#platforms {display:flex;background:#f1f2fa;padding:3px;border-radius:11px;margin:18px 0 14px}
+#platforms button {flex:1;padding:5px;background:transparent;min-height:32px;border:0;color:var(--muted)}
+#platforms [aria-pressed=true] {color:var(--accent);background:white;box-shadow:0 1px 5px #30295515;border-radius:9px}
+#mock {display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:325px;border-radius:16px;background:radial-gradient(ellipse at 18% 80%,#ffdcc982,transparent 65%),radial-gradient(ellipse at 95% 15%,#c3e5ff96,transparent 70%),linear-gradient(135deg,#fffaf3,#f4f0ff);padding:28px 20px}
+#mock img {border-radius:19px}
+#mock strong {font:27px/1.4 Georgia,serif;letter-spacing:-1px;margin:3px 0 24px}
+#options {width:100%;text-align:center;display:grid;gap:12px;font-size:13px;color:#4b466c}
+#options .lead,#options .secondary {border-radius:24px;min-height:40px;display:grid;place-items:center;font-weight:600}
+#options .lead {background:linear-gradient(105deg,#4f86e9,#7756d8);color:white}
+#options .secondary {background:#ffffffcc}
+#options .alternatives {display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:center}
+#options .alternatives span {white-space:nowrap}
+#summary,#validation {margin-top:14px}
+#validation {line-height:1.7}
+#historyList .option {margin-top:12px}
+#historyList div {overflow-wrap:anywhere}
+#versions {width:min(480px,calc(100% - 32px))}
+#closeHistory {margin-left:auto}
+#confirmDialog .actions {justify-content:flex-end}
+@media(max-width:1010px) {
+  #settings {grid-template-columns:minmax(0,1fr) 280px}
+  #settings section {padding:18px}
+  .columns,.channel {grid-template-columns:minmax(178px,1fr) repeat(3,57px) 52px}
+}
+@media(max-width:850px) {
+  #settings {grid-template-columns:minmax(0,1fr)}
+  #platforms {max-width:400px;margin:14px auto}
+  #options {max-width:320px}
+}
+@media(max-width:560px) {
+  main > .heading {gap:8px}
+  #sections button {padding:5px 2px;font-size:12px}
+  main > .heading button {padding:6px 9px}
+  #serviceList .option {display:grid;gap:5px}
+  #serviceList span {max-width:none;text-align:left}
+  #revision {flex:1 1 calc(100% - 140px)}
+  #refresh {margin-left:0}
+  #publish {margin-left:auto}
+  .columns {display:none}
+  #rows {margin-top:16px}
+  .channel {grid-template-columns:repeat(3,1fr) 46px;padding:10px 0 0}
+  .channel .name {grid-column:1/4}
+  .channel .toggle {grid-area:1/4}
+  .channel label {display:flex;align-items:center;gap:5px;justify-content:center}
+  .channel label span {display:inline;font-size:12px;font-weight:500}
+  .channel[data-id="guest"] {padding-inline:5px}
+  .channel .reorder {width:80px}
+  .reorder button {width:37px;min-height:40px}
+  .reorder span {display:none}
+}
+@media(prefers-reduced-motion:reduce) {
+  .channel,input.switch,input.switch::after {transition:none}
+}

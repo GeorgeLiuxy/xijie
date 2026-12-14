@@ -11,7 +11,7 @@ const code = ts.transpileModule(await readFile(new URL('../src/serviceMedia.ts',
 const json = data => new Response(JSON.stringify({ data }))
 const purposes = ['post_attachment', 'person_photo', 'gift_delivery_photo', 'conversation_attachment']
 
-async function fixture(purpose, storage = new Map()) {
+async function fixture(purpose, storage = new Map(), fault = {}) {
   const id = randomUUID(), target = randomUUID(), conversationId = randomUUID(), slot = randomUUID(), operation = randomUUID(), calls = []
   let status = 'awaiting_upload', failureCode
   const dto = () => ({ id, purpose, status, failureCode, mimeType: status === 'ready' ? 'image/webp' : 'image/jpeg', byteSize: 4,
@@ -20,10 +20,13 @@ async function fixture(purpose, storage = new Map()) {
   const context = vm.createContext({ crypto: globalThis.crypto, Blob, Headers, Response, AbortController, AbortSignal, DOMException, TextEncoder, atob,
     setTimeout, clearTimeout, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     fetch: async (path, init = {}) => {
-      calls.push({ path, method: init.method ?? 'GET' })
+      calls.push({ path, method: init.method ?? 'GET', key: init.headers.get('Idempotency-Key') })
       if (path === '/v1/media') return json({ media: dto(), upload: { id: slot, method: 'PUT', url: '/v1/media/' + id + '/uploads/' + slot,
         requiredHeaders: { 'Content-Type': 'image/jpeg' }, expiresAt: '2099-01-01T00:00:00Z' } })
-      if (path.endsWith('/uploads/' + slot)) return new Response(null, { status: 204 })
+      if (path.endsWith('/uploads/' + slot)) {
+        if (fault.lostPut) { fault.lostPut = false; throw new TypeError('PUT accepted, connection reset') }
+        return new Response(null, { status: 204 })
+      }
       if (path.endsWith('/complete')) { status = 'verifying'; failureCode = 'MEDIA_REVIEW_PENDING'; return json(dto()) }
       if (path === '/v1/media/' + id) return json(dto())
       throw Error('Unexpected request ' + path)
@@ -35,6 +38,36 @@ async function fixture(purpose, storage = new Map()) {
   return { api, client, calls, storage, id, target, operation, prepared: await api.preparePhotos(['data:image/jpeg;base64,dGVzdA==']),
     decision(nextStatus, code) { status = nextStatus; failureCode = code } }
 }
+
+test('retry after a lost PUT receipt confirms the same slot without resending the private bytes', async t => {
+  for (const purpose of purposes) await t.test(purpose, async () => {
+    const f = await fixture(purpose, new Map(), {lostPut:true})
+    const first = f.client()
+    await assert.rejects(first.upload(f.prepared, f.target, f.operation))
+    first.dispose()
+    assert.equal(f.calls.length, 2)
+    const retry = f.client()
+    await assert.rejects(retry.upload(f.prepared, f.target, f.operation), {code:'MEDIA_REVIEW_PENDING'})
+    assert.equal(f.calls.filter(call => call.method === 'PUT').length, 1)
+    assert.equal(f.calls.filter(call => call.path === '/v1/media').length, 1)
+    assert.equal(f.calls.filter(call => call.path.endsWith('/complete')).length, 1)
+    assert.ok(f.calls.every(call => call.method === 'GET' || call.key))
+    f.decision('ready')
+    assert.deepEqual([...await retry.upload(f.prepared, f.target, f.operation)], [f.id])
+    retry.dispose()
+  })
+})
+
+test('an opted-in character selection records a pending ID separately from readable photos', async () => {
+  const f = await fixture('person_photo'), client = f.client(), staged = []
+  const ready = await client.upload(f.prepared, f.target, undefined, id => staged.push(id))
+  assert.deepEqual(Array.from(ready), [])
+  assert.deepEqual(staged, [f.id])
+  f.decision('rejected', 'CONTENT_REJECTED')
+  await assert.rejects(client.upload(f.prepared, f.target, undefined, id => staged.push(id)), {code:'CONTENT_REJECTED'})
+  assert.deepEqual(staged, [f.id])
+  client.dispose()
+})
 
 test('all four photo purposes preserve one upload while manual review is pending and resume only after approval', async t => {
   for (const purpose of purposes) await t.test(purpose, async () => {
@@ -70,11 +103,11 @@ test('a rejected photo cannot allocate a new object on retry under any photo pur
 test('review outages keep the pending allocation and legacy descriptors cannot bypass review through describe', async () => {
   const f = await fixture('person_photo'), client = f.client()
   await assert.rejects(client.upload(f.prepared, f.target, f.operation), error => error.code === 'MEDIA_REVIEW_PENDING')
-  await assert.rejects(client.describe(f.id), error => error.code === 'MEDIA_REVIEW_PENDING')
+  await assert.rejects(client.describe(f.id), error => error.code === 'MEDIA_REVIEW_PENDING' && error.reviewMediaId === f.id)
   f.decision('verifying', 'MEDIA_REVIEW_UNAVAILABLE')
   await assert.rejects(client.upload(f.prepared, f.target, f.operation), error => error.status === 503 && error.code === 'MEDIA_REVIEW_UNAVAILABLE')
   f.decision('verifying')
-  await assert.rejects(client.describe(f.id), error => error.code === 'PHOTO_NOT_READY')
+  await assert.rejects(client.describe(f.id), error => error.code === 'MEDIA_PROCESSING')
   assert.equal(f.calls.filter(c => c.path === '/v1/media').length, 1)
   assert.equal(f.storage.size, 1)
   client.dispose()

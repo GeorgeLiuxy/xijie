@@ -30,6 +30,7 @@ import {worldActionOutput} from './world-action-provider.js'
 import type {WorldEventRef,WorldActionResult} from './world-action-contracts.js'
 import {sameVirtualWorldUse,type VirtualWorldContext,type VirtualWorldUse} from './virtual-world.js'
 import {needsCurrentSelfHarmSupport,SELF_HARM_SUPPORT_REQUIRED} from './conversation-safety.js'
+import {currentPrivateInputs, privateReplyCurrent} from './private-history.js'
 
 export interface QueueSender {
   sendStory?(db:PoolClient,mode:'branch'|'offline',jobId:string,dispatchId:string,at:Date):Promise<void>
@@ -80,6 +81,9 @@ export type MessageRow = {
   removed_at: Date | null
 }
 export type JobRow = {
+  // Only materialized while claiming a dispatch. An automatic redelivery or
+  // lease renewal is not a new user request.
+  requested_at?: Date
   direct_chat_only: boolean
   world_action_authorization_version?:number|null
   world_action_decision?:'pending'|'chat'|'clarify'|'execute'|null
@@ -412,7 +416,12 @@ export class ConversationStore {
           const supportRequired=needsCurrentSelfHarmSupport(input.text)
           this.requireAi(snapshot.account, !supportRequired)
           const actionPermission=snapshot.account.worldActionProcessing
-          const actionVersion=!supportRequired&&snapshot.account.aiTextProcessing.allowed&&actionPermission?.allowed===true?actionPermission.authorizationVersion:null
+          const actionVersion=!supportRequired&&snapshot.account.aiTextProcessing.allowed&&actionPermission?.allowed===true&&
+            snapshot.account.worldActionModelAvailable!==false?actionPermission.authorizationVersion:null
+          // A full text grant also covers saving private messages during a
+          // pause. Keep a terminal receipt instead of replaying them on enable.
+          const blockedReason=supportRequired ? SELF_HARM_SUPPORT_REQUIRED
+            : !actionVersion && snapshot.account.directChatModelAvailable===false ? 'MODEL_EXECUTION_UNAVAILABLE' : null
           const sequence = (
             await db.query<{ last_sequence: string }>(
               "UPDATE conversations SET last_sequence=last_sequence+1,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()::timestamptz(3)) WHERE account_id=$1 AND id=$2 RETURNING last_sequence",
@@ -450,11 +459,11 @@ export class ConversationStore {
               snapshot.account.storyStorage.authorizationVersion,
               directTextPermission(snapshot.account).authorizationVersion,
               actionVersion,actionVersion?'pending':null,
-              supportRequired?'blocked':'queued',supportRequired?SELF_HARM_SUPPORT_REQUIRED:null,
+              blockedReason?'blocked':'queued',blockedReason,
               !snapshot.account.aiTextProcessing.allowed,
             ],
           )
-          if(supportRequired)await this.event(db,'GenerationChanged.v1',accountId,jobId,1,{jobId,kind:'chat_reply',targetId:id,state:'blocked'},requestId)
+          if(blockedReason)await this.event(db,'GenerationChanged.v1',accountId,jobId,1,{jobId,kind:'chat_reply',targetId:id,state:'blocked'},requestId)
           else await this.queue.send(db, jobId, randomUUID())
           await this.event(
             db,
@@ -584,6 +593,9 @@ export class ConversationStore {
         )
         if (!source.rowCount) throw notFound()
         this.requireAi(snapshot.account)
+        if (current.world_action_authorization_version ? snapshot.account.worldActionModelAvailable === false
+          : snapshot.account.directChatModelAvailable === false)
+          throw new ConversationError(409,'MODEL_EXECUTION_UNAVAILABLE','The requested reply is currently unavailable.')
         if (current.direct_chat_only && !this.validAiSnapshot(current,snapshot))
           throw new ConversationError(409,'GENERATION_NOT_RETRYABLE','The chat-only permission for this message changed. Send a new message to continue.')
         if(current.world_action_authorization_version&&!this.validSnapshot(current,snapshot))throw new ConversationError(403,'WORLD_ACTION_PERMISSION_REQUIRED','This previously accepted virtual action can no longer be processed.')
@@ -790,6 +802,15 @@ export class ConversationStore {
         },
         id,
       )
+      // Only an explicit retry writes a queued transition with a request ID.
+      // release() uses the job ID, and duplicate commands write no new event.
+      if (current.version > 1) {
+        const retry = await db.query<{requested_at:Date|null}>(`SELECT max(occurred_at) AS requested_at
+          FROM outbox_events WHERE account_id=$1 AND type='GenerationChanged.v1' AND aggregate_id=$2
+            AND request_id<>aggregate_id AND payload->>'state'='queued'`,
+          [current.account_id, id])
+        if (retry.rows[0].requested_at) running.requested_at = retry.rows[0].requested_at
+      }
       return running
     })
   }
@@ -808,9 +829,16 @@ export class ConversationStore {
       (!current.direct_chat_only || !snapshot.account.aiTextProcessing.allowed) &&
       permission.authorizationVersion === current.ai_authorization_version
   }
+  private replyRouteAvailable(current:JobRow, account:AccountContext) {
+    if (current.world_action_authorization_version) return account.worldActionModelAvailable !== false
+    if (account.directChatModelAvailable === false) return false
+    return account.directChatModelActivatedAt === undefined ||
+      (current.requested_at ?? current.created_at).getTime() >= account.directChatModelActivatedAt
+  }
   validSnapshot(current: JobRow, snapshot: Snapshot) {
     return (
       this.validAiSnapshot(current, snapshot) &&
+      this.replyRouteAvailable(current, snapshot.account) &&
       (!current.world_action_authorization_version||snapshot.account.aiTextProcessing.allowed&&snapshot.account.worldActionProcessing?.allowed===true&&snapshot.account.worldActionProcessing.authorizationVersion===current.world_action_authorization_version)&&
       snapshot.account.storyStorage.allowed &&
       snapshot.account.storyStorage.authorizationVersion ===
@@ -822,6 +850,7 @@ export class ConversationStore {
   }
   snapshotFailure(current:JobRow,snapshot:Snapshot){
     if(!this.validAiSnapshot(current,snapshot))return 'AI_PERMISSION_REQUIRED'
+    if(!this.replyRouteAvailable(current,snapshot.account))return 'MODEL_EXECUTION_UNAVAILABLE'
     const grant=snapshot.account.worldActionProcessing
     if(current.world_action_authorization_version&&(!grant?.allowed||grant.authorizationVersion!==current.world_action_authorization_version))return 'WORLD_ACTION_PERMISSION_REQUIRED'
     return 'AUTHORIZATION_CHANGED'
@@ -832,19 +861,29 @@ export class ConversationStore {
        LEFT JOIN generation_jobs j ON j.account_id=m.account_id AND j.conversation_id=m.conversation_id AND j.id=m.generation_job_id
        LEFT JOIN person_world_events e ON e.account_id=m.account_id AND e.job_id=j.id
        WHERE m.account_id=$1 AND m.conversation_id=$2 AND m.removed_at IS NULL AND m.kind='text' AND m.photo_reply_job_id IS NULL
+        AND (m.author_kind='self' OR j.person_version=$10)
         AND j.failure_code IS DISTINCT FROM $4
+        AND j.failure_code IS DISTINCT FROM 'MODEL_EXECUTION_UNAVAILABLE'
+        AND j.failure_code IS DISTINCT FROM 'MODEL_NOT_CONFIGURED'
         AND (NOT COALESCE(j.direct_chat_only,false) OR $5::boolean)
-        AND (NOT $5::boolean OR (j.direct_chat_only AND j.ai_authorization_version=$6 AND m.source_domain='private_text'))
+        AND j.ai_authorization_version=$6 AND j.authorization_version=$7 AND j.person_id=$8
+        AND j.person_access_version=$11 AND j.account_access_version=$12
+        AND (NOT $5::boolean OR (j.direct_chat_only AND m.source_domain='private_text'))
+        AND ($9::boolean OR ${privateReplyCurrent})
         AND m.sequence<=(SELECT anchor.sequence FROM messages anchor WHERE anchor.account_id=$1 AND anchor.conversation_id=$2 AND anchor.id=$3 AND anchor.removed_at IS NULL)
         AND (m.author_kind='self' OR EXISTS(SELECT 1 FROM messages parent WHERE parent.account_id=m.account_id AND parent.conversation_id=m.conversation_id AND parent.id=m.reply_to_message_id AND parent.author_kind='self' AND parent.removed_at IS NULL))
        ORDER BY m.sequence DESC LIMIT 20`,
-      [current.account_id, current.conversation_id, current.source_message_id, SELF_HARM_SUPPORT_REQUIRED, chatOnly, current.ai_authorization_version],
+      [current.account_id,current.conversation_id,current.source_message_id,SELF_HARM_SUPPORT_REQUIRED,chatOnly,
+       current.ai_authorization_version,current.authorization_version,current.person_id,Boolean(current.world_action_authorization_version),
+       current.person_version,current.person_access_version,current.account_access_version],
     )
     if (!result.rows.some((row) => row.id === current.source_message_id))
       throw notFound()
     const retained:MessageRow[]=[],verified=new Map<string,boolean>(),inherited=new Map<string,number>(),lineage=new Map<string,MemoryUse[]>()
     const worldLineage=new Map<string,WorldEventRef[]>(),inheritedEvents=new Set<string>(),verifiedEvents=new Map<string,boolean>()
     const validate=this.dependencies.validateAutomaticMemories?.bind(this.dependencies)
+    const checkCherished=this.dependencies.validateMemories?.bind(this.dependencies)
+    const inheritedCherished=new Map<string,number>()
     for(const row of result.rows){
       if(chatOnly && row.author_kind==='persona' && (!Array.isArray(row.memory_context_refs) || row.memory_context_refs.length || row.world_context_ref || row.world_event_context_refs?.length))continue
       if(historyAllowed&&row.author_kind==='persona'&&Array.isArray(row.memory_context_refs)&&row.memory_context_refs.some(value=>value?.kind==='automatic'&&value.sourceKind!=='message'))continue
@@ -868,8 +907,29 @@ export class ConversationStore {
       if(!Array.isArray(row.memory_context_refs))continue
       if(row.memory_context_refs.some(value=>!value||typeof value!=='object'||!['cherished','automatic'].includes(value.kind)))continue
       const automatic=row.memory_context_refs.filter(value=>value?.kind==='automatic')
-      if(!automatic.length){retained.push(row);continue}
       const reference=(value:{id:string;version:number})=>!!value&&typeof value.id==='string'&&uuid.test(value.id)&&Number.isSafeInteger(value.version)&&value.version>0
+      // A withdrawn treasure can also be echoed by a later reply. Carry both
+      // types of lineage together, even when this turn retrieves no memories.
+      const cherished=row.memory_context_refs.filter(value=>value.kind==='cherished')
+        .map(value=>({id:value.id as string,version:value.version as number}))
+      if(cherished.length){
+        if(!checkCherished || cherished.length>24 || cherished.some(ref=>!reference(ref)) ||
+          new Set(cherished.map(ref=>ref.id)).size!==cherished.length ||
+          cherished.some(ref=>inheritedCherished.has(ref.id)&&inheritedCherished.get(ref.id)!==ref.version))continue
+        const unseen=cherished.filter(ref=>!inheritedCherished.has(ref.id)).sort((a,b)=>a.id.localeCompare(b.id))
+        if(inheritedCherished.size+unseen.length>24)continue
+        if(unseen.length){
+          const key='cherished:'+JSON.stringify(unseen)
+          if(!verified.has(key))verified.set(key,await checkCherished(current.account_id,current.person_id,unseen))
+          if(!verified.get(key))continue
+        }
+      }
+      const retainCherished=()=>{
+        if(!cherished.length)return
+        for(const ref of cherished)inheritedCherished.set(ref.id,ref.version)
+        lineage.set(row.id,cherished.map(ref=>({kind:'cherished',...ref})))
+      }
+      if(!automatic.length){retainCherished();retained.push(row);continue}
       if(!validate||automatic.length>24||automatic.some(value=>!reference(value)||value.sourceKind!==undefined&&!['profile','message'].includes(value.sourceKind)||value.sourceId!==undefined&&(typeof value.sourceId!=='string'||!uuid.test(value.sourceId))||value.sourceVersion!==undefined&&(!Number.isSafeInteger(value.sourceVersion)||value.sourceVersion<1)||value.sources!==undefined&&(!Array.isArray(value.sources)||value.sources.length>7||value.sources.some((source:{id:string;version:number})=>!reference(source))))||new Set(automatic.map(value=>value.id)).size!==automatic.length)continue
       const refs=automatic.map(value=>({id:value.id as string,version:value.version as number})).sort((a,b)=>a.id.localeCompare(b.id)||a.version-b.version)
       // Prefer newer replies. A reply's lineage is indivisible: never partially
@@ -881,12 +941,13 @@ export class ConversationStore {
       if(!verified.has(key))verified.set(key,await validate(current.account_id,current.person_id,refs))
       if(verified.get(key)){
         retained.push(row)
+        retainCherished()
         for(const ref of refs)inherited.set(ref.id,ref.version)
-        lineage.set(row.id,automatic.map(value=>({kind:'automatic',id:value.id,version:value.version,
+        lineage.set(row.id,[...(lineage.get(row.id)??[]),...automatic.map(value=>({kind:'automatic' as const,id:value.id,version:value.version,
           ...(value.sourceKind!==undefined?{sourceKind:value.sourceKind}:{}),...(value.sourceId!==undefined?{sourceId:value.sourceId}:{}),
           ...(value.sourceVersion!==undefined?{sourceVersion:value.sourceVersion}:{}),
           ...(value.sources!==undefined?{sources:value.sources.map((source:{id:string;version:number})=>({id:source.id,version:source.version}))}:{}),
-        })))
+        }))])
       }
     }
     return retained.reverse().map(row=>({...message(row),...(lineage.has(row.id)?{memoryContextRefs:lineage.get(row.id)!}:{}),...(worldLineage.has(row.id)?{worldEventContextRefs:worldLineage.get(row.id)!}:{})}))
@@ -957,6 +1018,9 @@ export class ConversationStore {
     if(worldAction&&(!worldUse||!await this.worldActions.valid(current,worldUse,worldAction.context.refs,historyAllowed)))throw new ConversationError(409,'WORLD_EVENT_CONTEXT_CHANGED','The virtual experience changed.')
     if(latest.account.aiTextProcessing.allowed && this.dependencies.virtualWorld&&!worldUse)throw new ConversationError(409,'CONTEXT_REVOKED','The virtual scene reference is missing.')
     if(!latest.account.aiTextProcessing.allowed && (memoryUses.length || worldUse || worldAction))throw new ConversationError(409,'CONTEXT_REVOKED','Permission is limited to direct chat text.')
+    const cherishedRefs=memoryUses.filter(value=>value.kind==='cherished').map(({id,version})=>({id,version}))
+    if(cherishedRefs.length&&this.dependencies.validateMemories&&!await this.dependencies.validateMemories(current.account_id,current.person_id,cherishedRefs))
+      throw new ConversationError(409,'CONTEXT_REVOKED','A confirmed memory used for this response was removed or changed.')
     const automaticRefs=memoryUses.filter(value=>value.kind==='automatic').map(value=>({id:value.id,version:value.version}))
     if(automaticRefs.length&&(!this.dependencies.validateAutomaticMemories||!await this.dependencies.validateAutomaticMemories(current.account_id,current.person_id,automaticRefs)))
       throw new ConversationError(409,'CONTEXT_REVOKED','A memory used for this response was removed or changed.')
@@ -1001,11 +1065,13 @@ export class ConversationStore {
         id: string
         version: number
       }>(
-        "SELECT id,version FROM messages WHERE account_id=$1 AND conversation_id=$2 AND id=ANY($3::uuid[]) AND removed_at IS NULL FOR SHARE",
+        `SELECT m.id,m.version FROM messages m WHERE m.account_id=$1 AND m.conversation_id=$2 AND m.id=ANY($3::uuid[])
+           AND m.removed_at IS NULL AND ($4::boolean OR ${privateReplyCurrent}) FOR SHARE OF m`,
         [
           current.account_id,
           current.conversation_id,
           context.map((item) => item.id),
+          Boolean(worldAction),
         ],
       )
       const versions = new Map(
@@ -1013,7 +1079,8 @@ export class ConversationStore {
       )
       if (
         context.length !== inputs.rowCount ||
-        context.some((item) => versions.get(item.id) !== item.version)
+        context.some((item) => versions.get(item.id) !== item.version) ||
+        (current.direct_chat_only && !await currentPrivateInputs(db,current,context))
       )
         throw new ConversationError(
           409,

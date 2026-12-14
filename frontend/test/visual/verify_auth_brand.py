@@ -94,7 +94,24 @@ def verify(browser, origin, locale, width, height):
         return result
 
     page.route("**/*", intercept)
+    # A cold start must paint the existing launch screen before the JS entry arrives.
+    def block_scripts(route):
+        if route.request.resource_type == "script":
+            return route.abort()
+        return route.fallback()
+
+    page.route("**/*", block_scripts)
     page.goto(origin)
+    launch = page.locator("#root > .app-launch")
+    expect(launch).to_be_visible()
+    expect(launch).to_have_css("display", "grid")
+    expect(launch).to_have_text("ELYNEAR")
+    logo = launch.evaluate("el => getComputedStyle(el, '::before').backgroundImage")
+    assert logo.startswith('url("' + origin + '/assets/'), logo
+    logo_bytes = page.evaluate("url => performance.getEntriesByName(url)[0]?.encodedBodySize", logo[5:-2])
+    assert logo_bytes and logo_bytes <= 100 * 1024, ("unexpected launch image size", logo_bytes)
+    page.unroute("**/*", block_scripts)
+    page.reload()
     get = page.locator
     back = get(".auth-root").get_by_role("button", name="返回" if zh else "Back", exact=True).first
     backgrounds = set()
@@ -105,6 +122,7 @@ def verify(browser, origin, locale, width, height):
         expect(get(".auth-root")).to_have_attribute("data-tone", tone)
         expect(get(".auth-agreement")).to_be_enabled()
         base = measure(tone)
+        assert base["look"][1] == logo, "Login and launch must reuse the same logo asset"
         backgrounds.add(base["look"][0])
         for provider, label in providers.items():
             alternative(page, label).tap()

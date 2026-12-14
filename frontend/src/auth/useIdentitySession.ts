@@ -4,6 +4,9 @@ import {isNativeRuntime} from '../mobile/back'
 import {nativeAuth,type NativePending,type NativeCapabilities,type SocialProvider} from './nativeAuth'
 import { validPasswordPolicy, validAuthentication, validChallenge, validProgress, authUuid, type AuthPurpose, type PasswordService } from './password'
 import {clearKnownChatCapture} from '../mobile/chatCapture'
+import { platform } from '../operations/platform'
+import { readLoginPolicy, rememberGuestAvailability, type LoginPolicy } from './loginPolicy'
+import { parseAccountIdentifier } from '../../../backend/services/identity/src/account-identifier.ts'
 
 async function nativeTermsOperationKey(startKey:string, terms:string) {
   const input = new TextEncoder().encode(JSON.stringify([startKey, terms]))
@@ -24,10 +27,18 @@ type View =
   | { kind: 'checking' }
   | { kind: 'signed-out' }
   | { kind: 'signed-in'; account: Account; session: Session }
-  | { kind: 'unavailable' }
+  | { kind: 'unavailable'; retryable: boolean; restoreHome: boolean; session?: Session }
 
 export type IdentityAction = 'cancel' | 'logout'
-export type IdentityNotice = 'cancelled' | 'failed' | 'request-error'
+export type IdentityNotice = 'cancelled' | 'failed' | 'request-error' | 'google-link-required' | 'google-linked-elsewhere' | 'google-trial-restricted' | 'google-proof-expired' | 'google-picker-unavailable'
+
+function nativeFailureNotice(code?: string): IdentityNotice {
+  if (code === 'AUTH_GOOGLE_ACCOUNT_LINK_REQUIRED') return 'google-link-required'
+  if (code === 'AUTH_GOOGLE_ALREADY_LINKED') return 'google-linked-elsewhere'
+  if (code === 'AUTH_GOOGLE_TRIAL_UNAVAILABLE') return 'google-trial-restricted'
+  if (code === 'REAUTHENTICATION_REQUIRED') return 'google-proof-expired'
+  return 'failed'
+}
 
 const ATTEMPT_STORAGE = 'xijie.identity.web.attempt'
 const EXPECTED_SESSION_HEADER = 'X-Xijie-Expected-Session'
@@ -43,7 +54,9 @@ export class IdentityRequestError extends Error {
 async function request(path: string, signal: AbortSignal, options: RequestInit = {}) {
   if(signal.aborted)throw cancelled()
   const combined=AbortSignal.any([signal,AbortSignal.timeout(20000)])
-  const response = await fetch(path, { ...options, signal:combined, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+  const client = (path.startsWith('/v1/auth/') || path === '/v1/accounts/me/authentication') ? platform() : null
+  const response = await fetch(path, { ...options, ...(client ? { headers: { ...options.headers, 'X-Xijie-Platform': client } } : {}),
+    signal:combined, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
   if (combined.aborted) throw combined.reason
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { error?: { code?: string; details?: { retryAfter?: number } } } | null
@@ -102,14 +115,19 @@ export function useIdentitySession(phoneOnly = false) {
   const [notice, setNotice] = useState<IdentityNotice | null>(null)
   const [returnedFromSwitch, setReturnedFromSwitch] = useState(false)
   const [reauthenticated, setReauthenticated] = useState(0)
+  const [googleLinkAvailable, setGoogleLinkAvailable] = useState(false)
+  const [googleLinkRevision, setGoogleLinkRevision] = useState(0)
   const activeRead = useRef<AbortController | null>(null)
+  const reconnectRead = useRef(false)
   const activeAction = useRef<AbortController | null>(null)
   const smsRequest = useRef<{ phone: string; purpose: string; key: string; scope: object } | null>(null)
   const providerRequest = useRef<{provider:SocialProvider;purpose:AuthPurpose;acceptedTerms?:string;key:string;scope:object}|null>(null)
   const [providerState,setProviderState]=useState<'loading'|'ready'|'failed'>('loading')
   const [providerRetry,setProviderRetry]=useState(0)
   const [providers,setProviders]=useState<Record<SocialProvider,boolean>>({apple:false,wechat:false,google:false})
-  const nativeTransports=useRef<Partial<Record<SocialProvider,'browser'|'wechat_sdk'>>>({})
+  const [reauthProviders, setReauthProviders] = useState(providers)
+  const [loginPolicy, setLoginPolicy] = useState<LoginPolicy>()
+  const nativeTransports=useRef<Partial<Record<SocialProvider,'browser'|'wechat_sdk'|'google_sdk'>>>({})
   const nativeOperation=useRef<{startKey:string;attemptId?:string}|null>(null)
   const [nativeEnabled,setNativeEnabled]=useState(false)
   const [providerProgress,setProviderProgress]=useState<'waiting'|'processing'|'unconfirmed'|undefined>(undefined)
@@ -131,38 +149,75 @@ export function useIdentitySession(phoneOnly = false) {
     if (phoneOnly) return
     setProviderState('loading')
     const controller=new AbortController()
-    void readData<{id:string;enabled:boolean;nativeHandoffEnabled?:boolean;nativeSdkEnabled?:boolean}[]>('/v1/auth/providers',controller.signal).then(async items=>{
+    const client = platform()
+    // The remote page can be shared by both native editions. New packages
+    // identify their distribution explicitly, regardless of device language.
+    const market = client === 'android' || client === 'ios'
+      ? (/\bElynearMarket\/mainland(?:\s|$)/.test(navigator.userAgent) ? 'mainland' : 'global')
+      : import.meta.env.VITE_XIJIE_MARKET
+    void request('/v1/auth/providers',controller.signal,{headers:{'X-Xijie-Login-Version':'2','X-Xijie-Market':market}}).then(async response=>{
+      const { data: items, meta } = await response.json() as {
+        data: {id:string;enabled:boolean;nativeHandoffEnabled?:boolean;nativeSdkEnabled?:boolean}[]
+        meta?: { loginPolicy?: unknown }
+      }
+      const policy = readLoginPolicy(meta?.loginPolicy)
       if(!Array.isArray(items)||items.some(item=>!item||!['apple','wechat','google'].includes(item.id)||typeof item.enabled!=='boolean'||['nativeHandoffEnabled','nativeSdkEnabled'].some(key=>item[key as keyof typeof item]!==undefined&&typeof item[key as keyof typeof item]!=='boolean'))||new Set(items.map(item=>item.id)).size!==items.length)throw new Error('Invalid provider capabilities')
       if(!controller.signal.aborted){
         const native=isNativeRuntime(), enabled:Record<SocialProvider,boolean>={apple:false,wechat:false,google:false}
         let browser:SocialProvider[]=[]
-        let wechatSdk=false
+        let googleSdk=false, wechatSdk=false
+        let supportsGoogleLink=false
         if(native){
           try{
             const caps=await nativeAuth<NativeCapabilities>('getCapabilities')
             if(caps?.version!==1||!Array.isArray(caps.browserProviders)||caps.browserProviders.some(id=>!['apple','google','wechat'].includes(id))||new Set(caps.browserProviders).size!==caps.browserProviders.length||!caps.wechatNative||typeof caps.wechatNative.configured!=='boolean'||typeof caps.wechatNative.installed!=='boolean')throw new Error('Invalid native capabilities')
             browser=caps.browserProviders
+            googleSdk=client==='android' && market==='global' && caps.googleNative===true && browser.includes('google')
+            supportsGoogleLink=caps.googleLink===true
             wechatSdk=caps.wechatNative.configured&&caps.wechatNative.installed
           }catch(error){if(['UNIMPLEMENTED','UNAVAILABLE'].includes((error as {code?:string})?.code??''))browser=['apple','wechat']}
         }
         if(controller.signal.aborted)return
-        const transports:Partial<Record<SocialProvider,'browser'|'wechat_sdk'>>={}
-        for(const item of items){const id=item.id as SocialProvider;if(native&&id==='wechat'&&item.enabled&&item.nativeSdkEnabled===true&&item.nativeHandoffEnabled===true&&wechatSdk){enabled[id]=true;transports[id]='wechat_sdk'}else{enabled[id]=item.enabled&&(!native||browser.includes(id)&&item.nativeHandoffEnabled===true);if(native&&enabled[id])transports[id]='browser'}}
+        const transports:Partial<Record<SocialProvider,'browser'|'wechat_sdk'|'google_sdk'>>={}
+        const reauth = { ...enabled }
+        for (const item of items) {
+          const id = item.id as SocialProvider
+          if (native && item.nativeHandoffEnabled) {
+            if (id === 'wechat' && item.nativeSdkEnabled && wechatSdk) transports[id] = 'wechat_sdk'
+            else if (id==='google' && googleSdk && item.nativeSdkEnabled) transports[id]='google_sdk'
+            else if (browser.includes(id)) transports[id] = 'browser'
+          }
+          // Account deletion/export use the bound methods returned by the account
+          // endpoint. A sign-in promotion must not remove an existing proof of ownership.
+          const supported = !native || !!transports[id]
+          reauth[id] = supported && (item.enabled || !!policy)
+          enabled[id] = supported && item.enabled && (!policy || policy.channels.includes(id))
+        }
+        rememberGuestAvailability(policy)
+        setLoginPolicy(policy)
+        setReauthProviders(reauth)
+        setGoogleLinkAvailable(supportsGoogleLink && enabled.google)
         nativeTransports.current=transports;setNativeEnabled(native&&Object.keys(transports).length>0);setProviders(enabled);setProviderState('ready')
       }
     }).catch(()=>{if(!controller.signal.aborted){setProviders({apple:false,wechat:false,google:false});setProviderState('failed')}})
     return()=>controller.abort()
-  },[phoneOnly,providerRetry])
+  },[phoneOnly,providerRetry,hasSignedIn && view.kind === 'signed-out'])
 
   const refresh = useCallback(async (keepForm = false) => {
+    reconnectRead.current = false
     activeRead.current?.abort()
     const controller = new AbortController()
     const { signal } = controller
     activeRead.current = controller
     // Keep the original successful OTP animation on screen until the verified account can replace it.
     setView(previous => keepForm || previous.kind === 'signed-in' || entry.current?.callback === 'success' ? previous : { kind: 'checking' })
+    const opening = verifiedView.current
+    let observed: Session | undefined
     try {
+      if (isNativeRuntime() && navigator.onLine === false) throw new TypeError('Offline')
       const session = await readData<Session>('/v1/sessions/current', signal)
+      if (!session.id || !session.accountId || !(Date.parse(session.expiresAt) > Date.now())) throw new Error('Invalid session')
+      observed = session
       const account = await readData<Account>('/v1/accounts/me', signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
       if (typeof account.id !== 'string' || session.accountId !== account.id || typeof account.displayName !== 'string') {
         throw new Error('Account and session do not match')
@@ -173,6 +228,9 @@ export function useIdentitySession(phoneOnly = false) {
         let nextArrival: Arrival | null = null
         if (previous?.callback === 'success' && previous.attempt?.purpose === 'reauthenticate') {
           if(previous.attempt.expectedSessionId===session.id&&previous.attempt.previousAccountId===account.id)setReauthenticated(value=>value+1)
+          else setNotice('failed')
+        } else if (previous?.callback === 'success' && previous.attempt?.purpose === 'link_google') {
+          if (previous.attempt.expectedSessionId === session.id && previous.attempt.previousAccountId === account.id) setGoogleLinkRevision(n => n + 1)
           else setNotice('failed')
         } else if (previous?.callback === 'success') {
           nextArrival = previous.attempt?.previousAccountId === account.id ? 'same-account' : 'login'
@@ -185,12 +243,47 @@ export function useIdentitySession(phoneOnly = false) {
       }
     } catch (error) {
       if (!signal.aborted) {
-        const next:View={ kind: error instanceof IdentityRequestError && error.status === 401 ? 'signed-out' : 'unavailable' };verifiedView.current=next;setView(next)
+        reconnectRead.current = error instanceof TypeError || error instanceof DOMException && error.name === 'TimeoutError'
+          || error instanceof IdentityRequestError && (error.status === 408 || error.status >= 500)
+        // Only a transient cold-start failure may keep the native read-only view.
+        // Never resurrect it during sign-in, a rejected session, or an account change.
+        const restoreHome = reconnectRead.current && entry.current?.callback !== 'success'
+          && (opening.kind === 'checking' || opening.kind === 'unavailable' && opening.restoreHome)
+        const next: View = error instanceof IdentityRequestError && error.status === 401 ? { kind: 'signed-out' }
+          : { kind: 'unavailable', retryable: reconnectRead.current, restoreHome,
+            session: observed ?? (opening.kind === 'unavailable' ? opening.session : undefined) }
+        if (next.kind === 'signed-out' && opening.kind === 'unavailable' && isNativeRuntime()) setProviderRetry(n => n + 1)
+        verifiedView.current=next;setView(next)
       }
     } finally {
       if (activeRead.current === controller) activeRead.current = null
     }
   }, [])
+
+  useEffect(() => {
+    const resume = (event?: Event) => {
+      if (document.visibilityState === 'hidden' || navigator.onLine === false || activeAction.current) return
+      // A request started on the previous network may still be hanging. Only
+      // replace the startup GET, never replay a sign-in or a write.
+      if (isNativeRuntime() && event?.type === 'online' && activeRead.current &&
+        (verifiedView.current.kind === 'checking' || verifiedView.current.kind === 'unavailable' && verifiedView.current.restoreHome)) {
+        void refresh(true)
+        return
+      }
+      if (activeRead.current) return
+      if (reconnectRead.current && verifiedView.current.kind === 'unavailable') void refresh(true)
+    }
+    window.addEventListener('online', resume)
+    document.addEventListener('visibilitychange', resume)
+    // Switching between two connected networks need not emit an online event.
+    const timer = isNativeRuntime() && view.kind === 'unavailable' && view.retryable
+      ? window.setInterval(resume, 15000) : undefined
+    return () => {
+      if (timer !== undefined) window.clearInterval(timer)
+      window.removeEventListener('online', resume)
+      document.removeEventListener('visibilitychange', resume)
+    }
+  }, [refresh, view.kind, view.kind === 'unavailable' && view.retryable])
 
   useEffect(()=>{
     if(!isNativeRuntime()||!nativeEnabled)return
@@ -207,13 +300,36 @@ export function useIdentitySession(phoneOnly = false) {
         setProviderProgress(saved.stage==='completing'?'processing':'waiting')
         const details:PendingAttempt={attemptId:saved.attemptId,expiresAt:new Date(saved.expiresAt).toISOString(),purpose:saved.purpose,previousAccountId:saved.previousAccountId,expectedSessionId:saved.expectedSessionId,native:true}
         storeAttempt(details);setPending(prior=>prior?.attemptId===details.attemptId?prior:details)
-        if(saved.failed&&!saved.ticket){await nativeAuth('clear',{attemptId:saved.attemptId,startKey:saved.startKey});if(pendingRef.current?.attemptId===saved.attemptId){storeAttempt(null);setPending(null);setNotice('failed')};return}
+        if(saved.failed&&!saved.ticket){
+          await nativeAuth('clear',{attemptId:saved.attemptId,startKey:saved.startKey})
+          if(!controller.signal.aborted && (!pendingRef.current || pendingRef.current.attemptId===saved.attemptId)){
+            setProviderProgress(undefined);storeAttempt(null);setPending(null)
+            if(saved.transport==='google_sdk' && saved.failureCode==='AUTH_CANCELLED') setNotice(null)
+            else if(saved.transport==='google_sdk' && saved.failureCode==='AUTH_PROVIDER_UNAVAILABLE') setNotice('google-picker-unavailable')
+            else setNotice(nativeFailureNotice(saved.failureCode))
+          }
+          return
+        }
         if(!saved.ticket||!saved.verifier)return
-        const result=await readData<{status:string;sessionId?:string;reauthenticatedAt?:string}>('/v1/auth/native-attempts/'+encodeURIComponent(saved.attemptId)+'/redeem',controller.signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.redeemKey,...(saved.expectedSessionId?{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}:{})},body:JSON.stringify({verifier:saved.verifier,ticket:saved.ticket})})
-        if(saved.purpose==='reauthenticate'?(result.status!=='reauthenticated'||result.sessionId!==saved.expectedSessionId||!result.reauthenticatedAt||!Number.isFinite(Date.parse(result.reauthenticatedAt))):result.status!=='verified')throw new Error('Invalid native authorization result')
-        if(saved.purpose==='reauthenticate'){const actual=await readData<Session>('/v1/sessions/current',controller.signal,{headers:{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId!}});if(actual.id!==saved.expectedSessionId||actual.accountId!==saved.previousAccountId)throw new IdentityRequestError(409,'IDENTITY_SCOPE_CHANGED')}
+        const result=await readData<{status:string;sessionId?:string;provider?:string;reauthenticatedAt?:string}>('/v1/auth/native-attempts/'+encodeURIComponent(saved.attemptId)+'/redeem',controller.signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.redeemKey,...(saved.expectedSessionId?{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}:{})},body:JSON.stringify({verifier:saved.verifier,ticket:saved.ticket})})
+        if (saved.purpose === 'reauthenticate' || saved.purpose === 'link_google') {
+          const valid = saved.purpose === 'link_google'
+            ? result.status === 'linked' && result.provider === 'google'
+            : result.status === 'reauthenticated' && !!result.reauthenticatedAt && Number.isFinite(Date.parse(result.reauthenticatedAt))
+          if (!valid || !saved.expectedSessionId || result.sessionId !== saved.expectedSessionId) throw new IdentityRequestError(409,'IDENTITY_SCOPE_CHANGED')
+          const actual=await readData<Session>('/v1/sessions/current',controller.signal,{headers:{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}})
+          if(actual.id!==saved.expectedSessionId||actual.accountId!==saved.previousAccountId)throw new IdentityRequestError(409,'IDENTITY_SCOPE_CHANGED')
+        } else if (result.status !== 'verified') throw new IdentityRequestError(409,'INVALID_RESPONSE')
         await nativeAuth('clear',{attemptId:saved.attemptId,startKey:saved.startKey});if(controller.signal.aborted||pendingRef.current?.native&&pendingRef.current.attemptId!==saved.attemptId)return;setProviderProgress(undefined);storeAttempt(null);setPending(null);entry.current={callback:'success',attempt:details};await refresh()
-      }catch(error){if(!controller.signal.aborted&&(error as {code?:string}).code==='AUTH_RESULT_UNKNOWN')setProviderProgress('unconfirmed');if(!controller.signal.aborted&&reading?.attemptId&&error instanceof IdentityRequestError&&[400,403,409,410].includes(error.status)){await nativeAuth('clear',{attemptId:reading.attemptId,startKey:reading.startKey}).catch(()=>{});if(pendingRef.current?.attemptId===reading.attemptId){setProviderProgress(undefined);storeAttempt(null);setPending(null);setNotice('failed')}}}finally{nativeReading.current=false}
+      }catch(error){
+        if(!controller.signal.aborted&&(error as {code?:string}).code==='AUTH_RESULT_UNKNOWN')setProviderProgress('unconfirmed')
+        if(!controller.signal.aborted&&reading?.attemptId&&error instanceof IdentityRequestError&&[400,401,403,409,410].includes(error.status)){
+          await nativeAuth('clear',{attemptId:reading.attemptId,startKey:reading.startKey}).catch(()=>{})
+          if(!controller.signal.aborted && (!pendingRef.current || pendingRef.current.attemptId===reading.attemptId)){
+            setProviderProgress(undefined);storeAttempt(null);setPending(null);setNotice(nativeFailureNotice(error.code))
+          }
+        }
+      }finally{nativeReading.current=false}
     }
     void poll();const timer=window.setInterval(()=>{void poll()},1000),focus=()=>{void poll()};window.addEventListener('focus',focus);document.addEventListener('visibilitychange',focus)
     return()=>{controller.abort();window.clearInterval(timer);window.removeEventListener('focus',focus);document.removeEventListener('visibilitychange',focus)}
@@ -242,6 +358,7 @@ export function useIdentitySession(phoneOnly = false) {
       activeAction.current?.abort()
       activeAction.current = null
       setAction(null)
+      setProviderRetry(n => n + 1)
       restore(phoneOnly ? { callback: null, attempt: null } : readEntry())
     }
 
@@ -263,17 +380,19 @@ export function useIdentitySession(phoneOnly = false) {
     return () => window.clearTimeout(timer)
   }, [expiresAt, refresh])
 
-  async function startProvider(provider:SocialProvider,purpose:AuthPurpose,signal:AbortSignal,acceptedTerms?:string){
+  async function startProvider(provider:SocialProvider,purpose:AuthPurpose,signal:AbortSignal,acceptedTerms?:string,useBrowser=false){
     const currentScope=requestScope(signal)
     if(purpose!=='sign_in'&&view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED')
-    if(providers[provider]!==true)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
+    if(purpose==='link_google' && !(provider==='google' && isNativeRuntime() && googleLinkAvailable))throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
+    if((purpose === 'reauthenticate' ? reauthProviders : providers)[provider]!==true)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
     setNotice(null)
     if(purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{})
     currentScope()
     if(isNativeRuntime()){
       if(!nativeEnabled)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
-      const transport=nativeTransports.current[provider]??'browser'
-      const intent={provider,purpose,...(transport==='wechat_sdk'?{transport}:{}),...(view.kind==='signed-in'?{expectedSessionId:view.session.id,previousAccountId:view.account.id}:{})}
+      const route=nativeTransports.current[provider]??'browser'
+      const transport=route==='google_sdk' && (useBrowser || purpose==='reauthenticate' || purpose==='link_google') ? 'browser' : route
+      const intent={provider,purpose,...(transport!=='browser'?{transport}:{}),...(view.kind==='signed-in'?{expectedSessionId:view.session.id,previousAccountId:view.account.id}:{})}
       let saved=await nativeAuth('prepare',intent)
       currentScope()
       nativeOperation.current={startKey:saved.startKey,attemptId:saved.attemptId}
@@ -289,13 +408,14 @@ export function useIdentitySession(phoneOnly = false) {
       // edition so an unknown start result can be retried even on older bridge versions.
       const requestKey = acceptedTerms ? await nativeTermsOperationKey(saved.startKey, acceptedTerms) : saved.startKey
       currentScope()
-      const result=await readData<{attemptId:string;expiresAt:string;launchUrl?:string}>('/v1/auth/native-attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey,...(saved.expectedSessionId?{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}:{})},body:JSON.stringify({provider,purpose,acceptedTerms,...(transport==='wechat_sdk'?{transport}:{}),verifierChallenge:saved.verifierChallenge,launchProof:saved.launchProof})})
+      const result=await readData<{attemptId:string;expiresAt:string;launchUrl?:string;nonce?:string;serverClientId?:string}>('/v1/auth/native-attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':requestKey,...(saved.expectedSessionId?{[EXPECTED_SESSION_HEADER]:saved.expectedSessionId}:{})},body:JSON.stringify({provider,purpose,acceptedTerms,...(transport!=='browser'?{transport}:{}),verifierChallenge:saved.verifierChallenge,launchProof:saved.launchProof})})
       currentScope()
       if(!authUuid.test(result.attemptId)||!Number.isFinite(Date.parse(result.expiresAt))||Date.parse(result.expiresAt)<=Date.now()||transport==='browser'&&typeof result.launchUrl!=='string')throw new IdentityRequestError(502,'INVALID_RESPONSE')
+      if(transport==='google_sdk' && (!/^[a-zA-Z0-9_-]{43}$/.test(result.nonce??'') || !result.serverClientId || result.launchUrl!==undefined))throw new IdentityRequestError(502,'INVALID_RESPONSE')
       const details:PendingAttempt={attemptId:result.attemptId,expiresAt:result.expiresAt,purpose,previousAccountId:saved.previousAccountId,expectedSessionId:saved.expectedSessionId,native:true};storeAttempt(details);setPending(details)
       nativeOperation.current={startKey:saved.startKey,attemptId:result.attemptId}
       setProviderProgress('waiting')
-      await nativeAuth('launch',{...result,...(transport==='wechat_sdk'?{transport}:{}),startKey:saved.startKey,expiresAt:Date.parse(result.expiresAt)});currentScope();return
+      await nativeAuth('launch',{...result,...(transport!=='browser'?{transport}:{}),startKey:saved.startKey,expiresAt:Date.parse(result.expiresAt)});currentScope();return
     }
     if(!providerRequest.current||providerRequest.current.provider!==provider||providerRequest.current.purpose!==purpose||providerRequest.current.acceptedTerms!==acceptedTerms||providerRequest.current.scope!==renderedScope)providerRequest.current={provider,purpose,acceptedTerms,key:crypto.randomUUID(),scope:renderedScope}
     const result=await readData<{attemptId:string;expiresAt:string;authorizationUrl:string}>('/v1/auth/attempts',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':providerRequest.current.key,...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{})},body:JSON.stringify({client:'web',purpose,provider,acceptedTerms,returnRouteKey:'home'})})
@@ -363,19 +483,58 @@ export function useIdentitySession(phoneOnly = false) {
     setPending(null)
     storeAttempt(null)
     verifyKeys.current.clear()
-    void refresh()
+    return refresh().then(() => verifiedView.current.kind === 'signed-in')
   }
-  function completeEmbedded(){finishEmbedded(pending)}
-  function completePassword(){if(!passwordArrival.current)return;const attempt=passwordArrival.current;passwordArrival.current=null;finishEmbedded(attempt)}
+  function completeEmbedded(){return finishEmbedded(pending)}
+  function completePassword(){
+    const attempt = passwordArrival.current
+    if (!attempt) return Promise.resolve(false)
+    passwordArrival.current = null
+    return finishEmbedded(attempt)
+  }
 
   const passwordHeaders = (key?:string) => ({ ...(key?{'Content-Type':'application/json','Idempotency-Key':key}:{}), ...(view.kind==='signed-in'?{[EXPECTED_SESSION_HEADER]:view.session.id}:{}) })
   async function passwordData<T>(path:string,signal:AbortSignal,method?:string,body?:unknown,key?:string):Promise<T>{
     const check=requestScope(signal)
     if(key!==undefined&&!authUuid.test(key))throw new IdentityRequestError(400,'INVALID_ARGUMENT')
-    try{const value=await readData<T>(path,signal,{...(method?{method}:{}),headers:passwordHeaders(key),...(body!==undefined?{body:JSON.stringify(body)}:{})});check();return value}catch(error){check();throw error}
+    const headers:Record<string,string> = {...passwordHeaders(key)}
+    if (path.startsWith('/v1/auth/account/')) {
+      headers['Accept-Language'] = document.documentElement?.lang.startsWith('zh') ? 'zh-CN' : 'en'
+    }
+    try{const value=await readData<T>(path,signal,{...(method?{method}:{}),headers,...(body!==undefined?{body:JSON.stringify(body)}:{})});check();return value}catch(error){check();throw error}
   }
   const password:PasswordService={
     scopeKey:renderedScope.key,
+    account:async(input,key,signal)=>{
+      const check=requestScope(signal)
+      if (['bind','bind-code','change','reauthenticate','email-set-code','email-set-password','email-reauth-code','email-reauthenticate'].includes(input.action) && view.kind!=='signed-in') throw new IdentityRequestError(401,'UNAUTHENTICATED')
+      const purpose=input.action==='register' ? 'sign_in'
+        : input.action==='login' || input.action==='email-login' || input.action==='email-create' || input.action==='email-link' ? input.body.purpose : undefined
+      if(purpose==='switch' && view.kind==='signed-in'){
+        await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{})
+        check()
+      }
+      const value=await passwordData<import('./password').AccountResult>('/v1/auth/account/'+input.action,signal,'POST',input.body,key)
+      if(input.action==='email-login' && value.status==='choice'){
+        if(typeof value.ticket!=='string' || !/^[\w-]{43}$/.test(value.ticket) || value.recoveryCode!==undefined || value.assignedIdentifier!==undefined)
+          throw new IdentityRequestError(502,'INVALID_RESPONSE')
+        return value
+      }
+      const expected={login:'verified',register:'verified',change:'reset',recover:'reset',reauthenticate:'reauthenticated','email-code':'sent','bind-code':'sent',bind:'bound',
+        'email-login':'verified','email-create':'verified','email-link':'verified','email-set-code':'sent','email-set-password':'reset',
+        'email-reauth-code':'sent','email-reauthenticate':'reauthenticated'}[input.action]
+      const rotates=['register','change','recover','email-set-password','email-create'].includes(input.action)
+      if(value.status!==expected || (rotates
+        ? typeof value.recoveryCode!=='string'||!/^[0-9A-F]{4}(-[0-9A-F]{4}){7}$/.test(value.recoveryCode)
+        : value.recoveryCode!==undefined)) throw new IdentityRequestError(502,'INVALID_RESPONSE')
+      const assigned=input.action==='register' && input.body.identifier===undefined
+      if (assigned ? parseAccountIdentifier(value.assignedIdentifier)?.method!=='account' : value.assignedIdentifier!==undefined)
+        throw new IdentityRequestError(502,'INVALID_RESPONSE')
+      if(purpose){
+        passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})}
+      }
+      return value
+    },
     policy:async signal=>{const value=await passwordData<unknown>('/v1/auth/password-policy',signal);if(!validPasswordPolicy(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     authentication:async signal=>{if(view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED');const value=await passwordData<unknown>('/v1/accounts/me/authentication',signal);if(!validAuthentication(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     signIn:async(input,key,signal)=>{const check=requestScope(signal);if(input.purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();const value=await passwordData<{status:string}>('/v1/auth/password-attempts',signal,'POST',input,key);if(value.status!=='verified')throw new IdentityRequestError(502,'INVALID_RESPONSE');passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose:input.purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})};return{status:'verified'}},
@@ -415,10 +574,17 @@ export function useIdentitySession(phoneOnly = false) {
         if(view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{})
         await request('/v1/sessions/current', signal, { method: 'DELETE', headers: sessionHeader })
         if (signal.aborted) return false
-        if(isNativeRuntime())await nativeAuth('clear').catch(()=>{})
+        if (isNativeRuntime()) {
+          activeRead.current?.abort()
+          entry.current = null
+          reconnectRead.current = false
+          verifiedView.current = { kind: 'signed-out' }
+          setView(verifiedView.current)
+          await nativeAuth('clear').catch(()=>{})
+        }
         storeAttempt(null)
         setPending(null)
-        await refresh()
+        if (!isNativeRuntime()) await refresh()
       }
       return !signal.aborted
     } catch (error) {
@@ -435,7 +601,8 @@ export function useIdentitySession(phoneOnly = false) {
 
   const playIntro = !hasSignedIn && !initialEntry.callback && !initialEntry.attempt
   const cancelProvider=async()=>{if(pending?.native)await perform('cancel');else if(isNativeRuntime()&&nativeOperation.current){const old=nativeOperation.current;await nativeAuth('clear',{...(old.attemptId?{attemptId:old.attemptId}:{}),startKey:old.startKey});if(nativeOperation.current===old)nativeOperation.current=null}}
-  return { view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,providerState,retryProviders:()=>setProviderRetry(n=>n+1),startProvider,cancelProvider,providerProgress,password,reauthenticated,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
+  const retryProviders = useCallback(() => setProviderRetry(n => n + 1), [])
+  return { googleNative:nativeTransports.current.google==='google_sdk', view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,reauthProviders,loginPolicy,providerState,retryProviders,startProvider,cancelProvider,providerProgress,password,reauthenticated,googleLinkAvailable:googleLinkAvailable && providers.google && providerState==='ready',googleLinkRevision,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
 }
 
 export type IdentitySession = ReturnType<typeof useIdentitySession>

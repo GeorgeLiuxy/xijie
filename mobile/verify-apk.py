@@ -59,6 +59,7 @@ assert "minSdkVersion:'24'" in badging and "targetSdkVersion:'36'" in badging
 manifest = run(aapt, 'dump', 'xmltree', artifact, '--file', 'AndroidManifest.xml')
 auth_manifest = verify_auth_manifest(aapt_manifest(manifest), 'app.elysium.figma.dev')
 assert 'windowSoftInputMode' in manifest and '0x00000010' in manifest
+assert 'android.permission.ACCESS_NETWORK_STATE' in manifest, 'WebView offline recovery needs network state.'
 assert 'android.permission.RECORD_AUDIO' in manifest, 'Microphone capture requires RECORD_AUDIO.'
 assert 'android.permission.MODIFY_AUDIO_SETTINGS' in manifest, 'Capacitor audio capture also requires MODIFY_AUDIO_SETTINGS.'
 assert camera_query_declared(manifest), 'The external camera intent must be visible inside manifest queries.'
@@ -118,6 +119,7 @@ report = {
 report.update(auth_manifest)
 report.update(auth_dex)
 report['wechatSdkDeclaredVersion'] = '6.8.40'
-report['permissionSetUnchanged'] = True
+report['networkStatePermissionDeclared'] = True
+report['variantPermissionsVerified'] = True
 (root / 'artifacts/verification.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 print(json.dumps(report, ensure_ascii=False, indent=2))

@@ -4,7 +4,7 @@ import type { Person } from './model'
 import type { MemoryService } from './serviceMemories'
 import { I, Sheet } from './ui'
 import { useBrowserBackStep, useNativeBack } from './mobile/back'
-import { acceptGuestPerson, beginGuestTransfer, clearGuestJournal, completeGuestPerson, completeGuestTransfer, guestMemoryTitle, readGuestJournal, saveGuestOriginal, saveGuestPerson, watchGuestJournal, type GuestJournal, type GuestPersonSeed } from './guestJournal'
+import { acceptGuestPerson, beginGuestTransfer, clearGuestJournal, completeGuestPerson, completeGuestTransfer, GuestJournalChanged, guestMemoryTitle, readGuestJournal, saveGuestOriginal, saveGuestPerson, watchGuestJournal, type GuestJournal, type GuestPersonSeed } from './guestJournal'
 
 const fieldClass = 'mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2 text-[15px] text-ink'
 const action = 'inline-flex min-h-11 items-center justify-center rounded-full px-5 text-[14px] disabled:opacity-50'
@@ -64,19 +64,26 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirmClear, setConfirmClear] = useState<GuestJournal>()
+  const [leaving, setLeaving] = useState<'login' | 'back'>()
+  const unsaved = status === 'ready' && !journal?.owner && (
+    ((!journal || editing === 'person') && (name !== (journal?.name ?? '') || story !== (journal?.story ?? '')))
+    || (journal && (!journal.original || editing === 'memory') && (title !== (journal.original?.title ?? '') || body !== (journal.original?.body ?? '')))
+  )
   const clearButton = useRef<HTMLButtonElement>(null)
   function cancelClear() {
     if (busy) return
     setConfirmClear(undefined)
     requestAnimationFrame(() => clearButton.current?.focus({ preventScroll: true }))
   }
-  function leave() {
+  function leave(login = false) {
     if (busy) return
     setNotice('')
     setConfirmClear(undefined)
-    onClose()
+    if (unsaved) { setLeaving(login ? 'login' : 'back'); return }
+    if (login) onSignIn()
+    else onClose()
   }
-  useNativeBack(() => { if (confirmClear) cancelClear(); else leave(); return true }, open, 52, layer)
+  useNativeBack(() => { if (leaving) setLeaving(undefined); else if (confirmClear) cancelClear(); else leave(); return true }, open, 52, layer)
   useBrowserBackStep(open)
   if (!open) return null
 
@@ -86,9 +93,9 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
     setBusy(true)
     setNotice('')
     try {
-      if (kind === 'person') await saveGuestPerson(name, story, journal?.guestId)
-      else if (journal) await saveGuestOriginal(journal.guestId, title, body)
-      setEditing(undefined)
+      if (kind === 'person') await saveGuestPerson(name, story, journal)
+      else if (journal) await saveGuestOriginal(journal, title, body)
+      if (editing === kind) setEditing(undefined)
       setNotice(zh ? '已保存在此设备。' : 'Saved on this device.')
     } catch { setNotice(zh ? '没能保存，请保留页面并重试。' : 'Saving failed. Keep this page open and try again.') }
     finally { setBusy(false) }
@@ -100,7 +107,7 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
     catch { setNotice(zh ? '资料已变化或暂时无法清除，请重新查看。' : 'The material changed or could not be cleared. Review it and try again.') }
     finally { setConfirmClear(undefined); setBusy(false) }
   }
-  const signIn = <button type="button" onClick={() => { setNotice(''); setConfirmClear(undefined); onSignIn() }} disabled={busy}
+  const signIn = <button type="button" onClick={() => leave(true)} disabled={busy}
     className={action + ' mt-3 w-full ' + (journal && !journal.owner ? 'btn-dark' : 'glass-light')}>
     {journal && !journal.owner ? (zh ? '登录后选择带入' : 'Sign in to review and transfer') : (zh ? '返回登录' : 'Sign in')}
   </button>
@@ -109,25 +116,21 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation()
-        if (confirmClear) cancelClear(); else leave()
+        if (leaving) setLeaving(undefined); else if (confirmClear) cancelClear(); else leave()
       }
-      if (event.key === 'Tab') {
+      if (event.key === 'Tab' && !leaving) {
         const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, textarea:enabled')
         const from = event.shiftKey ? controls[0] : controls[controls.length - 1]
         const to = event.shiftKey ? controls[controls.length - 1] : controls[0]
         if (from && document.activeElement === from) { event.preventDefault(); to.focus() }
       }
     }}>
-    <header className="px-5 pt-[calc(var(--app-status-height)+8px)]">
-      <button type="button" disabled={busy} onClick={leave} className="grid h-11 w-11 place-items-center rounded-full glass-light" aria-label={zh ? '返回登录' : 'Back to sign in'}><I.Back className="h-5 w-5" /></button>
+    <header inert={!!leaving} className="px-5 pt-[calc(var(--app-status-height)+8px)]">
+      <button type="button" disabled={busy} onClick={() => leave()} className="grid h-11 w-11 place-items-center rounded-full glass-light" aria-label={zh ? '返回登录' : 'Back to sign in'}><I.Back className="h-5 w-5" /></button>
     </header>
-    <div className="auth-guest-body scroll-quiet flex-1 overflow-y-auto px-6 pb-8">
+    <div inert={!!leaving} className="auth-guest-body scroll-quiet flex-1 overflow-y-auto px-6 pb-8">
       <h1 className="mt-4 font-serif text-[29px]">{zh ? '从一段回忆开始' : 'Begin with a memory'}</h1>
-      <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '可以先写下 TA 的称呼和一段故事。登录后，由你选择是否带进账号。' : 'Start with their name and a story. After signing in, you choose whether to bring them into your account.'}</p>
-      {status === 'ready' && !journal?.owner && (
-        ((!journal || editing === 'person') && (name !== (journal?.name ?? '') || story !== (journal?.story ?? '')))
-        || (journal && (!journal.original || editing === 'memory') && (title !== (journal.original?.title ?? '') || body !== (journal.original?.body ?? '')))
-      ) && <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '输入已在当前页面暂留。要在下次打开时找回，请先点下方的保存按钮。' : 'Your input stays on this page. To find it the next time you open the app, save it below.'}</p>}
+      <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '写下 TA 的称呼和故事，点保存留在本机。登录后，由你选择是否带进账号。' : 'Write their name and story, then tap Save to keep the draft on this device. After signing in, you decide whether to transfer it.'}</p>
       {status === 'loading' && <p role="status" className="mt-4">{zh ? '正在读取本机内容…' : 'Loading from this device…'}</p>}
       {status === 'error' && <p role="alert" className="mt-4">{zh ? '暂时无法读取本机内容。' : 'Content on this device is unavailable.'}</p>}
       {status === 'ready' && (journal?.owner
@@ -165,29 +168,54 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
       {notice && <p role="status" className="mt-3 text-[13px]">{notice}</p>}
       {(!journal || journal.owner) && signIn}
     </div>
+    {leaving && <Sheet title={zh ? '还有内容没保存' : 'You have unsaved changes'} onClose={() => setLeaving(undefined)}>
+      <p className="text-[14px] leading-relaxed text-ink-soft">{zh ? '请先返回保存草稿。现在离开会丢失本次修改，之前保存的内容仍在本机。' : 'Go back to save your draft. Leaving now discards your changes. Previously saved drafts will stay on this device.'}</p>
+      <button type="button" className={action+' btn-dark mt-5 w-full'} onClick={()=>setLeaving(undefined)}>{zh ? '返回编辑' : 'Keep editing'}</button>
+      <button type="button" className={action+' mt-2 w-full text-ink-soft'} onClick={()=>{
+        setName(''); setStory(''); setTitle(''); setBody(''); setEditing(undefined); setLeaving(undefined)
+        if (leaving==='login') onSignIn()
+        else onClose()
+      }}>{zh ? '放弃修改并离开' : 'Discard changes and leave'}</button>
+    </Sheet>}
   </div>
 }
 
-type TransferProps = { accountId: string; accountLabel: string; people: Person[]; service: MemoryService; onClose: () => void; onSeek: (seed: GuestPersonSeed) => void }
+type Destination = { accountId: string; accountLabel: string; onClose: () => void }
+function DestinationLabel({ accountId, accountLabel }: Pick<Destination,'accountId'|'accountLabel'>) {
+  return <strong className="text-ink [overflow-wrap:anywhere]">{accountLabel} · {accountId.slice(-8)}</strong>
+}
+
+export function GuestTransferOffer({ accountId, accountLabel, onClose, onReview }: Destination & { onReview: () => void }) {
+  const zh = isZh(useI18n().lang)
+  return <Sheet title={zh ? '要带入本机草稿吗？' : 'Bring in your draft?'} onClose={onClose}>
+    <p className="text-[14px] leading-relaxed text-ink-soft">{zh ? '当前账号' : 'Signed in as'} <DestinationLabel accountId={accountId} accountLabel={accountLabel} /></p>
+    <p className="mt-3 text-[14px] leading-relaxed">{zh ? '这台设备上有访客草稿。你可以先查看，再决定是否带入。稍后也可以在「相见」中找到它。' : 'This device has a guest draft. Review it before deciding what to bring in. You can also find it later on the home screen.'}</p>
+    <button type="button" className={action+' btn-dark mt-5 w-full'} onClick={onReview}>{zh ? '查看草稿' : 'Review draft'}</button>
+    <button type="button" className={action+' mt-2 w-full text-ink-soft'} onClick={onClose}>{zh ? '暂时留在本机' : 'Keep on this device'}</button>
+  </Sheet>
+}
+
+type TransferProps = Destination & { canSeek: boolean; people: Person[]; service: MemoryService; onSeek: (seed: GuestPersonSeed) => void }
 export function GuestTransfer(props: TransferProps) {
   return <GuestTransferDialog key={props.accountId} {...props} />
 }
 
-function GuestTransferDialog({ accountId, accountLabel, people, service, onClose, onSeek }: TransferProps) {
+function GuestTransferDialog({ accountId, accountLabel, canSeek, people, service, onClose, onSeek }: TransferProps) {
   const { lang } = useI18n(), zh = isZh(lang)
   const { status, journal } = useJournal()
   const [target, setTarget] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const live = useRef<MemoryService | undefined>(service)
-  useEffect(() => { live.current = service; return () => { live.current = undefined } }, [service])
+  useLayoutEffect(() => { live.current = canSeek ? service : undefined; return () => { live.current = undefined } }, [service,canSeek])
+  const authorized = () => live.current === service
   const owned = journal && (!journal.owner || journal.owner === accountId) ? journal : undefined
   const personId = owned?.transfer?.personId ?? target
   const verifiedPeople = people.filter(person => !!person.serverId)
   const selected = verifiedPeople.find(person => person.serverId === personId)
   const draft = owned?.personDraft
   const draftId = draft && 'id' in draft ? draft.id : undefined
-  const verifiedHandoff = !!draftId && verifiedPeople.some(person => person.photoTarget?.id === draftId)
+  const verifiedHandoff = !!draftId && verifiedPeople.some(person => person.photoTarget?.id === draftId || person.voiceTarget?.id === draftId)
   const handoffComplete = owned?.personHandoff || verifiedHandoff
   useEffect(() => {
     if (!owned || owned.personHandoff || !verifiedHandoff) return
@@ -195,43 +223,50 @@ function GuestTransferDialog({ accountId, accountLabel, people, service, onClose
   }, [owned?.guestId, owned?.personHandoff, accountId, draftId, verifiedHandoff])
   const interrupted = zh ? '带入结果尚未确认。已保留本机原文，可以继续重试。' : 'The transfer is unconfirmed. The original is kept on this device and you may retry.'
 
+  function failed(error: unknown) {
+    if (authorized()) setNotice(error instanceof GuestJournalChanged
+      ? (zh ? '本机草稿已变化。请关闭后重新打开，核对最新内容。' : 'The draft changed. Close and reopen it to review the latest version.')
+      : interrupted)
+  }
   async function fillPerson() {
-    if (busy || !owned || handoffComplete) return
+    if (busy || !owned || handoffComplete || !authorized()) return
     setBusy(true)
     try {
-      const accepted = await acceptGuestPerson(owned.guestId, accountId)
+      const accepted = await acceptGuestPerson(owned, accountId, authorized)
       if (accepted && live.current === service) onSeek({ guestId: accepted.guestId, name: accepted.name, story: accepted.story })
-    } catch { if (live.current === service) setNotice(interrupted) }
-    finally { if (live.current === service) setBusy(false) }
+    } catch (error) { failed(error) }
+    finally { setBusy(false) }
   }
 
   async function transferOriginal() {
-    if (busy || !owned?.original || !selected?.serverId) return
+    if (busy || !owned?.original || !selected?.serverId || !authorized()) return
     const destination = selected.serverId
     setBusy(true)
     setNotice('')
     try {
-      const accepted = await beginGuestTransfer(owned.guestId, accountId, destination)
+      const accepted = await beginGuestTransfer(owned, accountId, destination, authorized)
       if (!accepted?.original || live.current !== service) return
       const saved = await service.saveGuestOriginal(destination, { id: 0, title: accepted.original.title, body: accepted.original.body }, accepted.original.id)
       if (live.current !== service) return
       if (!saved?.serverId) { setNotice(interrupted); return }
       await completeGuestTransfer(accepted.guestId, accountId, destination, saved.serverId)
       if (live.current === service) setNotice(zh ? '回忆已带入，可在 TA 的记忆中查看。' : 'Memory transferred. You can find it in their memories.')
-    } catch { if (live.current === service) setNotice(interrupted) }
-    finally { if (live.current === service) setBusy(false) }
+    } catch (error) { failed(error) }
+    finally { setBusy(false) }
   }
 
   return <Sheet title={zh ? '带入本机资料' : 'Bring in local material'} onClose={() => { if (!busy) onClose() }} tall>
-    <p className="text-[13px] text-ink-soft">{zh ? '将带入账号' : 'Transfer to account'} <strong className="text-ink">{accountLabel}</strong></p>
+    <p className="text-[13px] text-ink-soft">{zh ? '将带入账号' : 'Transfer to account'} <DestinationLabel accountId={accountId} accountLabel={accountLabel} /></p>
+    {owned && !canSeek && <p role="status" className="mt-3 text-[13px]">{zh ? '当前账号暂时无法保存人物资料。草稿仍在本机，请稍后再试。' : 'Profile storage is unavailable for this account. Your draft is still on this device.'}</p>}
+    {owned && canSeek && !owned.owner && <p className="mt-2 text-[13px] leading-relaxed text-ink-soft">{zh ? '确认带入后，这份草稿将仅对当前账号可见。' : 'Once you start a transfer, this draft will be available only to this account.'}</p>}
     {status === 'loading' && <p role="status" className="mt-3">{zh ? '正在读取本机内容…' : 'Loading from this device…'}</p>}
     {status === 'error' && <p role="alert" className="mt-3">{zh ? '暂时无法读取本机内容。' : 'Content on this device is unavailable.'}</p>}
-    {status === 'ready' && !owned && <p className="mt-3">{zh ? '当前账号没有待带入的本机资料。' : 'There is no local material to bring into this account.'}</p>}
+    {status === 'ready' && !owned && !notice && <p className="mt-3">{zh ? '当前账号没有待带入的本机资料。' : 'There is no local material to bring into this account.'}</p>}
     {owned && <>
       {!handoffComplete && <article className="mt-3 rounded-2xl border border-line bg-paper p-4">
         <h3 className="font-serif text-[19px] [overflow-wrap:anywhere]">{owned.name}</h3>
         <p className="mt-2 whitespace-pre-wrap text-[14px] leading-relaxed [overflow-wrap:anywhere]">{owned.story}</p>
-        <button type="button" onClick={() => void fillPerson()} disabled={busy} className={action + ' btn-dark mt-3 w-full'}>{zh ? '带入「寻找 TA」' : 'Use in Find someone'}</button>
+        <button type="button" onClick={() => void fillPerson()} disabled={busy || !canSeek} className={action + ' btn-dark mt-3 w-full'}>{zh ? '带入「寻找 TA」' : 'Use in Find someone'}</button>
       </article>}
       {owned.original && <article className="mt-3 rounded-2xl border border-line bg-paper p-4">
         <h3 className="font-serif text-[19px] [overflow-wrap:anywhere]">{owned.original.title}</h3>
@@ -243,7 +278,7 @@ function GuestTransferDialog({ accountId, accountLabel, people, service, onClose
             {verifiedPeople.map(person => <option key={person.serverId} value={person.serverId}>{person.name}</option>)}
           </select>
         </label>
-        <button type="button" onClick={() => void transferOriginal()} disabled={busy || !selected} className={action + ' btn-dark mt-3 w-full'}>{owned.transfer ? (zh ? '继续带入回忆' : 'Resume memory transfer') : (zh ? '确认带入回忆' : 'Transfer this memory')}</button>
+        <button type="button" onClick={() => void transferOriginal()} disabled={busy || !canSeek || !selected} className={action + ' btn-dark mt-3 w-full'}>{owned.transfer ? (zh ? '继续带入回忆' : 'Resume memory transfer') : (zh ? '确认带入回忆' : 'Transfer this memory')}</button>
       </article>}
     </>}
     {notice && <p role="status" className="mt-3 text-[13px]">{notice}</p>}

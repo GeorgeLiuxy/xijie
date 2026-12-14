@@ -127,12 +127,11 @@ def protobuf_manifest(data):
 def verify_auth_manifest(manifest, application_id, play=False):
     assert manifest['attrs'].get('package') == application_id, 'Wrong actual manifest package.'
     private_permission = application_id + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
-    expected = {'android.permission.INTERNET', 'android.permission.RECORD_AUDIO',
+    expected = {'android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE', 'android.permission.RECORD_AUDIO',
                 'android.permission.MODIFY_AUDIO_SETTINGS', private_permission}
     if play:
         assert application_id == 'app.elysium.xijie', 'Play requires the release application ID.'
-        # Billing 9.1.0 also brings in transport-backend-cct's connectivity check.
-        expected.update({'com.android.vending.BILLING', 'android.permission.ACCESS_NETWORK_STATE'})
+        expected.add('com.android.vending.BILLING')
     permissions = [c for c in manifest['children'] if c['tag'].startswith('uses-permission')]
     names = [c['attrs'].get('android:name') for c in permissions]
     assert len(names) == len(expected) and set(names) == expected, 'Packaged permission set changed: ' + repr(names)
@@ -170,6 +169,8 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
     descriptors = [b'Lcom/tencent/mm/opensdk/openapi/WXAPIFactory;', b'Lcom/tencent/mm/opensdk/modelmsg/SendAuth$Req;',
                    b'Lcom/tencent/mm/opensdk/modelmsg/SendAuth$Resp;', b'Lapp/elysium/figma/dev/NativeAuthState;',
                    b'Lapp/elysium/figma/dev/WechatAuthActivity;', ('L' + application_id.replace('.', '/') + '/wxapi/WXEntryActivity;').encode()]
+    descriptors.extend([b'Lapp/elysium/figma/dev/GooglePicker;', b'Landroidx/credentials/CredentialManager;',
+                        b'Lcom/google/android/libraries/identity/googleid/GetSignInWithGoogleOption;'])
     defined = set()
     for name in names:
         data = package.read(name)
@@ -213,7 +214,9 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
             assert 'consumeAsync' not in bridge and 'acknowledgePurchase' not in bridge, 'Only the server may acknowledge purchases.'
     assert re.search(r'^\.method public getCapabilities\(Lcom/getcapacitor/PluginCall;\)V$', code, re.M), 'Native capability method is missing.'
     methods = re.findall(r'^\.method[^\n]*getCapabilities[^\n]*\n.*?^\.end method', code, re.M | re.S)
-    assert any(all(re.search(r'const-string(?:/jumbo)?\s+[^\n]*"' + value + '"', method) for value in ('apple', 'google', 'wechat', 'browserProviders', 'wechatNative')) for method in methods), 'Actual native capability implementation must contain all three browser providers.'
+    assert any(all(re.search(r'const-string(?:/jumbo)?\s+[^\n]*"' + value + '"', method) for value in ('apple', 'google', 'wechat', 'browserProviders', 'wechatNative', 'googleLink')) for method in methods), 'Native capability implementation must expose the browser providers and Google linking.'
+    assert any('googleNative' in method for method in methods), 'Missing Android Google picker capability.'
+    assert 'google_sdk' in code and '/v1/auth/native-google/' in code, 'Missing native Google sign-in transport.'
     for method in ('prepare', 'launch', 'getPending', 'resume', 'clear'):
         assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', code, re.M), 'Native auth method missing: ' + method
     return {'nativeAuthBridgeCompiled': True, 'officialWechatSdkClassesCompiled': True,

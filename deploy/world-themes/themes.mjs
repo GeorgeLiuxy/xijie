@@ -7,8 +7,10 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, rmdir, writeFile
 export const scenes = ['courtyard', 'tide', 'isles', 'cabin']
 export const times = ['day', 'sunset', 'night']
 export const limit = 20 * 1024 * 1024
+export const musicLimit = 12 * 1024 * 1024
 const revisionPattern = /^(?:builtin|v\d{13}-[a-f0-9]{12})$/
-const assetPattern = /^([a-z0-9][a-z0-9_-]{0,63})\/(courtyard|tide|isles|cabin)-(day|sunset|night)\.webp$/
+const assetPattern = /^(builtin|v\d{13}-[a-f0-9]{12})\/(courtyard|tide|isles|cabin|w-[a-f0-9]{12})(?:-(day|sunset|night)\.webp|\.mp3)$/
+export const uploadPattern = /^(courtyard|tide|isles|cabin|w-[a-f0-9]{12})(?:-(day|sunset|night)\.webp|\.mp3)$/
 export class ThemeError extends Error {
   constructor(message, status = 400) { super(message); this.status = status }
 }
@@ -24,14 +26,38 @@ function plain(value) {
     !/[\p{Cc}\p{Cf}<>\u2028\u2029]/u.test(value), '名称和标题须为 1–60 个纯文本字符')
   return value.trim()
 }
-export function validate(manifest) {
-  keys(manifest, ['schema', 'revision', 'scenes'])
+function entries(manifest) {
+  return [...Object.entries(manifest.scenes), ...(manifest.worlds ?? []).map(world => [world.id, world])]
+}
+function description(value) {
+  check(typeof value === 'string' && value.trim() && value.length <= 240 &&
+    !/[\p{Cc}\p{Cf}<>\u2028\u2029]/u.test(value), '热点手记须为 1–240 个纯文本字符')
+  return value.trim()
+}
+export function validate(manifest, editing = false) {
+  keys(manifest, ['schema', 'revision', 'scenes', ...(manifest?.worlds === undefined ? [] : ['worlds'])])
   check(manifest.schema === 1 && typeof manifest.revision === 'string' &&
-    /^[a-z0-9][a-z0-9_-]{0,63}$/.test(manifest.revision), '主题版本格式不正确')
+    revisionPattern.test(manifest.revision), '主题版本格式不正确')
   keys(manifest.scenes, scenes)
-  for (const scene of scenes) {
-    const entry = manifest.scenes[scene]
-    keys(entry, ['title', 'hotspot', 'images'])
+  if (manifest.worlds !== undefined) {
+    check(Array.isArray(manifest.worlds) && manifest.worlds.length <= 12, '每个版本最多包含 12 个漫游世界')
+    const ids = new Set()
+    for (const world of manifest.worlds) {
+      check(typeof world?.id === 'string' && /^w-[a-f0-9]{12}$/.test(world.id) && !ids.has(world.id), '漫游世界编号无效或重复')
+      ids.add(world.id)
+    }
+  }
+  for (const [scene,entry] of entries(manifest)) {
+    const custom = !scenes.includes(scene)
+    keys(entry, ['title', 'hotspot', 'images', ...(custom ? ['id','description','music'] : entry?.music === undefined ? [] : ['music'])])
+    if (custom) {
+      check(Array.isArray(entry.description) && entry.description.length === 2, '请同时填写中英文热点手记')
+      entry.description = Array.from(entry.description, description)
+    }
+    if (entry.music !== undefined && entry.music !== null) {
+      check(typeof entry.music === 'string' && assetPattern.test(entry.music) && !entry.music.startsWith('builtin/') &&
+        entry.music.endsWith('/' + scene + '.mp3'), '音乐资源与场景不符')
+    }
     check(Array.isArray(entry.title) && entry.title.length === 2, '请同时填写中文和英文标题')
     entry.title = Array.from(entry.title, plain)
     check(Array.isArray(entry.hotspot) && entry.hotspot.length === 2 &&
@@ -40,11 +66,38 @@ export function validate(manifest) {
     keys(entry.images, times)
     for (const time of times) {
       const path = entry.images[time]
-      check(typeof path === 'string' && assetPattern.test(path) && path.endsWith('/' + scene + '-' + time + '.webp'),
-        '场景、时段与图片路径必须一致')
+      if (custom && editing && path === '') continue
+      check(typeof path === 'string' && assetPattern.test(path) && (!custom || !path.startsWith('builtin/')) && path.endsWith('/' + scene + '-' + time + '.webp'),
+        '场景、时段与图片路径必须一致，请通过上传替换图片')
     }
   }
   return manifest
+}
+
+// Accept contiguous MPEG Layer III frames with optional ID3v2 / ID3v1 tags.
+// The actual browser decoder still decides whether playback is possible.
+export function checkMusic(bytes) {
+  check(bytes.length <= musicLimit, '背景音乐最多 12 MiB', 413)
+  const valid = ok => check(ok, '请选择完整的 MP3 背景音乐')
+  let at = 0, end = bytes.length, frames = 0
+  if (bytes.toString('latin1',0,3)==='ID3') {
+    valid(end >= 10 && [2,3,4].includes(bytes[3]))
+    const size=bytes.subarray(6,10)
+    valid(size.every(n=>n<128))
+    at=10+size.reduce((v,n)=>128*v+n,0)+(bytes[3]===4 && bytes[5]&16 ? 10 : 0)
+  }
+  if (end>=128 && bytes.toString('latin1',end-128,end-125)==='TAG') end-=128
+  while (at < end) {
+    valid(at+4<=end && bytes[at]===255 && (bytes[at+1]&0xe6)===0xe2)
+    const version=(bytes[at+1]>>3)&3, info=bytes[at+2]
+    const rate=[44100,48000,32000][(info>>2)&3]/(version===3 ? 1 : version===2 ? 2 : 4)
+    const kbps=(version===3 ? [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320] :
+      [0,8,16,24,32,40,48,56,64,80,96,112,128,144,160])[info>>4]
+    valid(version!==1 && rate && kbps)
+    at+=Math.floor((version===3?144000:72000)*kbps/rate)+((info>>1)&1)
+    frames++
+  }
+  valid(at===end && frames>=2)
 }
 
 // Read RIFF chunks rather than trusting the file name, MIME type or an extended canvas header.
@@ -118,8 +171,10 @@ export async function themeStore(publicDir, privateDir) {
     check(match, '图片路径无效')
     const base = match[1] === 'builtin' ? root : archive
     await directory(join(base, match[1]))
-    const data = await file(join(base, path), limit)
-    checkImage(data)
+    const music = path.endsWith('.mp3')
+    const data = await file(join(base, path), music ? musicLimit : limit)
+    if (music) checkMusic(data)
+    else checkImage(data)
     return data
   }
 
@@ -129,7 +184,7 @@ export async function themeStore(publicDir, privateDir) {
     if (id === 'builtin') manifest = JSON.parse(await file(join(root, 'builtin.json')))
     else {
       await directory(join(archive, id))
-      const item = JSON.parse(await file(join(archive, id, 'theme.json')))
+      const item = JSON.parse(await file(join(archive, id, 'theme.json'), 128 * 1024))
       name = plain(item.name)
       manifest = item.manifest
       hashes = item.hashes
@@ -173,7 +228,8 @@ export async function themeStore(publicDir, privateDir) {
 
   async function save(name, draft, uploads) {
     name = plain(name)
-    const source = await version(validate(draft).revision)
+    const source = await version(validate(draft,true).revision)
+    const prior = new Map(entries(source.manifest))
     const id = 'v' + Date.now() + '-' + nonce()
     const stage = join(archive, '.stage-' + id)
     const manifest = structuredClone(draft)
@@ -181,24 +237,41 @@ export async function themeStore(publicDir, privateDir) {
     manifest.revision = id
     await mkdir(stage)
     try {
-      for (const scene of scenes) for (const time of times) {
-        const name = scene + '-' + time + '.webp'
-        const images = manifest.scenes[scene].images
-        check(images[time] === source.manifest.scenes[scene].images[time], '请通过上传替换图片')
-        if (uploads.has(name)) {
-          const blob = uploads.get(name)
-          check(typeof blob?.arrayBuffer === 'function' && blob.size <= limit, '请选择不超过 20 MiB 的 WebP 文件')
+      const remaining = new Set(uploads.keys())
+      async function materialize(filename, path, previous, music) {
+        // Never allow a draft to reference assets from unrelated private versions.
+        if (music && path == null && !uploads.has(filename)) return null
+        check(path === previous || (music && path == null), '请通过上传替换图片或音乐')
+        if (uploads.has(filename)) {
+          remaining.delete(filename)
+          const blob = uploads.get(filename)
+          check(typeof blob?.arrayBuffer === 'function' && blob.size <= (music ? musicLimit : limit),
+            music ? '请选择不超过 12 MiB 的 MP3 文件' : '请选择不超过 20 MiB 的 WebP 文件')
           const bytes = Buffer.from(await blob.arrayBuffer())
-          checkImage(bytes)
-          await writeFile(join(stage, name), bytes, { flag: 'wx' })
-          images[time] = id + '/' + name
-          hashes[images[time]] = sha(bytes)
-        } else {
-          const path = images[time]
-          hashes[path] = sha(await asset(path))
-          check(!source.hashes || hashes[path] === source.hashes[path], '原版本图片内容已改变，请恢复备份', 409)
+          if (music) checkMusic(bytes)
+          else checkImage(bytes)
+          await writeFile(join(stage, filename), bytes, { flag: 'wx' })
+          const next = id + '/' + filename
+          hashes[next] = sha(bytes)
+          return next
+        }
+        check(path, '新增漫游世界须上传白天、黄昏、夜晚三张全景图')
+        hashes[path] = sha(await asset(path))
+        check(!source.hashes || hashes[path] === source.hashes[path], '原版本资源内容已改变，请恢复备份', 409)
+        return path
+      }
+      for (const [key,entry] of entries(manifest)) {
+        const old = prior.get(key)
+        for (const time of times) {
+          entry.images[time] = await materialize(key+'-'+time+'.webp',entry.images[time],old?.images[time] ?? '',false)
+        }
+        if (entry.music !== undefined || uploads.has(key+'.mp3')) {
+          entry.music = await materialize(key+'.mp3',entry.music,old?.music,true)
         }
       }
+      check(!remaining.size, '存在未关联到场景的资源')
+      validate(manifest)
+      check(Buffer.byteLength(json(manifest)) <= 65536, '主题清单超过 64 KiB，请缩短内容')
       await writeFile(join(stage, 'theme.json'), json({ name, manifest, hashes }), { flag: 'wx' })
       await rename(stage, join(archive, id))
       return { name, manifest }
@@ -215,14 +288,15 @@ export async function themeStore(publicDir, privateDir) {
       const { manifest, hashes } = await version(id)
       const pending = []
       // A child can reuse one file from an unpublished parent. Expose only selected files.
-      for (const scene of scenes) for (const time of times) {
-        const path = manifest.scenes[scene].images[time]
+      const paths = entries(manifest).flatMap(([,entry]) =>
+        [...Object.values(entry.images), ...(entry.music ? [entry.music] : [])])
+      for (const path of paths) {
         const digest = sha(await asset(path))
-        check(!hashes || hashes[path] === digest, '版本图片校验失败，请恢复备份', 409)
+        check(!hashes || hashes[path] === digest, '版本资源校验失败，请恢复备份', 409)
         if (path.startsWith('builtin/')) continue
         try {
           await directory(dirname(join(root, path)))
-          check(sha(await file(join(root, path), limit)) === digest, '同名公开图片内容不一致，已停止发布', 409)
+          check(sha(await file(join(root, path), limit)) === digest, '同名公开资源内容不一致，已停止发布', 409)
         } catch (error) {
           if (error.code !== 'ENOENT') throw error
           pending.push(path)
@@ -233,7 +307,7 @@ export async function themeStore(publicDir, privateDir) {
         await mkdir(dirname(target), { recursive: true })
         await directory(dirname(target))
         const data = await asset(path)
-        check(sha(data) === hashes[path], '版本图片校验失败，请恢复备份', 409)
+        check(sha(data) === hashes[path], '版本资源校验失败，请恢复备份', 409)
         await writeFile(target, data, { flag: 'wx' })
       }
       const temp = join(root, '.current-' + nonce() + '.tmp')

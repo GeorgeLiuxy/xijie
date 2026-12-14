@@ -1,0 +1,153 @@
+.scenic-trigger, .scenic-guest-links {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 7px;
+}
+.scenic-guest-links { justify-self: end; }
+.scenic-trigger {
+  color: var(--color-ink);
+  background: var(--ely-glass);
+  box-shadow: inset 0 0 0 1px var(--ely-stroke), var(--ely-shadow);
+  border-radius: 99px;
+  min-height: 44px;
+  min-width: 44px;
+  font-size: 14px;
+  padding-inline: 13px;
+}
+.atlas-head .scenic-trigger { margin-left: auto; }
+.scenic-trigger svg { color: var(--atlas-accent); }
+.scenic-trigger:active { background: var(--color-sky-tint); }
+.scenic-guest-links .scenic-trigger span { display: none; }
+.scenic-guest-links .scenic-trigger { padding: 0; }
+@container atlas (max-width: 372px) {
+  .scenic-trigger span { display: none; }
+  .scenic-trigger { padding: 0; }
+}
+@container atlas (max-width: 345px) {
+  .atlas-head .scenic-trigger + .atlas-directory-trigger { padding-inline: 9px; }
+  .scenic-guest-links .atlas-directory-trigger { padding-inline: 9px; }
+  .scenic-guest-links { gap: 3px; }
+}
+.scenic-dialog {
+  position: fixed;
+  margin: 0;
+  padding: 0;
+  max-height: none;
+  max-width: none;
+  border: 0;
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  overflow: hidden;
+  text-align: start;
+}
+.scenic-dialog::backdrop { background: transparent; }
+.scenic-directory {
+  position: absolute;
+  inset: 0;
+  padding: calc(var(--app-status-height) + 8px) 20px calc(var(--app-safe-bottom) + 24px);
+  background: var(--ely-wash);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.scenic-directory > header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+.scenic-directory h2 { font: 500 24px/1.4 var(--font-serif); letter-spacing: .06em; }
+.scenic-directory .scenic-back, .scenic-note button {
+  display: grid;
+  place-items: center;
+  background: var(--ely-glass);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--ely-stroke);
+  width: 44px;
+  height: 44px;
+}
+.scenic-back svg { width: 20px; height: 20px; }
+.scenic-card {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+  width: 100%;
+  min-height: 188px;
+  margin: 0 0 16px;
+  overflow: hidden;
+  border-radius: 25px;
+  color: #fff;
+  background: #3a5873;
+  text-align: start;
+  padding: 21px;
+  text-shadow: 0 1px 8px #0818347a;
+}
+.scenic-card img, .scenic-card::after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: -2;
+}
+.scenic-card::after { content: ''; z-index: -1; background: linear-gradient(transparent 12%, #0b1e3ca8 95%); }
+.scenic-card strong { display: block; font: 500 24px/1.4 var(--font-serif); overflow-wrap: anywhere; }
+.scenic-card small { display: block; margin-bottom: 5px; font-size: 10px; letter-spacing: .14em; }
+.scenic-card svg { flex: none; margin-bottom: 6px; }
+.scenic-view.world-place { background: #1c304e; }
+.scenic-view .visit-header .scenic-back { margin-right: auto; }
+.scenic-view .visit-arrival h2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.scenic-view[data-quiet=true] .visit-interface,
+.scenic-view[data-quiet=true] .visit-shade { opacity: 0; pointer-events: none; }
+.scenic-view .visit-interface { transition: opacity .22s; }
+.scenic-view[data-reading=true] .visit-interface { opacity: 0; visibility: hidden; }
+.scenic-view .visit-icon > svg { width: 21px; height: 21px; }
+.scenic-loading {
+  position: absolute;
+  inset: 30% 20px auto;
+  text-align: center;
+  pointer-events: auto;
+  font-size: 15px;
+}
+.scenic-loading button {
+  display: block;
+  min-height: 44px;
+  padding: 0 20px;
+  margin: 18px auto;
+  border-radius: 24px;
+  border: 1px solid #ffffff80;
+}
+.scenic-note {
+  position: absolute;
+  inset: 0;
+  background: #06193145;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  padding: calc(var(--app-status-height) + 16px) 16px max(18px, var(--app-safe-bottom));
+}
+.scenic-note > div {
+  background: #fffaf4f5;
+  color: #2a3251;
+  padding: 24px;
+  width: min(100%, 460px);
+  max-height: 100%;
+  border-radius: 28px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.scenic-note button { float: right; margin: -6px -6px 10px 10px; background: #31304d0d; }
+.scenic-note h2 { font: 500 23px/1.5 var(--font-serif); }
+.scenic-note p { clear: both; margin-top: 20px; font: 400 17px/1.95 var(--font-serif); }
+@media (prefers-reduced-motion: no-preference) {
+  .scenic-card { transition: transform .2s; }
+  .scenic-card:active { transform: scale(.98); }
+  .scenic-note > div { animation: scenic-note-open .29s cubic-bezier(.22,.76,.19,1); }
+  @keyframes scenic-note-open { from { opacity: 0; transform: translateY(16px); } }
+}

@@ -30,7 +30,10 @@ function button(tree, label) {
 
 function harness() {
   let current
+  const window = new EventTarget()
+  class MemoryCandidateError extends Error {}
   const runtime = vm.createContext({
+    window, AbortController, crypto, MemoryCandidateError, useBrowserBackStep() {},
     React: { createElement: element, Fragment: 'Fragment' },
     useState(initial) {
       const scope = current
@@ -64,11 +67,12 @@ function harness() {
     fmtFullDate: () => '2026年11月16日',
     I: { X: 'Close', More: 'More' },
     Sheet: 'Sheet',
+    MemoryBookmarkAction: 'MemoryBookmarkAction',
     ContextSheet: 'ContextSheet',
   })
   const components = vm.runInContext(sheet + '\n' + reader + '\n({ MemoryReader, MemorySheet })', runtime)
   return {
-    components,
+    components, window, MemoryCandidateError,
     renderer(Component) {
       const scope = { states: [], refs: [], effects: [] }
       return props => {
@@ -79,6 +83,27 @@ function harness() {
     },
   }
 }
+
+test('a chat quote requires an explicit tap and copies the visible original, capped by code point', async () => {
+  const { components, renderer } = harness()
+  const read = renderer(components.MemoryReader)
+  const memory = { id: 1, serverId: 'saved', serverVersion: 1, title: '夏天', body: '后来编辑过',
+    source: { kind: 'message', authorKind: 'self', originalBody: '周六去看海' } }
+  const drafts = []
+  const props = { memory, personName: '小远', personId: 'person', onClose() {},
+    service: { read: async () => memory }, onQuote: draft => drafts.push(draft) }
+  assert.equal(button(read(props), '引用到聊天草稿'), undefined)
+  await Promise.resolve()
+  const opened = read(props)
+  assert.deepEqual(drafts, [])
+  button(opened, '引用到聊天草稿').props.onClick()
+  assert.deepEqual(drafts, ['「周六去看海」\n'])
+  assert.equal(button(read({ ...props, onQuote: undefined }), '引用到聊天草稿'), undefined)
+  const body = '水'.repeat(99) + '🌊岸'
+  const local = read({ ...props, memory: { id: 2, title: '海边', body }, personId: undefined, service: undefined })
+  button(local, '引用开头到草稿').props.onClick()
+  assert.equal(drafts[1], '「' + '水'.repeat(99) + '🌊…」\n')
+})
 
 test('the reader and edit sheet keep personal message text visible and limit changes to the title', async () => {
   const memory = {
@@ -141,6 +166,154 @@ test('the reader and edit sheet keep personal message text visible and limit cha
 
 const saved = { id: 7, serverId: 'row', serverVersion: 3, personServerId: 'owner', body: 'cached original', title: 'saved' }
 const openProps = { memory: saved, personId: 'owner', personName: '阿澄', onClose() {} }
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
+function chooser() {
+  const { components, renderer, MemoryCandidateError } = harness()
+  const sheet = renderer(components.MemorySheet)
+  let resolve, reject, closed = 0, submit = () => false
+  const pending = new Promise((ok, fail) => { resolve = ok; reject = fail })
+  const reports = [], saves = []
+  const props = {
+    title:'珍藏', draft: {id:0, title:'来自聊天', body:'原来的回复'},
+    preparation:{ service: {prepareCandidate:()=>pending, report:message=>reports.push(message)},
+      personId:'person', source:{sourceMessageId:'message', sourceMessageVersion:1} },
+    onClose(){closed++}, onConfirm(value,selection){saves.push({value,selection});return submit()},
+  }
+  const render=()=>sheet(props)
+  const click=label=>{
+    const tree=render(), control=button(tree,label)??button(tree.props.footer,label)
+    assert.ok(control,label)
+    assert.ok(!control.props.disabled,label)
+    control.props.onClick()
+  }
+  const edit=body=>{
+    click('mem.edit')
+    nodes(render()).find(n=>n.type==='textarea').props.onChange({target:{value:body}})
+    click('mem.editDone')
+  }
+  render()
+  return {render,click,edit,saves,reports,MemoryCandidateError,props,
+    ready:async()=>{resolve({title:'建议标题',body:'整理后的内容',id:'candidate',version:3});await settle()},
+    fail:async()=>{reject(Error('offline'));await settle()}, submit:fn=>{submit=fn},get closed(){return closed}}
+}
+
+test('a suggestion never replaces the displayed reply or changes the default save binding', async () => {
+  const h=chooser()
+  await h.ready()
+  assert.match(text(h.render()),/原来的回复/)
+  assert.doesNotMatch(text(h.render()),/整理后的内容/)
+  h.click('mem.confirm')
+  await settle()
+  assert.equal(h.saves[0].value.body,'原来的回复')
+  assert.equal(h.saves[0].selection,undefined)
+  h.click('AI 整理稿')
+  h.edit('编辑后的整理稿')
+  h.click('这句 AI 回复')
+  assert.match(text(h.render()),/原来的回复/)
+  h.edit('编辑后的回复')
+  h.click('AI 整理稿')
+  assert.match(text(h.render()),/编辑后的整理稿/)
+  h.click('mem.confirm')
+  await settle()
+  assert.equal(h.saves[1].selection.candidateId,'candidate')
+  assert.equal(h.saves[1].selection.candidateVersion,3)
+  h.click('这句 AI 回复')
+  h.click('mem.confirm')
+  assert.equal(h.saves[2].value.body,'编辑后的回复')
+  assert.equal(h.saves[2].selection,undefined)
+})
+
+test('edits, saving, failures and a changed service keep late drafts out of the active choice',async()=>{
+  for (const mode of ['edit','saving','failure','session']) {
+    const h=chooser()
+    if (mode==='edit') h.edit('还在编辑')
+    if (mode==='saving') {
+      h.submit(()=>new Promise(()=>{}))
+      h.click('mem.confirm')
+    }
+    if (mode==='session') {
+      h.props.preparation={...h.props.preparation,service:{prepareCandidate:async()=>undefined}}
+      h.render()
+    }
+    if(mode==='failure')await h.fail()
+    else await h.ready()
+    assert.match(text(h.render()),mode==='edit'?/还在编辑/:/原来的回复/)
+    assert.equal(button(h.render(),'AI 整理稿'),undefined)
+    assert.equal(h.closed,0)
+  }
+})
+
+test('expired AI draft recovery stays with its version and cannot alter the original choice',async()=>{
+  const h=chooser()
+  await h.ready()
+  h.click('AI 整理稿')
+  h.submit(()=>{throw new h.MemoryCandidateError()})
+  h.click('mem.confirm')
+  await settle()
+  h.click('这句 AI 回复')
+  assert.equal(button(h.render().props.footer,'按手写保存'),undefined)
+  h.click('AI 整理稿')
+  h.submit(()=>false)
+  h.click('按手写保存')
+  await settle()
+  assert.equal(h.saves[1].selection.kind,'manual')
+  h.click('mem.confirm')
+  assert.equal(h.saves[2].selection.intentId,h.saves[1].selection.intentId)
+})
+
+test('echo sources are read-only, with exact ownership, body and version checks',async()=>{
+  for (const change of [{serverVersion:4},{serverVersion:2},{serverId:'other'},{personServerId:'other'},
+    {personServerId:undefined},{body:'cached original but edited'},null,{}]) {
+    const { components,renderer }=harness()
+    const read=renderer(components.MemoryReader)
+    let closed=0
+    const props={...openProps,echoExcerpt:'cached',service:{read:async()=>change&&{...saved,...change,
+      source:{kind:'message',authorKind:'self',originalBody:'different text'}}},onClose(){closed++},onWriteLetter:assert.fail}
+    assert.doesNotMatch(text(read(props)),/cached original/)
+    await settle()
+    const view=read(props)
+    const match=change!==null&&!Object.keys(change).length
+    assert.equal(closed,match?0:1)
+    assert.equal(text(view).includes('cached original'),match)
+    assert.doesNotMatch(text(view),/different text/)
+    assert.equal(button(view,'记忆操作'),undefined)
+    assert.equal(button(view,'用这段回忆写信'),undefined)
+  }
+})
+
+test('a consent change removes an open echo and fences a late read',async()=>{
+  for (const pending of [true,false]) {
+    const { components,renderer,window }=harness()
+    const read=renderer(components.MemoryReader)
+    let closed=0,finish
+    const props={...openProps,echoExcerpt:'cached',service:{read:()=>new Promise(resolve=>{finish=resolve})},onClose(){closed++}}
+    read(props)
+    if(!pending){finish(saved);await settle();assert.match(text(read(props)),/cached original/)}
+    window.dispatchEvent(new Event('xijie:consents-changed'))
+    if(pending){finish(saved);await settle()}
+    assert.equal(closed,1)
+    assert.doesNotMatch(text(read(props)),/cached original/)
+  }
+})
+
+test('an echo describes its confirmed source without claiming a handwritten or verbatim original', async () => {
+  for (const [origin, source, label] of [
+    ['manual', undefined, '珍藏的记忆'],
+    ['manual', {kind: 'message'}, '来自聊天'],
+    ['manual', {kind: 'message', authorKind: 'self'}, '来自我发的消息'],
+    ['ai_candidate', {kind: 'message'}, 'AI 整理，经你确认'],
+    ['import', undefined, '从文件导入'],
+    ['shared_contribution', {kind: 'shared_contribution'}, '来自共同回忆册'],
+  ]) {
+    const { components, renderer } = harness()
+    const read = renderer(components.MemoryReader)
+    const props = { ...openProps, echoExcerpt: 'cached', service: { read: async () => ({ ...saved, origin, source }) } }
+    read(props)
+    await settle()
+    assert.ok(text(read(props)).includes(label), label)
+  }
+})
 
 test('the reader never treats server content as a local preview when service or ownership is lost', async () => {
   const { components, renderer } = harness()

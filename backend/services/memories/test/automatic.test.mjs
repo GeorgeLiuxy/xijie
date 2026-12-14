@@ -5,6 +5,7 @@ import {fixture} from './automatic-fixture.mjs'
 import {MemoryError} from '../dist/contracts.js'
 import {AutomaticMemoryStore} from '../dist/automatic-store.js'
 import {AutomaticMemoryEngine} from '../dist/automatic-engine.js'
+import {AutomaticError} from '../dist/automatic-contracts.js'
 
 const dispatch=job=>({jobId:job.id,dispatchId:job.dispatch_id,dispatchGeneration:job.dispatch_generation})
 async function setup(t){
@@ -18,6 +19,47 @@ async function setup(t){
  const fact=(body,evidence=body,supersedes=[])=>({body,topic:'偏好',timeDescription:'',evidence,supersedes})
  return {...f,store,messages,sent,message,event,fact}
 }
+
+test('removing the pilot while extraction runs blocks the late fact and leaves the scope closed',async t=>{
+ const f=await setup(t),a=f.account(),m=f.message(a)
+ const accepted=await f.store.ingest('conversations',f.event(a,m))
+ const job=await f.store.findJob(accepted.jobId)
+ let enabled=true,entered,resume
+ const started=new Promise(resolve=>{entered=resolve})
+ const finished=new Promise(resolve=>{resume=resolve})
+ const engine=new AutomaticMemoryEngine(f.store,()=>enabled?{valid:()=>enabled,provider:{async generate(){
+  entered();await finished;return {facts:[f.fact(m.text)]}
+ }}}:null)
+ const running=engine.run(dispatch(job))
+ await started;enabled=false;resume();await running
+ assert.equal((await f.store.findJob(job.id)).state,'blocked')
+ assert.deepEqual(await f.store.context(a.id,a.person.id,m.text),[])
+})
+
+test('a managed job denied a daily budget waits durably, revalidates scope and can complete after the quota resets',async t=>{
+ const f=await setup(t),a=f.account(),m=f.message(a)
+ const accepted=await f.store.ingest('conversations',f.event(a,m))
+ const job=await f.store.findJob(accepted.jobId)
+ let hasBudget=false,attempts=0
+ const engine=new AutomaticMemoryEngine(f.store,()=>({valid:()=>true,provider:{async generate(){
+  attempts++
+  if(!hasBudget)throw new AutomaticError('MODEL_BUDGET_EXCEEDED',true)
+  return {facts:[f.fact(m.text)]}
+ }}}))
+ await engine.run(dispatch(job))
+ let deferred=await f.store.findJob(job.id)
+ assert.equal(deferred.state,'queued')
+ assert.equal(deferred.attempt_count,0)
+ assert.ok(deferred.run_after>new Date(Date.now()+14*60_000))
+ await engine.run(dispatch(job))
+ assert.equal(attempts,1)
+ hasBudget=true
+ await f.pool.query("UPDATE automatic_memory_jobs SET run_after=clock_timestamp() WHERE id=$1",[job.id])
+ await engine.run(dispatch(job))
+ assert.equal(attempts,2)
+ assert.equal((await f.store.findJob(job.id)).state,'succeeded')
+ assert.equal((await f.store.context(a.id,a.person.id,m.text)).length,1)
+})
 
 test('automatic memories persist and re-read without a confirmed original, duplicate extraction or referral event',async t=>{
  const f=await setup(t),a=f.account(),m=f.message(a),e=f.event(a,m)

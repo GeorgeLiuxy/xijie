@@ -98,10 +98,10 @@ class PeopleController {
     return { session, key: key.toLowerCase() }
   }
 
-  private async photos(request:Request,response:Response,session:Awaited<ReturnType<typeof resolveSession>>,draftId:string,ids:string[]){
+  private async photos(request:Request,response:Response,session:Awaited<ReturnType<typeof resolveSession>>,draftId:string,ids:string[],allowPending=false){
     if(!ids.length)return {media:[]}
     if(!session.personPhotoStorage?.allowed)throw new PeopleError(403,'PHOTO_PERMISSION_REQUIRED','Permission to save person photos is required.')
-    const binding=await bindPhotos(this.config,session.accountId,draftId,ids)
+    const binding=await bindPhotos(this.config,session.accountId,draftId,ids,allowPending ? {storyVersion:session.storyStorage.authorizationVersion,photoVersion:session.personPhotoStorage.authorizationVersion} : undefined)
     const after=await this.session(request,response)
     if(!after.personPhotoStorage?.allowed||after.personPhotoStorage.authorizationVersion!==session.personPhotoStorage.authorizationVersion||!after.storyStorage.allowed||after.storyStorage.authorizationVersion!==session.storyStorage.authorizationVersion)throw new PeopleError(403,'PHOTO_PERMISSION_REQUIRED','The photo authorization changed. Read the current permission and retry.')
     return binding
@@ -188,7 +188,7 @@ class PeopleController {
     if(input.voiceId!==undefined&&!request.get('X-Xijie-Expected-Session'))throw invalid()
     const { session, key } = await this.writer(request, response,!(Object.keys(input).length===1&&input.voiceId===null))
     const source=input.mediaIds===undefined&&!input.voiceId?undefined:await this.store.photoWriteSource(session.accountId,draftId,'draft',key,version,input)
-    const binding=source===undefined||input.mediaIds===undefined?undefined:await this.photos(request,response,session,source,input.mediaIds)
+    const binding=source===undefined||input.mediaIds===undefined?undefined:await this.photos(request,response,session,source,input.mediaIds,input.allowPending)
     const voice=source&&input.voiceId?await this.voice(request,response,session,source,input.voiceId):undefined
     if(source)await this.selections(request,response,session,input)
     const data = await this.store.update(
@@ -313,7 +313,7 @@ class PeopleController {
     if(input.voiceId!==undefined&&!request.get('X-Xijie-Expected-Session'))throw invalid()
     const { session, key } = await this.writer(request, response,!(Object.keys(input).length===1&&input.voiceId===null))
     const source=input.mediaIds===undefined&&!input.voiceId?undefined:await this.store.photoWriteSource(session.accountId,personId,'person',key,version,input)
-    const binding=source===undefined||input.mediaIds===undefined?undefined:await this.photos(request,response,session,source,input.mediaIds)
+    const binding=source===undefined||input.mediaIds===undefined?undefined:await this.photos(request,response,session,source,input.mediaIds,input.allowPending)
     const voice=source&&input.voiceId?await this.voice(request,response,session,source,input.voiceId):undefined
     if(source)await this.selections(request,response,session,input)
     return single(response, await this.store.updatePerson(

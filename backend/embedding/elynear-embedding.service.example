@@ -1,0 +1,25 @@
+[Unit]
+Description=Elynear local memory encoder
+After=network.target
+
+[Service]
+Type=simple
+User=ely-embedding
+Group=ely-embedding
+WorkingDirectory=/srv/elynear/embedding
+ExecStart=/srv/elynear/embedding/env/bin/python -B /srv/elynear/embedding/server.py --model-dir /srv/elynear/embedding/model
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

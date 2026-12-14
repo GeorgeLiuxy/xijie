@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { playStore } from './playCatalog'
+import { PurchaseProvider } from './PurchaseEntry'
 import { createPlayPayments, type PlayPayments, type PlayState } from './playPayments'
 import type { OrderServiceContext } from './serviceOrders'
 
@@ -55,7 +56,7 @@ export function PlayBilling({ context, onChanged, children }: {
       client.dispose()
     }
   }, [client])
-  return <Billing.Provider value={client}>{children}</Billing.Provider>
+  return <Billing.Provider value={client}><PurchaseProvider context={context}>{children}</PurchaseProvider></Billing.Provider>
 }
 
 export function usePlayBilling() {

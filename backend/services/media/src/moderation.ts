@@ -89,6 +89,19 @@ export function mediaReviewRestriction(body: unknown) {
   return { reasonCode: value.reasonCode }
 }
 
+// Deletion, revocation and source replacement also invalidate cases. Only an
+// explicit, attributable decision on this exact case may justify a sanction.
+const violationReasons = new Set(['sexual_content', 'violent_content', 'child_safety',
+  'privacy_violation', 'fraud_spam', 'confirmed_violation'])
+type CaseWithDecision = ReviewRow & { manual_reason: string | null }
+const manualDecision = `SELECT c.*, (
+    SELECT a.reason_code FROM media_moderation_audit a
+    WHERE a.account_id=c.account_id AND a.case_id=c.id AND a.command_id IS NOT NULL
+      AND a.action IN ('rejected','restricted')
+      AND ((c.state='rejected' AND a.action='rejected') OR (c.state='invalidated' AND a.action='restricted'))
+  ) AS manual_reason
+  FROM media_moderation_cases c JOIN media_account_write_gates g ON g.account_id=c.account_id`
+
 export class MediaModerationStore {
   constructor(readonly store: MediaStore, readonly config: MediaModerationConfig) {}
 
@@ -180,9 +193,39 @@ export class MediaModerationStore {
   async list(state: MediaReviewCase['state'] = 'pending', limit = 20, cursor?: string) {
     this.enabled()
     if (!['pending', 'approved', 'rejected', 'invalidated'].includes(state) || !positive(limit) || limit > 100) throw new MediaError(422, 'VALIDATION_FAILED')
-    const rows = (await this.store.pool.query<ReviewRow>(`SELECT c.* FROM media_moderation_cases c JOIN media_account_write_gates g ON g.account_id=c.account_id
-      WHERE g.erased_at IS NULL AND c.state=$1 AND c.policy_version=$2 AND NOT c.recovery_blocked AND($3::uuid IS NULL OR c.id>$3) ORDER BY c.id LIMIT $4`, [state, this.config.policyVersion, cursor ? identifier(cursor) : null, limit + 1])).rows
-    return { data: rows.slice(0, limit).map(dto), meta: { nextCursor: rows.length > limit ? rows[limit - 1].id : null } }
+    // A reviewer may process the last case on page one before opening page
+    // two. Its immutable position remains valid even after its state changes.
+    const pending = state === 'pending'
+    const after = pending
+      ? '(c.created_at,c.id) > (SELECT created_at,id FROM media_moderation_cases WHERE id=$3 AND policy_version=$2)'
+      : 'c.id > $3'
+    const rows = (await this.store.pool.query<CaseWithDecision>(`${manualDecision}
+      WHERE g.erased_at IS NULL AND c.state=$1 AND c.policy_version=$2 AND NOT c.recovery_blocked
+        AND ($3::uuid IS NULL OR ${after})
+      ORDER BY ${pending ? 'c.created_at,c.id' : 'c.id'} LIMIT $4`,
+      [state, this.config.policyVersion, cursor === undefined ? null : identifier(cursor), limit + 1])).rows
+    if (pending && cursor && !rows.length) {
+      // Physical erasure removes the anchor. A false end-of-queue would
+      // conceal remaining work, so ask the operator to refresh explicitly.
+      const anchor = await this.store.pool.query(
+        'SELECT 1 FROM media_moderation_cases WHERE id=$1 AND policy_version=$2',
+        [cursor, this.config.policyVersion])
+      if (!anchor.rowCount) throw new MediaError(409, 'CURSOR_EXPIRED')
+    }
+    return { data: rows.slice(0, limit).map(row => ({
+      ...dto(row), governanceEligible: violationReasons.has(row.manual_reason ?? ''),
+      restrictionReasonCode: row.state === 'invalidated' ? row.manual_reason : null,
+    })), meta: { nextCursor: rows.length > limit ? rows[limit - 1].id : null } }
+  }
+
+  async violation(caseId: string) {
+    this.enabled()
+    const row = (await this.store.pool.query<CaseWithDecision>(`${manualDecision}
+      WHERE c.id=$1 AND g.erased_at IS NULL AND c.policy_version=$2 AND NOT c.recovery_blocked
+      AND c.state IN ('rejected','invalidated')`, [identifier(caseId), this.config.policyVersion])).rows[0]
+    if (!row || !violationReasons.has(row.manual_reason ?? '')) throw missing()
+    return { id: row.id, accountId: row.account_id, mediaId: row.media_id, version: row.version,
+      state: row.state, reasonCode: row.manual_reason }
   }
 
   async evidence(caseId: string, operator: string) {
@@ -271,6 +314,24 @@ export class MediaModerationStore {
       await this.reject(db, current)
       return dto(result)
     })
+  }
+
+  /** Only an exact, live review may hold a selection. A transcode or a stale
+   * failure marker alone must never be treated as an accepted review. */
+  async pendingSelection(db: PoolClient, media: MediaRow) {
+    if (this.config.mode !== 'manual' || !(media.status === 'ready' ||
+      media.status === 'verifying' && media.failure_code === 'MEDIA_REVIEW_PENDING')) return false
+    const row = (await db.query<ReviewRow>(`SELECT * FROM media_moderation_cases
+      WHERE account_id=$1 AND media_id=$2 AND media_version=$3 AND policy_version=$4
+        AND state='pending' AND NOT recovery_blocked FOR SHARE`,
+      [media.account_id, media.id, media.version, this.config.policyVersion])).rows[0]
+    if (!row) return false
+    this.sameSource(row, media)
+    // A legacy ready object can be held for review without a verification job.
+    if (media.status === 'ready') return true
+    return (await db.query(`SELECT 1 FROM media_jobs WHERE account_id=$1 AND media_id=$2 AND media_version=$3
+      AND kind='verify' AND state='blocked' AND failure_code='MEDIA_REVIEW_PENDING' FOR SHARE`,
+      [media.account_id, media.id, media.version])).rowCount === 1
   }
 
   /** Call while holding the media row lock, immediately before ready commits. */

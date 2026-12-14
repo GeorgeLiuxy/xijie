@@ -77,7 +77,7 @@ test('password operations use Logto policy, original subjects, durable unknown r
  const admin=new Pool({connectionString}),schema='password_'+randomUUID().replaceAll('-',''),p=await fixture();let pool,app
  t.after(async()=>{await app?.close();await p.close();await pool?.end();await admin.query('DROP SCHEMA IF EXISTS '+schema+' CASCADE');await admin.end()})
  await admin.query('CREATE SCHEMA '+schema);pool=new Pool({connectionString,options:'-c search_path='+schema})
- for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','030_password_auth.sql','038_service_terms.sql','039_elynear_terms.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
+ for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','022_account_profile.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','030_password_auth.sql','038_service_terms.sql','039_elynear_terms.sql','041_account_credentials.sql','049_google_account_link.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
  const config={smsDeliveryEnabled:true,issuer:p.issuer,callbackUrl:p.callbackUrl,origin:'http://127.0.0.1:5184',secure:false,clientId:p.clientId,clientSecret:'synthetic-password-secret-'+randomUUID(),clientRegistrationKey:'password-test',accountReader:{clientId:'readonly-client',clientSecret:'synthetic-reader-secret',resource:'https://default.logto.app/api'},socialProviders:{apple:true,google:true,wechat:true}},store=new IdentityStore(pool),sms=new EmbeddedAuth(pool,config,store,p.oidc),passwords=new PasswordAuth(pool,config,store,p.oidc)
  const clearRate=()=>pool.query("UPDATE auth_password_challenges SET resend_at=clock_timestamp()-interval '1 second'")
  const scope=(browser,session=null,expectedSessionId)=>({browserHash:browser,sessionHash:session?digest(session):null,expectedSessionId})
@@ -156,7 +156,7 @@ test('password operations use Logto policy, original subjects, durable unknown r
  await t.test('a social-only subject has no password-management capability and is never linked or assigned an invented phone',async()=>{
   const browser='social-only',id=randomUUID(),stateHash=randomUUID(),claimId=randomUUID(),session='synthetic-social-session'
   await store.begin({id,browserHash:browser,sessionHash:null,key:randomUUID(),purpose:'sign_in',provider:'google',stateHash,nonce:'synthetic',verifier:'synthetic',authorizationUrl:p.issuer.origin+'/oidc/auth',expiresAt:new Date(Date.now()+60000)})
-  await store.claim({browserHash:browser,stateHash,claimId});assert.equal(await store.finish({browserHash:browser,attemptId:id,claimId,sessionHash:digest(session),principal:{issuer:p.issuer.href,subject:'social-only-google',authenticatedAt:new Date()}}),true)
+  await store.claim({browserHash:browser,stateHash,claimId});assert.equal(await store.finish({browserHash:browser,attemptId:id,claimId,sessionHash:digest(session),principal:{issuer:p.issuer.href,subject:'social-only-google',authenticatedAt:new Date(),google:{subject:'google-owner',email:'owner@example.test'}}}),true)
   const current=await store.current(digest(session));assert.deepEqual(await passwords.authentication(digest(session),current.id),{password:{canManage:false,phoneBound:false,maskedPhone:null},reauthenticationMethods:{sms:false,social:['google']}})
   await rejects(passwords.start({...scope(browser,session,current.id),purpose:'manage',key:randomUUID()}),'AUTH_PHONE_NOT_BOUND')
  })
@@ -177,10 +177,13 @@ test('password operations use Logto policy, original subjects, durable unknown r
   assert.equal((await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n,before)
   const registered=await register('provider-only-fresh-sms',phone),session=await login('provider-only-password',phone,'Lr*8provider-Strong');assert.equal((await store.current(digest(session))).accountId,registered.current.accountId)
  })
+ app=await NestFactory.create(IdentityModule.register(config,store,p.oidc,new ConsentStore(pool,store),sms,undefined,undefined,undefined,undefined,passwords),{logger:false,abortOnError:false})
+ app.use(identityHeaders);app.useGlobalFilters(new IdentityErrors());await app.listen(0,'127.0.0.1')
+ const origin=await app.getUrl()
+ const {sha256: acceptedTerms, body} = (await pool.query("SELECT * FROM service_terms_documents WHERE locale='en' ORDER BY edition DESC LIMIT 1")).rows[0]
  await t.test('public HTTP rejects body extensions and forged manage phones, and returns real session cookies only for password login',async()=>{
-  app=await NestFactory.create(IdentityModule.register(config,store,p.oidc,new ConsentStore(pool,store),sms,undefined,undefined,undefined,undefined,passwords),{logger:false,abortOnError:false});app.use(identityHeaders);app.useGlobalFilters(new IdentityErrors());await app.listen(0,'127.0.0.1');const origin=await app.getUrl(),headers={Origin:config.origin,'Content-Type':'application/json','Idempotency-Key':randomUUID()}
+  const headers={Origin:config.origin,'Content-Type':'application/json','Idempotency-Key':randomUUID()}
   const malformed=await fetch(origin+'/v1/auth/password-challenges',{method:'POST',headers,body:JSON.stringify({purpose:'manage',phone:'6505550111',dial:'+1'})});assert.equal(malformed.status,400)
-  const {sha256: acceptedTerms, body} = (await pool.query("SELECT * FROM service_terms_documents WHERE locale='en' ORDER BY edition DESC LIMIT 1")).rows[0]
   const res=await fetch(origin+'/v1/auth/password-attempts',{method:'POST',headers:{...headers,'Idempotency-Key':randomUUID()},body:JSON.stringify({dial:'+1',phone:'6505550111',password:'Qg#7next-Strong',purpose:'sign_in',acceptedTerms})});assert.equal(res.status,200,JSON.stringify(await res.clone().json()));assert.deepEqual(await res.json(),{data:{status:'verified'}});assert(res.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
   const cookie=res.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0]
   const session=(await (await fetch(origin+'/v1/sessions/current',{headers:{Cookie:cookie}})).json()).data
@@ -195,6 +198,85 @@ test('password operations use Logto policy, original subjects, durable unknown r
   assert.equal((await fetch(path,{method:'DELETE',headers:{Origin:config.origin,Cookie:resetCookie}})).status,400,'cancel requires a UUID operation key')
   assert.equal((await fetch(path,{method:'DELETE',headers:{Origin:config.origin,Cookie:resetCookie,'Idempotency-Key':randomUUID()}})).status,204)
   assert.equal((await(await fetch(path,{headers:{Cookie:resetCookie}})).json()).data.status,'expired')
+ })
+ await t.test('independent HTTP clients share one profile, log out separately and recover the same account after password reset revokes all sessions',async()=>{
+  function client(label) {
+   const cookies=new Map()
+   return async (method,path,input,status=200,extra={})=>{
+    const headers={
+     Origin:config.origin,'Content-Type':'application/json','Idempotency-Key':randomUUID(),
+     Cookie:[...cookies.values()].join('; '),...extra,
+    }
+    const response=await fetch(origin+'/v1/'+path,{method,headers,body:JSON.stringify(input)})
+    for(const value of response.headers.getSetCookie()){
+     const pair=value.split(';',1)[0],name=pair.split('=',1)[0]
+     if(pair===name+'=')cookies.delete(name)
+     else cookies.set(name,pair)
+    }
+    const result=response.status===204?{}:await response.json()
+    assert.equal(response.status,status,[label,method,path,response.status,result.error?.code].join(' '))
+    return result.data??result.error
+   }
+  }
+  const first=client('first'),second=client('second'),recovery=client('recovery')
+  const phone={dial:'+1',phone:'6505550123'},signIn={...phone,purpose:'sign_in',acceptedTerms}
+  const originalPassword='Js!4first-Strong',newPassword='Bx!7second-Strong'
+  const current='sessions/current',profile='accounts/me',attempts='auth/password-attempts'
+  const expected=session=>({'X-Xijie-Expected-Session':session.id})
+  const versioned=(session,version)=>({...expected(session),'If-Match':'"v'+version+'"'})
+  const accountCount=async()=>(await pool.query('SELECT count(*)::int n FROM accounts')).rows[0].n
+  const before=await accountCount()
+  async function signInWith(send,password){
+   assert.equal((await send('POST',attempts,{...signIn,password})).status,'verified')
+   return send('GET',current)
+  }
+  async function setPassword(send,input,password,headers={}){
+   const path='auth/password-challenges'
+   const challenge=await send('POST',path,input,201,headers)
+   const base=path+'/'+challenge.id
+   assert.equal((await send('POST',base+'/verify',{code:goodCode},200,headers)).status,'verified')
+   assert.deepEqual(await send('PUT',base+'/password',{password},200,headers),{status:'completed',requiresSignIn:true})
+  }
+
+  const smsChallenge=await first('POST','auth/sms-challenges',signIn,201)
+  const verify='auth/sms-challenges/'+smsChallenge.id+'/verify'
+  await second('POST',verify,{code:goodCode},404)
+  assert.equal((await first('POST',verify,{code:'000000'})).status,'incorrect')
+  await first('GET',current,undefined,401)
+  assert.equal((await first('POST',verify,{code:goodCode})).status,'verified')
+  const registered=await first('GET',current)
+  await setPassword(first,{purpose:'manage'},originalPassword,expected(registered))
+  await first('GET',current,undefined,401)
+
+  const [one,two]=await Promise.all([signInWith(first,originalPassword),signInWith(second,originalPassword)])
+  assert.notEqual(one.id,two.id)
+  assert.equal(one.accountId,registered.accountId)
+  assert.equal(two.accountId,registered.accountId)
+  const old=await second('GET',profile)
+  const saved=await first('PATCH',profile,{displayName:'同行测试'},200,versioned(one,old.version))
+  assert.equal((await second('GET',profile)).displayName,'同行测试')
+  assert.equal((await second('PATCH',profile,{displayName:'过时写入'},412,versioned(two,old.version))).code,'VERSION_CONFLICT')
+  await second('PATCH',profile,{displayName:'错误会话'},401,versioned(one,saved.version))
+  await first('DELETE',current,undefined,204,expected(one))
+  await first('GET',profile,undefined,401)
+  assert.equal((await second('GET',current)).id,two.id)
+  assert.equal((await signInWith(first,originalPassword)).accountId,registered.accountId)
+
+  await clearRate()
+  await setPassword(recovery,{purpose:'reset',...phone},newPassword)
+  for(const send of [first,second,recovery])await send('GET',current,undefined,401)
+  assert.equal((await recovery('POST',attempts,{...signIn,password:originalPassword},401)).code,'AUTH_INVALID_CREDENTIALS')
+  assert.equal((await signInWith(recovery,newPassword)).accountId,registered.accountId)
+  assert.equal((await recovery('GET',profile)).displayName,'同行测试')
+  assert.equal(await accountCount(),before+1)
+ })
+ await t.test('a verified reset cannot change credentials after an owner disables password recovery',async()=>{
+  const {c,s}=await verified({browser:'policy-reset'},'reset','+16505550123')
+  passwords.useLoginPolicy({current:async()=>({maintenance:false,resetEnabled:false,channels:[]})})
+  const submitted=p.counts.submit
+  await rejects(passwords.save({...s,id:c.id,key:randomUUID(),password:'New#9-unsubmitted'}),'AUTH_PROVIDER_UNAVAILABLE')
+  assert.equal(p.counts.submit,submitted)
+  assert.equal((await passwords.status({...s,id:c.id})).status,'verified')
  })
  await t.test('stored application rows and public state never contain submitted plaintext credentials; cleanup expires private material',async()=>{
   const values=(await pool.query('SELECT row_to_json(t)::text value FROM auth_password_challenges t UNION ALL SELECT row_to_json(l)::text FROM auth_password_logins l')).rows.map(r=>r.value).join('')

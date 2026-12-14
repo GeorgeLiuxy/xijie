@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>自动长期记忆 · 西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/text-settings.css">
+  <script type="module" src="/memory-settings.js"></script>
+</head>
+<body>
+<header><div class="bar">
+  <img src="/logo.png" width="39" height="39" alt="西界">
+  <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+  <nav id="panels" aria-label="运营工作区" hidden></nav>
+  <span id="operator"></span><button id="exit" hidden>退出</button>
+</div></header>
+<div id="staffNotice" role="alert" hidden>暂时无法打开工作区。<a href="/">返回运营中心</a></div>
+<main hidden>
+  <div class="heading"><h1>自动长期记忆</h1><button id="refresh">刷新状态</button></div>
+  <nav class="settingsNav" aria-label="AI 配置"><a href="/text-settings">文字私聊</a><a href="/memory-settings" aria-current="page">自动长期记忆</a></nav>
+  <p id="feedbackText" role="status" aria-live="polite"></p>
+  <div id="configuration" hidden>
+    <section class="current">
+      <div class="line"><h2>记忆提炼</h2><strong id="state"></strong></div>
+      <p id="liveSummary"></p>
+      <div class="line"><button id="switch" type="button" role="switch" aria-label="自动记忆提炼" aria-checked="false">开启提炼</button></div>
+    </section>
+    <form id="memoryForm" autocomplete="off">
+      <section class="access">
+        <h2>提炼模型</h2>
+        <label>OpenAI 模型<select id="modelChoice" required></select></label>
+        <div><label for="key">提炼专用 API 密钥</label><input type="password" id="key" maxlength="503" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-describedby="keyHint"><p id="keyHint"></p></div>
+      </section>
+      <section class="scope">
+        <h2>开放范围与预算</h2>
+        <div><label for="scopeMode">开放范围</label>
+        <select id="scopeMode" aria-describedby="scopeHint" required>
+          <option value="selected">指定账号试用</option>
+          <option value="all_authorized">向所有已授权用户开放</option>
+        </select>
+        <p id="scopeHint">仅处理用户已授权保存故事、处理文字并允许自动记忆的对话。<span id="retainedListHint" hidden>切回指定账号时可沿用上次保存的名单。</span></p></div>
+        <div id="accountList"><label for="accounts">试用账号 ID</label>
+        <textarea id="accounts" required rows="3" maxlength="2000" placeholder="每行一个，最多 50 个账号" aria-describedby="where"></textarea>
+        <p id="where">可在<a href="/#users" target="_blank" rel="noopener">用户查询</a>复制 ID。</p></div>
+        <div class="pair">
+          <label>每人每日次数<input id="daily" type="number" inputmode="numeric" required min="1" max="100"></label>
+          <label>每日总次数<input id="total" type="number" inputmode="numeric" required min="1" max="1000"></label>
+        </div>
+        <p>预算按模型调用次数计算，失败的调用也可能计入。北京时间每天 08:00 重置，费用按所选模型实际用量结算。</p>
+        <button type="submit" id="save" class="primary">保存设置</button>
+      </section>
+    </form>
+    <section id="observation" hidden>
+      <div class="line"><h2>记忆回访</h2><span id="observedAt"></span></div>
+      <p id="observationInfo"></p>
+      <table id="observationRows" hidden>
+        <thead><tr><th scope="col">间隔</th><th scope="col">回访人数</th><th scope="col">引用记忆人数</th></tr></thead>
+        <tbody><tr><th scope="row">满 24 小时</th><td id="returnedDay"></td><td id="recalledDay"></td></tr>
+        <tr><th scope="row">满 7 天</th><td id="returnedWeek"></td><td id="recalledWeek"></td></tr></tbody>
+      </table>
+    </section>
+    <div class="foot"><p>用户可在人物资料的「记忆」中查看、纠正、停用或删除已提炼的内容。</p><button id="remove" class="danger" hidden>清除配置</button></div>
+  </div>
+</main>
+<dialog aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle"></h2><p id="detail"></p>
+  <form method="dialog" class="line"><button value="cancel" autofocus>取消</button><button value="yes" id="approve" class="primary">确认</button></form>
+</dialog>
+</body>
+</html>

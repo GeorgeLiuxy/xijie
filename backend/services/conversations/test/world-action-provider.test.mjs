@@ -28,6 +28,43 @@ function fixture(t) {
 const execution = source => ({ text: '我在虚拟庭院里照料了一会儿花草。', decision: 'execute', action: { requestQuote: source, summary: '独自在虚拟庭院里照料了一会儿花草。', memory: '在当前虚拟庭院照料花草，这是一次虚拟经历。' } })
 const response = content => new Response(JSON.stringify({ id: 'synthetic-response', object: 'chat.completion', created: 1, model: 'synthetic-model', choices: [{ index: 0, message: { role: 'assistant', content: typeof content === 'string' ? content : JSON.stringify(content) }, finish_reason: 'stop' }] }), { headers: { 'Content-Type': 'application/json' } })
 
+test('only validated matching scenes offer a virtual association, never a new action or real-world memory', async t=>{
+  const input=fixture(t), instructions=[]
+  const provider=createWorldActionGenerationProvider({fetch:async(_url,request)=>{
+    instructions.push(JSON.parse(request.body).messages[0].content)
+    return response({decision:'chat',text:'我想起了虚拟庭院里的茉莉花。'})
+  }})
+  const event={...input.worldEvents[0],id:randomUUID(),summary:'虚拟庭院的窗台上有茉莉花。',memory:'在庭院里看过窗台的茉莉花。'}
+  input.worldEvents.push(event)
+  input.memories[0]={...input.memories[0],body:'我希望你先问我一个具体问题。',userPreference:'ask'}
+  const run=async text=>{
+    input.messages.at(-1).text=text
+    assert.equal((await provider.generate(input)).decision,'chat')
+    return instructions.at(-1).split('{"profile"')[0]
+  }
+  const remembering='我想起你上次在窗台看茉莉花的事了。'
+  assert.match(await run(remembering), /worldEvents 中第2条.+彼岸的虚拟经历.+不能据此执行行动/u)
+  assert.match(instructions.at(-1), /用户曾明确表达.+具体问题/u)
+  assert.ok(!instructions.at(-1).includes('userPreference'))
+  input.person.personality=['习惯先问我哪里遇到困难。']
+  const pause=await run(remembering+'先听我说完。')
+  assert.match(pause,/已说出这次不想要的回应/u)
+  assert.doesNotMatch(pause,/用户曾明确表达|你的第一反应是弄清情况|做一次简短联想/u)
+  const help=await run('Can you help me decide what to do?')
+  assert.match(help,/现在主动请教/u)
+  assert.doesNotMatch(help,/用户曾明确表达|你的第一反应是弄清情况/u)
+  assert.match(help,/完整currentMessage/u)
+  delete input.memories[0].userPreference
+  assert.doesNotMatch(await run('我今天给窗台的茉莉花浇水了。'), /用户曾明确表达/u)
+  for(const text of ['我今天给窗台的茉莉花浇水了。','今天给窗台的盆栽浇了水。','别提窗台的茉莉花。','请你现在去窗台浇茉莉花。'])
+    assert.doesNotMatch(await run(text),/做一次简短联想/u)
+  input.worldEvents[1]={...event,occurredAt:'2027-05-10T00:00:00.000Z'}
+  assert.doesNotMatch(await run(remembering),/做一次简短联想/u)
+  const before=instructions.length
+  await assert.rejects(provider.generate({...input,verifyMemoryInputs:async()=>false}),{code:'MEMORY_CONTEXT_CHANGED',blocked:true})
+  assert.equal(instructions.length,before)
+})
+
 test('world action uses actual SDK serialization with whitelisted virtual sources and no transport identifiers', async t => {
   const input = fixture(t), output = execution(input.messages.at(-1).text); let calls = 0
   Object.assign(input.person, { conversationTone: 'witty', personality: ['用简短的比喻'], calledMe: '小禾', catchphrase: '慢慢来' })
@@ -44,6 +81,9 @@ test('world action uses actual SDK serialization with whitelisted virtual source
     assert.equal(context.profile.catchphrase, input.person.catchphrase)
     assert.match(instructions, /优先采用用户在人物设置中明确选择的 conversationTone/u)
     assert.match(instructions, /只在合适时自然使用称呼和口头禅/u)
+    assert.match(instructions, /语气风趣.+听出认真、难过或被拒绝就收住/u)
+    assert.match(instructions, /不改变事实、权限、行动判定或输出格式/u)
+    assert.match(instructions, /朋友之间平等接话/u)
     assert.match(instructions, /不从年龄、照片或关系套用性格/u)
     assert.deepEqual(context.confirmedMemories, [{ title: '合成珍藏', body: '自己的珍藏原文。' }])
     assert.equal(context.automaticMemories[0].reality, 'user_reported')

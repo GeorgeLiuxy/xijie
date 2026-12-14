@@ -12,7 +12,37 @@
   </head>
   <body>
     <!-- figma:body-start -->
-    <div id="root"></div>
+    <script>
+      // The injected bridge precedes this document, even before the Vite module is ready.
+      if (window.Capacitor?.isNativePlatform?.()) document.documentElement.classList.add('native-app')
+    </script>
+    <div id="root">
+      <!-- Native keeps this one mark through bundle loading and local restoration. -->
+      <div class="app-launch" role="status" aria-label="正在打开西界">
+        <span aria-hidden="true">ELYNEAR</span>
+        <div class="launch-emblem" aria-hidden="true" hidden>
+          <svg class="launch-trails" viewBox="0 0 480 360" fill="none" stroke="currentColor" stroke-linecap="round">
+            <defs>
+              <path id="wing-trace" pathLength="100" d="M-16 288 C75 298 196 205 167 133 C146 81 57 142 111 204 C139 237 220 211 245 183" />
+            </defs>
+            <g class="launch-warm">
+              <use href="#wing-trace" opacity=".35" />
+              <use href="#wing-trace" class="launch-comet" />
+              <use href="#wing-trace" class="launch-spark" />
+            </g>
+            <g class="launch-cool" transform="rotate(180 245 183)">
+              <use href="#wing-trace" opacity=".35" />
+              <use href="#wing-trace" class="launch-comet" />
+              <use href="#wing-trace" class="launch-spark" />
+            </g>
+          </svg>
+          <div class="launch-glass">
+            <span class="brand-wing"></span><span class="brand-wing"></span>
+          </div>
+          <div class="launch-flare"></div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
     <!-- figma:body-end -->
   </body>

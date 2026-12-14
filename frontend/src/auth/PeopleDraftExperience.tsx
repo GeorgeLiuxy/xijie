@@ -13,7 +13,7 @@ export type ServicePerson = {
   realName?: string; calledMe?: string; birthMonthDay?: string; yearsText?: string; place?: string
   personality?:string[];life?:string[];unknowns?:string[];catchphrase?:string|null
   voiceId?:string|null;readyVoice?:ReadyPersonVoice|null;hasVoice?:boolean;voiceTarget?:{kind:'person_draft';id:string};conversationTone?:ConversationTone|null;voiceTimbre?:VoiceTimbre|null
-  mediaLinks: unknown[]; mediaIds?: string[]; media?: PostPhoto[]; photoTarget?: { kind: 'person_draft'; id: string }; status: 'active'; version: number; createdAt: string; updatedAt: string
+  mediaLinks: unknown[]; photoUpdate?: 'pending'|'rejected'|'unavailable'; mediaIds?: string[]; media?: PostPhoto[]; photoTarget?: { kind: 'person_draft'; id: string }; status: 'active'; version: number; createdAt: string; updatedAt: string
 }
 export type ServiceDraft = {
   accountId: string; sessionId: string; guestId?: string; onUnauthorized: () => void; onConfirmed?: (person: ServicePerson, world: WorldId) => void
@@ -29,7 +29,7 @@ type Journey = { preview: ServicePreview; worlds: ServiceWorld[]; selected: Serv
 type Fields = { displayName: string; relationship: string; story: string; realName: string; calledMe: string; birthMonthDay: string; yearsText: string; place: string }
 type Field = keyof Fields
 type Preferences={conversationTone:ConversationTone|null;voiceTimbre:VoiceTimbre|null}
-type Draft = Partial<Fields> & Partial<Preferences> & { id: string; status: string; version: number; updatedAt: string; mediaIds?: string[]; media?: PostPhoto[];voiceId?:string|null;readyVoice?:ReadyPersonVoice|null;hasVoice?:boolean;voiceTarget?:{kind:'person_draft';id:string} }
+type Draft = Partial<Fields> & Partial<Preferences> & { id: string; status: string; version: number; updatedAt: string; photoUpdate?: 'pending'|'rejected'|'unavailable'; mediaIds?: string[]; media?: PostPhoto[];voiceId?:string|null;readyVoice?:ReadyPersonVoice|null;hasVoice?:boolean;voiceTarget?:{kind:'person_draft';id:string} }
 type Editor = { id?: string; version?: number; fields: Fields; saved: Fields; photos: PhotoChoice[]; savedMediaIds: string[];preferences?:Preferences;savedPreferences?:Preferences;readyVoice?:ReadyPersonVoice|null }
 type Purpose = 'privacy_notice' | 'private_story_storage'
 type Policy = { id: string; kind: Purpose; version: number; documentUrl: string }
@@ -41,7 +41,14 @@ type Consent = {
 }
 type Permission = { mode: 'save' | 'preview' | 'manage'; policies: Policy[]; consent: Consent }
 type Envelope<T, M> = { data: T; meta?: M }
-type Feedback = { kind: 'error' | 'status'; text: string }
+type Feedback = { kind: 'error' | 'status'; text: string; retry?: PickerTask; recover?: { label: string; run: () => Promise<void> } }
+type CreateCommand = { body: Partial<Record<Field, string | null>> & Partial<Preferences>; key: string }
+export type PausedSearch = {
+  accountId: string; sessionId: string; editor: Editor; keys: Map<string, string>
+  create?: CreateCommand; conflict: boolean
+}
+type SearchShelf = { value?: PausedSearch; change: (value: PausedSearch) => void; complete: () => void }
+type PickerTask = { kind: 'list'; cursor?: string } | { kind: 'open'; id: string } | { kind: 'save' | 'rebase' | 'manage' }
 
 const fields = ['displayName', 'relationship', 'story', 'realName', 'calledMe', 'birthMonthDay', 'yearsText', 'place'] as const
 const emptyFields: Fields = { displayName: '', relationship: '', story: '', realName: '', calledMe: '', birthMonthDay: '', yearsText: '', place: '' }
@@ -75,6 +82,7 @@ export function usePeopleDraft(
   initialStory: string,
   onPreview: (world: WorldId) => void,
   initialName = '',
+  shelf?: SearchShelf,
 ) {
   const sessionId = service?.sessionId
   const renderedSession=useRef(sessionId);renderedSession.current=sessionId
@@ -84,7 +92,10 @@ export function usePeopleDraft(
   const locale = zh ? 'zh-CN' : 'en'
   const [drafts, setDrafts] = useState<Draft[] | null>(null)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
-  const [editor, setEditorState] = useState<Editor>(() => ({
+  // An explicit seed or guest import must never be replaced by an unrelated paused search.
+  const resume = service && !service.guestId && !initialName && !initialStory && shelf?.value &&
+    shelf.value.sessionId === sessionId && shelf.value.accountId === service.accountId ? shelf.value : undefined
+  const [editor, setEditorState] = useState<Editor>(() => resume?.editor ?? ({
     fields: { ...emptyFields, displayName: initialName, story: initialStory }, saved: emptyFields, photos: [], savedMediaIds: [],
   }))
   const editorRef=useRef(editor);editorRef.current=editor
@@ -92,6 +103,7 @@ export function usePeopleDraft(
   const [journey, setJourney] = useState<Journey | null>(null)
   const [confirmationAttempted, setConfirmationAttempted] = useState(false)
   const [photoPermission, setPhotoPermissionState] = useState(false)
+  const photoAction = useRef<'save' | 'preview' | null>(null)
   const photoPermissionRef = useRef(photoPermission); photoPermissionRef.current = photoPermission
   function setPhotoPermission(value: boolean) { photoPermissionRef.current = value; setPhotoPermissionState(value) }
   const [picker, setPicker] = useState(false)
@@ -99,11 +111,15 @@ export function usePeopleDraft(
   const permissionRef = useRef(permission); permissionRef.current = permission
   function setPermission(value: Permission | null) { permissionRef.current = value; setPermissionState(value) }
   const [discard, setDiscard] = useState<{ action: () => void; fromPicker: boolean } | null>(null)
-  const [conflict, setConflict] = useState(false)
+  const [conflict, setConflict] = useState(resume?.conflict ?? false)
   const [busy, setBusy] = useState(false)
-  const [feedback, setFeedback] = useState<Feedback | null>(null)
+  const [feedback, setFeedback] = useState<Feedback | null>(() => resume
+    ? { kind: 'status', text: zh ? '已恢复上次填写的内容。' : 'Your previous entries are back.' } : null)
+  const [task, setTask] = useState<PickerTask | undefined>(undefined)
   const active = useRef<AbortController | null>(null)
-  const retryKeys = useRef(new Map<string, string>())
+  const retryKeys = useRef(resume?.keys ?? new Map<string, string>())
+  const create = useRef<CreateCommand | undefined>(resume?.create)
+  useEffect(() => { if (resume) shelf?.complete() }, [sessionId])
   const preferredWorld = useRef<WorldId | undefined>(undefined)
   const permissionHeading = useRef<HTMLHeadingElement>(null)
   const photoState = usePersonPhotoMedia(service, editor.id ? [{ target: editor.id, media: editor.photos.filter((photo): photo is PostPhoto => typeof photo !== 'string') }] : [])
@@ -118,40 +134,53 @@ export function usePeopleDraft(
     if (!sessionId||renderedSession.current!==sessionId||signal.aborted) throw new DOMException('Draft session changed','AbortError')
     const headers = new Headers(options?.headers)
     headers.set('X-Xijie-Expected-Session', sessionId)
-    const response = await fetch(path, { ...options, headers, signal, credentials: 'same-origin', cache: 'no-store' })
-    if(signal.aborted||renderedSession.current!==sessionId)throw new DOMException('Draft session changed','AbortError')
-    if (!response.ok) {
-      const problem = await response.json().catch(() => null)
-      if(signal.aborted||renderedSession.current!==sessionId)throw new DOMException('Draft session changed','AbortError')
-      throw new DraftRequestError(response.status, typeof problem?.error?.code === 'string' ? problem.error.code : undefined)
+    const request = new AbortController()
+    const cancel = () => request.abort()
+    signal.addEventListener('abort', cancel, { once: true })
+    const timer = window.setTimeout(cancel, 12000)
+    const check = () => {
+      if (request.signal.aborted || renderedSession.current !== sessionId) throw new DOMException('Draft request interrupted', 'AbortError')
     }
-    const result = await response.json() as Envelope<T, M>
-    if(signal.aborted||renderedSession.current!==sessionId)throw new DOMException('Draft session changed','AbortError')
-    if (result.data == null) throw new Error('Missing draft service data.')
-    return result
+    try {
+      const response = await fetch(path, { ...options, headers, signal: request.signal, credentials: 'same-origin', cache: 'no-store' })
+      check()
+      if (!response.ok) {
+        const problem = await response.json().catch(() => null)
+        check()
+        throw new DraftRequestError(response.status, typeof problem?.error?.code === 'string' ? problem.error.code : undefined)
+      }
+      const result = await response.json() as Envelope<T, M>
+      check()
+      if (result.data == null) throw new Error('Missing draft service data.')
+      return result
+    } finally {
+      window.clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+    }
   }, [sessionId])
 
-  const run = useCallback(async (work: (signal: AbortSignal) => Promise<void>, message: string) => {
+  const run = useCallback(async (work: (signal: AbortSignal) => Promise<void>, message: string, pickerTask?: PickerTask) => {
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
     const { signal } = controller
     setBusy(true)
+    setTask(pickerTask)
     setFeedback(null)
     try {
       await work(signal)
     } catch (error) {
       if (signal.aborted||renderedSession.current!==sessionId) return
       if ((error instanceof DraftRequestError || error instanceof MediaError) && error.status === 401) onUnauthorized?.()
-      else { if (error instanceof MediaError && error.status === 403) setPhotoPermission(true)
-        setFeedback({ kind: 'error', text: (error instanceof MediaError || error instanceof DraftRequestError) && mediaReviewMessage(error.code, zh) || (error instanceof MediaError && error.status === 403 ? (zh ? '请查阅隐私与 AI 使用声明后重试，所选照片已保留。' : 'Review the privacy and AI statement, then retry. Your selection is kept.') : message) }) }
+      else if (error instanceof MediaError && error.code === 'PERSON_PHOTO_STORAGE_PERMISSION_REQUIRED') setPhotoPermission(true)
+      else setFeedback({ kind: 'error', text: (error instanceof MediaError || error instanceof DraftRequestError) && mediaReviewMessage(error.code, zh) || message, retry: pickerTask })
     } finally {
       if (active.current === controller) {
         active.current = null
         setBusy(false)
       }
     }
-  }, [onUnauthorized,sessionId])
+  }, [onUnauthorized,sessionId,zh])
 
   const readList = useCallback(async (signal: AbortSignal, cursor?: string) => {
     const query = new URLSearchParams({ status: 'draft', limit: '20' })
@@ -250,7 +279,7 @@ export function usePeopleDraft(
 
   function openPicker(cursor?: string) {
     setPicker(true)
-    void run(signal => readList(signal, cursor), zh ? '暂时无法读取草稿。' : 'Drafts could not be loaded.')
+    void run(signal => readList(signal, cursor), zh ? '暂时无法读取草稿。' : 'Drafts could not be loaded.', { kind: 'list', cursor })
   }
 
   function closePicker() {
@@ -262,6 +291,7 @@ export function usePeopleDraft(
   }
 
   function newDraft() {
+    create.current = undefined
     retryKeys.current.clear()
     setConflict(false)
     setFeedback(null)
@@ -277,13 +307,14 @@ export function usePeopleDraft(
         setFeedback({ kind: 'error', text: zh ? '这份草稿已无法续写。' : 'This draft is no longer available to edit.' })
         return
       }
+      create.current = undefined
       retryKeys.current.clear()
       setConflict(false)
       setPicker(false)
       const saved = toFields(data)
       const photos = personPhotos(data)
       setEditor({ id: data.id, version: data.version, saved, fields: saved, photos, savedMediaIds: photos.map(photo => photo.id),preferences:preferences(data),savedPreferences:preferences(data),readyVoice:voiceMetadata(data) })
-    }, zh ? '暂时无法打开这份草稿。' : 'This draft could not be opened.')
+    }, zh ? '暂时无法打开这份草稿。' : 'This draft could not be opened.', { kind: 'open', id })
   }
 
   useEffect(() => {
@@ -315,6 +346,14 @@ export function usePeopleDraft(
     setDiscard(null)
   }
 
+  function pauseSearch() {
+    if (!discard || discard.fromPicker || !shelf || shelf.value || !service || service.guestId || active.current || renderedSession.current !== sessionId) return
+    shelf.change({ accountId: service.accountId, sessionId: service.sessionId, editor: editorRef.current,
+      keys: new Map(retryKeys.current), create: create.current, conflict })
+    setDiscard(null)
+    onClose()
+  }
+
   function discardEdits() {
     if (!discard) return
     const { action, fromPicker } = discard
@@ -340,10 +379,10 @@ export function usePeopleDraft(
         kind: 'status',
         text: zh ? '已更新为最新资料，并保留了你刚填写的内容。查看后可以继续保存。' : 'The latest saved details are loaded and your edits are kept. Review them, then save.',
       })
-    }, zh ? '暂时无法加载最新资料，请稍后重试。' : 'The latest saved details could not be loaded. Please try again later.')
+    }, zh ? '暂时无法加载最新资料，请稍后重试。' : 'The latest saved details could not be loaded. Please try again later.', { kind: 'rebase' })
   }
 
-  async function persistDraft(current: Editor, signal: AbortSignal, mode: 'save' | 'preview',forceCreate=false): Promise<Editor | undefined> {
+  async function persistDraft(current: Editor, signal: AbortSignal, mode: 'save' | 'preview',forceCreate=false, recovery?: CreateCommand): Promise<Editor | undefined> {
     const body: Partial<Record<Field, string | null>>&Partial<Preferences> = {}
     for (const field of fields) {
       const value = current.fields[field].trim()
@@ -372,7 +411,33 @@ export function usePeopleDraft(
           savedPreviousAttempt = JSON.stringify(command.body) !== JSON.stringify(body)
           result = await write<Draft>(path, 'POST', command.body, signal, undefined, command.key)
         }
-      } else result = current.id && !Object.keys(body).length ? { id: current.id, version: current.version!, status: 'draft', updatedAt: '', ...current.saved,...prefs,readyVoice:current.readyVoice??null,voiceId:current.readyVoice?.id??null,hasVoice:!!current.readyVoice, media: current.photos.filter((photo): photo is PostPhoto => typeof photo !== 'string'), mediaIds: current.savedMediaIds } : await write<Draft>(path, current.id ? 'PATCH' : 'POST', body, signal, current.version)
+      } else if (!current.id) {
+        // A lost receipt is not proof that the create failed. Reconcile that exact
+        // command before applying edits to its returned target and version.
+        const command = create.current ??= { body, key: crypto.randomUUID() }
+        savedPreviousAttempt = JSON.stringify(command.body) !== JSON.stringify(body)
+        if (savedPreviousAttempt && recovery !== command) {
+          setFeedback({
+            kind: 'status',
+            text: zh ? '上次保存结果未知。重试会提交上次的内容，保留你刚做的修改。'
+              : 'The previous save is unconfirmed. Retrying sends the earlier version and keeps your new edits here.',
+            recover: {
+              label: zh ? '重试上次保存' : 'Retry previous save',
+              run: async () => {
+                if (editorRef.current !== current || create.current !== command || active.current || renderedSession.current !== sessionId) return
+                await saveDraft('save', undefined, command)
+              },
+            },
+          })
+          return
+        }
+        try {
+          result = await write<Draft>(path, 'POST', command.body, signal, undefined, command.key)
+        } catch (error) {
+          if (error instanceof DraftRequestError && error.status < 500 && ![408, 409, 429].includes(error.status)) create.current = undefined
+          throw error
+        }
+      } else result = !Object.keys(body).length ? { id: current.id, version: current.version!, status: 'draft', updatedAt: '', ...current.saved,...prefs,readyVoice:current.readyVoice??null,voiceId:current.readyVoice?.id??null,hasVoice:!!current.readyVoice, media: current.photos.filter((photo): photo is PostPhoto => typeof photo !== 'string'), mediaIds: current.savedMediaIds } : await write<Draft>(path, 'PATCH', body, signal, current.version)
       if (signal.aborted) return
       // Persist the stable target before any upload; a failed photo keeps the accepted text and selection.
       if(!/^[a-f0-9-]{36}$/i.test(result.id)||current.id&&result.id!==current.id||!Number.isSafeInteger(result.version)||result.version<1||result.status!=='draft')throw new Error('Invalid saved draft')
@@ -380,8 +445,11 @@ export function usePeopleDraft(
         await recordGuestPersonDraft(service.guestId, service.accountId, originalCreateKey, result.id)
         if (signal.aborted) return
       }
-      current = { ...current, id: result.id, version: result.version, saved: toFields(result),preferences:preferences(result),savedPreferences:preferences(result),readyVoice:voiceMetadata(result) }
+      current = { ...current, id: result.id, version: result.version, saved: toFields(result), preferences: savedPreviousAttempt ? prefs : preferences(result),savedPreferences:preferences(result),readyVoice:voiceMetadata(result) }
+      create.current = undefined
       setEditor(current)
+      const receipt = result
+      if (receipt.updatedAt) setDrafts(list => list && [receipt, ...list.filter(item => item.id !== receipt.id)])
       if (savedPreviousAttempt) {
         setFeedback({ kind: 'status', text: zh ? '已找回先前的草稿。当前更改仍在这里，请再次保存。' : 'The earlier draft was recovered. Your current changes are kept here. Save them again to continue.' })
         return
@@ -389,12 +457,16 @@ export function usePeopleDraft(
       if (photoChanged) {
         if (!photoState.client) throw new Error('Missing photo session')
         const mediaIds: string[] = []
+        let allowPending = false
         for (const photo of current.photos) {
           if (typeof photo !== 'string') { if (!mediaIds.includes(photo.id)) mediaIds.push(photo.id) }
-          else { for (const id of await photoState.client.upload(await preparePhotos([photo]), result.id)) if (!mediaIds.includes(id)) mediaIds.push(id) }
+          else { for (const id of await photoState.client.upload(await preparePhotos([photo]), result.id, undefined, id => {
+            allowPending = true
+            if (!mediaIds.includes(id)) mediaIds.push(id)
+          })) if (!mediaIds.includes(id)) mediaIds.push(id) }
           if (signal.aborted) return
         }
-        result = await write<Draft>('/v1/person-drafts/' + result.id, 'PATCH', { mediaIds }, signal, result.version)
+        result = await write<Draft>('/v1/person-drafts/' + result.id, 'PATCH', { mediaIds, ...(allowPending ? {allowPending:true} : {}) }, signal, result.version)
       }
     } catch (error) {
       if (signal.aborted) return
@@ -428,12 +500,17 @@ export function usePeopleDraft(
     setEditor(updated)
     setPermission(null)
     setConflict(false)
-    if (mode === 'save') setFeedback({ kind: 'status', text: zh ? '草稿已保存。' : 'Draft saved.' })
+    if (mode === 'save') setFeedback({ kind: 'status', text: result.photoUpdate === 'pending' ? zh ? '草稿已保存，照片处理好后会自动显示。' : 'Draft saved. Photos will appear when ready.' : zh ? '草稿已保存。' : 'Draft saved.' })
     return updated
   }
 
-  async function saveOrPreview(mode: 'save' | 'preview', signal: AbortSignal) {
-    const updated = await persistDraft(editor, signal, mode)
+  async function saveOrPreview(mode: 'save' | 'preview', signal: AbortSignal, consent?: Consent, recovery?: CreateCommand) {
+    photoAction.current = mode
+    if (consent && editor.photos.some(photo => typeof photo === 'string') && consent.personPhotoStorage?.allowed !== true) {
+      setPhotoPermission(true)
+      return
+    }
+    const updated = await persistDraft(editor, signal, mode, false, recovery)
     if (mode === 'save' || !updated?.id || updated.version === undefined || signal.aborted) return
     const path = '/v1/person-drafts/' + updated.id + '/previews'
     try {
@@ -475,7 +552,7 @@ export function usePeopleDraft(
     }
   }
 
-  async function saveDraft(mode: 'save' | 'preview' = 'save', worldCode?: WorldId) {
+  async function saveDraft(mode: 'save' | 'preview' = 'save', worldCode?: WorldId, recovery?: CreateCommand) {
     if (worldCode) preferredWorld.current = worldCode
     const invalid = fields.find(field => [...editor.fields[field].trim()].length > limits[field])
     if (invalid) {
@@ -502,14 +579,14 @@ export function usePeopleDraft(
       const consent = await readConsent(signal)
       if (signal.aborted) return
       if (storageAllowed(consent)) {
-        await saveOrPreview(mode, signal)
+        await saveOrPreview(mode, signal, consent, recovery)
       } else {
         const next = await readPermission(mode, signal, consent)
         if (!signal.aborted) showPermission(next)
       }
     }, mode === 'preview'
       ? (zh ? '暂时无法预览，已保留填写内容。请重试。' : 'The preview could not be loaded. Your entries are still here. Try again.')
-      : (zh ? '草稿暂未保存，输入仍保留在这里。请重试。' : 'The draft could not be saved. Your edits are still here. Try again.'))
+      : (zh ? '还没能确认草稿是否保存。填写内容已保留，请重试。' : 'We could not confirm the save. Your entries are kept. Try again.'), mode === 'save' ? { kind: 'save' } : undefined)
   }
 
   function selectWorld(id: string) {
@@ -536,6 +613,7 @@ export function usePeopleDraft(
       } catch (error) {
         if (signal.aborted) return
         if (error instanceof DraftRequestError && mediaReviewMessage(error.code, zh)) throw error
+        if (error instanceof DraftRequestError && error.code === 'REQUEST_IN_PROGRESS') throw error
         if (error instanceof DraftRequestError && (error.status === 409 || error.status === 412 || error.status === 403)) {
           setJourney(null)
           retryKeys.current.clear()
@@ -558,7 +636,19 @@ export function usePeopleDraft(
         setPicker(false)
         showPermission(next)
       }
-    }, zh ? '暂时无法读取资料授权。' : 'Data permissions could not be loaded.')
+    }, zh ? '暂时无法读取资料授权。' : 'Data permissions could not be loaded.', { kind: 'manage' })
+  }
+
+  function retryPicker() {
+    const retry = feedback?.retry
+    if (!retry || !picker || active.current || renderedSession.current !== sessionId) return
+    switch (retry.kind) {
+      case 'save': return saveDraft()
+      case 'open': return openDraft(retry.id)
+      case 'list': return openPicker(retry.cursor)
+      case 'manage': return openPermissions()
+      case 'rebase': return rebaseDraft()
+    }
   }
 
   async function confirmAgreement() {
@@ -572,12 +662,13 @@ export function usePeopleDraft(
         return
       }
       setPermission(null)
-      await saveOrPreview(mode, signal)
-    }, zh ? '同意已保存，下一步暂时无法完成。填写内容已保留，请返回后重试。' : 'Your agreement is saved, but the next step could not be completed. Your entries are kept; go back and retry.')
+      await saveOrPreview(mode, signal, consent)
+    }, zh ? '暂时无法继续，填写内容已保留。请在这里重试。' : 'Your entries are kept. Please try again here.', mode === 'save' ? { kind: 'save' } : undefined)
   }
 
   async function confirmPhotoAgreement() {
     if (!photoPermission || !photoPermissionRef.current || renderedSession.current !== sessionId) return
+    const action = photoAction.current
     await run(async signal => {
       const consent = await readConsent(signal)
       if (signal.aborted || renderedSession.current !== sessionId || !photoPermissionRef.current) return
@@ -585,9 +676,11 @@ export function usePeopleDraft(
         setFeedback({ kind: 'error', text: zh ? '暂时无法确认同意是否保存，所选照片已保留，请点击「继续」重试。' : 'We could not confirm whether your agreement was saved. Your photos are kept; select Continue to retry.' })
         return
       }
+      photoAction.current = null
       setPhotoPermission(false)
       setFeedback(null)
-    }, zh ? '暂时无法确认照片保存状态，所选照片已保留。请返回后重试。' : 'Photo storage could not be confirmed. Your selection is kept; go back and retry.')
+      if (action) await saveOrPreview(action, signal, consent)
+    }, zh ? '暂时无法确认照片是否保存，所选照片已保留。请在这里重试。' : 'Photo storage could not be confirmed. Your selection is kept. Please try again here.', action === 'save' ? { kind: 'save' } : undefined)
   }
 
   async function withdrawPermission() {
@@ -629,6 +722,7 @@ export function usePeopleDraft(
   }
 
   function closePhotoPermission() {
+    photoAction.current = null
     active.current?.abort()
     active.current = null
     setBusy(false)
@@ -684,6 +778,7 @@ export function usePeopleDraft(
     removePhoto: (index: number) => { if (!busy) setEditor(previous => ({ ...previous, photos: previous.photos.filter((_, i) => i !== index) })) },
     mainPhoto: (index: number) => { if (!busy) setEditor(previous => ({ ...previous, photos: [previous.photos[index], ...previous.photos.filter((_, i) => i !== index)] })) },
     fields: editor.fields, canPreview, dirty, busy, conflict, feedback, picker, permission, discard,
+    retryPicker, task, pauseSearch: discard && !discard.fromPicker && shelf && !shelf.value && service && !service.guestId ? pauseSearch : undefined,
     journey, confirmationAttempted, selectWorld, closePreview, confirmPreview,
     photoPermission: photoPermission && service ? service : undefined, closePhotoPermission,
     hasLayer: picker || !!permission || !!discard || photoPermission,
@@ -699,7 +794,9 @@ export function usePeopleDraft(
 type DraftController = ReturnType<typeof usePeopleDraft>
 
 export function DraftFeedback({ feedback }: { feedback: Feedback | null }) {
-  return feedback && <p className="text-[13px] leading-relaxed" role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.text}</p>
+  return feedback && <p className="text-[13px] leading-relaxed" role={feedback.kind === 'error' ? 'alert' : 'status'}>{feedback.text}
+    {feedback.recover && <button type="button" className="min-h-11 px-2 font-semibold underline underline-offset-2" onClick={feedback.recover.run}>{feedback.recover.label}</button>}
+  </p>
 }
 
 export function PeopleDraftSheets({ draft, night }: { draft: DraftController; night: boolean }) {
@@ -707,22 +804,26 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
   const zh = isZh(lang)
   const secondary = 'seek-panel-control min-h-11 rounded-full px-4 py-2.5 text-[14px] disabled:opacity-50'
   const primary = 'btn-dark min-h-11 rounded-full px-4 py-2.5 text-[14px] font-semibold disabled:opacity-50'
-  if (draft.photoPermission && draft.agreementContext) return <Sheet dark={night} onClose={draft.closePhotoPermission} title={zh ? '人物照片保存授权' : 'Character photo storage'}><PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="personPhotos" onAgreed={draft.confirmPhotoAgreement} /><DraftFeedback feedback={draft.feedback} /></Sheet>
+  if (draft.photoPermission && draft.agreementContext) return <Sheet dark={night} onClose={draft.closePhotoPermission} title={zh ? '保存人物照片' : 'Save character photos'}><PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="personPhotos" onAgreed={draft.confirmPhotoAgreement} /><DraftFeedback feedback={draft.feedback} /></Sheet>
   if (draft.discard) return (
-    <Sheet key="discard" dark={night} onClose={draft.keepEditing} title={zh ? '放弃未保存的修改？' : 'Discard unsaved changes?'}
+    <Sheet key="discard" dark={night} onClose={draft.keepEditing} title={draft.pauseSearch ? (zh ? '稍后继续填写？' : 'Continue later?') : (zh ? '放弃未保存的修改？' : 'Discard unsaved changes?')}
       footer={<div className="flex gap-3">
         <button type="button" onClick={draft.keepEditing} className={secondary + ' flex-1'}>{zh ? '继续编辑' : 'Keep editing'}</button>
-        <button type="button" onClick={draft.discardEdits} className={primary + ' flex-1'}>{zh ? '放弃修改' : 'Discard changes'}</button>
+        <button type="button" onClick={draft.discardEdits} className={(draft.pauseSearch ? secondary : primary) + ' flex-1'}>{zh ? '放弃修改' : 'Discard changes'}</button>
       </div>}>
-      <p className="text-sm leading-relaxed">{zh ? '这次输入还没有保存到草稿。' : 'These edits have not been saved to the draft.'}</p>
+      <p className="text-sm leading-relaxed">{draft.pauseSearch
+        ? (zh ? '暂存后，再次打开「寻找 TA」可继续填写。退出账号或重启应用后，暂存内容会清除。' : 'Reopen Find them to continue. Restarting the app or signing out clears these entries.')
+        : (zh ? '这次输入还没有保存到草稿。' : 'These edits have not been saved to the draft.')}</p>
+      {draft.pauseSearch && <button type="button" onClick={draft.pauseSearch} className={primary + ' mt-4 w-full'}>{zh ? '暂存并退出' : 'Pause and leave'}</button>}
     </Sheet>
   )
 
   if (draft.permission) {
     const { consent, policies, mode } = draft.permission
     const askStorage = consent.currentDecisions.private_story_storage !== 'grant'
-    if (mode !== 'manage') return <Sheet key="permission" dark={night} onClose={draft.dismissPermission} title={zh ? '私人文字保存授权' : 'Private text storage'}>
-      {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="story" onAgreed={draft.confirmAgreement} />}
+    const firstUse = Object.keys(consent.currentDecisions).length === 0 && Object.values(consent.currentAuthorizationVersions).every(v => v === 0)
+    if (mode !== 'manage') return <Sheet key="permission" dark={night} onClose={draft.dismissPermission} title={zh ? '保存人物资料' : 'Save character details'}>
+      {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope={firstUse ? 'onboarding' : 'story'} onAgreed={draft.confirmAgreement} />}
       <DraftFeedback feedback={draft.feedback} />
     </Sheet>
     return (
@@ -760,9 +861,10 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
       </div>}>
       <div className="space-y-3">
         <DraftFeedback feedback={draft.feedback} />
-        {draft.busy && <p role="status" className="text-sm">{zh ? '正在读取草稿…' : 'Loading drafts…'}</p>}
-        {draft.feedback?.kind === 'error' && <button type="button" disabled={draft.busy} className={secondary} onClick={() => draft.openPicker()}>{zh ? '重试' : 'Retry'}</button>}
-        {draft.drafts?.length === 0 && !draft.busy && <p className="text-sm">{zh ? '还没有保存过草稿。' : 'No drafts saved yet.'}</p>}
+        {draft.busy && <p role="status" className="text-sm">{draft.task?.kind === 'save' ? (zh ? '正在保存草稿…' : 'Saving draft…')
+          : draft.task?.kind === 'manage' ? (zh ? '正在读取资料授权…' : 'Loading permissions…') : (zh ? '正在读取草稿…' : 'Loading drafts…')}</p>}
+        {draft.feedback?.retry && <button type="button" disabled={draft.busy} className={secondary} onClick={draft.retryPicker}>{zh ? '重试' : 'Retry'}</button>}
+        {draft.drafts?.length === 0 && !draft.busy && draft.feedback?.kind !== 'error' && <p className="text-sm">{zh ? '还没有保存过草稿。' : 'No drafts saved yet.'}</p>}
         {draft.drafts?.map(item => <button type="button" key={item.id} onClick={() => draft.openDraft(item.id)}
           disabled={draft.busy} className="seek-panel-control min-h-14 w-full rounded-2xl px-4 py-3 text-left disabled:opacity-50">
           <span className="block break-words">{item.displayName || (zh ? '未命名草稿' : 'Untitled draft')}</span>

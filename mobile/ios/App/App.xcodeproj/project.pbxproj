@@ -40,7 +40,7 @@
 
 		000000000000000000000009 /* Generated */ = {
 			isa = PBXGroup;
-			children = (00000000000000000000000C /* Service.xcconfig */, 00000000000000000000000D /* capacitor.config.json */, 00000000000000000000000E /* public */,);
+			children = (00000000000000000000000C /* Service.xcconfig */, 00000000000000000000000D /* capacitor.config.json */, 00000000000000000000000E /* public */, 000000000000000000000020 /* AppEntry.html */,);
 			path = Generated;
 			sourceTree = "<group>";
 		};
@@ -87,6 +87,13 @@
 			sourceTree = "<group>";
 		};
 
+		000000000000000000000020 /* AppEntry.html */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.html;
+			path = AppEntry.html;
+			sourceTree = "<group>";
+		};
+
 		00000000000000000000000F /* App.app */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = wrapper.application;
@@ -125,7 +132,7 @@
 		000000000000000000000013 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
-			files = (000000000000000000000018 /* Bundle public */, 000000000000000000000019 /* Bundle capacitor.config.json */,);
+			files = (000000000000000000000018 /* Bundle public */, 000000000000000000000019 /* Bundle capacitor.config.json */, 000000000000000000000021 /* Bundle AppEntry.html */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 
@@ -159,6 +166,11 @@
 		000000000000000000000019 /* Bundle capacitor.config.json */ = {
 			isa = PBXBuildFile;
 			fileRef = 00000000000000000000000D /* capacitor.config.json */;
+		};
+
+		000000000000000000000021 /* Bundle AppEntry.html */ = {
+			isa = PBXBuildFile;
+			fileRef = 000000000000000000000020 /* AppEntry.html */;
 		};
 
 		000000000000000000000003 /* capacitor-swift-pm */ = {

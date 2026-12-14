@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { test } from 'node:test'
 import pg from 'pg'
 import { draftFields } from '../dist/contracts.js'
@@ -18,17 +18,9 @@ test('text drafts persist with account isolation, idempotency, and optimistic co
   await admin.query('CREATE SCHEMA ' + schema)
   const pool = new pg.Pool({ connectionString, options: '-c search_path=' + schema })
   try {
-    await pool.query(await readFile(new URL('../db/001_person_drafts.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/002_person_confirmation.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/003_person_lifecycle.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/004_original_seek_fields.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/005_data_rights.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/006_automatic_memory_sources.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/007_world_movements.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/008_person_photos.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/009_structured_profile.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/010_person_reminders.sql', import.meta.url), 'utf8'))
-    await pool.query(await readFile(new URL('../db/011_voice_samples_and_preferences.sql', import.meta.url), 'utf8'))
+    for (const filename of (await readdir(new URL('../db/', import.meta.url))).filter(name => /^\d+_.+\.sql$/.test(name)).sort()) {
+      await pool.query(await readFile(new URL('../db/' + filename, import.meta.url), 'utf8'))
+    }
     const store = new PeopleStore(pool)
     const a = randomUUID()
     const b = randomUUID()

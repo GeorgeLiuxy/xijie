@@ -80,6 +80,21 @@ test('sign-in and switch use the resolved service policy and do not offer unavai
   }
 })
 
+test('pausing public recovery preserves bound phone management but never enables a new login', async () => {
+  for (const mode of ['manage', 'reset']) {
+    const s = service({policy: async () => ({...policy(), resetEnabled: false})})
+    const h = await harness('PasswordSetup', {service: s, mode, onBack() {}, onComplete() { assert.fail('Unexpected save') }})
+    if (mode === 'manage') {
+      await verified(h)
+      assert.equal(s.calls[0].input.purpose, 'manage')
+    } else {
+      assert.ok(!all(h.tree).some(n => n.type === 'form'))
+      assert.equal(s.calls.length, 0)
+    }
+    h.unmount()
+  }
+})
+
 test('password management uses the original masked phone, verifies before accepting a new password, and never sends confirmation', async () => {
   let completed = 0; const s = service(), h = await harness('PasswordSetup', { service: s, mode: 'manage', onBack() {}, onComplete() { completed++ } })
   assert.match(h.text, /138\*\*\*\*0000/); assert(!all(h.tree).some(n => n.type === 'input'))

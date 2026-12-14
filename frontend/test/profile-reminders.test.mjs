@@ -48,6 +48,26 @@ test('reminder notices page through real records; marking read preserves unknown
  const c=h.api.createReminderClient({accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}});await c.refresh();assert.equal(c.getSnapshot().notices[0].id,id)
  await assert.rejects(c.read(item),e=>e.code==='INVALID_RESPONSE');assert.equal(store.values.size,1);mode='right';await c.read(item);assert(c.getSnapshot().notices[0].readAt);assert.equal(calls[1].headers['Idempotency-Key'],calls[2].headers['Idempotency-Key']);assert.equal(store.values.size,0)
 })
+test('only notices for the current device date say today in either language', async () => {
+ const {api}=await load('serviceReminders.ts',()=>assert.fail('local display only'))
+ const now=new Date(2028,1,29,23,59)
+ for(const kind of ['birthday','meeting_anniversary']){
+  const item={kind,personName:'Ari',localDate:'2028-02-29',createdAt:now.toISOString()}
+  assert.match(api.reminderText(item,true,now),/^今天.*Ari/)
+  assert.match(api.reminderText(item,false,now),/^Today.*Ari/)
+  for(const localDate of ['2024-02-29','2028-02-28','2028-03-01']){
+   for(const zh of [true,false]){
+    const text=api.reminderText({...item,localDate},zh,now)
+    assert.doesNotMatch(text,/今天|today/i)
+    assert.ok(text.includes(localDate))
+    assert.ok(text.includes('Ari'))
+    assert.match(text,kind==='birthday'?/生日|birthday/i:/相见纪念日|anniversary/i)
+   }
+  }
+  assert.doesNotMatch(api.reminderText(item,true,new Date(2028,2,1)),/今天/)
+ }
+})
+
 test('reminder storage rejection stops mutation and a specific CAS conflict permits a reviewed new intent',async()=>{
  let posts=0;const person=randomUUID(),scope={accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}},current={personId:person,enabled:false,timeZone:'UTC',version:3},store=storage()
  const h=await load('serviceReminders.ts',async()=>{posts++;return json('VERSION_CONFLICT',412)},store),client=h.api.createReminderClient(scope)
@@ -75,6 +95,26 @@ test('confirmed deletion clears only that account private operation drafts while
  const account=randomUUID(),other=randomUUID(),store=storage(),{api}=await load('auth/dataRightsClient.ts',()=>assert.fail('no request'),store)
  for(const key of ['xijie.account-profile.'+account,'xijie.content-report.'+account+'.message.x','xijie.person-reminders.'+account+'.setting.x','xijie.memory-import.'+account+'.x','xijie.content-report.'+other+'.message.x','xijie.checkout.'+account])store.setItem(key,'private')
  api.clearPrivateOperationDrafts(account);assert.deepEqual([...store.values.keys()],['xijie.content-report.'+other+'.message.x','xijie.checkout.'+account,'xijie.private-drafts-erased.'+account])
+})
+
+test('account erasure clears local dates and bookmark IDs, including late copies, without touching other namespaces',async()=>{
+ const account=randomUUID(),other=randomUUID(),person=randomUUID(),store=storage()
+ const h=await load('auth/dataRightsClient.ts',()=>assert.fail('local cleanup only'),store)
+ const dates=JSON.stringify({showToday:true,custom:[{id:randomUUID(),person,monthDay:'02-29',label:'第一次看海'}]})
+ const bookmarks=JSON.stringify([[person,randomUUID()]])
+ const keys=(prefix,id)=>[[prefix+'.days.v1.'+id+'.settings',dates],[prefix+'.memory.bookmark.v1.'+id+'.items',bookmarks]]
+ const mine=keys('xijie',account),others=[...keys('xijie',other),...keys('elysium',account)]
+ for(const [key,value] of [...mine,...others])store.setItem(key,value)
+ h.api.clearPrivateOperationDrafts(account)
+ const erased='xijie.private-drafts-erased.'+account
+ assert.equal(store.getItem(erased),'1')
+ for(const [key,value] of mine){
+  assert.equal(store.getItem(key),null)
+  store.setItem(key,value)
+ }
+ h.browserWindow.dispatchEvent({type:'storage',key:erased,newValue:'1'})
+ for(const [key] of mine)assert.equal(store.getItem(key),null)
+ for(const [key,value] of others)assert.equal(store.getItem(key),value)
 })
 
 test('account erasure removes actual text/photo/voice draft shapes and attributed legacy JSON while preserving other owners and visitor-only originals',async()=>{

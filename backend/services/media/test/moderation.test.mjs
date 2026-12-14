@@ -53,6 +53,44 @@ async function fixture(t){
  return {pool,store,review,accounts,objects,create,row,approved,publish}
 }
 
+test('pending review pages use creation time, stable ties, and survive decisions on the cursor', async t => {
+ const f = await fixture(t)
+ const submit = async () => {
+  const media = await f.create()
+  return f.review.ensure(media.media, media.image)
+ }
+ // Keep the immutable timestamps for three existing cases identical.
+ await f.pool.query("ALTER TABLE media_moderation_cases ALTER COLUMN created_at SET DEFAULT '2026-01-02T00:00:00.001Z'")
+ const tied = [await submit(), await submit(), await submit()].sort((a,b) => a.id.localeCompare(b.id))
+ await f.pool.query("ALTER TABLE media_moderation_cases ALTER COLUMN created_at SET DEFAULT '2026-01-01T00:00:00.001Z'")
+ const oldest = await submit()
+ const ids = page => page.data.map(row => row.id)
+ const first = await f.review.list('pending', 2)
+ assert.deepEqual(ids(first), [oldest.id, tied[0].id])
+ assert.equal(first.meta.nextCursor, tied[0].id)
+ const approve = row => f.review.decide(row.id, randomUUID(), 1, {decision:'approve',reasonCode:'reviewed_safe'}, operator)
+ await approve(tied[0])
+ await f.pool.query("ALTER TABLE media_moderation_cases ALTER COLUMN created_at SET DEFAULT '2026-01-02T00:00:00.002Z'")
+ const latest = await submit()
+ const second = await f.review.list('pending', 2, first.meta.nextCursor)
+ assert.deepEqual(ids(second), [tied[1].id, tied[2].id])
+ const last = await f.review.list('pending', 2, second.meta.nextCursor)
+ assert.deepEqual(ids(last), [latest.id])
+ assert.equal(last.meta.nextCursor, null)
+ assert.deepEqual(ids(await f.review.list('pending', 2, latest.id)), [])
+ // An erased anchor can no longer be positioned. The API must require refresh
+ // rather than filtering by random UUID or silently claiming the queue is empty.
+ await f.pool.query('DELETE FROM media_objects WHERE id=$1', [tied[2].mediaId])
+ await assert.rejects(f.review.list('pending', 2, second.meta.nextCursor), {status:409,code:'CURSOR_EXPIRED'})
+ assert.deepEqual(ids(await f.review.list()), [oldest.id, tied[1].id, latest.id])
+ for(const row of [oldest, tied[1], latest]) await approve(row)
+ const approved = [oldest.id, tied[0].id, tied[1].id, latest.id].sort()
+ const history = await f.review.list('approved', 2)
+ assert.deepEqual(ids(history), approved.slice(0,2))
+ assert.equal(history.meta.nextCursor, approved[1])
+ assert.deepEqual(ids(await f.review.list('approved', 2, history.meta.nextCursor)), approved.slice(2))
+})
+
 test('normalized source review is private, concurrent/idempotent, policy-bound and verifies actual evidence bytes',async t=>{
  const f=await fixture(t),m=await f.create()
  const alternateImage={...m.image,objectKey:'ready/'+m.accountId+'/'+m.id+'/'+randomUUID()}

@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { I, NightCtx, useStatusTone } from '../ui'
 import { giftLedgerUsage } from '../serviceGifts'
+import { PurchaseEntry } from '../commerce/PurchaseEntry'
 import { giftServiceMessage, useGiftService } from './giftServiceContext'
 import { getGift } from './catalog'
 import { GiftIcon } from './GiftIcon'
@@ -58,7 +59,9 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
     <p className="asset-help">{service ? zh ? '邮资用于寄送虚拟礼物。每张基础赠礼券可寄一件不超过 8 邮资的基础礼物；购买记录可在「订单记录」中查看。' : 'Use postage to send virtual gifts. Each basic voucher covers one eligible gift worth up to 8 postage. See your purchases in Order history.' : zh ? '本机虚拟试用。邮资和赠礼券用于寄送虚拟礼物，无需真实付款。' : 'Postage and vouchers are saved on this device for virtual gifts. No real payment is involved.'}</p>
     {service && service.status !== 'ready' && <p className="asset-help" role="status">{service.status === 'loading' ? zh ? '正在读取资产…' : 'Loading assets…' : giftServiceMessage(service.error, zh)}{service.status === 'error' && <button onClick={() => void service.refresh()}>{zh ? '重试' : 'Retry'}</button>}</p>}
     {(onPurchase || onOrders) && <div className="asset-order-actions">
-      {onPurchase && <button type="button" onClick={onPurchase}>{import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service ? (zh ? '购买邮资' : 'Buy postage') : (zh ? '购买演示邮资' : 'Buy demo postage')}</button>}
+      {onPurchase && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service
+        ? <PurchaseEntry onOpen={onPurchase}>{zh ? '购买邮资' : 'Buy postage'}</PurchaseEntry>
+        : <button type="button" onClick={onPurchase}>{zh ? '购买演示邮资' : 'Buy demo postage'}</button>)}
       {onOrders && <button type="button" onClick={onOrders}>{zh ? '订单记录' : 'Order history'}</button>}
     </div>}
     <div className="asset-tabs" role="group" aria-label={zh ? '查看资产' : 'Account views'}>

@@ -63,7 +63,14 @@ export async function exportPeople(pool: Pool, accountId: string, scope: ExportS
     const reminderSettings=(await db.query('SELECT person_id AS "personId",enabled,time_zone AS "timeZone",version,next_check_at AS "nextCheckAt",updated_at AS "updatedAt" FROM person_reminder_settings WHERE account_id=$1 AND person_id=ANY($2::uuid[]) ORDER BY person_id',[accountId,persons.map(person=>person.id)])).rows
     const reminderNotifications=(await db.query('SELECT id,person_id AS "personId",kind,local_date::text AS "localDate",created_at AS "createdAt",read_at AS "readAt",version FROM person_reminder_notifications WHERE account_id=$1 AND person_id=ANY($2::uuid[]) ORDER BY created_at,id',[accountId,persons.map(person=>person.id)])).rows
     const voiceRefs=(await db.query(`SELECT v.draft_id AS "draftId",p.id AS "personId",v.voice_id AS "voiceId",v.media_version AS version,v.binding_version AS "bindingVersion",v.duration_ms AS "durationMs",v.mime_type AS "mimeType",v.byte_size AS "byteSize",v.sha256 FROM person_draft_voice v JOIN person_drafts d ON d.account_id=v.account_id AND d.id=v.draft_id LEFT JOIN persons p ON p.account_id=d.account_id AND p.source_draft_id=d.id WHERE v.account_id=$1 AND ((d.confirmed_at IS NULL AND d.expires_at>transaction_timestamp()) OR p.status='active') ORDER BY v.draft_id`,[accountId])).rows
-    const data = { persons, drafts, worlds, worldMovements,photoRefs,reminderSettings,reminderNotifications,voiceRefs }, serialized = JSON.stringify(data)
+    // A staged update is a selection, never evidence that an image can be read.
+    const photoUpdates=(await db.query(`SELECT u.draft_id AS "draftId",p.id AS "personId",u.state,
+      u.media_ids AS "mediaIds",u.created_at AS "createdAt"
+      FROM person_photo_updates u JOIN person_drafts d ON d.account_id=u.account_id AND d.id=u.draft_id
+      LEFT JOIN persons p ON p.account_id=d.account_id AND p.source_draft_id=d.id
+      WHERE u.account_id=$1 AND ((d.confirmed_at IS NULL AND d.expires_at>transaction_timestamp()) OR p.status='active')
+      ORDER BY u.draft_id`,[accountId])).rows
+    const data = { persons, drafts, worlds, worldMovements,photoRefs,photoUpdates,reminderSettings,reminderNotifications,voiceRefs }, serialized = JSON.stringify(data)
     if (Buffer.byteLength(serialized) > LIMIT) throw new PeopleError(413, 'EXPORT_TOO_LARGE', 'The export exceeds the supported size.')
     await db.query('COMMIT')
     return { schemaVersion: 1, domain: 'people' as const, accountId, capturedAt, revision: createHash('sha256').update(serialized).digest('hex'), data }
@@ -82,7 +89,7 @@ export async function erasePeople(pool: Pool, accountId: string, requestId: stri
       await db.query('COMMIT'); return { accountId, requestId, erasedAt: gate.erased_at.toISOString(), alreadyErased: true }
     }
     const erasedAt = (await db.query<{ erased_at: Date }>('UPDATE account_erasure_fences SET request_id=$2,erased_at=clock_timestamp() WHERE account_id=$1 RETURNING erased_at', [accountId, requestId])).rows[0].erased_at.toISOString()
-    for (const table of ['person_draft_voice','person_draft_voice_epochs','person_reminder_commands','person_reminder_notifications','person_reminder_settings','person_draft_commands', 'outbox_events', 'person_draft_media', 'person_world_movements', 'persons', 'person_previews', 'person_drafts']) await db.query('DELETE FROM ' + table + ' WHERE account_id=$1', [accountId])
+    for (const table of ['person_draft_voice','person_draft_voice_epochs','person_reminder_commands','person_reminder_notifications','person_reminder_settings','person_draft_commands', 'outbox_events', 'person_photo_updates', 'person_draft_media', 'person_world_movements', 'persons', 'person_previews', 'person_drafts']) await db.query('DELETE FROM ' + table + ' WHERE account_id=$1', [accountId])
     await db.query('COMMIT'); return { accountId, requestId, erasedAt, alreadyErased: false }
   } catch (error) { await db.query('ROLLBACK'); throw error } finally { db.release() }
 }

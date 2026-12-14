@@ -1,4 +1,6 @@
 import {readReferralsConfig} from './referrals-config.js'
+import { googleAndroidConfig } from './google-android.js'
+import { googleTrialEmails } from './google-proof.js'
 import {readReportConfig} from './report-dependencies.js'
 export const SESSION_SECONDS = 8 * 60 * 60
 export const ATTEMPT_SECONDS = 5 * 60
@@ -34,6 +36,7 @@ export function readConfig() {
   if (!secure && !loopback.has(host)) throw new Error('HTTP development service must bind to loopback')
   const socialFlag=(name:string)=>{const value=process.env[name]??'false';if(!['true','false'].includes(value))throw new Error('Invalid '+name);return value==='true'}
   const socialProviders={apple:socialFlag('OIDC_APPLE_ENABLED'),google:socialFlag('OIDC_GOOGLE_ENABLED'),wechat:socialFlag('OIDC_WECHAT_ENABLED')}
+  const googleAllowedEmails=googleTrialEmails(process.env.XIJIE_GOOGLE_TRIAL_ALLOWED_EMAILS)
   const nativeHandoffEnabled=socialFlag('OIDC_NATIVE_HANDOFF_ENABLED')
   // Logto may have a mock SMS connector even when phone verification is enabled.
   const smsDeliveryEnabled=socialFlag('OIDC_SMS_DELIVERY_ENABLED')
@@ -63,7 +66,8 @@ export function readConfig() {
   if (giftsServiceToken && !/^[0-9a-f]{64}$/i.test(giftsServiceToken)) throw new Error('Invalid XIJIE_GIFTS_SERVICE_TOKEN')
 
   return {
-    socialProviders,nativeHandoffEnabled,smsDeliveryEnabled,accountReader,
+    googleAndroid: googleAndroidConfig(process.env.OIDC_GOOGLE_WEB_CLIENT_ID?.trim(), process.env.OIDC_GOOGLE_ANDROID_CLIENT_ID?.trim()),
+    socialProviders,nativeHandoffEnabled,smsDeliveryEnabled,accountReader,googleAllowedEmails,
     referrals: readReferralsConfig(callback.origin),
     firstPartyExperience: process.env.OIDC_FIRST_PARTY_EXPERIENCE === 'true' ||
       (process.env.NODE_ENV !== 'production' && process.env.OIDC_FIRST_PARTY_EXPERIENCE !== 'false'),

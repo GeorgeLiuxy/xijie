@@ -102,7 +102,7 @@
   position: absolute;
   display: block;
   inset: -15% 0;
-  background: url('./brand/glass.png') center / contain no-repeat;
+  background: url('./brand/glass.webp') center / contain no-repeat;
   -webkit-mask: url('./auth/auth-launch-mask.svg') center / contain no-repeat;
   mask: url('./auth/auth-launch-mask.svg') center / contain no-repeat;
 }
@@ -163,6 +163,17 @@
 .auth-phone-row input { font-size: 17px; letter-spacing: .04em; }
 .auth-phone-row input::placeholder { font-size: 16px; letter-spacing: 0; }
 .auth-form .auth-primary { border-radius: 17px; }
+.auth-account-form { grid-template-columns: minmax(0,1fr); }
+.auth-account-form input::placeholder { color: var(--color-ink-soft); }
+.auth-account-receipt code { max-width: 21ch; margin-inline: auto; }
+@container auth (height >= 630px) {
+  .auth-root[data-stage=account] .auth-logo { --size: clamp(80px, 14cqh, 134px); }
+  .auth-root[data-stage=account] .auth-wordmark { font-size: clamp(30px, 4.6cqh, 41px); }
+  .auth-root[data-stage=account] .auth-identity { padding-block: 8px clamp(12px, 3cqh, 28px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .app-device-frame:not(.calm) :is(.auth-account,.auth-account-receipt) { animation: auth-enter-step .2s ease-out; }
+}
 .auth-form .auth-primary:disabled:not([aria-busy=true]) {
   background: linear-gradient(105deg, var(--color-sky-tint), var(--auth-idle));
   color: var(--auth-muted);
@@ -283,6 +294,9 @@
   line-height: 1.35;
 }
 .auth-alternatives { margin: 0 4% 24px; }
+.auth-more-methods { margin: 4px 0; text-align: center; }
+.auth-more-methods summary { width: fit-content; margin: auto; padding: 12px; cursor: pointer; color: var(--auth-muted); font-size: 14px; }
+.auth-more-methods .auth-alternatives > div { flex-wrap: wrap; }
 .auth-alternatives p {
   display: flex;
   align-items: center;
@@ -533,6 +547,82 @@
 .auth-guest-options button > svg:first-child { color: var(--auth-accent); }
 .auth-guest-options span { flex: 1; font-size: 1rem; font-weight: 500; }
 .auth-guest-options small { display: block; margin-top: 3px; color: var(--auth-muted); font-size: .8125rem; font-weight: normal; }
+.auth-guest-welcome h2 {
+  margin: 0 0 14px;
+  font-size: 1.125rem;
+  line-height: 1.5;
+  font-weight: 600;
+  text-align: center;
+}
+.auth-guest-welcome .auth-guest-options {
+  border: 1px solid var(--auth-line);
+  border-radius: 26px;
+  background: var(--auth-surface);
+  padding: 0 18px;
+}
+.auth-guest-welcome button > svg:first-child {
+  box-sizing: content-box;
+  padding: 10px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--auth-accent) 10%, transparent);
+}
+.auth-guest-welcome button + button > svg:first-child {
+  color: var(--auth-danger);
+  background: color-mix(in srgb, var(--auth-danger) 10%, transparent);
+}
+/* Keep the brand and first action still when feedback appears. The space
+   above and below the legal links can shrink before the page has to scroll. */
+.auth-root[data-landing] .auth-body {
+  --entry-screen: 100vh;
+  --entry-height: calc(var(--entry-screen) - var(--app-status-height) - var(--app-safe-bottom) - var(--extra-row, 0px));
+}
+@supports (height: 1cqh) {
+  .auth-root[data-landing] .auth-body { --entry-screen: 100cqh; }
+}
+.auth-root[data-landing][data-stage=methods] .auth-body:has(.auth-more-methods) { --extra-row: 58px; }
+.auth-root[data-landing]:is([data-stage=methods], [data-stage=sms]) .auth-form,
+.auth-root[data-landing] :is(.auth-only-methods, .auth-sms) {
+  display: flex;
+  flex-flow: column;
+  flex: 1 0 auto;
+}
+.auth-root[data-landing]:is([data-stage=methods], [data-stage=sms]) .auth-form {
+  padding-bottom: calc(14px + var(--app-safe-bottom));
+}
+.auth-root[data-landing] :is(.auth-only-methods, .auth-sms) > .auth-legal { margin-top: auto; }
+.auth-root[data-landing] .auth-only-methods > .auth-primary {
+  margin-bottom: clamp(6px, .04 * var(--entry-height) - 16px, 14px);
+}
+.auth-root[data-landing] :is(.auth-only-methods, .auth-sms) > .auth-guest-links {
+  margin-block: clamp(0px, .04 * var(--entry-height) - 24px, 10px) clamp(4px, .06 * var(--entry-height) - 30px, 20px);
+}
+.auth-root[data-landing] :is(.auth-only-methods, .auth-sms) > .auth-alternatives {
+  margin-bottom: clamp(4px, .05 * var(--entry-height) - 25px, 18px);
+}
+.auth-root[data-landing][data-stage=methods] .auth-body::after {
+  content: '';
+  flex: 0 1 clamp(0px, .14 * var(--entry-height) - 70px, 62px);
+}
+.auth-root[data-landing][data-stage=sms] .auth-body::after {
+  content: '';
+  flex: 0 1 clamp(0px, .25 * var(--entry-height) - 186px, 25px);
+}
+@container auth (height >= 520px) {
+  .auth-root[data-landing][data-stage=methods] .auth-identity {
+    flex-direction: column;
+    gap: 0;
+    padding-block: clamp(8px, .24 * var(--entry-height) - 107px, 134px)
+                   clamp(16px, .18 * var(--entry-height) - 81px, 98px);
+  }
+  .auth-root[data-landing][data-stage=methods] .auth-logo {
+    --size: clamp(94px, .25 * var(--entry-height) - 25px, 198px);
+  }
+  .auth-root[data-landing][data-stage=methods] .auth-wordmark {
+    font-size: clamp(30px, .056 * var(--entry-height), 49px);
+    margin-top: clamp(5px, .012 * var(--entry-height), 10px);
+  }
+}
+.auth-root[data-landing] .auth-sms > .auth-primary + .auth-alternatives { margin-top: 20px; }
 .auth-provider-confirm .auth-provider-note { line-height: 1.6; font-size: .9375rem; padding: 6px 0 14px; }
 .auth-provider-confirm .auth-feedback { margin-block: .5rem; }
 .auth-root .auth-provider-confirm .auth-primary {

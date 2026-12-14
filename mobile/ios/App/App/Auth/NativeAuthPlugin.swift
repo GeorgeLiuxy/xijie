@@ -65,7 +65,7 @@ final class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getCapabilities(_ call: CAPPluginCall) {
         perform(call, fields: []) { _, _ in
-            call.resolve(["version": 1, "browserProviders": Self.providers,
+            call.resolve(["version": 1, "browserProviders": Self.providers, "googleLink": true,
                           "wechatNative": ["configured": false, "installed": false]])
         }
     }
@@ -73,7 +73,8 @@ final class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func prepare(_ call: CAPPluginCall) {
         perform(call, fields: ["provider", "purpose", "transport", "expectedSessionId", "previousAccountId"]) { origin, options in
             guard let provider = options["provider"] as? String, Self.providers.contains(provider),
-                  let purpose = options["purpose"] as? String, ["sign_in", "switch", "reauthenticate"].contains(purpose) else {
+                  let purpose = options["purpose"] as? String, ["sign_in", "switch", "reauthenticate", "link_google"].contains(purpose),
+                  purpose != "link_google" || provider == "google" else {
                 throw NativeAuthError.invalid
             }
             if let transport = options["transport"] {

@@ -418,6 +418,133 @@ test('a chat permission sheet opened before withdrawal on another device cannot 
   assert.equal(h.writes.length, 0)
 })
 
+function welcome(h, availability = true, production = true) {
+  h.metaTransform = meta => {
+    if (availability !== null) meta.directChatModelAvailable = availability
+    meta.requiresProductionModelConsent = production
+    meta.directTextProcessing = { ...meta.aiTextProcessing }
+    if (h.record(h.sessionId, 'ai_text_processing')?.grantScope === 'direct_chat') {
+      meta.aiTextProcessing = { allowed: false, authorizationVersion: meta.directTextProcessing.authorizationVersion }
+    }
+    return meta
+  }
+  return h.client(h.sessionId, new AbortController(), 'onboarding').api
+}
+
+test('first-use check reads just the signed-in account, ignores returning or revoked users and refuses missing evidence', async () => {
+  const h = await harness(), api = welcome(h)
+  assert.equal(await api.isFirstUse(), true)
+  assert.deepEqual(h.calls.map(call => call.path), ['/v1/accounts/me/consents?limit=1'])
+  assert.equal(h.calls[0].expectedSession, h.sessionId)
+  for (const change of [
+    meta => { delete meta.currentAuthorizationVersions.private_story_storage },
+    meta => { meta.currentAuthorizationVersions.private_photo_storage = 1 },
+    meta => { meta.currentDecisions.ai_text_processing = 'revoke' },
+  ]) {
+    h.metaTransform = meta => { change(meta); return meta }
+    assert.equal(await api.isFirstUse(), false)
+  }
+  h.beforeFetch = () => json([{ id: randomUUID() }], { currentAuthorizationVersions: {
+    privacy_notice: 0, private_story_storage: 0, ai_text_processing: 0,
+  }, currentDecisions: {} })
+  assert.equal(await api.isFirstUse(), false)
+  assert.equal(h.writes.length, 0)
+})
+
+test('first agreement covers only story storage and eligible direct text chat, with an optional production grant', async () => {
+  for (const production of [false, true]) {
+    const h = await harness(), api = welcome(h, true, production)
+    const shown = await api.load()
+    assert.equal(shown.directChatModelAvailable, true)
+    const purposes = ['privacy_notice', 'private_story_storage', 'ai_text_processing', ...(production ? ['production_model_execution'] : [])]
+    assert.deepEqual(Array.from(shown.documents, d => d.purpose), purposes)
+    assert.equal(h.writes.length, 0)
+    assert.equal((await api.grant(shown)).complete, true)
+    assert.equal(await api.isFirstUse(), false)
+    assert.deepEqual(h.writes.map(w => w.body.purpose), purposes)
+    assert.equal(h.writes[2].body.grantScope, 'direct_chat')
+    assert(h.writes.every(w => w.sessionId === h.sessionId && w.body.expectedAuthorizationVersion === 0))
+    assert.equal(h.calls.filter(c => c.path.startsWith('/v1/policies/') && !c.path.includes('/current')).length, purposes.length)
+    for (const scope of ['story', 'directChat']) {
+      const next = h.client(h.sessionId, new AbortController(), scope).api
+      assert.equal((await next.load()).complete, true)
+    }
+    assert.equal((await h.client().api.load()).allowed.ai_text_processing, false)
+    h.seed('ai_text_processing')
+    const existing = await api.load()
+    assert.equal((await api.grant(existing)).complete, true)
+    assert.equal(h.writes.length, purposes.length)
+    assert.equal(h.record(h.sessionId, 'ai_text_processing').grantScope, undefined)
+  }
+})
+
+test('unavailable or unsupported private chat yields just storage and does not expand when service turns on', async () => {
+  for (const availability of [false, null, 'unsupported']) {
+    const h = await harness(), api = welcome(h, availability)
+    if (availability === 'unsupported') h.metaTransform = meta => ({ ...meta, directChatModelAvailable: true })
+    const shown = await api.load()
+    assert.equal(shown.directChatModelAvailable, false)
+    assert.deepEqual(Array.from(shown.documents, d => d.purpose), ['privacy_notice', 'private_story_storage'])
+    welcome(h, true)
+    assert.equal((await api.grant(shown)).complete, true)
+    assert.deepEqual(h.writes.map(w => w.body.purpose), ['privacy_notice', 'private_story_storage'])
+  }
+})
+
+test('only-save choice survives a lost response and never grants chat when the sheet reopens', async () => {
+  const h = await harness(), api = welcome(h), shown = await api.load()
+  h.afterPost = () => { h.afterPost = undefined; throw TypeError('Lost storage receipt') }
+  await assert.rejects(api.grantStorage(shown), /Lost storage receipt/)
+  const resume = welcome(h)
+  assert.equal(await resume.isFirstUse(), true)
+  assert.equal((await resume.load()).directChatModelAvailable, false)
+  assert.equal((await resume.retry()).complete, true)
+  assert.equal(await resume.isFirstUse(), false)
+  assert.deepEqual(h.writes.map(w => w.body.purpose), ['privacy_notice', 'private_story_storage'])
+  assert.equal(h.calls.filter(c => c.method === 'POST')[1].key, h.writes[0].key)
+})
+
+test('first agreement rejects a change in eligibility, withdrawal or policy, and cannot move to a different session', async () => {
+  for (const mode of ['model', 'withdrawal', 'storage-policy', 'session']) {
+    const h = await harness(), api = welcome(h), shown = await api.load()
+    let submit = () => api.grant(shown)
+    if (mode === 'model') welcome(h, false)
+    if (mode === 'withdrawal') {
+      h.seed('privacy_notice')
+      h.seed('ai_text_processing')
+      h.record(h.sessionId, 'ai_text_processing').decision = 'revoke'
+    }
+    if (mode === 'storage-policy') {
+      h.policies.get('private_story_storage').version++
+      submit = () => api.grantStorage(shown)
+    }
+    if (mode === 'session') {
+      const other = randomUUID()
+      h.switchSession(other)
+      const next = h.client(other, new AbortController(), 'onboarding').api
+      submit = () => next.grant(shown)
+    }
+    await assert.rejects(submit(), e => e.code === 'CONSENT_CHANGED')
+    assert.equal(h.writes.length, 0)
+  }
+})
+
+test('interrupted first agreement cannot resume AI work once chat is unavailable or storage was withdrawn', async () => {
+  for (const mode of ['offline', 'withdraw']) {
+    const h = await harness(), api = welcome(h)
+    h.afterPost = call => { if (call.body.purpose === 'private_story_storage') throw TypeError('Lost response') }
+    await assert.rejects(api.grant(await api.load()), /Lost response/)
+    const next = welcome(h, mode !== 'offline')
+    if (mode === 'withdraw') {
+      h.seed('private_story_storage')
+      h.record(h.sessionId, 'private_story_storage').decision = 'revoke'
+    }
+    await assert.rejects(next.retry(), e => e.code === 'CONSENT_CHANGED')
+    assert.equal(next.hasPending, false)
+    assert.deepEqual(h.writes.map(w => w.body.purpose), ['privacy_notice', 'private_story_storage'])
+  }
+})
+
 test('photo-safety notice updates require a newly read explicit agreement without silently renewing any image or AI permission',async()=>{
  const h=await harness();h.seedAll();const {api}=h.client(),old=await api.load();assert.equal(old.complete,true)
  const updated=['privacy_notice','private_photo_storage','private_person_photo_storage','gift_delivery_photo_storage','private_chat_photo_storage']
@@ -429,4 +556,32 @@ test('photo-safety notice updates require a newly read explicit agreement withou
  assert.equal(h.writes[0].body.purpose,'privacy_notice')
  for(const purpose of updated)assert.equal(h.record(h.sessionId,purpose).version,2)
  assert(h.writes.every(write=>write.body.expectedAuthorizationVersion===1))
+})
+
+test('a post photo choice grants only private post photo storage and never overrides a newer decision', async () => {
+  const h = await harness()
+  h.seed('privacy_notice')
+  h.seed('private_story_storage')
+  const { api } = h.client(undefined, undefined, 'postPhotos')
+  const shown = await api.load()
+  assert.deepEqual(Object.keys(shown.versions), ['privacy_notice', 'private_photo_storage'])
+  assert.equal((await api.grant(shown)).complete, true)
+  assert.deepEqual(h.writes.map(w => w.body.purpose), ['private_photo_storage'])
+  await assert.rejects(api.grant(shown), error => error.code === 'CONSENT_CHANGED')
+  assert.equal(h.writes.length, 1)
+})
+
+test('post photos never renew a changed privacy notice or override a pending withdrawal', async () => {
+  const h = await harness()
+  h.seedAll()
+  const { api } = h.client(undefined, undefined, 'postPhotos')
+  const purpose = 'private_photo_storage', policy = h.policies.get(purpose)
+  const body = { purpose, policyId: policy.id, version: policy.version, expectedAuthorizationVersion: 1, decision: 'revoke' }
+  h.store.setItem(h.legacyKey(h.sessionId, purpose), JSON.stringify({ decision: 'revoke', steps: [{ key: randomUUID(), body }] }))
+  const shown = await api.load()
+  assert.equal(shown.complete, false)
+  await assert.rejects(api.grant(shown), error => error.code === 'POST_PHOTO_PENDING_PERMISSION')
+  h.policies.get('privacy_notice').version++
+  await assert.rejects(api.load(), error => error.code === 'POST_STORAGE_REQUIRED')
+  assert.equal(h.writes.length, 0)
 })

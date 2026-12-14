@@ -450,7 +450,7 @@ body {
   content: '';
   width: 84px;
   aspect-ratio: 1;
-  background: url('./brand/glass.png') center / cover;
+  background: url('./brand/glass.webp') center / cover;
   border-radius: 24%;
 }
 @media (prefers-color-scheme: dark) {

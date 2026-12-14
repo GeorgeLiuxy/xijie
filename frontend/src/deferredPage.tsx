@@ -7,7 +7,16 @@ export function deferredPage<Props extends PageExit>(load: () => Promise<Compone
   let resolved: ComponentType<Props> | undefined
   let pending: Promise<ComponentType<Props>> | undefined
 
-  return function DeferredPage(props: Props) {
+  function preload() {
+    if (resolved) return Promise.resolve(resolved)
+    pending ??= load().then(component => {
+      resolved = component
+      return component
+    }).finally(() => { pending = undefined })
+    return pending
+  }
+
+  function DeferredPage(props: Props) {
     const { lang } = useI18n()
     const [Page, setPage] = useState(() => resolved)
     const [attempt, setAttempt] = useState(0)
@@ -15,11 +24,7 @@ export function deferredPage<Props extends PageExit>(load: () => Promise<Compone
     useEffect(() => {
       if (Page) return
       let current = true
-      pending ??= load().then(component => {
-        resolved = component
-        return component
-      }).finally(() => { pending = undefined })
-      pending.then(component => { if (current) setPage(() => component) }, () => { if (current) setFailed(true) })
+      preload().then(component => { if (current) setPage(() => component) }, () => { if (current) setFailed(true) })
       return () => { current = false }
     }, [attempt, Page])
 
@@ -34,4 +39,5 @@ export function deferredPage<Props extends PageExit>(load: () => Promise<Compone
       </div>
     </div>
   }
+  return Object.assign(DeferredPage, { preload })
 }

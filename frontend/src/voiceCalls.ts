@@ -96,22 +96,67 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
  useEffect(()=>{
   if(!service||!conversationId)return
   const controller=new AbortController(),ids=new Map<string,number>(),records=new Map<string,VoiceCall>();let busy=false,cursor:string|null=null,loadedOlder=false
+  let timer = 0, activeCall = false, retry = false, queued = false
+  const visible = () => document.visibilityState !== 'hidden' && navigator.onLine !== false
+  function schedule() {
+    window.clearTimeout(timer)
+    if (controller.signal.aborted || busy || !visible()) return
+    timer = window.setTimeout(() => void read(), activeCall || retry ? 3000 : 30000)
+  }
   const read=async(older=false)=>{
-   if(busy||controller.signal.aborted||older&&!cursor)return;busy=true
+   if(busy||controller.signal.aborted||older&&!cursor||!visible())return
+   busy=true
+   window.clearTimeout(timer)
    if(older)setView(prior=>prior.key===key?{...prior,loading:true}:prior)
    try{
     const page=await request<{data:VoiceCall[];meta:{nextCursor:string|null}}>(service,'/v1/conversations/'+conversationId+'/call-sessions'+(older?'?after='+encodeURIComponent(cursor!):''),controller.signal,{},true)
     if(!Array.isArray(page.data)||page.data.length>100||page.data.some(c=>!validCall(c)||c.conversationId!==conversationId||c.personId!==service.personId)||!page.meta||!(page.meta.nextCursor===null||typeof page.meta.nextCursor==='string')||older&&page.meta.nextCursor===cursor)throw new Error('Invalid call records')
     if(controller.signal.aborted)return
+    if (!older) {
+      activeCall = page.data.some(call => !terminal(call))
+      retry = false
+    }
     if(older)loadedOlder=true
     if(older||!loadedOlder)cursor=page.meta.nextCursor
     for(const item of page.data)records.set(item.id,item)
     const messages:Msg[]=[...records.values()].filter(c=>c.startedAt&&c.endedAt&&c.durationSeconds!==null).map(c=>{if(!ids.has(c.id))ids.set(c.id,nid());return{id:ids.get(c.id)!,serverId:c.id,serverVersion:c.version,at:Date.parse(c.endedAt!),kind:'call',time:fmtTime(lang,new Date(c.endedAt!)),mode:'voice',secs:c.durationSeconds!,canSuggestMemory:false}})
     setView(prior=>prior.key===key&&prior.hasOlder===!!cursor&&!prior.loading&&!prior.error&&JSON.stringify(prior.messages)===JSON.stringify(messages)?prior:{key,messages,hasOlder:!!cursor,loading:false,error:''})
-   }catch(e){if(!controller.signal.aborted)setView(prior=>({key,messages:prior.key===key&&!(e instanceof VoiceRequestError&&[401,403,404].includes(e.status))?prior.messages:[],hasOlder:!!cursor,loading:false,error:isZh(lang)?'暂时无法读取通话记录，请稍后重试。':'Call records could not be loaded. Please try again.'}))}finally{busy=false}
+   } catch (e) {
+     if (controller.signal.aborted) return
+     const denied = e instanceof VoiceRequestError && [401,403,404].includes(e.status)
+     if (denied) { records.clear(); ids.clear(); cursor=null; loadedOlder=false; activeCall=false }
+     retry = !denied
+     setView(prior=>({key,messages:prior.key===key&&!denied?prior.messages:[],hasOlder:!!cursor,loading:false,error:isZh(lang)?'暂时无法读取通话记录，请稍后重试。':'Call records could not be loaded. Please try again.'}))
+   } finally {
+     busy = false
+     if (queued) { queued = false; void read() }
+     else schedule()
+   }
   }
-  loader.current={key,read};void read();const timer=window.setInterval(()=>{void read()},3000),changed=()=>{void read()};window.addEventListener('xijie:call-records-changed',changed)
-  return()=>{controller.abort();window.clearInterval(timer);window.removeEventListener('xijie:call-records-changed',changed);if(loader.current?.key===key)loader.current=undefined}
+  const refresh = () => {
+    if (!visible()) { window.clearTimeout(timer); return }
+    if (busy) queued = true
+    else void read()
+  }
+  const changed = (event: Event) => {
+    const target = (event as CustomEvent<{ conversationId?: string }>).detail?.conversationId
+    if (!target || target === conversationId) refresh()
+  }
+  loader.current={key,read}
+  void read()
+  window.addEventListener('xijie:call-records-changed',changed)
+  window.addEventListener('online', refresh)
+  window.addEventListener('offline', refresh)
+  document.addEventListener('visibilitychange', refresh)
+  return () => {
+    controller.abort()
+    window.clearTimeout(timer)
+    window.removeEventListener('xijie:call-records-changed',changed)
+    window.removeEventListener('online', refresh)
+    window.removeEventListener('offline', refresh)
+    document.removeEventListener('visibilitychange', refresh)
+    if (loader.current?.key === key) loader.current = undefined
+  }
  },[key,lang])
  const current=view.key===key?view:{messages:[],hasOlder:false,loading:false,error:''}
  return{...current,loadOlder:()=>loader.current?.key===key?loader.current.read(true):Promise.resolve()}

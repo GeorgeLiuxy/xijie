@@ -53,7 +53,7 @@ footer{margin-top:2rem;padding-top:1rem;border-top:1px solid var(--line)}
 `
 const styleHash = createHash('sha256').update(css).digest('base64')
 
-export function sendPublicPolicyPage(res: Response, page: Page, locale: PolicyLocale, notice: Notice) {
+export function sendPublicPolicyPage(res: Response, page: Page, locale: PolicyLocale, notice: Notice, selfService = false) {
   const policy = published(notice, locale)
   const zh = locale === 'zh-CN'
   const deletion = page === 'delete-account'
@@ -61,20 +61,29 @@ export function sendPublicPolicyPage(res: Response, page: Page, locale: PolicyLo
   const title = deletion ? (zh ? '申请注销西界账号' : 'Delete your Elynear account') : (zh ? '西界隐私政策' : 'Elynear Privacy Policy')
   const switchPage = '/v1/policies/' + (deletion ? 'privacy' : 'delete-account') + '?locale=' + locale
   const switchLabel = deletion ? (zh ? '阅读隐私政策' : 'Read the privacy policy') : (zh ? '申请注销账号' : 'Request account deletion')
+  const helpDesk = policy?.href === 'https://app.reunion.chat/privacy-help'
+  const helpLink = helpDesk && policy
+    ? `<a href="${escape(policy.href)}?locale=${locale}" rel="noreferrer">${zh ? '提交或查询隐私工单' : 'Open or check a privacy request'}</a>`
+    : ''
   let content: string
   if (!policy) {
     content = '<p>' + (zh ? '此页面暂时无法打开，请稍后再试。' : 'This page is temporarily unavailable. Please try again later.') + '</p>'
   } else if (!deletion) {
     const [heading, ...paragraphs] = policy.body.trimEnd().split('\n\n')
-    content = '<h1>' + escape(heading) + '</h1>' + paragraphs.map(text => '<p>' + escape(text) + '</p>').join('')
+    content = '<h1>' + escape(heading) + '</h1>' +
+      '<p><a href="' + switchPage + '">' + switchLabel + '</a>' + (helpLink ? ' · ' + helpLink : '') + '</p>' +
+      paragraphs.map(text => '<p>' + escape(text) + '</p>').join('')
   } else {
     const subject = zh ? '申请注销西界账号及删除相关资料' : 'Request to delete my Elynear account and associated data'
     const href = policy.href + (policy.email ? '?subject=' + encodeURIComponent(subject) : '')
     const action = policy.email ? (zh ? '撰写申请邮件' : 'Compose request email') : (zh ? '前往联系页面' : 'Open contact page')
     content = `<h1>${title}</h1>
+      ${selfService ? `<p>${zh ? '可直接使用浏览器。登录后请核对当前账号，重新验证身份并确认注销。仅打开此页不会删除资料。' : 'Use your browser to sign in, check the account, verify your identity and confirm deletion. Visiting this page does not delete anything.'}</p>
+      <a class="action" href="/?action=delete-account">${zh ? '前往核对账号' : 'Review my account'}</a>
+      <h2>${zh ? '无法登录？' : 'Can’t sign in?'}</h2>` : ''}
       <p>${zh ? '即使已经卸载西界，也可以通过以下渠道联系运营者。请发送“' + subject + '”，并按回复指引验证账号归属。'
         : 'Even if you have uninstalled the app, contact the operator below. Send “' + subject + '” and follow the reply to verify account ownership.'}</p>
-      <a class="action" href="${escape(href)}" rel="noreferrer">${action}</a>
+      ${helpLink || `<a${selfService ? '' : ' class="action"'} href="${escape(href)}" rel="noreferrer">${action}</a>`}
       <p>${escape(policy.contact)}</p>
       <p>${zh ? '请勿发送密码、验证码或私人回忆。打开链接不会自动提交申请或注销账号。'
         : 'Keep passwords, verification codes and personal memories private. Opening the link does not submit a request or delete your account.'}</p>

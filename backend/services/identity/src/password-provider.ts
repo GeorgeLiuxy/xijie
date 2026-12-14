@@ -22,7 +22,7 @@ export class PasswordMetadata {
   private async request(url:URL,init?:RequestInit){
     try{const response=await fetch(url,{...init,redirect:'error',signal:AbortSignal.timeout(8000)});if(!response.ok)throw unavailable();const value:unknown=await response.json();if(!record(value))throw unavailable();return value}catch{throw unavailable()}
   }
-  async policy(){
+  async capabilities(){
     const value=await this.request(new URL('/api/.well-known/sign-in-exp',this.config.issuer))
     if(!record(value.passwordPolicy)||!record(value.signIn)||!Array.isArray(value.signIn.methods)||!record(value.forgotPassword))throw unavailable()
     const raw=value.passwordPolicy
@@ -37,8 +37,12 @@ export class PasswordMetadata {
     const phoneMethods = value.signIn.methods.filter(v => record(v) && v.identifier === 'phone')
     const enabled = phoneMethods.some(v => v.password === true)
     const smsEnabled = this.config.smsDeliveryEnabled === true && phoneMethods.some(v => v.verificationCode === true)
-    return { enabled, smsEnabled, resetEnabled: enabled && this.config.smsDeliveryEnabled === true && value.forgotPassword.phone, policy }
+    const targets = Array.isArray(value.socialConnectors)
+      ? value.socialConnectors.filter(record).map(connector => connector.target).filter((target): target is string => typeof target === 'string')
+      : []
+    return { targets, phone: { enabled, smsEnabled, resetEnabled: enabled && this.config.smsDeliveryEnabled === true && value.forgotPassword.phone, policy } }
   }
+  async policy(){ return (await this.capabilities()).phone }
   async boundPhone(subject:string){
     const reader=this.config.accountReader
     if(!reader||!subject||subject.length>128)throw unavailable()

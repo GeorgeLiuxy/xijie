@@ -1,11 +1,14 @@
 import {
   RightsError,
   RightsStore,
+  hasErasureReceipt,
   type Dispatch,
   type RightsRow,
   type Snapshot,
 } from "./rights.js"
-import { RightsDependencies } from "./rights-provider.js"
+import { RightsDependencies, requireProviderDeletion } from "./rights-provider.js"
+import { GOOGLE_ISSUER } from "./google-proof.js"
+import { ACCOUNT_ISSUER } from "./account-credentials.js"
 import { rightsDomains } from './rights-config.js'
 export class RightsEngine {
   private stopping = false
@@ -39,23 +42,31 @@ export class RightsEngine {
           await this.snapshots(row, controller.signal),
         )
       else {
+        const identities = await this.store.prepareDeletion(row)
+        const external = identities.filter(identity => identity.issuer !== ACCOUNT_ISSUER && identity.issuer !== GOOGLE_ISSUER)
+        const providerDone = hasErasureReceipt(row, 'provider')
+        if (!providerDone) for (const identity of external)
+          requireProviderDeletion(this.store.config, identity)
         // This global gate runs before any domain is erased, including every
         // retry. An accepted deletion blocks new account financial activity.
         if(this.store.config.giftsUrl)await this.store.progress(row,'financialPreflight',await this.dependencies.financialPreflight(row,controller.signal))
         for (const domain of rightsDomains(this.store.config))
-          if (!row.progress[domain])
+          if (!hasErasureReceipt(row, domain))
             await this.store.progress(
               row,
               domain,
-              await this.dependencies.erase(domain, row, controller.signal),
+              { ...await this.dependencies.erase(domain, row, controller.signal),
+                requestId: row.id, accountId: row.account_id, domain },
             )
-        if (!row.progress.provider) {
-          for (const identity of await this.store.identities(row.account_id))
+        if (!providerDone) {
+          for (const identity of external) {
             await this.dependencies.deleteProviderIdentity(
               identity,
               controller.signal,
             )
+          }
           await this.store.progress(row, "provider", {
+            requestId: row.id, accountId: row.account_id, domain: 'provider',
             deletedAt: new Date().toISOString(),
           })
         }

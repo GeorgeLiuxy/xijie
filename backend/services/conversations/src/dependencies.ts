@@ -1,5 +1,6 @@
 import { parse, serialize } from "cookie"
 import type { ConversationConfig } from "./config.js"
+import type { InteractionPreference } from '../../../runtime/companion-cues.mjs'
 import {deliveryInput,receivedInput,type GiftDelivery,type ReceivedGift} from './gifts.js'
 import {decodeVirtualWorldContext,decodeWorldStages,type VirtualWorldContext,type WorldStage,type WorldStageRef} from './virtual-world.js'
 import {decodeGatherContext,type GatherContext} from './gather-context.js'
@@ -17,6 +18,7 @@ export type StorageContext = {
 export type WorldActionPermission=StorageContext&{historicalWorldEventsAllowed?:boolean}
 export type PhotoBinding={conversationId:string;clientMessageId:string;media:{id:string;version:number;mimeType:'image/webp';width:number;height:number;byteSize:number};expiresAt:string}
 export type SessionContext = {
+  enforcement?: { suspended: boolean; publishingRestricted: boolean }
   chatReplySpeech?:StorageContext
   voiceCalls?:StorageContext
   storyBranches?:StorageContext
@@ -36,6 +38,8 @@ export type SessionContext = {
 }
 export type AccountContext = {
   directChatModelAvailable?: boolean
+  directChatModelActivatedAt?: number
+  worldActionModelAvailable?: boolean
   chatReplySpeech?:StorageContext
   productionModelExecution?:StorageContext
   voiceCalls?:StorageContext
@@ -77,11 +81,11 @@ export type PersonContext = {
   accessVersion: number
   status: "active"
 }
-export type MemoryContext = { id: string; version: number; title: string; body: string }
+export type MemoryContext = { id: string; version: number; title: string; body: string; userPreference?: InteractionPreference }
 export type AutomaticMemoryContext = {
   id:string;version:number;body:string;topic:string;timeDescription:string;evidence:string
   sourceKind:'profile'|'message';sourceId:string;sourceVersion:number;sourceAuthor:'self'
-  reality:'user_reported'|'user_provided_profile';sourceCreatedAt:string;sourceSequence?:string
+  reality:'user_reported'|'user_provided_profile';sourceCreatedAt:string;sourceSequence?:string;userCorrectedAt?:string
   sources:{id:string;version:number}[]
 }
 export type MemoryUse = {kind:'cherished'|'automatic';id:string;version:number;sourceKind?:'profile'|'message';sourceId?:string;sourceVersion?:number;sources?:{id:string;version:number}[]}
@@ -114,6 +118,11 @@ const storage = (value: unknown): value is StorageContext =>
   (value as StorageContext).authorizationVersion >= 0 &&
   (!(value as StorageContext).allowed || (value as StorageContext).authorizationVersion > 0)
 const worldPermission=(value:unknown):value is WorldActionPermission=>storage(value)&&((value as WorldActionPermission).historicalWorldEventsAllowed===undefined||typeof (value as WorldActionPermission).historicalWorldEventsAllowed==='boolean')&&(!(value as WorldActionPermission).historicalWorldEventsAllowed||value.allowed)
+// Only discovery without a response can fall back to known chat inputs.
+// An upstream rejection, invalid document or failed reference check stays fatal.
+export class MemoryLookupTransportError extends ConversationError {
+  constructor() { super(503,'DEPENDENCY_UNAVAILABLE','The memory lookup did not return a response.') }
+}
 export class Dependencies implements ContextProvider {
   constructor(private readonly config: ConversationConfig) {}
   async resolveWorldStages(world:VirtualWorldContext,refs:WorldStageRef[]):Promise<WorldStage[]>{
@@ -130,6 +139,7 @@ export class Dependencies implements ContextProvider {
     origin: string,
     path: string,
     headers: Record<string, string> = {},
+    memoryLookup = false,
   ) {
     let response: Response
     try {
@@ -141,7 +151,12 @@ export class Dependencies implements ContextProvider {
           ...headers,
         },
       })
-    } catch {
+    } catch (error) {
+      const cause=error instanceof Error && error.cause && typeof error.cause==='object' && 'code' in error.cause ? error.cause.code : undefined
+      if (memoryLookup && error instanceof Error && (error.name==='TimeoutError' ||
+          ['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EAI_AGAIN','UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET'].includes(String(cause)))) {
+        throw new MemoryLookupTransportError()
+      }
       throw dependencyUnavailable()
     }
     if (response.status === 401) throw unauthorized()
@@ -188,6 +203,10 @@ export class Dependencies implements ContextProvider {
       (expected !== undefined && expected !== value.sessionId)
     )
       throw unauthorized()
+    const enforcement = value.enforcement
+    if (enforcement !== undefined && (!enforcement || typeof enforcement.suspended !== 'boolean' ||
+      typeof enforcement.publishingRestricted !== 'boolean')) throw dependencyUnavailable()
+    if (enforcement?.suspended) throw new ConversationError(403, 'ACCOUNT_SUSPENDED', 'Business access is temporarily suspended.')
     return value
   }
   async account(accountId: string): Promise<AccountContext> {
@@ -202,6 +221,9 @@ export class Dependencies implements ContextProvider {
       !Number.isSafeInteger(value.accessVersion) ||
       value.accessVersion < 1 ||
       (value.directChatModelAvailable !== undefined && typeof value.directChatModelAvailable !== 'boolean') ||
+      (value.worldActionModelAvailable !== undefined && typeof value.worldActionModelAvailable !== 'boolean') ||
+      (value.directChatModelActivatedAt !== undefined && (!Number.isSafeInteger(value.directChatModelActivatedAt) ||
+        value.directChatModelActivatedAt < 1 || value.directChatModelAvailable !== true)) ||
       !storage(value.storyStorage) ||
       !storage(value.aiTextProcessing) ||
       (value.directTextProcessing !== undefined && !storage(value.directTextProcessing)) ||
@@ -315,9 +337,10 @@ export class Dependencies implements ContextProvider {
     if (!this.config.memoriesOrigin) return []
     const search = new URLSearchParams({q: [...query].slice(0,160).join('')})
     const result = await this.get(this.config.memoriesOrigin, '/internal/v1/persons/'+personId+'/memories/context?'+search,
-      {'X-Xijie-Account-Id':accountId}) as {personId:string;memories:MemoryContext[]}
+      {'X-Xijie-Account-Id':accountId},true) as {personId:string;memories:MemoryContext[]}
     if (!result || result.personId!==personId || !Array.isArray(result.memories) || result.memories.length>8 || result.memories.some(value =>
-      !value || !uuid.test(value.id) || !Number.isSafeInteger(value.version) || value.version<1 || typeof value.title!=='string' || typeof value.body!=='string' || [...value.body].length>1200) || new Set(result.memories.map(value=>value.id)).size!==result.memories.length) throw dependencyUnavailable()
+      !value || !uuid.test(value.id) || !Number.isSafeInteger(value.version) || value.version<1 || typeof value.title!=='string' || typeof value.body!=='string' || [...value.body].length>1200 ||
+      value.userPreference!==undefined&&!['listen','ask','brief'].includes(value.userPreference)) || new Set(result.memories.map(value=>value.id)).size!==result.memories.length) throw dependencyUnavailable()
     return result.memories
   }
   async virtualWorld(accountId:string,personId:string):Promise<VirtualWorldContext>{
@@ -350,7 +373,7 @@ export class Dependencies implements ContextProvider {
   async automaticMemories(accountId:string,personId:string,query:string):Promise<AutomaticMemoryContext[]>{
     if(!this.config.memoriesOrigin)return []
     const params=new URLSearchParams({q:[...query].slice(0,160).join('')})
-    const result=await this.get(this.config.memoriesOrigin,'/internal/v1/persons/'+personId+'/automatic-memories/context?'+params,{'X-Xijie-Account-Id':accountId}) as {personId:string;entries:AutomaticMemoryContext[]}
+    const result=await this.get(this.config.memoriesOrigin,'/internal/v1/persons/'+personId+'/automatic-memories/context?'+params,{'X-Xijie-Account-Id':accountId},true) as {personId:string;entries:AutomaticMemoryContext[]}
     const ref=(value:{id:string;version:number})=>!!value&&uuid.test(value.id)&&Number.isSafeInteger(value.version)&&value.version>0
     const bounded=(value:unknown,max:number)=>typeof value==='string'&&[...value].length<=max&&!value.includes('\0')&&!/\p{Surrogate}/u.test(value)
     if(!result||result.personId!==personId||!Array.isArray(result.entries)||result.entries.length>8||new Set(result.entries.map(value=>value?.id)).size!==result.entries.length||result.entries.some(value=>!ref(value)||!bounded(value.body,600)||!bounded(value.topic,120)||!bounded(value.timeDescription,120)||!bounded(value.evidence,400)||!['profile','message'].includes(value.sourceKind)||!uuid.test(value.sourceId)||!Number.isSafeInteger(value.sourceVersion)||value.sourceVersion<1||value.sourceAuthor!=='self'||value.reality!==(value.sourceKind==='message'?'user_reported':'user_provided_profile')||!Number.isFinite(Date.parse(value.sourceCreatedAt))||value.sourceSequence!==undefined&&!/^[1-9][0-9]{0,18}$/.test(value.sourceSequence)||!Array.isArray(value.sources)||value.sources.length>7||value.sources.some(source=>!ref(source))||new Set(value.sources.map(source=>source.id)).size!==value.sources.length))throw dependencyUnavailable()

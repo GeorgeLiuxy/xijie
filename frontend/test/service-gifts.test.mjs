@@ -20,7 +20,7 @@ async function harness(fetcher,storage=new Map()){
  const states=[],refs=[],memos=[],effects=[],pending=[],listeners=new Map()
  const add=(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},remove=(name,fn)=>listeners.get(name)?.delete(fn)
  const runtime=vm.createContext({fetch:fetcher,crypto:globalThis.crypto,Headers,Response,AbortController,DOMException,URLSearchParams,setTimeout,clearTimeout,
-  document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove},window:{setInterval:()=>1,clearInterval(){},addEventListener:add,removeEventListener:remove},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
+  document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove},window:{setInterval(fn,ms){assert.equal(ms,5000);add('tick',fn);return fn},clearInterval(fn){remove('tick',fn)},addEventListener:add,removeEventListener:remove},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
  const synthetic=(names,values)=>new vm.SyntheticModule(names,function(){for(const name of names)this.setExport(name,values[name])},{context:runtime})
  const react=synthetic(['useState','useRef','useMemo','useEffect'],{
   useState(initial){const i=si++;if(!(i in states))states[i]=typeof initial==='function'?initial():initial;return [states[i],v=>{if(unmounted)afterUnmount++;states[i]=typeof v==='function'?v(states[i]):v}]},
@@ -31,7 +31,7 @@ async function harness(fetcher,storage=new Map()){
  const modules={react,'./i18n':synthetic(['WORLD_IDS'],{WORLD_IDS:['courtyard','tide','isles']}),'./model':synthetic(['nid'],{nid:()=>++uid})}
  const module=new vm.SourceTextModule(code,{context:runtime});await module.link(name=>modules[name]??Promise.reject(Error('Unexpected import '+name)));await module.evaluate()
  const flush=()=>{while(pending.length)pending.shift()()}
- return {api:module.namespace,storage,render(ctx,people=[],target,run=true){si=ri=mi=ei=0;const v=module.namespace.useServiceGifts(ctx,people,target);if(run)flush();return v},flush,dispatch(name){for(const fn of [...(listeners.get(name)??[])])fn()},get afterUnmount(){return afterUnmount},unmount(){unmounted=true;effects.forEach(e=>e?.cleanup?.())}}
+ return {api:module.namespace,storage,document:runtime.document,render(ctx,people=[],target,run=true,watchAssets=true,watchRecords=true){si=ri=mi=ei=0;const v=module.namespace.useServiceGifts(ctx,people,target,watchAssets,watchRecords);if(run)flush();return v},flush,dispatch(name){for(const fn of [...(listeners.get(name)??[])])fn()},get afterUnmount(){return afterUnmount},unmount(){unmounted=true;effects.forEach(e=>e?.cleanup?.())}}
 }
 function transport(f,options={}){
  return async(path,init)=>{
@@ -49,6 +49,85 @@ function transport(f,options={}){
  }
 }
 const input=(f,source='reward')=>({requestId:randomUUID(),target:{id:71,identity:f.personId,name:'合成TA',world:'courtyard',audience:'person'},giftId:'flowers',quantity:1,note:'合成赠言',source})
+
+test('home checks notices only, and a delayed preview cannot overwrite the newly opened inbox',async()=>{
+ const f=fixture(),ctx=context(),gift=receivedFixture(f),notice=notificationFixture(f,gift),gate=defer(),calls=[]
+ const fetcher=transport(f,{received:()=>[gift],notifications:()=>[notice]})
+ const h=await harness((path,init)=>{calls.push(path.split('?')[0]);return calls.length===2?gate.promise:fetcher(path,init)})
+ const home=()=>h.render(ctx,[f.person],undefined,true,false,false)
+ const inbox=()=>h.render(ctx,[f.person],undefined,true,false,true)
+ home();await settle();assert.equal(home().unreadCount,1)
+ h.dispatch('tick');await settle()
+ assert.deepEqual(calls,['/v1/notifications','/v1/notifications'])
+ inbox();await settle()
+ assert.equal(inbox().state.received[0].id,gift.id)
+ gate.resolve(deny(403,'GIFT_RETURN_PERMISSION_REQUIRED'));await settle()
+ assert.equal(inbox().unreadCount,1)
+ assert.equal(inbox().state.received[0].id,gift.id)
+ home();await settle()
+ h.document.visibilityState='hidden';h.dispatch('visibilitychange')
+ const before=calls.length
+ h.document.visibilityState='visible';h.dispatch('visibilitychange');await settle();h.dispatch('focus');await settle()
+ assert.deepEqual(calls.slice(before),['/v1/notifications'])
+ h.dispatch('xijie:consents-changed')
+ assert.equal(home().state.received?.length??0,0)
+ h.unmount()
+})
+
+test('chat polls only live records, publishes changes and refreshes assets on entry or payment',async()=>{
+ const f=fixture(),ctx=context(),r=receivedFixture(f),n=notificationFixture(f,r),calls=[]
+ let arrived=false,balance=4
+ const fetcher=transport(f,{balance:()=>balance,received:()=>arrived?[r]:[],notifications:()=>arrived?[n]:[]})
+ const h=await harness((path,init)=>{calls.push(path);return fetcher(path,init)})
+ const chat=()=>h.render(ctx,[f.person],undefined,true,false)
+ chat(); await settle()
+ const first=chat()
+ assert.deepEqual(calls.map(path=>path.split('?')[0]).sort(),['/v1/gift-deliveries','/v1/notifications','/v1/received-gifts'])
+ h.dispatch('tick');await settle(); assert.equal(chat().state,first.state)
+ arrived=true;h.dispatch('tick');await settle()
+ assert.equal(chat().unreadCount,1);assert.equal(chat().state.received[0].id,r.id)
+ assert(!calls.some(path=>path.startsWith('/v1/wallet')||path.startsWith('/v1/gift-catalog')))
+ h.render(ctx,[f.person]);await settle()
+ assert.equal(h.render(ctx,[f.person]).state.entitlements['return-stamp'],4)
+ h.render(ctx,[f.person],f.personId);await settle()
+ assert(calls.some(path=>path.includes('personId='+f.personId)))
+ chat();balance=7;await chat().refresh()
+ assert.equal(chat().state.entitlements['return-stamp'],7)
+ assert.equal(calls.filter(path=>path==='/v1/wallet').length,3)
+ assert.equal(calls.filter(path=>path.startsWith('/v1/wallet/ledger?')).length,3)
+ h.unmount()
+})
+
+test('slow background reads finish across ticks, hidden tabs pause, resume and reconnect coalesce',async()=>{
+ const f=fixture(),ctx=context(),gate=defer(),fetcher=transport(f)
+ let calls=0,blocked=true
+ const h=await harness((path,init)=>{calls++;return blocked&&path.startsWith('/v1/gift-deliveries?')?gate.promise:fetcher(path,init)})
+ const chat=()=>h.render(ctx,[f.person],undefined,true,false)
+ chat();h.dispatch('tick');h.dispatch('focus');await settle();assert.equal(calls,3)
+ gate.resolve(json([]));blocked=false;await settle();assert.equal(chat().receivedStatus,'ready')
+ h.document.visibilityState='hidden';h.dispatch('visibilitychange');h.dispatch('tick');h.dispatch('online')
+ assert.equal(calls,3)
+ h.document.visibilityState='visible';h.dispatch('visibilitychange');h.dispatch('focus');await settle();assert.equal(calls,6)
+ h.dispatch('online');await settle();assert.equal(calls,9)
+ h.unmount();h.dispatch('tick');h.dispatch('online');assert.equal(calls,9)
+})
+
+test('quick tab switches reuse an in-flight wallet, but a new recipient requests their own catalog',async()=>{
+ const f=fixture(),ctx=context(),gate=defer(),calls=[]
+ const h=await harness(transport(f,{catalog:path=>{
+  calls.push(path)
+  return path.includes('personId=')?json([definition]):gate.promise
+ }}))
+ h.render(ctx,[f.person])
+ h.render(ctx,[f.person],undefined,true,false)
+ h.render(ctx,[f.person])
+ assert.equal(calls.length,1)
+ h.render(ctx,[f.person],f.personId);await settle()
+ assert.equal(calls.length,2);assert(calls[1].includes('personId='+f.personId))
+ gate.resolve(json([]));await settle()
+ assert.equal(h.render(ctx,[f.person],f.personId).catalog[0].id,definition.id)
+ h.unmount()
+})
 
 test('new real gift account has authoritative zero balances and never adopts the preview initial 120',async()=>{
  const f=fixture(),ctx=context(),h=await harness(transport(f,{balance:()=>0}));let service=h.render(ctx,[f.person],f.personId);await service.refresh();service=h.render(ctx,[f.person],f.personId)

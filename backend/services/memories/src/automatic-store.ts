@@ -1,8 +1,10 @@
 import {createHash,randomUUID} from 'node:crypto'
 import type {Pool,PoolClient} from 'pg'
-import {MemoryError,conflict,forbidden,notFound,unavailable,uuid} from './contracts.js'
+import {MemoryError,conflict,forbidden,invalid,notFound,unavailable,uuid} from './contracts.js'
 import {validPurposeContext} from './dependencies.js'
-import {evidenceScore,evidenceTerms,normalize} from './search.js'
+import {chatEvidenceMatcher,chatEvidenceQuery,evidenceMatcher,evidenceTerms,normalize} from './search.js'
+import {selectContext,type SemanticRecall} from './semantic.js'
+import {equivalentFactBodies,keepAutomaticFact,skipAutomaticSource} from './automatic-quality.js'
 import {AutomaticError,type AutoDependencies,type AutoEntry,type AutomaticCorrection,type AutomaticDispatch,type AutomaticFact,type AutomaticJob,type AutomaticOrigin,type AutomaticQueueSender,type AutomaticRef,type AutomaticSnapshot,type AutomaticSourceEvent,type AutomaticSourceKind} from './automatic-contracts.js'
 
 type SourceRow={id:string;account_id:string;person_id:string;source_kind:AutomaticSourceKind;source_id:string;source_version:number;state:'active'|'removed'|'blocked';source_created_at:Date;source_sequence:string|null;version:number}
@@ -22,6 +24,7 @@ const dto=(row:EntryRow):AutoEntry=>({
 })
 const managedDto=(row:EntryRow)=>({
  id:row.id,personId:row.person_id,version:row.version,body:row.corrected_body??row.body,topic:row.corrected_topic??row.topic,
+ ...(row.state==='withdrawn'?{stopped:true}:{}),
  source:{kind:row.source_kind,excerpt:row.evidence,createdAt:row.source_created_at.toISOString()},userCorrected:!!row.corrected_at
 })
 const versionConflict=()=>new MemoryError(412,'VERSION_CONFLICT','This automatic memory changed. Reload and review it first.')
@@ -36,14 +39,16 @@ const laterThan=(source:AutomaticSnapshot['source'],entry:AutoEntry)=>entry.user
  :source.kind==='profile'&&entry.sourceKind==='profile'&&source.id===entry.sourceId?source.version>entry.sourceVersion:Date.parse(source.createdAt)>Date.parse(entry.sourceCreatedAt)
 
 export class AutomaticMemoryStore{
- constructor(readonly pool:Pool,readonly dependencies:AutoDependencies,private readonly queue?:AutomaticQueueSender){}
- private async transaction<T>(accountId:string,run:(db:PoolClient)=>Promise<T>):Promise<T>{
+ constructor(readonly pool:Pool,readonly dependencies:AutoDependencies,private readonly queue?:AutomaticQueueSender,private readonly semantic?:SemanticRecall){}
+ private async transaction<T>(accountId:string,run:(db:PoolClient)=>Promise<T>,valid?:()=>boolean):Promise<T>{
   const db=await this.pool.connect()
   try{
    await db.query('BEGIN')
    const gate=(await db.query<{erased_at:Date|null}>('INSERT INTO memory_account_write_gates(account_id) VALUES($1) ON CONFLICT(account_id) DO UPDATE SET account_id=EXCLUDED.account_id RETURNING erased_at',[accountId])).rows[0]
    if(gate.erased_at)throw notFound()
-   const result=await run(db);await db.query('COMMIT');return result
+   const result=await run(db)
+   if(valid && !valid())throw new AutomaticError('MODEL_EXECUTION_UNAVAILABLE',false)
+   await db.query('COMMIT');return result
   }catch(error){await db.query('ROLLBACK');throw error}finally{db.release()}
  }
  private async access(accountId:string,personId:string){
@@ -148,7 +153,7 @@ export class AutomaticMemoryStore{
  async fail(job:AutomaticJob,code:string,retryable=false,state:'failed'|'blocked'='failed'){
   return this.transaction(job.account_id,async db=>(await db.query("UPDATE automatic_memory_jobs SET state=$4,failure_code=$5,retryable=$6,lease_until=NULL,attempt_id=NULL,finished_at=GREATEST(created_at,clock_timestamp()),updated_at=GREATEST(updated_at,clock_timestamp()),version=version+1 WHERE id=$1 AND state='running' AND attempt_id=$2 AND dispatch_generation=$3",[job.id,job.attempt_id,job.dispatch_generation,state,code,state==='failed'&&retryable&&job.attempt_count<3])).rowCount===1)
  }
- async complete(job:AutomaticJob,facts:AutomaticFact[],usedSnapshot:AutomaticSnapshot){
+ async complete(job:AutomaticJob,facts:AutomaticFact[],usedSnapshot:AutomaticSnapshot,validatePolicy?:()=>boolean){
   if(!this.validSnapshot(job,usedSnapshot))throw changed()
   const current=await this.snapshot(job.account_id,job.person_id,job.source_kind,job.source_id,job.source_created_at.toISOString())
   if(!this.validSnapshot(job,current))throw changed()
@@ -170,20 +175,46 @@ export class AutomaticMemoryStore{
      [job.account_id,job.person_id,usedIds])).rows
     if(rows.length!==usedIds.length||rows.some(row=>row.version!==allowed.get(row.id)?.version))throw changed()
    }
-   // Supersession tombstones are never reactivated when a later source is removed.
+   // The account write gate serializes this check with controls and concurrent
+   // completions. The model only saw a bounded window, so search all prior
+   // entries, including previous corrections and stopped notes, before insert.
+   let saved=0
    for(const [index,fact]of facts.entries()){
+    if(skipAutomaticSource(current.source.body)||!keepAutomaticFact(fact))continue
+    const repeated=await db.query(`SELECT 1 FROM automatic_memory_entries e
+     CROSS JOIN (SELECT ARRAY(SELECT automatic_fact_key($1,$2,$3,variant,$5) FROM unnest($4::text[]) AS variant) AS candidates) AS incoming
+     WHERE e.account_id=$1 AND e.person_id=$2 AND e.source_kind=$3
+       AND (e.suppressed_keys && incoming.candidates
+         OR (e.account_access_version=$6 AND e.person_access_version=$7
+           AND e.authorization_version=$8 AND e.ai_authorization_version=$9
+           AND e.state IN ('active','superseded') AND e.fact_key=ANY(incoming.candidates)
+           AND (e.state='active' OR NOT $10::boolean)))
+     LIMIT 1`,[job.account_id,job.person_id,job.source_kind,equivalentFactBodies(job.source_kind,fact.body),fact.timeDescription.trim(),
+       job.account_access_version,job.person_access_version,job.authorization_version,job.ai_authorization_version,
+       fact.supersedes.length>0])
+    if(repeated.rowCount)continue
     const entry=(await db.query<{id:string}>(`INSERT INTO automatic_memory_entries(account_id,person_id,source_record_id,generation_job_id,fact_index,source_kind,source_id,source_version,reality,source_created_at,source_sequence,sources,topic,body,evidence,time_description,person_access_version,account_access_version,authorization_version,ai_authorization_version)
      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,[job.account_id,job.person_id,job.source_record_id,job.id,index,job.source_kind,job.source_id,job.source_version,job.source_kind==='profile'?'user_provided_profile':'user_reported',job.source_created_at,job.source_sequence,JSON.stringify(job.context_refs),fact.topic.trim(),fact.body.trim(),fact.evidence,fact.timeDescription.trim(),job.person_access_version,job.account_access_version,job.authorization_version,job.ai_authorization_version])).rows[0]
+    saved++
     for(const id of fact.supersedes)await db.query("UPDATE automatic_memory_entries SET state='superseded',superseded_by=$2,version=version+1,state_changed_at=GREATEST(created_at,clock_timestamp()),updated_at=GREATEST(updated_at,clock_timestamp()) WHERE id=$1 AND state='active'",[id,entry.id])
    }
-   await db.query("UPDATE automatic_memory_jobs SET state='succeeded',entry_count=$2,lease_until=NULL,attempt_id=NULL,retryable=false,failure_code=NULL,finished_at=GREATEST(created_at,clock_timestamp()),updated_at=GREATEST(updated_at,clock_timestamp()),version=version+1 WHERE id=$1",[job.id,facts.length]);return true
-  })
+   await db.query("UPDATE automatic_memory_jobs SET state='succeeded',entry_count=$2,lease_until=NULL,attempt_id=NULL,retryable=false,failure_code=NULL,finished_at=GREATEST(created_at,clock_timestamp()),updated_at=GREATEST(updated_at,clock_timestamp()),version=version+1 WHERE id=$1",[job.id,saved]);return true
+  },validatePolicy)
+ }
+ async deferBudget(job:AutomaticJob){
+  // Admission declined before transport. Retry the same evidence after a
+  // cooldown without spending one of its provider-failure recovery attempts.
+  return this.transaction(job.account_id,async db=>{await db.query(`UPDATE automatic_memory_jobs
+   SET state='queued',lease_until=NULL,attempt_id=NULL,started_at=NULL,attempt_count=attempt_count-1,
+       failure_code='MODEL_BUDGET_EXCEEDED',queued_at=clock_timestamp(),run_after=clock_timestamp()+interval '15 minutes',
+       updated_at=GREATEST(updated_at,clock_timestamp()),version=version+1
+   WHERE id=$1 AND state='running' AND attempt_id=$2 AND dispatch_generation=$3`,[job.id,job.attempt_id,job.dispatch_generation])})
  }
  async release(job:AutomaticJob){return this.transaction(job.account_id,async db=>{await db.query("UPDATE automatic_memory_jobs SET state='queued',lease_until=NULL,attempt_id=NULL,started_at=NULL,queued_at=clock_timestamp(),run_after=clock_timestamp(),updated_at=GREATEST(updated_at,clock_timestamp()),version=version+1 WHERE id=$1 AND state='running' AND attempt_id=$2 AND dispatch_generation=$3",[job.id,job.attempt_id,job.dispatch_generation])})}
- private async validRows(accountId:string,personId:string,rows:EntryRow[]){
+ private async validRows(accountId:string,personId:string,rows:EntryRow[],requiredState:'active'|'withdrawn'='active'){
   const {account,person}=await this.access(accountId,personId)
   if(!account.aiTextProcessing.allowed||account.aiTextProcessing.automaticMemoryAllowed!==true)return []
-  const eligible=rows.filter(row=>row.state==='active'&&row.account_id===accountId&&row.person_id===personId&&row.account_access_version===account.accessVersion&&row.person_access_version===person.accessVersion&&row.authorization_version===account.storyStorage.authorizationVersion&&row.ai_authorization_version===account.aiTextProcessing.authorizationVersion&&(row.source_kind!=='profile'||row.source_id===personId&&row.source_version===person.version))
+  const eligible=rows.filter(row=>row.state===requiredState&&row.account_id===accountId&&row.person_id===personId&&row.account_access_version===account.accessVersion&&row.person_access_version===person.accessVersion&&row.authorization_version===account.storyStorage.authorizationVersion&&row.ai_authorization_version===account.aiTextProcessing.authorizationVersion&&(row.source_kind!=='profile'||row.source_id===personId&&row.source_version===person.version))
   const refs=uniqueRefs(eligible.flatMap(row=>row.sources)),valid:AutomaticRef[]=[]
   for(let offset=0;offset<refs.length;offset+=64)valid.push(...await this.dependencies.validAutomaticRefs(accountId,personId,refs.slice(offset,offset+64)))
   const keys=new Set(valid.map(ref=>ref.id+':'+ref.version))
@@ -191,40 +222,64 @@ export class AutomaticMemoryStore{
   const latest=await this.access(accountId,personId)
   if(!latest.account.aiTextProcessing.allowed||latest.account.aiTextProcessing.automaticMemoryAllowed!==true||latest.account.aiTextProcessing.authorizationVersion!==account.aiTextProcessing.authorizationVersion||latest.account.storyStorage.authorizationVersion!==account.storyStorage.authorizationVersion||latest.account.accessVersion!==account.accessVersion||latest.person.accessVersion!==person.accessVersion||latest.person.version!==person.version)return []
   // An event or another extraction may invalidate local entries while source RPCs run.
-  const final=(await this.pool.query<{id:string;version:number}>("SELECT e.id,e.version FROM automatic_memory_entries e JOIN automatic_memory_sources s ON s.id=e.source_record_id WHERE e.account_id=$1 AND e.person_id=$2 AND e.id=ANY($3::uuid[]) AND e.state='active' AND s.state='active' AND s.source_version=e.source_version",[accountId,personId,result.map(row=>row.id)])).rows
+  const final=(await this.pool.query<{id:string;version:number}>(`SELECT e.id,e.version FROM automatic_memory_entries e JOIN automatic_memory_sources s ON s.id=e.source_record_id
+   WHERE e.account_id=$1 AND e.person_id=$2 AND e.id=ANY($3::uuid[]) AND e.state=$4 AND s.state='active' AND s.source_version=e.source_version
+    AND ($4='active' OR e.last_control_key IS NOT NULL AND e.erased_at IS NULL AND e.fact_key=ANY(e.suppressed_keys))`,
+    [accountId,personId,result.map(row=>row.id),requiredState])).rows
   const current=new Map(final.map(row=>[row.id,row.version]));return result.filter(row=>current.get(row.id)===row.version)
  }
  async context(accountId:string,personId:string,query='',limit=8):Promise<AutoEntry[]>{
+  const access=()=>this.access(accountId,personId)
+  const scope=await access(),{account,person}=scope
+  if(!account.aiTextProcessing.allowed||account.aiTextProcessing.automaticMemoryAllowed!==true)return []
+  // Extraction snapshots must remain deterministic while background indexing
+  // catches up. Only consumer reads (8 entries) use semantic ranking.
+  const lookup=limit===8?chatEvidenceQuery(query):query
+  const hits=this.semantic && limit===8 ? await this.semantic.search('automatic',accountId,personId,lookup,scope,access,async refs=>{
+   const candidates=await this.pool.query<EntryRow>('SELECT * FROM automatic_memory_entries WHERE account_id=$1 AND person_id=$2 AND id=ANY($3::uuid[])',[accountId,personId,refs.map(r=>r.id)])
+   const visible=await this.validRows(accountId,personId,candidates.rows)
+   return refs.filter(ref=>visible.some(e=>e.id===ref.id&&e.version===ref.version))
+  }):[]
   // Rank the entire visible history before applying the RPC/processing bound.
   // Parameters are literal substrings; SQL wildcard characters never become patterns.
   const normalized="regexp_replace(lower(normalize(COALESCE(e.corrected_body,e.body)||' '||COALESCE(e.corrected_topic,e.topic),NFKC)),'[^[:alnum:]]+',' ','g')"
   const rows=(await this.pool.query<EntryRow>(`SELECT e.* FROM automatic_memory_entries e JOIN automatic_memory_sources s ON s.id=e.source_record_id
    WHERE e.account_id=$1 AND e.person_id=$2 AND e.state='active' AND s.state='active' AND s.source_version=e.source_version
+   AND e.account_access_version=$6 AND e.person_access_version=$7 AND e.authorization_version=$8
+   AND e.ai_authorization_version=$9 AND (e.source_kind='message' OR (e.source_id=$2 AND e.source_version=$10))
    ORDER BY CASE WHEN $4::text<>'' AND strpos(${normalized},$4)>0 THEN 1 ELSE 0 END DESC,
+   (e.id=ANY($5::uuid[])) DESC,
    (SELECT count(*) FROM unnest($3::text[]) AS tokens(value) WHERE strpos(${normalized},tokens.value)>0) DESC,
-   e.source_created_at DESC,e.source_sequence DESC NULLS LAST,e.id DESC LIMIT 200`,[accountId,personId,evidenceTerms(query),normalize(query)])).rows
+   e.source_created_at DESC,e.source_sequence DESC NULLS LAST,e.id DESC LIMIT 200`,[accountId,personId,evidenceTerms(lookup),normalize(lookup),hits.map(h=>h.id),
+    account.accessVersion,person.accessVersion,account.storyStorage.authorizationVersion,account.aiTextProcessing.authorizationVersion,person.version])).rows
   const valid=await this.validRows(accountId,personId,rows)
-  const scored=query.trim()?valid.map(row=>({row,score:Math.max(evidenceScore(row.corrected_body??row.body,query),evidenceScore(row.corrected_topic??row.topic,query))})).sort((a,b)=>b.score-a.score):valid.map(row=>({row,score:0}))
-  return scored.slice(0,Math.min(24,limit)).map(value=>dto(value.row))
+  const match=limit===8?chatEvidenceMatcher(query):evidenceMatcher(query)
+  const score=(row:EntryRow)=>query.trim()?Math.max(match(row.corrected_body??row.body),match(row.corrected_topic??row.topic)):0
+  if(limit!==8)return valid.sort((a,b)=>score(b)-score(a)).slice(0,Math.min(24,limit)).map(dto)
+  valid.sort((a,b)=>b.source_created_at.getTime()-a.source_created_at.getTime())
+  return selectContext(valid,hits,8,score,row=>row.source_kind==='message'?(row.corrected_body??row.body):'',8,query).map(dto)
  }
- async managedList(accountId:string,personId:string,after:EntryCursor|undefined,limit:number){
+ async managedList(accountId:string,personId:string,after:EntryCursor|undefined,limit:number,stopped=false){
   const {account,person}=await this.access(accountId,personId)
   if(!account.aiTextProcessing.allowed||account.aiTextProcessing.automaticMemoryAllowed!==true)throw denied()
+  const state=stopped?'withdrawn':'active'
   const rows=(await this.pool.query<EntryRow>(`SELECT e.* FROM automatic_memory_entries e JOIN automatic_memory_sources s ON s.id=e.source_record_id
-   WHERE e.account_id=$1 AND e.person_id=$2 AND e.state='active' AND s.state='active' AND s.source_version=e.source_version
+   WHERE e.account_id=$1 AND e.person_id=$2 AND e.state=$11 AND s.state='active' AND s.source_version=e.source_version
+    AND ($11='active' OR e.last_control_key IS NOT NULL AND e.erased_at IS NULL AND e.fact_key=ANY(e.suppressed_keys))
     AND e.account_access_version=$3 AND e.person_access_version=$4 AND e.authorization_version=$5 AND e.ai_authorization_version=$6
     AND (e.source_kind='message' OR e.source_id=$2 AND e.source_version=$7)
     AND ($8::timestamptz IS NULL OR (e.source_created_at,e.id)<($8::timestamptz,$9::uuid))
    ORDER BY e.source_created_at DESC,e.id DESC LIMIT $10`,[accountId,personId,account.accessVersion,person.accessVersion,
-    account.storyStorage.authorizationVersion,account.aiTextProcessing.authorizationVersion,person.version,after?.at??null,after?.id??null,limit+1])).rows
+    account.storyStorage.authorizationVersion,account.aiTextProcessing.authorizationVersion,person.version,after?.at??null,after?.id??null,limit+1,state])).rows
   const page=rows.slice(0,limit),last=page.at(-1)
-  return {items:(await this.validRows(accountId,personId,page)).map(managedDto),
+  return {items:(await this.validRows(accountId,personId,page,state)).map(managedDto),
    next:rows.length>limit&&last?{at:last.source_created_at.toISOString(),id:last.id}:null}
  }
- async control(accountId:string,personId:string,id:string,key:string,expected:number,correction?:AutomaticCorrection){
+ async control(accountId:string,personId:string,id:string,key:string,expected:number,correction?:AutomaticCorrection,erase=false){
+  if(correction&&erase)throw invalid()
   const before=await this.access(accountId,personId)
   if(!before.account.aiTextProcessing.allowed||before.account.aiTextProcessing.automaticMemoryAllowed!==true)throw denied()
-  const fingerprint=hash([expected,correction??null])
+  const fingerprint=hash([expected,erase?'erase':correction??null])
   const select="SELECT e.*,s.state AS source_state,s.source_version AS current_source_version FROM automatic_memory_entries e JOIN automatic_memory_sources s ON s.id=e.source_record_id WHERE e.account_id=$1 AND e.person_id=$2 AND e.id=$3"
   type ManagedRow=EntryRow&{source_state:SourceRow['state'];current_source_version:number}
   const preview=(await this.pool.query<ManagedRow>(select,[accountId,personId,id])).rows[0]
@@ -236,7 +291,7 @@ export class AutomaticMemoryStore{
   if(retry&&preview.last_control_hash!==fingerprint)throw conflict()
   if(!retry){
    if(preview.version!==expected)throw versionConflict()
-   if(!(await this.validRows(accountId,personId,[preview])).length)throw notFound()
+   if(!(await this.validRows(accountId,personId,[preview],erase&&preview.state==='withdrawn'?'withdrawn':'active')).length)throw notFound()
   }
   const result=await this.transaction(accountId,async db=>{
    const row=(await db.query<ManagedRow>(select+' FOR UPDATE OF e',[accountId,personId,id])).rows[0]
@@ -244,19 +299,24 @@ export class AutomaticMemoryStore{
    if(row.last_control_key===key){
     if(row.last_control_hash!==fingerprint)throw conflict()
     if(row.version!==expected+1)throw versionConflict()
-    return {id,personId,version:row.version,state:row.state}
+    return {id,personId,version:row.version,state:row.state,...(erase?{erased:true}:{})}
    }
    if(row.version!==expected)throw versionConflict()
-   if(row.state!=='active'||row.source_state!=='active'||row.source_version!==row.current_source_version)throw notFound()
+   if((row.state!=='active'&&!(erase&&row.state==='withdrawn'))||row.source_state!=='active'||row.source_version!==row.current_source_version)throw notFound()
    const changed=(await db.query<{state:EntryRow['state'];version:number}>(`UPDATE automatic_memory_entries SET
-    corrected_topic=COALESCE($4,corrected_topic),corrected_body=COALESCE($5,corrected_body),
-    corrected_at=CASE WHEN $5::text IS NULL THEN corrected_at ELSE clock_timestamp() END,
+    suppressed_keys=CASE WHEN fact_key=ANY(suppressed_keys) THEN suppressed_keys ELSE array_append(suppressed_keys,fact_key) END,
+    erased_at=CASE WHEN $8 THEN clock_timestamp() ELSE erased_at END,
+    topic=CASE WHEN $8 THEN '–' ELSE topic END, body=CASE WHEN $8 THEN '–' ELSE body END,
+    evidence=CASE WHEN $8 THEN '–' ELSE evidence END, time_description=CASE WHEN $8 THEN '' ELSE time_description END,
+    corrected_topic=CASE WHEN $8 THEN NULL ELSE COALESCE($4,corrected_topic) END,
+    corrected_body=CASE WHEN $8 THEN NULL ELSE COALESCE($5,corrected_body) END,
+    corrected_at=CASE WHEN $8 THEN NULL WHEN $5::text IS NULL THEN corrected_at ELSE clock_timestamp() END,
     state=CASE WHEN $5::text IS NULL THEN 'withdrawn' ELSE state END,
     state_changed_at=CASE WHEN $5::text IS NULL THEN GREATEST(created_at,clock_timestamp()) ELSE state_changed_at END,
     last_control_key=$6,last_control_hash=$7,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp())
     WHERE account_id=$1 AND person_id=$2 AND id=$3 RETURNING state,version`,
-    [accountId,personId,id,correction?.topic??null,correction?.body??null,key,fingerprint])).rows[0]
-   return {id,personId,...changed}
+    [accountId,personId,id,correction?.topic??null,correction?.body??null,key,fingerprint,erase])).rows[0]
+   return {id,personId,...changed,...(erase?{erased:true}:{})}
   })
   const after=await this.access(accountId,personId)
   if(!after.account.aiTextProcessing.allowed||after.account.aiTextProcessing.automaticMemoryAllowed!==true)throw denied()
@@ -274,7 +334,7 @@ export class AutomaticMemoryStore{
  }
  async reconcileDeliveries(){
   if(!this.queue?.isPending)return
-  const rows=(await this.pool.query<AutomaticJob>("SELECT * FROM automatic_memory_jobs WHERE (state='queued' AND updated_at<clock_timestamp()-interval '5 seconds') OR (state='running' AND lease_until<=clock_timestamp()) OR (state='failed' AND retryable AND updated_at<clock_timestamp()-interval '10 seconds') ORDER BY updated_at LIMIT 50")).rows
+  const rows=(await this.pool.query<AutomaticJob>("SELECT * FROM automatic_memory_jobs WHERE (state='queued' AND run_after<=clock_timestamp() AND updated_at<clock_timestamp()-interval '5 seconds') OR (state='running' AND lease_until<=clock_timestamp()) OR (state='failed' AND retryable AND updated_at<clock_timestamp()-interval '10 seconds') ORDER BY updated_at LIMIT 50")).rows
   for(const previous of rows)try{await this.transaction(previous.account_id,async db=>{
    const row=(await db.query<AutomaticJob>('SELECT * FROM automatic_memory_jobs WHERE id=$1 FOR UPDATE',[previous.id])).rows[0]
    if(!row||row.version!==previous.version||!['queued','running','failed'].includes(row.state))return

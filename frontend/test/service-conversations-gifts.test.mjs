@@ -5,6 +5,7 @@ import {test} from 'node:test'
 import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
 const compile=async name=>ts.transpileModule(await readFile(new URL('../src/'+name,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
+const safetyCode=await compile('../../backend/services/conversations/src/conversation-safety.ts')
 const [giftCode,chatCode,textCode,mediaCode,photoCode,captureCode]=await Promise.all([compile('serviceGifts.ts'),compile('serviceConversations.ts'),compile('gifts/messageText.ts'),compile('serviceMedia.ts'),compile('serviceChatPhotos.ts'),compile('mobile/chatCapture.ts')])
 const response=data=>new Response(JSON.stringify({data,meta:{nextCursor:null,afterCursor:null}}))
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r))}
@@ -84,6 +85,7 @@ test('a rejected private text opens a scoped choice; agreeing keeps the same sen
 test('a pre-acceptance model shutdown returns an editable private draft and preserves its retry identity until text changes', async()=>{
  const f=fixture(),attempts=[]
  const h=await harness(async(path,init={})=>{
+  if(path==='/v1/accounts/me/consents?limit=1')return new Response(JSON.stringify({data:[],meta:{directChatModelAvailable:true}}))
   if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
   if(path.includes('/messages?'))return response([])
   if(path.endsWith('/messages')){attempts.push(JSON.parse(init.body));return new Response(JSON.stringify({error:{code:'MODEL_EXECUTION_UNAVAILABLE'}}),{status:409})}
@@ -93,12 +95,57 @@ test('a pre-acceptance model shutdown returns an editable private draft and pres
  await h.render(f.context).send('保留这个原句')
  const blocked=h.render(f.context)
  assert.equal(blocked.chatPermission,undefined);assert.equal(blocked.pendingText,'保留这个原句');assert.match(blocked.feedback.text,/没有发送/)
- await blocked.send('保留这个原句');assert.deepEqual(attempts[0],attempts[1])
+ await blocked.send('保留这个原句');assert.equal(attempts.length,1)
+ await blocked.replyNotice.recheck();assert.equal(attempts.length,1)
+ await h.render(f.context).send('保留这个原句');assert.deepEqual(attempts[0],attempts[1])
  h.render(f.context).editRejectedText()
  assert.equal(h.render(f.context).pendingText,undefined)
+ await h.render(f.context).replyNotice.recheck()
  await h.render(f.context).send('改过的新句')
  assert.equal(attempts[2].text,'改过的新句');assert.notEqual(attempts[1].clientMessageId,attempts[2].clientMessageId)
  h.unmount()
+})
+
+test('returning to a paused chat restores editing only until the next explicit send is in doubt', async () => {
+  const f = fixture(), storage = new Map(), writes = []
+  let available = true
+  const transport = async (path, init) => {
+    if (path === '/v1/accounts/me/consents?limit=1') return Response.json({ data: [], meta: {
+      directChatModelAvailable: available, directTextProcessing: {allowed:true}, aiTextProcessing: {allowed:false},
+    } })
+    if (path === '/v1/conversations') return response({id:f.conversationId,kind:'direct',personId:f.personId})
+    if (path.includes('/messages?')) return response([])
+    if (path.endsWith('/messages')) {
+      writes.push(JSON.parse(init.body))
+      if (writes.length === 1) { available = false; return error(409, 'MODEL_EXECUTION_UNAVAILABLE') }
+      throw Error('Unknown acceptance')
+    }
+    throw Error('Unexpected '+path)
+  }
+  let h = await harness(transport, storage)
+  h.render(f.context); await settle()
+  assert.equal(await h.render(f.context).send('原稿'), false)
+  h.unmount()
+  h = await harness(transport, storage)
+  h.render(f.context); await settle()
+  const draft = h.render(f.context)
+  assert.equal(draft.pendingText, '原稿')
+  assert.ok(draft.editRejectedText)
+  assert.equal(draft.replyNotice.draftOnly('原稿'), true)
+  assert.equal(draft.chatPermission, undefined)
+  available = true
+  await draft.replyNotice.recheck()
+  assert.equal(writes.length, 1)
+  assert.equal(await h.render(f.context).send('原稿'), false)
+  assert.deepEqual(writes[0], writes[1])
+  draft.editRejectedText()
+  h.unmount()
+  h = await harness(transport, storage)
+  h.render(f.context); await settle()
+  assert.equal(h.render(f.context).editRejectedText, undefined)
+  assert.ok(h.render(f.context).retryText)
+  assert.equal(h.render(f.context).pendingText, '原稿')
+  h.unmount()
 })
 
 test('storyline sends use a distinct transcript and preserve the exact branch after unknown acceptance',async()=>{
@@ -133,10 +180,61 @@ const fixture=()=>{
  const text={id:randomUUID(),conversationId,sequence:'3',kind:'text',text:'保留的普通文字',version:1,createdAt,author:{kind:'self'}}
  return {personId,conversationId,outgoing,incoming,text,context:{accountId:randomUUID(),sessionId:randomUUID(),personId,onUnauthorized(){}}}
 }
-async function harness(fetcher,storage=new Map(),nativeBridge){
+test('direct history overlaps opening but only publishes pages bound to the verified person and conversation',async t=>{
+ for(const mode of ['match','stale summary','wrong person','unmounted'])await t.test(mode,async()=>{
+  const f=fixture(),opening=defer(),reads=[]
+  const hint=mode==='stale summary'?randomUUID():f.conversationId
+  const ctx={...f.context,historyHint:hint}
+  const h=await harness(async(path,init)=>{
+   if(path==='/v1/conversations')return opening.promise
+   if(path.includes('/messages?')){
+    const id=path.split('/')[3]
+    reads.push([id,init.headers.get('X-Xijie-Expected-Session')])
+    return response([id===f.conversationId?f.text:{...f.text,id:randomUUID(),conversationId:id,text:'过期会话'}])
+   }
+   return response([])
+  })
+  h.render(ctx);await settle()
+  assert.deepEqual(reads,[[hint,ctx.sessionId]])
+  assert.equal(h.render(ctx).messages.length,0)
+  if(mode==='unmounted')h.unmount()
+  opening.resolve(response({kind:'direct',id:f.conversationId,personId:mode==='wrong person'?randomUUID():f.personId}))
+  await settle()
+  if(mode!=='unmounted'){
+   assert.deepEqual(Array.from(h.render(ctx).messages,m=>m.serverId),mode==='wrong person'?[]:[f.text.id])
+   h.unmount()
+  }
+  assert.deepEqual(reads,mode==='stale summary'?[[hint,ctx.sessionId],[f.conversationId,ctx.sessionId]]:[[hint,ctx.sessionId]])
+ })
+})
+
+test('losing authority before the binding returns discards speculative history even if the page is valid',async()=>{
+ const f=fixture(),opening=defer(),context={...f.context,historyHint:f.conversationId}
+ let reads=0
+ const h=await harness(async path=>{
+  if(path==='/v1/conversations')return opening.promise
+  if(path.includes('/messages?')){reads++;return response([f.text])}
+  return response([])
+ })
+ h.render(context);await settle()
+ assert.equal(reads,1)
+ h.dispatch('xijie:consents-changed')
+ opening.resolve(response({kind:'direct',id:f.conversationId,personId:f.personId}))
+ await settle()
+ assert.equal(h.render(context).messages.length,0)
+ h.unmount()
+})
+
+async function harness(fetcher,storage=new Map(),nativeBridge,network={onLine:true},clock){
  let si=0,ri=0,ei=0,uid=100;const states=[],refs=[],effects=[],pending=[],listeners=new Map()
  const add=(n,f)=>{const list=listeners.get(n)??new Set();list.add(f);listeners.set(n,list)},remove=(n,f)=>listeners.get(n)?.delete(f)
  const context=vm.createContext({fetch:fetcher,crypto:globalThis.crypto,Headers,Response,Blob,TextEncoder,atob,AbortSignal,AbortController,DOMException,URLSearchParams,setTimeout,clearTimeout,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{Capacitor:nativeBridge,setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
+ context.navigator=network
+ if(clock){
+  context.window.setTimeout=(fn,ms)=>{clock.set(fn,ms);return fn}
+  context.window.clearTimeout=fn=>clock.delete(fn)
+  clock.setVisibility=value=>{context.document.visibilityState=value;for(const fn of listeners.get('visibilitychange')??[])fn()}
+ }
  const synthetic=values=>new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v)},{context})
  const react=synthetic({useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,fn,cleanup:fn()}})},useMemo(fn){return fn()},useCallback(fn){return fn}})
  const imports={react,'./model':synthetic({nid:()=>++uid,fileToDataUrl:async file=>file.source}),'./i18n':synthetic({WORLD_IDS:['courtyard','tide','isles'],useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,fmtTime:()=> '00:00'})}
@@ -145,6 +243,8 @@ async function harness(fetcher,storage=new Map(),nativeBridge){
  const capture=new vm.SourceTextModule(captureCode,{context});await capture.link(n=>n==='../serviceChatPhotos'?photo:imports[n]);await capture.evaluate()
  const gifts=new vm.SourceTextModule(giftCode,{context});await gifts.link(n=>imports[n]);await gifts.evaluate();imports['./serviceGifts']=gifts
  const text=new vm.SourceTextModule(textCode,{context});await text.link(n=>imports[n]);await text.evaluate();imports['./gifts/messageText']=text
+ const safety=new vm.SourceTextModule(safetyCode,{context})
+ await safety.link(n=>imports[n]);await safety.evaluate();imports['../../backend/services/conversations/src/conversation-safety']=safety
  const chat=new vm.SourceTextModule(chatCode,{context});await chat.link(n=>imports[n]);await chat.evaluate()
  const personSource=await readFile(new URL('../src/person.tsx',import.meta.url),'utf8'),personAst=ts.createSourceFile('person.tsx',personSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),talk=personAst.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='TalkTab')
  const captureEffect=talk.body.statements.find(n=>ts.isExpressionStatement(n)&&ts.isCallExpression(n.expression)&&n.expression.expression.getText(personAst)==='useEffect'&&n.getText(personAst).includes('consumedCaptures.current.has'))
@@ -167,6 +267,10 @@ function photoTransport(f,{posted=()=>{},loseComplete=false}={}){
  const upload={id:f.slot,method:'PUT',url:'/v1/media/'+f.mediaId+'/uploads/'+f.slot,requiredHeaders:{'Content-Type':'image/jpeg'},expiresAt:'2099-01-01T00:00:00Z'}
  const fetcher=async(path,init={})=>{
   requests.push({path,method:init.method??'GET',body:typeof init.body==='string'?init.body:undefined,key:init.headers?.get?.('Idempotency-Key')})
+  if(path==='/v1/accounts/me/consents?limit=1'){
+   const granted={allowed:true,authorizationVersion:1}
+   return new Response(JSON.stringify({data:[],meta:{directChatModelAvailable:true,storyStorage:granted,chatPhotoStorage:granted,chatImageReplies:granted}}))
+  }
   if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
   if(path.includes('/messages?'))return response(rows)
   if(path==='/v1/media'){const input=JSON.parse(init.body);inputSize=input.byteSize;assert.equal(input.purpose,'conversation_attachment');assert.equal(input.target.kind,'conversation_message');assert.equal(input.target.conversationId,f.conversationId);f.photo.clientMessageId=input.target.id;return response({media:resource(),upload})}
@@ -492,6 +596,156 @@ test('confirmed sends retain visible history while the timeline refresh is delay
   }
 })
 
+test('opening an answered private transcript skips old jobs but still checks unanswered messages', async () => {
+  const f = photoFixture(), lookups = [], rows = [f.photo, f.reply]
+  for (let i = 0; i < 24; ++i) {
+    const generationJobId = randomUUID()
+    rows.push({ ...f.text, id: randomUUID(), sequence: String(6 + 2*i), generationJobId })
+    rows.push({ ...f.text, id: randomUUID(), sequence: String(7 + 2*i), generationJobId, author: f.reply.author })
+  }
+  const pendingId = randomUUID()
+  let reads = 0
+  const h = await harness(async path => {
+    if (path === '/v1/conversations') return response({ id: f.conversationId, kind: 'direct', personId: f.personId })
+    if (path.includes('/messages?')) { reads++; return page(rows) }
+    if (path.includes('/generation-jobs/')) {
+      lookups.push(path)
+      return response({ id: pendingId, state: 'running', version: 1 })
+    }
+    return page([])
+  })
+  h.render(f.context); await settle()
+  assert.equal(reads, 1)
+  assert.equal(h.render(f.context).messages.length, 50)
+  assert.deepEqual(lookups, [])
+  rows.push({ ...f.text, id: randomUUID(), sequence: '54', generationJobId: pendingId })
+  h.dispatch('focus'); await settle()
+  assert.equal(h.render(f.context).typing, true)
+  rows.push({ ...f.text, id: randomUUID(), sequence: '55', generationJobId: pendingId, author: f.reply.author })
+  h.dispatch('focus'); await settle()
+  assert.equal(h.render(f.context).typing, false)
+  assert.deepEqual(lookups, ['/v1/generation-jobs/' + pendingId])
+  h.unmount()
+})
+
+test('one foreground clock pauses in background and accelerates after an accepted send without duplicating job reads', async () => {
+  const f = fixture(), jobId = randomUUID(), clock = new Map(), gate = defer(), rows = []
+  let reads = 0, checks = 0
+  const h = await harness(async (path, init = {}) => {
+    if (path === '/v1/conversations') return response({ id: f.conversationId, kind: 'direct', personId: f.personId })
+    if (path.includes('/messages?')) { reads++; return page(rows) }
+    if (path.endsWith('/messages') && init.method === 'POST') {
+      const message = { ...f.text, ...JSON.parse(init.body), generationJobId: jobId }
+      rows.push(message)
+      return response({ message, generationJobId: jobId })
+    }
+    if (path.includes('/generation-jobs/')) {
+      checks++; await gate.promise
+      return response({ id: jobId, version: 1, state: 'running' })
+    }
+    return page([])
+  }, new Map(), undefined, { onLine: true }, clock)
+  const pollDelays = () => [...clock.values()].filter(delay => delay !== 10000)
+  h.render(f.context); await settle()
+  assert.deepEqual(pollDelays(), [5000])
+  clock.setVisibility('hidden'); h.dispatch('focus')
+  assert.equal(clock.size, 0)
+  clock.setVisibility('visible'); h.dispatch('focus'); await settle()
+  assert.equal(reads, 2)
+  assert.equal(await h.render(f.context).send('An afternoon'), true)
+  await settle()
+  assert.deepEqual(pollDelays(), [750])
+  const [poll] = [...clock.keys()].filter(fn => clock.get(fn) === 750)
+  clock.delete(poll); poll(); await settle()
+  assert.equal(checks, 1)
+  gate.resolve(); await settle()
+  assert.deepEqual(pollDelays(), [2000])
+  h.unmount()
+  assert.equal(clock.size, 0)
+})
+
+for (const completes of [true, false]) test('direct text checks are bounded and fetch only a committed reply, completes=' + completes, async () => {
+  const f = fixture(), jobId = randomUUID(), clock = new Map(), rows = []
+  let complete = false, reads = 0, sends = 0
+  const h = await harness(async (path, init = {}) => {
+    if (path === '/v1/conversations') return response({ id: f.conversationId, kind: 'direct', personId: f.personId })
+    if (path.includes('/messages?')) { reads++; return page(rows) }
+    if (path.endsWith('/messages') && init.method === 'POST') {
+      sends++
+      const message = { ...f.text, ...JSON.parse(init.body), generationJobId: jobId }
+      rows.push(message)
+      return response({ message, generationJobId: jobId })
+    }
+    if (path.endsWith(jobId)) return response({ id: jobId, version: 1, state: complete ? 'succeeded' : 'running' })
+    return page([])
+  }, new Map(), undefined, { onLine: true }, clock)
+  async function fire(delay) {
+    const fn = [...clock.keys()].find(item => clock.get(item) === delay)
+    assert.ok(fn)
+    clock.delete(fn); fn(); await settle()
+  }
+  h.render(f.context); await settle()
+  assert.equal(await h.render(f.context).send('An afternoon'), true)
+  await settle()
+  await fire(750)
+  const before = reads
+  await fire(450)
+  assert.equal(reads, before, 'status checks do not reload pending transcripts')
+  complete = completes
+  if (complete) rows.push({ ...f.text, id: randomUUID(), sequence: '55', text:'A reply', generationJobId: jobId, author: f.incoming.author })
+  await fire(450)
+  assert.equal(reads, before + Number(complete))
+  assert.equal(sends, 1)
+  assert.equal(h.render(f.context).typing, !complete)
+  assert.deepEqual([...clock.values()], [complete ? 5000 : 2000])
+  h.unmount()
+})
+
+test('late failure cannot overwrite a newer direct reply or leave a stale typing signal', async () => {
+  const f = fixture(), previous = defer(), rows = [], network = { onLine: true }
+  const first = randomUUID(), latest = randomUUID()
+  let progress = 'queued'
+  const h = await harness(async (path, init) => {
+    if (path === '/v1/conversations') return response({id:f.conversationId,kind:'direct',personId:f.personId})
+    if (path.includes('/messages?')) return response(rows)
+    if (path.endsWith('/messages')) {
+      const job = rows.length ? latest : first
+      const message = {...f.text, ...JSON.parse(init.body), id:randomUUID(), sequence:String(rows.length + 1), generationJobId:job}
+      rows.push(message)
+      return response({message, generationJobId:job})
+    }
+    if (path.endsWith(first)) return previous.promise
+    if (path.endsWith(latest)) return progress === 'timeout' ? error(503,'DEPENDENCY_UNAVAILABLE') : response({id:latest,state:progress,version:1})
+    return response([])
+  }, new Map(), undefined, network)
+  h.render(f.context); await settle()
+  assert.equal(await h.render(f.context).send('第一句'), true)
+  await settle()
+  assert.equal(h.render(f.context).replyProgress, 'waiting')
+  assert.equal(await h.render(f.context).send('第二句'), true)
+  await settle()
+  assert.equal(h.render(f.context).typing, false)
+  assert.equal(h.render(f.context).replyProgress, 'waiting')
+  progress = 'running'
+  h.dispatch('focus'); await settle()
+  assert.equal(h.render(f.context).typing, true)
+  network.onLine = false; h.dispatch('offline')
+  assert.equal(h.render(f.context).replyProgress, 'offline')
+  assert.equal(h.render(f.context).typing, false)
+  network.onLine = true; progress = 'timeout'
+  h.dispatch('online'); await settle()
+  assert.equal(h.render(f.context).replyProgress, 'syncing')
+  rows.push({...f.text, id:randomUUID(), sequence:'3', generationJobId:latest,
+    author:{kind:'persona',personId:f.personId,displayName:'合成TA',aiGenerated:true}})
+  h.dispatch('focus'); await settle()
+  assert.equal(h.render(f.context).replyProgress, undefined)
+  previous.resolve(response({id:first,state:'failed',version:1,failure:{code:'MODEL_REQUEST_FAILED',retryable:true}}))
+  await settle()
+  assert.equal(h.render(f.context).feedback, null)
+  assert.equal(h.render(f.context).messages.length, 3)
+  h.unmount()
+})
+
 test('an unavailable job lookup does not show typing when reopening saved replies', async () => {
   const f = photoFixture()
   const lookup = defer()
@@ -523,9 +777,11 @@ test('mixed photo history uses dedicated jobs, private proofs and exact source d
   if(init.method==='DELETE'){assert.equal(init.headers.get('If-Match'),'"v1"');removed=true;return response({id:f.photo.id,version:2,removedAt:f.text.createdAt})}
   throw Error('Unexpected request')
  })
+ const cleared=[];f.context.onRemoved=id=>cleared.push(id)
  h.render(f.context);await settle();let view=h.render(f.context);const photo=view.messages.find(m=>m.kind==='photo'),reply=view.messages.find(m=>m.serverId===f.reply.id)
  assert.equal(reply.generationKind,'photo_reply');assert.equal(reply.canSuggestMemory,false);assert.equal(photo.serverId,f.photo.id);assert.equal((await view.readPhoto(photo.id,photo.photo,new AbortController().signal)).size,4)
  assert.equal(await view.remove(photo),true);view=h.render(f.context);assert(!view.messages.some(m=>m.kind==='photo'));assert(view.messages.some(m=>m.serverId===f.reply.id))
+ assert.deepEqual(cleared,[f.photo.id])
  await assert.rejects(view.readPhoto(photo.id,photo.photo,new AbortController().signal),error=>error.code==='NOT_FOUND');h.unmount()
 })
 
@@ -577,8 +833,8 @@ test('a revoked source fences private content that arrives after its proof was i
 })
 
 test('real incoming and outgoing gift DTOs retain distinct directions and stable message UUIDs without ordinary generation',async()=>{
- const f=fixture(),paths=[];const h=await harness(async(path,init)=>{paths.push(path);if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId});if(path.includes('/messages?'))return response([f.incoming,f.outgoing,f.text]);throw Error('Unexpected generation request')})
- h.render(f.context);await settle();const view=h.render(f.context);assert.equal(view.messages.length,3);assert.deepEqual(Array.from(view.messages.map(m=>m.kind)),['gift','gift','me']);assert.equal(view.messages[0].direction,'sent');assert.equal(view.messages[1].direction,'received');assert.equal(view.messages[1].giftId,f.incoming.gift.id);assert.equal(view.messages[1].serverId,f.incoming.id);assert.equal(view.messages[1].generationJobId,undefined);assert(paths.every(path=>path==='/v1/conversations'||path.includes('/messages?')));h.unmount()
+ const f=fixture(),paths=[];const h=await harness(async(path,init)=>{paths.push(path);if(path==='/v1/accounts/me/consents?limit=1')return response([]);if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId});if(path.includes('/messages?'))return response([f.incoming,f.outgoing,f.text]);throw Error('Unexpected generation request')})
+ h.render(f.context);await settle();const view=h.render(f.context);assert.equal(view.messages.length,3);assert.deepEqual(Array.from(view.messages.map(m=>m.kind)),['gift','gift','me']);assert.equal(view.messages[0].direction,'sent');assert.equal(view.messages[1].direction,'received');assert.equal(view.messages[1].giftId,f.incoming.gift.id);assert.equal(view.messages[1].serverId,f.incoming.id);assert.equal(view.messages[1].generationJobId,undefined);assert(paths.every(path=>path==='/v1/conversations'||path==='/v1/accounts/me/consents?limit=1'||path.includes('/messages?')));h.unmount()
 })
 
 test('incoming gift rejects wrong author, template provenance and memory eligibility',async()=>{
@@ -624,7 +880,7 @@ test('gather parent polling retains partial replies and refreshes redacted names
  assert(paths.filter(path=>path.includes('/generation-jobs/')).length===1);h.unmount()
 })
 
-test('unknown gather acceptance survives reload and replays its complete original intent after residents leave',async()=>{
+for(const receiptVisible of [false,true])test('gather reload after residents leave '+(receiptVisible?'reconciles a verified receipt without replay':'preserves exact retry identity until confirmed'),async()=>{
  const f=gatherFixture(),storage=new Map(),sent=[];let accepted,failRead=false,replaying=false
  const fetcher=async(path,init)=>{
   if(path==='/v1/conversations'||path==='/v1/conversations/'+f.conversationId)return response({...f.detail,canSend:!replaying})
@@ -635,13 +891,19 @@ test('unknown gather acceptance survives reload and replays its complete origina
    return response({message:accepted,generationJobId:f.jobId,generationKind:'gather_reply'})
   }
   if(path.includes('/generation-jobs/'))return response({...f.job,state:'blocked',replyIds:[]})
-  return failRead?error(503,'DEPENDENCY_UNAVAILABLE'):page(accepted?[accepted]:[])
+  return failRead?error(503,'DEPENDENCY_UNAVAILABLE'):page(accepted&&(receiptVisible||sent.length>1)?[accepted]:[])
  }
  let h=await harness(fetcher,storage);h.render(f.context);await settle()
  assert.equal(await h.render(f.context).send('固定的完整输入'),false);assert.equal(storage.size,1);assert.equal(h.render(f.context).pendingText,'固定的完整输入')
  const original=JSON.parse([...storage.values()][0]);assert.equal(original.target.worldId,f.worldId);assert.equal(original.body.inputMode,'typed');assert.equal(original.key,original.body.clientMessageId);h.unmount()
  replaying=true;failRead=false;h=await harness(fetcher,storage);h.render(f.context);await settle();let view=h.render(f.context)
- assert.equal(view.canSend,false);assert.equal(view.pendingText,'固定的完整输入');assert.equal(await view.send('不能改成另一个名单'),true)
+ assert.equal(view.canSend,false)
+ if(receiptVisible){
+  assert.equal(view.pendingText,undefined);assert.equal(view.retryText,undefined);assert.equal(storage.size,0)
+  assert.equal(sent.length,1);assert.equal(view.messages[0].text,'固定的完整输入');h.unmount();return
+ }
+ assert.equal(view.pendingText,'固定的完整输入');assert.ok(view.retryText)
+ assert.equal(await view.send('不能改成另一个名单'),true)
  assert.deepEqual(sent[1],sent[0]);assert.equal(storage.size,0);assert.equal(h.render(f.context).pendingText,undefined);h.unmount()
 })
 
@@ -660,6 +922,128 @@ test('post-commit gather permission and source errors keep the original key and 
   h.render(f.context);await settle();assert.equal(await h.render(f.context).send('原始意图'),false);assert.equal(h.storage.size,1)
   accepted=true;assert.equal(await h.render(f.context).send('新输入不能替换'),true);assert.deepEqual(sent[0],sent[1]);h.unmount()
  }
+})
+
+test('reconnecting confirms a lost receipt only with matching request, input mode, sender and body; a stale retry is inert',async()=>{
+ const f=fixture(),storage=new Map(),calls=[],jobId=randomUUID()
+ let row,visible
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.endsWith('/messages')&&init.method==='POST'){
+   const body=JSON.parse(init.body);calls.push(body)
+   row={...f.text,...body,generationJobId:jobId}
+   throw new TypeError('receipt lost')
+  }
+  if(path.includes('/generation-jobs/'))return response({id:jobId,state:'succeeded',version:1})
+  if(path.includes('/messages?')&&row&&!visible)throw new TypeError('offline')
+  return page(visible?[visible]:[])
+ },storage)
+ h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).send('我会记住的','transcribed'),false)
+ const retry=h.render(f.context).retryText
+ assert.ok(retry)
+ for(const difference of [{clientMessageId:randomUUID()},{inputMode:'typed'},{author:{kind:'persona',displayName:'合成人物',personId:f.personId,aiGenerated:true}},{text:'相近的文字'}]){
+  visible={...row,...difference}
+  h.dispatch('online');await settle()
+  assert.equal(h.render(f.context).pendingText,row.text)
+  assert.equal(storage.size,1);assert.equal(calls.length,1)
+ }
+ visible=row;h.dispatch('online');await settle()
+ assert.equal(h.render(f.context).pendingText,undefined);assert.equal(storage.size,0)
+ assert.equal(await retry(),false);assert.equal(calls.length,1);h.unmount()
+})
+
+test('a failed conversation opening keeps one retry, and double taps issue one original message POST',async()=>{
+ const f=fixture(),storage=new Map(),opened=defer(),calls=[]
+ let online=false
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/conversations')return online?opened.promise:error(503,'DEPENDENCY_UNAVAILABLE')
+  if(path.endsWith('/messages')&&init.method==='POST'){
+   const body=JSON.parse(init.body),generationJobId=randomUUID()
+   calls.push({key:init.headers.get('Idempotency-Key'),body})
+   return response({message:{...f.text,...body,generationJobId},generationJobId})
+  }
+  if(path.includes('/generation-jobs/'))return response({id:path.split('/').at(-1),state:'succeeded',version:1})
+  return page([])
+ },storage)
+ h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).send('只写一次'),false)
+ const key=JSON.parse([...storage.values()][0]).key
+ const retry=h.render(f.context).retryText
+ online=true
+ const sending=retry()
+ assert.equal(await retry(),false)
+ opened.resolve(response({id:f.conversationId,kind:'direct',personId:f.personId}))
+ assert.equal(await sending,true)
+ assert.equal(calls.length,1);assert.equal(calls[0].body.text,'只写一次');assert.equal(calls[0].key,key)
+ assert.equal(storage.size,0);h.unmount()
+})
+
+test('offline focus skips chat and unread-letter polling, then one online event resumes the visible reads',async()=>{
+ const f=fixture(),network={onLine:true},requests=[]
+ const fetcher=async path=>{
+  requests.push(path)
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  return page([])
+ }
+ const chat=await harness(fetcher,new Map(),undefined,network)
+ chat.render(f.context);await settle();requests.length=0
+ network.onLine=false
+ const letters=await harness(fetcher,new Map(),undefined,network)
+ letters.renderUnread(f.context.sessionId)
+ chat.dispatch('focus');letters.dispatch('focus');await settle()
+ assert.deepEqual(requests,[])
+ network.onLine=true
+ chat.dispatch('online');chat.dispatch('focus');letters.dispatch('online');letters.dispatch('focus');await settle()
+ assert.equal(requests.filter(path=>path.includes('/messages?')).length,1)
+ assert.equal(requests.filter(path=>path.endsWith('/letters/unread')).length,1)
+ chat.unmount();letters.unmount()
+})
+
+test('blocked session storage preserves retry identity across navigation and isolates another account',async()=>{
+ const f=fixture(),calls=[],blocked=()=>{throw new Error('storage denied')}
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.endsWith('/messages')&&init.method==='POST'){
+   const body=JSON.parse(init.body),generationJobId=randomUUID()
+   calls.push({key:init.headers.get('Idempotency-Key'),body})
+   if(calls.length===1)throw Error('lost receipt')
+   return response({message:{...f.text,...body,generationJobId},generationJobId})
+  }
+  if(path.includes('/generation-jobs/'))return response({id:path.split('/').at(-1),state:'succeeded',version:1})
+  return page([])
+ },{get:blocked,set:blocked,delete:blocked})
+ h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).send('保留同一条消息'),false)
+ const other={...f.context,accountId:randomUUID(),sessionId:randomUUID()}
+ h.render(other);await settle()
+ assert.equal(h.render(other).pendingText,undefined)
+ h.render(f.context);await settle()
+ const view=h.render(f.context)
+ assert.equal(view.pendingText,calls[0].body.text)
+ assert.equal(await view.retryText(),true)
+ assert.deepEqual(calls[0],calls[1])
+ h.render(other);await settle();h.render(f.context);await settle()
+ assert.equal(h.render(f.context).pendingText,undefined)
+ h.unmount()
+})
+
+test('a denied confirmation read hides old messages immediately but keeps the pending request',async()=>{
+ const f=fixture()
+ let sent=false
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.endsWith('/messages')&&init.method==='POST'){sent=true;throw Error('receipt missing')}
+  if(path.includes('/messages?'))return sent?error(403,'FORBIDDEN'):page([f.text])
+  return page([])
+ })
+ h.render(f.context);await settle()
+ assert.equal(h.render(f.context).messages.length,1)
+ assert.equal(await h.render(f.context).send('发送结果待确认'),false)
+ assert.equal(h.render(f.context).messages.length,0)
+ assert.equal(h.render(f.context).pendingText,'发送结果待确认')
+ assert.equal(h.storage.size,1)
+ h.unmount()
 })
 
 test('unknown direct acceptance restores its complete locked intent and cannot change text or conversation on refresh',async()=>{
@@ -712,7 +1096,7 @@ test('legacy direct intents upgrade without changing the original request identi
   if(path.includes('/generation-jobs/'))return response({id:jobId,state:'queued',version:1})
   return page([])
  },storage)
- h.render(f.context);await settle();assert.equal(h.render(f.context).pendingText,'旧版本未知原文');assert.equal(await h.render(f.context).send('新的文字不能换掉它'),true);assert.equal(storage.size,0);h.unmount()
+ h.render(f.context);await settle();assert.equal(h.render(f.context).pendingText,'旧版本未知原文');assert.ok(h.render(f.context).retryText);assert.equal(await h.render(f.context).send('新的文字不能换掉它'),true);assert.equal(storage.size,0);h.unmount()
 })
 
 test('direct ensure rejects another person or a gathering before binding or posting the locked text',async()=>{
@@ -863,6 +1247,187 @@ test('accepted send leaves an anchored window and loads recent history; gift vis
 })
 
 
+test('a paused direct model does not block full text accounts, current support or an uncertain receipt',async()=>{
+ for (const mode of ['direct','full','uncertain']) {
+  const f=fixture(),posts=[]
+  let available=mode==='uncertain'
+  const h=await harness(async(path,init={})=>{
+   if(path==='/v1/accounts/me/consents?limit=1')return new Response(JSON.stringify({data:[],meta:{
+    directChatModelAvailable:available,directTextProcessing:{allowed:true},aiTextProcessing:{allowed:mode==='full'}}}))
+   if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+   if(path.includes('/messages?'))return response([])
+   if(path.endsWith('/messages')){posts.push(JSON.parse(init.body));throw Error('receipt lost')}
+   throw Error('Unexpected '+path)
+  })
+  h.render(f.context);await settle()
+  if (mode==='uncertain') {
+   await h.render(f.context).send('保留原请求')
+   available=false;h.dispatch('xijie:consents-changed');await settle()
+  }
+  const view=h.render(f.context)
+  assert.equal(view.replyNotice.draftOnly('普通消息'),mode==='direct')
+  assert.equal(view.replyNotice.draftOnly('I am about to hurt myself.'),false)
+  if(mode==='direct') {
+   assert.equal(await view.send('普通消息'),false)
+   assert.equal(posts.length,0)
+  } else if (mode==='uncertain') {
+   await view.send('保留原请求')
+   assert.equal(posts.length,2)
+   assert.deepEqual(posts[0],posts[1])
+  }
+  h.unmount()
+ }
+})
+
+test('preflight describes a closed reply service, never prompts for unrelated grants, and rechecks without submitting the draft',async()=>{
+ const f=fixture(),posts=[],checks=[]
+ let available=false
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/accounts/me/consents?limit=1'){
+   checks.push(init.headers.get('X-Xijie-Expected-Session'))
+   return new Response(JSON.stringify({data:[],meta:{directChatModelAvailable:available,directTextProcessing:{allowed:available}}}))
+  }
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.includes('/messages?'))return response([])
+  if(path.endsWith('/messages')){posts.push(JSON.parse(init.body));return error(403,'AI_PERMISSION_REQUIRED')}
+  throw Error('Unexpected request '+path)
+ })
+ h.render(f.context);await settle()
+ const view=h.render(f.context)
+ assert.ok(view.replyNotice);assert.equal(await view.send('保留草稿'),false)
+ assert.equal(h.render(f.context).chatPermission,undefined);assert.equal(posts.length,0);assert.equal(h.storage.size,0)
+ available=true;await view.replyNotice.recheck()
+ assert.equal(h.render(f.context).replyNotice,undefined);assert.equal(posts.length,0)
+ assert.deepEqual(checks,[f.context.sessionId,f.context.sessionId])
+ h.unmount();await view.replyNotice.recheck();assert.equal(checks.length,2)
+})
+
+const waitUntil=async condition=>{
+ for(let i=0;i<100&&!condition();i++)await new Promise(resolve=>setTimeout(resolve,2))
+ assert.ok(condition(),'expected async chat state')
+}
+
+test('a pending photo continues once in the original chat with the original key and no second upload',async()=>{
+ for(const mode of ['return','focus','unknown']){
+  const f=photoFixture(),storage=new Map(),posts=[]
+  const transport=photoTransport(f,{posted:request=>{posts.push(request);if(mode==='unknown')throw Error('unknown receipt')}})
+  let pending=true
+  const fetcher=async(path,init={})=>{
+   const result=await transport.fetcher(path,init)
+   if(pending&&(path.endsWith('/complete')||path==='/v1/media/'+f.mediaId))return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+   return result
+  }
+  let h=await harness(fetcher,storage);h.render(f.context);await settle()
+  assert.equal(await h.render(f.context).sendPhoto(f.file),false)
+  const intent=JSON.parse([...storage].find(([key])=>key.startsWith('xijie.chat-photo.intent.'))[1])
+  assert.equal(intent.reviewSession,f.context.sessionId);assert.equal(h.render(f.context).sending,false)
+  pending=false
+  if(mode==='return'){h.unmount();h=await harness(fetcher,storage);h.render(f.context)}
+  else h.dispatch('focus')
+  await waitUntil(()=>posts.length===1)
+  if(mode!=='unknown')await waitUntil(()=>!h.render(f.context).pendingPhoto)
+  assert.equal(posts[0].key,intent.key);assert.equal(JSON.parse(posts[0].body).clientMessageId,intent.clientMessageId)
+  h.unmount();h=await harness(fetcher,storage);h.render(f.context);await settle();h.dispatch('focus');await settle()
+  assert.equal(posts.length,1);assert.equal(transport.requests.filter(c=>c.method==='PUT').length,1)
+  assert.equal(transport.requests.filter(c=>c.path.endsWith('/complete')).length,1)
+  h.unmount()
+ }
+})
+
+test('native camera review continues on return to the same live chat without rereading the image or opening a new operation',async()=>{
+ const f=photoFixture(),native=nativeCaptureProtocol(f),transport=photoTransport(f),storage=new Map()
+ let pending=true
+ const h=await harness(async(path,init={})=>{
+  native.guardMutation(path,init)
+  const result=await transport.fetcher(path,init)
+  if(pending&&(path.endsWith('/complete')||path==='/v1/media/'+f.mediaId))return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+  return result
+ },storage,native.bridge)
+ h.capture.setChatCaptureIdentity(f.context)
+ const client=new h.capture.ChatCaptureClient(f.context,()=>true),context={...f.context,chatCapture:client}
+ h.render(context);await settle()
+ assert.equal(await h.render(context).takePhoto(),false)
+ const id=native.record.operationId
+ h.render(undefined);pending=false;h.render(context)
+ await waitUntil(()=>!native.record&&storage.size===0)
+ assert.equal(transport.rows[0].clientMessageId,id)
+ assert.equal(native.calls.filter(c=>c.method==='read').length,1);assert.equal(storage.size,0)
+ assert.equal(transport.requests.filter(c=>c.path.endsWith('/messages')).length,1)
+ h.unmount()
+})
+
+test('ordinary text can be sent during a slow review check without changing the photo operation',async()=>{
+ const f=photoFixture(),transport=photoTransport(f),gate=defer(),jobId=randomUUID(),storage=new Map()
+ let checking=false,submitted
+ const h=await harness(async(path,init={})=>{
+  if(path.endsWith('/messages')&&JSON.parse(init.body).kind==='text'){
+   submitted=JSON.parse(init.body)
+   return response({generationJobId:jobId,message:{...f.text,generationJobId:jobId,clientMessageId:submitted.clientMessageId,text:submitted.text,inputMode:'typed'}})
+  }
+  if(path.startsWith('/v1/generation-jobs/'+jobId))return response({id:jobId,state:'succeeded',version:1})
+  const result=await transport.fetcher(path,init)
+  if(path==='/v1/media/'+f.mediaId){checking=true;await gate.promise}
+  if(path.endsWith('/complete')||path==='/v1/media/'+f.mediaId)return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+  return result
+ },storage)
+ h.render(f.context);await settle()
+ assert.equal(await h.render(f.context).sendPhoto(f.file),false)
+ const original=[...storage.entries()]
+ h.dispatch('focus');await waitUntil(()=>checking)
+ assert.equal(await h.render(f.context).send('这条文字可以先发'),true)
+ assert.equal(submitted.text,'这条文字可以先发')
+ gate.resolve();await settle()
+ assert.deepEqual([...storage.entries()],original);assert.equal(h.render(f.context).photoReviewCode,'MEDIA_REVIEW_PENDING')
+ h.unmount()
+})
+
+test('late review results cannot send after cancellation, revocation or a session switch',async()=>{
+ for(const mode of ['cancel','consent','session']){
+  const f=photoFixture(),storage=new Map(),transport=photoTransport(f),gate=defer()
+  let checking=false
+  const h=await harness(async(path,init={})=>{
+   const result=await transport.fetcher(path,init)
+   if(path.endsWith('/complete'))return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+   if(path==='/v1/media/'+f.mediaId){checking=true;await gate.promise}
+   return result
+  },storage)
+  h.render(f.context);await settle();assert.equal(await h.render(f.context).sendPhoto(f.file),false)
+  h.dispatch('focus');await waitUntil(()=>checking)
+  if(mode==='cancel')assert.equal(await h.render(f.context).stopPhotoRetry(),true)
+  if(mode==='consent')h.dispatch('xijie:consents-changed')
+  if(mode==='session')h.render({...f.context,sessionId:randomUUID()})
+  gate.resolve();await settle();h.dispatch('focus');await settle()
+  assert.equal(transport.requests.filter(c=>c.path.endsWith('/messages')).length,0)
+  h.unmount()
+ }
+})
+
+test('a withdrawal while away blocks automatic sending even if a newer grant exists on return',async()=>{
+ for(const mode of ['revoked','regranted','missing']){
+  const f=photoFixture(),storage=new Map(),transport=photoTransport(f)
+  let away=false
+  const fetcher=async(path,init={})=>{
+   const result=await transport.fetcher(path,init)
+   if(path.endsWith('/complete'))return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
+   if(away&&path==='/v1/accounts/me/consents?limit=1'){
+    const document=await result.json()
+    if(mode==='missing')delete document.meta.chatImageReplies
+    else document.meta.chatImageReplies={allowed:mode==='regranted',authorizationVersion:2}
+    return new Response(JSON.stringify(document))
+   }
+   return result
+  }
+  let h=await harness(fetcher,storage);h.render(f.context);await settle()
+  assert.equal(await h.render(f.context).sendPhoto(f.file),false)
+  h.unmount();away=true;h=await harness(fetcher,storage);h.render(f.context)
+  await waitUntil(()=>h.render(f.context).photoReviewCode==='AUTHORIZATION_CHANGED')
+  h.dispatch('focus');await settle()
+  assert.equal(transport.requests.filter(c=>c.path.endsWith('/messages')).length,0)
+  assert.equal(await h.render(f.context).stopPhotoRetry(),true);assert.equal(storage.size,0)
+  h.unmount()
+ }
+})
+
 test('manual photo review survives remount without posting, reuploading or dropping the original retry, and rejection can be explicitly stopped',async()=>{
  const f=photoFixture(),storage=new Map(),transport=photoTransport(f);let review='MEDIA_REVIEW_PENDING'
  const fetcher=async(path,init={})=>{
@@ -875,11 +1440,12 @@ test('manual photo review survives remount without posting, reuploading or dropp
  }
  let h=await harness(fetcher,storage);h.render(f.context);await settle()
  assert.equal(await h.render(f.context).sendPhoto(f.file),false)
- let state=h.render(f.context);assert.equal(state.pendingPhoto,true);assert.equal(state.photoReviewCode,review);assert.match(state.feedback.text,/安全审核/);assert.equal(state.feedback.placement,'composer');assert.equal(state.messages.length,0)
+ let state=h.render(f.context);assert.equal(state.pendingPhoto,true);assert.equal(state.photoReviewCode,review);assert.ok(!state.feedback);assert.equal(state.messages.length,0)
  h.unmount();h=await harness(fetcher,storage);h.render(f.context);await settle()
- assert.equal(await h.render(f.context).sendPhoto(),false)
- review='CONTENT_REJECTED';assert.equal(await h.render(f.context).sendPhoto(),false);state=h.render(f.context)
- assert.equal(state.photoReviewCode,review);assert.equal(state.pendingPhoto,true);assert.match(state.feedback.text,/未通过/)
+ await waitUntil(()=>h.render(f.context).photoReviewCode===review)
+ await settle();review='CONTENT_REJECTED';h.dispatch('focus')
+ await waitUntil(()=>h.render(f.context).photoReviewCode===review);state=h.render(f.context)
+ assert.equal(state.photoReviewCode,review);assert.equal(state.pendingPhoto,true);assert.ok(!state.feedback)
  assert.equal(transport.requests.filter(c=>c.path==='/v1/media').length,1);assert.equal(transport.requests.filter(c=>c.method==='PUT').length,1)
  assert.equal(transport.requests.filter(c=>c.path==='/v1/conversations/'+f.conversationId+'/messages').length,0)
  const count=transport.requests.length;assert.equal(await state.stopPhotoRetry(),true);assert.equal(transport.requests.length,count);assert.equal(h.render(f.context).pendingPhoto,false);h.unmount()

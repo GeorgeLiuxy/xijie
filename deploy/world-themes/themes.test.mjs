@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, unlink } from 'node:fs/promises'
 import { request } from 'node:http'
-import { checkImage, limit, scenes, themeStore, times, validate } from './themes.mjs'
+import { checkImage, checkMusic, limit, musicLimit, scenes, themeStore, times, validate } from './themes.mjs'
 import { start } from './server.mjs'
 
 // A real, solid-colour lossless 1536 x 768 WebP. No image library needed for the tests.
@@ -71,6 +71,78 @@ test('WebP chunk, 2:1 ratio, width, file size and animation checks', () => {
   const anim = Buffer.from(webp)
   anim.write('ANIM', 12)
   assert.throws(() => checkImage(anim))
+})
+
+const customId='w-71a7fce03510'
+function addWorld(data) {
+  data.worlds=[{id:customId,title:['水岸','Waterside'],description:['风从湖面吹来。','A breeze from the lake.'],
+    hotspot:[25,-10],images:{day:'',sunset:'',night:''},music:null}]
+  return new Map(times.map(t=>[customId+'-'+t+'.webp',new Blob([webp])]))
+}
+// Two structurally complete MPEG-1 Layer III frames for the container checks.
+function soundtrack() {
+  const frame=Buffer.alloc(417)
+  frame.set([0xff,0xfb,0x90,0x64])
+  return Buffer.concat([frame,frame])
+}
+test('new worlds and soundtracks remain private until activation; selective reuse and rollback',async t=>{
+  const {dir,privateDir,store,data}=await fixture(t)
+  const files=addWorld(data)
+  files.set(customId+'.mp3',new Blob([soundtrack()]))
+  files.set('tide.mp3',new Blob([soundtrack()]))
+  const first=(await store.save('新世界',data,files)).manifest
+  const world=first.worlds[0]
+  assert.equal(world.music,first.revision+'/'+customId+'.mp3')
+  await assert.rejects(readFile(join(dir,world.music)),{code:'ENOENT'})
+  const edit=structuredClone(first)
+  edit.scenes.tide.music=null
+  const second=(await store.save('更换夜景',edit,new Map([[customId+'-night.webp',new Blob([webp])]]))).manifest
+  await store.activate(second.revision,'builtin')
+  assert.deepEqual(await readFile(join(dir,world.music)),soundtrack())
+  assert.equal((await store.state()).current.worlds[0].images.day,world.images.day)
+  await assert.rejects(readFile(join(dir,first.scenes.tide.music)),{code:'ENOENT'})
+  await assert.rejects(readFile(join(dir,world.images.night)),{code:'ENOENT'})
+  const third=(await store.save('不再展示',{...second,worlds:[]},new Map())).manifest
+  await store.activate(third.revision,second.revision)
+  assert.deepEqual((await store.state()).current.worlds,[])
+  await store.activate(first.revision,third.revision)
+  assert.equal((await store.state()).current.scenes.tide.music,first.scenes.tide.music)
+  await store.activate('builtin',first.revision)
+  assert.deepEqual((await store.state()).current,builtin())
+  const corrupt=soundtrack()
+  corrupt[103]=1
+  await writeFile(join(privateDir,world.music),corrupt)
+  await assert.rejects(store.activate(first.revision,'builtin'),{status:409})
+  assert.equal((await store.state()).current.revision,'builtin')
+})
+test('custom worlds reject incomplete images, unrelated files, injected private paths and bad metadata',async t=>{
+  const {store,data}=await fixture(t)
+  const files=addWorld(data)
+  const save=(candidate,uploads=files)=>store.save('拒绝',candidate,uploads)
+  await assert.rejects(save(data,new Map([...files].slice(1))),/三张/)
+  await assert.rejects(save(data,new Map([...files,['bad.mp3',new Blob([soundtrack()])]])),/未关联/)
+  for (const change of [
+    w=>w.id='../tide',w=>w.id='isles',w=>w.hotspot=[0,86],w=>w.description=['不完整'],
+    w=>w.description[1]='<script>',w=>w.description[1]='x'.repeat(241),
+    w=>w.images.night='v1234567890123-000000000000/'+customId+'-night.webp',
+    w=>w.music='v1234567890123-000000000000/'+customId+'.mp3',
+    w=>w.music='https://example.org/file.mp3',
+  ]) {
+    const bad=structuredClone(data)
+    change(bad.worlds[0])
+    await assert.rejects(save(bad),{status:400})
+  }
+  await assert.rejects(save({...data,worlds:[...data.worlds,...data.worlds]}),/重复/)
+  assert.equal((await store.state()).history.length,1)
+})
+test('MP3 framing rejects arbitrary uploads, truncation, reserved rates and oversize files',()=>{
+  const mp3=soundtrack()
+  checkMusic(mp3)
+  for (const invalid of [Buffer.from('<svg>'),webp,mp3.subarray(0,-1),Buffer.alloc(musicLimit+1),Buffer.from('ID3')]) {
+    assert.throws(()=>checkMusic(invalid))
+  }
+  mp3[2]=0xfc
+  assert.throws(()=>checkMusic(mp3))
 })
 
 test('version save, replacement, reuse, readback after restart, activation and rollback', async t => {

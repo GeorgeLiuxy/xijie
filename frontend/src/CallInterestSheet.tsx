@@ -31,7 +31,8 @@ async function request(context: InterestContext, signal: AbortSignal, intent?: {
   return { voice: value.voice, video: value.video, version: value.version }
 }
 
-export function CallInterestSheet({ kind, context, onClose, onPhotoPreview }: {
+export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSelectKind }: {
+  onSelectKind?: (kind: Kind) => void
   kind: Kind; context: InterestContext; onClose: () => void; onPhotoPreview?: () => void
 }) {
   const { lang } = useI18n()
@@ -88,6 +89,13 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview }: {
     </button>
 
   </div>}>
+    {onSelectKind && <div className="mb-3 flex gap-1 rounded-full bg-cloud p-1">
+      {(['voice', 'video'] as const).map(mode => <button key={mode} type="button" aria-pressed={kind === mode}
+        onClick={() => onSelectKind(mode)} disabled={current?.busy}
+        className={`min-h-11 flex-1 rounded-full text-[14px] ${kind === mode ? 'bg-paper text-ink shadow-sm' : 'text-ink-soft'}`}>
+        {mode === 'voice' ? (zh ? '语音通话' : 'Voice') : (zh ? '视频通话' : 'Video')}
+      </button>)}
+    </div>}
     <p className="text-[15px] leading-relaxed text-ink-soft">{zh
       ? '实时通话暂未开放。你可以登记开通提醒，也可以随时取消。'
       : 'Live calls are not available yet. You can request an opening reminder and cancel it at any time.'}</p>

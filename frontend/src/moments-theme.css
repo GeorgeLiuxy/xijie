@@ -91,13 +91,11 @@
   .moments-post { column-gap: 10px; }
 }
 
-.moments-meta { container-type: inline-size; }
+.moments-meta { container-type: inline-size; flex-wrap: wrap; row-gap: 4px; }
 .moments-origin { overflow-wrap: anywhere; }
-@container (max-width: 238px) {
-  .moments-meta > span:first-child { max-width: 66px; white-space: normal; }
-  .moments-meta > .moments-origin { gap: 3px; font-size: 11px; }
-  .moments-meta > .moments-origin + span { display: none; }
-  .moments-meta > div { margin-inline-start: auto; }
+@container (max-width: 265px) {
+  .moments-meta > .moments-origin { order: -1; flex: 0 0 100%; }
+  .moments-meta > span:first-child { max-width: calc(100% - 64px); white-space: normal; }
 }
 @media (max-width: 380px) {
   .moments-post-menu { max-width: calc(100vw - 108px); }

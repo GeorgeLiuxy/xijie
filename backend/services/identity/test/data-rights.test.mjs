@@ -1,10 +1,14 @@
 import 'reflect-metadata'
 import assert from 'node:assert/strict'
 import {randomUUID,randomBytes,createHash} from 'node:crypto'
-import {readFile,readdir} from 'node:fs/promises'
+import {readFile,readdir,mkdtemp,writeFile,unlink,rmdir} from 'node:fs/promises'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {createServer} from 'node:http'
 import {test} from 'node:test'
 import pg from 'pg'
 import {IdentityStore} from '../dist/store.js'
+import {AccountCredentials,ACCOUNT_ISSUER} from '../dist/account-credentials.js'
 import {ConsentStore} from '../dist/consent-store.js'
 import {RightsStore,RightsError,digest} from '../dist/rights.js'
 import {RightsEngine} from '../dist/rights-engine.js'
@@ -39,6 +43,173 @@ async function fixture(t){
  const engine=new RightsEngine(store,dependencies)
  return {pool,identity,store,queue,dispatches,login,recent,config,engine,erasures,dependencies,setRevision(){counter++},providerFailure(value){providerFail=value}}
 }
+
+test('governance HTTP scopes, session enforcement, appeal and erasure use one active owner',async t=>{
+ const f=await fixture(t),owner=await f.login('synthetic-owner'),other=await f.login('synthetic-peer')
+ const token=()=>randomBytes(32).toString('hex')
+ const admin=token(),reader=token(),review=token(),service=token(),caseId=randomUUID(),mediaId=randomUUID()
+ const temp=await mkdtemp(join(tmpdir(),'governance-test-')),file=join(temp,'operators.json')
+ await writeFile(file,JSON.stringify([
+  {id:'admin',tokenHash:sha(admin),scopes:['governance:read','governance:write']},
+  {id:'reader',tokenHash:sha(reader),scopes:['reports:resolve','governance:read']}
+ ]),{mode:0o600})
+ t.after(async()=>{await unlink(file);await rmdir(temp)})
+ const media=createServer((req,res)=>{
+  if(req.url!=='/internal/v1/media-reviews/'+caseId+'/violation'||req.headers.authorization!=='Bearer '+review||req.headers.cookie||req.headers['x-xijie-account-id']){res.writeHead(403);res.end();return}
+  res.writeHead(200,{'Content-Type':'application/json'})
+  res.end(JSON.stringify({data:{id:caseId,accountId:owner.accountId,mediaId,state:'rejected',version:2,reasonCode:'privacy'}}))
+ })
+ await new Promise(done=>media.listen(0,'127.0.0.1',done))
+ t.after(()=>new Promise(done=>media.close(done)))
+ const config={secure:false,origin:'http://localhost:5184',clientSecret:randomUUID(),peopleServiceToken:service}
+ const env={GOVERNANCE_ENABLED:'true',CONTENT_REPORTS_ENABLED:'true',XIJIE_CONTENT_REVIEW_SERVICE_TOKEN:review,CONTENT_REVIEW_OPERATORS_FILE:file,
+  XIJIE_MEDIA_URL:'http://127.0.0.1:'+media.address().port,XIJIE_SOCIAL_URL:'http://127.0.0.1:3105',XIJIE_CONVERSATIONS_URL:'http://127.0.0.1:3103',NODE_ENV:'test'}
+ const old={...process.env}
+ let module
+ try{
+  Object.assign(process.env,env)
+  module=IdentityModule.register(config,f.identity,{},new ConsentStore(f.pool,f.identity),undefined,f.store)
+ }finally{
+  for(const k of Object.keys(env))if(old[k]===undefined)delete process.env[k];else process.env[k]=old[k]
+ }
+ const app=await NestFactory.create(module,{logger:false,abortOnError:false})
+ app.use(identityHeaders);app.useGlobalFilters(new IdentityErrors());await app.listen(0,'127.0.0.1');t.after(()=>app.close())
+ const base=await app.getUrl(),ops='/v1/ops/governance',mine='/v1/accounts/me/governance'
+ const operator=k=>({Authorization:'Bearer '+k})
+ const user=a=>({Cookie:'xijie_dev_session='+a.proof,'X-Xijie-Expected-Session':a.id,Origin:config.origin})
+ const get=(path,headers)=>fetch(base+path,{headers})
+ const post=(path,headers,input)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':randomUUID(),...headers},body:JSON.stringify(input)})
+ const context=async a=>(await (await get('/internal/v1/session-context',{...user(a),...operator(service)})).json()).data
+ const issue={action:'suspend',sourceType:'image',sourceId:caseId,days:1,reason:'合成演练'}
+ assert.equal((await get(ops,user(owner))).status,403)
+ assert.equal((await post(ops,operator(reader),issue)).status,403)
+ assert.equal((await post(ops,operator(admin),{...issue,accountId:other.accountId})).status,400)
+ const created=await post(ops,operator(admin),issue)
+ assert.equal(created.status,201)
+ const action=(await created.json()).data
+ assert.equal(action.sourceId,caseId)
+ assert.equal((await context(owner)).enforcement.suspended,true)
+ assert.equal((await context(other)).enforcement.suspended,false)
+ const personal=await (await get(mine,user(owner))).json()
+ assert.equal(personal.data[0].id,action.id)
+ assert.equal(personal.enforcement.suspended,true)
+ assert.ok(!JSON.stringify(personal).includes(caseId))
+ const path=mine+'/'+action.id+'/appeal',note={note:'请复核'}
+ assert.equal((await post(path,user(other),note)).status,404)
+ assert.equal((await post(path,{...user(owner),Origin:'http://wrong.invalid'},note)).status,403)
+ assert.equal((await post(path,{...user(owner),'X-Xijie-Expected-Session':other.id},note)).status,401)
+ assert.equal((await post(path,user(owner),note)).status,201)
+ const queue=await (await get(ops+'?status=appealed',operator(reader))).json()
+ assert.equal(queue.data[0].appealNote,note.note)
+ const resolve=ops+'/'+action.id+'/resolve',decision={decision:'accept',reason:'已复核'}
+ assert.equal((await post(resolve,operator(admin),decision)).status,428)
+ assert.equal((await post(resolve,{...operator(admin),'If-Match':'"v1"'},decision)).status,412)
+ assert.equal((await post(resolve,{...operator(admin),'If-Match':'"v2"'},decision)).status,200)
+ assert.equal((await context(owner)).enforcement.suspended,false)
+ const snapshot=await f.store.ownSnapshot(owner.accountId,'account_data')
+ assert.equal(snapshot.data.governance[0].appealNote,note.note)
+ assert.ok(!JSON.stringify(snapshot).includes(caseId))
+ await f.recent(owner)
+ const deletion=await f.store.create(owner.hash,owner.id,randomUUID(),{kind:'delete_account',scope:'account_data',deletionReceiptId:randomUUID(),statusProof:randomBytes(32).toString('base64url')},randomUUID())
+ await f.engine.run(f.dispatches[0])
+ assert.equal((await f.store.row(deletion.id)).status,'completed')
+ for(const name of ['governance_actions','governance_events'])assert.equal((await f.pool.query('SELECT * FROM '+name)).rowCount,0)
+})
+
+test('native-only Google deletion removes the local binding without requesting a Logto user deletion',async t=>{
+ const f=await fixture(t),actor=await f.login()
+ const row=await f.pool.query('UPDATE auth_identities SET issuer=$1,subject=$2,linked_google_subject_hash=$3 WHERE account_id=$4 RETURNING id',
+   ['https://accounts.google.com','native-test-sub',sha('native-test-sub'),actor.accountId])
+ const email=sha('android@example.test')
+ await f.pool.query('INSERT INTO account_google_emails VALUES($1,$2)',[email,row.rows[0].id])
+ await f.recent(actor)
+ f.providerFailure(true)
+ Object.assign(f.config,{deleteProviderUsers:false,managementClientId:'',managementClientSecret:''})
+ const deletion=await f.store.create(actor.hash,actor.id,randomUUID(),{kind:'delete_account',scope:'account_data',deletionReceiptId:randomUUID(),statusProof:randomBytes(32).toString('base64url')},randomUUID())
+ await f.engine.run(f.dispatches[0])
+ assert.equal((await f.store.row(deletion.id)).status,'completed')
+ assert.equal((await f.pool.query('SELECT 1 FROM account_google_emails WHERE identifier_hash=$1',[email])).rowCount,0)
+})
+
+test('first-party deletion erases secrets and receipts without sending a username identity to Logto',async t=>{
+ const f=await fixture(t),actor=await f.login()
+ const credentials=new AccountCredentials(f.pool,randomBytes(32).toString('hex'))
+ const prepared=await credentials.prepareRegistration({identifier:'deleteme',password:'temporary example passphrase',browserHash:sha(actor.browser)})
+ await f.pool.query('UPDATE auth_identities SET issuer=$1,subject=$2 WHERE account_id=$3',[ACCOUNT_ISSUER,prepared.subject,actor.accountId])
+ const db=await f.pool.connect()
+ try {
+  await db.query('BEGIN')
+  await prepared.commit(db,actor.accountId)
+  await db.query('INSERT INTO account_auth_receipts(browser_hash,request_key,account_id) VALUES($1,$2,$3)',[sha(actor.browser),randomUUID(),actor.accountId])
+  await db.query("UPDATE auth_attempts SET account_method='account' WHERE id=(SELECT auth_attempt_id FROM app_sessions WHERE id=$1)",[actor.id])
+  await db.query('COMMIT')
+ } finally { db.release() }
+ const snapshot=JSON.stringify(await f.store.ownSnapshot(actor.accountId,'account_data'))
+ assert.ok(!snapshot.includes(prepared.recoveryCode) && !snapshot.includes('password_hash'))
+ await f.recent(actor)
+ f.providerFailure(true)
+ Object.assign(f.config,{deleteProviderUsers:false,managementClientId:'',managementClientSecret:''})
+ const deletion=await f.store.create(actor.hash,actor.id,randomUUID(),{kind:'delete_account',scope:'account_data',deletionReceiptId:randomUUID(),statusProof:randomBytes(32).toString('base64url')},randomUUID())
+ assert.equal((await f.pool.query('SELECT * FROM account_auth_receipts WHERE account_id=$1',[actor.accountId])).rowCount,0)
+ assert.equal((await f.pool.query('SELECT status FROM app_sessions WHERE id=$1',[actor.id])).rows[0].status,'revoked')
+ await f.engine.run(f.dispatches[0])
+ assert.equal((await f.store.row(deletion.id)).status,'completed')
+ assert.equal(await credentials.lookup(actor.accountId),null)
+ assert.equal((await f.pool.query('SELECT * FROM account_login_aliases WHERE account_id=$1',[actor.accountId])).rowCount,0)
+ assert.equal((await f.pool.query('SELECT * FROM account_auth_receipts WHERE account_id=$1',[actor.accountId])).rowCount,0)
+ assert.equal((await f.pool.query('SELECT * FROM auth_attempts WHERE account_method IS NOT NULL')).rowCount,0)
+})
+
+test('an unsupported external identity or missing administrator credential stops every erase, including after retry',async t=>{
+ const f=await fixture(t),actor=await f.login('linked-identity')
+ await f.recent(actor)
+ const proof=randomBytes(32).toString('base64url'), receipt=randomUUID()
+ const request=await f.store.create(actor.hash,actor.id,randomUUID(),{kind:'delete_account',scope:'account_data',deletionReceiptId:receipt,statusProof:proof},randomUUID())
+ const issuer=f.config.issuer
+ f.config.deleteProviderUsers=false
+ await f.engine.run(f.dispatches[0])
+ assert.equal((await f.store.row(request.id)).failure_code,'IDENTITY_PROVIDER_DELETE_NOT_CONFIGURED')
+ f.config.deleteProviderUsers=true
+ f.config.issuer=new URL('https://wrong.invalid/oidc')
+ await f.store.retryReceipt(receipt,proof,randomUUID())
+ await f.engine.run(f.dispatches.at(-1))
+ assert.equal((await f.store.row(request.id)).failure_code,'UNSUPPORTED_IDENTITY_PROVIDER')
+ assert.equal(f.erasures.length,0)
+ f.config.issuer=issuer
+ await f.store.retryReceipt(receipt,proof,randomUUID())
+ await f.engine.run(f.dispatches.at(-1))
+ assert.equal((await f.store.readReceipt(receipt,proof)).status,'completed')
+})
+
+test('changing the accepted identity set or dropping a service cannot narrow a deletion',async t=>{
+ const f=await fixture(t),actor=await f.login('scope-check')
+ await f.recent(actor)
+ const proof=randomBytes(32).toString('base64url'),receipt=randomUUID()
+ const media=new URL('http://127.0.0.1:3106')
+ f.config.mediaUrl=media
+ const request=await f.store.create(actor.hash,actor.id,randomUUID(),{kind:'delete_account',scope:'account_data',deletionReceiptId:receipt,statusProof:proof},randomUUID())
+ f.config.mediaUrl=null
+ await f.engine.run(f.dispatches[0])
+ assert.equal((await f.store.row(request.id)).failure_code,'DELETION_INCOMPLETE')
+ f.config.mediaUrl=media
+ await f.pool.query("UPDATE auth_identities SET subject='different-user' WHERE account_id=$1",[actor.accountId])
+ await f.store.retryReceipt(receipt,proof,randomUUID())
+ await f.engine.run(f.dispatches.at(-1))
+ assert.equal((await f.store.row(request.id)).failure_code,'DELETION_INCOMPLETE')
+ assert.equal(f.erasures.length,0)
+ await f.pool.query("UPDATE auth_identities SET subject='scope-check' WHERE account_id=$1",[actor.accountId])
+ await f.store.retryReceipt(receipt,proof,randomUUID())
+ const running=await f.store.claim(f.dispatches.at(-1))
+ for(const domain of ['people','conversations','memories','media','provider']) {
+   await f.store.progress(running,domain,{domain,requestId:randomUUID(),accountId:actor.accountId,erasedAt:new Date().toISOString(),deletedAt:new Date().toISOString()})
+ }
+ await assert.rejects(f.store.deletionComplete(running),e=>e.code==='DELETION_INCOMPLETE')
+ await f.store.fail(running,'DEPENDENCY_UNAVAILABLE')
+ await f.store.retryReceipt(receipt,proof,randomUUID())
+ await f.engine.run(f.dispatches.at(-1))
+ assert.deepEqual(f.erasures.map(([domain])=>domain),['people','conversations','memories','media'])
+ assert.equal((await f.store.readReceipt(receipt,proof)).status,'completed')
+})
 
 test('chat-photo and image-reply provenance exports after both withdrawals and erases without renewed permission',async t=>{
  const f=await fixture(t),actor=await f.login(),consents=new ConsentStore(f.pool,f.identity)
@@ -226,6 +397,11 @@ test('requests require dedicated recent evidence, are scoped and idempotent, and
  await f.recent(b);await assert.rejects(f.store.content(b.hash,b.id,first.id,gid,snapshots),e=>e.status===404)
  await f.pool.query("UPDATE data_export_grants SET created_at=clock_timestamp()-interval '2 minutes',expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",[gid]);await assert.rejects(f.store.content(a.hash,a.id,first.id,gid,snapshots),e=>e.status===410&&e.code==='DOWNLOAD_GRANT_EXPIRED');await assert.rejects(f.store.content(b.hash,b.id,first.id,gid,snapshots),e=>e.status===404)
  const renewed=await f.store.download(a.hash,a.id,first.id,snapshots,randomUUID()),freshGid=new URL(renewed.downloadUrl,'https://fixture').searchParams.get('grant');assert.notEqual(freshGid,gid)
+ const races=await f.store.download(a.hash,a.id,first.id,snapshots,randomUUID()),raceId=new URL(races.downloadUrl,'https://fixture').searchParams.get('grant')
+ await assert.rejects(f.store.content(a.hash,a.id,first.id,raceId,async()=>{
+   await f.pool.query('DELETE FROM data_export_grants WHERE id=$1',[raceId])
+   return snapshots()
+ }),e=>e.code==='DOWNLOAD_GRANT_EXPIRED')
  f.setRevision();await assert.rejects(f.store.content(a.hash,a.id,first.id,freshGid,snapshots),e=>e.code==='EXPORT_STALE')
  await f.pool.query("UPDATE data_requests SET result_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",[first.id]);await assert.rejects(f.store.download(a.hash,a.id,first.id,snapshots,randomUUID()),e=>e.status===410&&e.code==='EXPORT_EXPIRED')
  await f.pool.query("UPDATE app_sessions SET reauthenticated_at=clock_timestamp()-interval '11 minutes' WHERE id=$1",[a.id]);await assert.rejects(f.store.download(a.hash,a.id,first.id,snapshots,randomUUID()),e=>e.code==='REAUTHENTICATION_REQUIRED')
@@ -310,7 +486,7 @@ test('Social erasure is mandatory when configured, resumes independently, and ol
  assert.equal(failed.status,'failed');assert.equal(failed.failure_code,'DEPENDENCY_UNAVAILABLE');assert.equal(providerCalls,0);assert.equal((await f.store.context(request.id)).accountStatus,'deletion_pending')
  assert.deepEqual(erased,['people','conversations','memories','social']);assert(!failed.progress.social)
  // Even a worker that incorrectly claims only the legacy domains completed cannot finalize.
- await f.store.retryReceipt(receipt,proof,randomUUID());const running=await f.store.claim(f.dispatches[1]);await f.store.progress(running,'provider',{deletedAt:new Date().toISOString()})
+ await f.store.retryReceipt(receipt,proof,randomUUID());const running=await f.store.claim(f.dispatches[1]);await f.store.progress(running,'provider',{domain:'provider',accountId:a.accountId,requestId:request.id,deletedAt:new Date().toISOString()})
  await assert.rejects(f.store.deletionComplete(running),e=>e.code==='DELETION_INCOMPLETE')
  await f.store.fail(running,'DEPENDENCY_UNAVAILABLE')
  socialUnavailable=false;await f.store.retryReceipt(receipt,proof,randomUUID());await engine.run(f.dispatches.at(-1))
@@ -369,7 +545,7 @@ test('configured Gifts erasure failure fences account completion and retries onl
  const receipt=randomUUID(),proof=randomBytes(32).toString('base64url'),request=await f.store.create(a.hash,a.id,randomUUID(),{kind:'delete_account',scope:'account_data',deletionReceiptId:receipt,statusProof:proof},randomUUID()),engine=new RightsEngine(f.store,dependencies)
  await engine.run(f.dispatches[0]);const failed=await f.store.row(request.id)
  assert.equal(failed.status,'failed');assert.equal(failed.failure_code,'DEPENDENCY_UNAVAILABLE');assert.equal((await f.store.context(request.id)).accountStatus,'deletion_pending');assert.deepEqual(calls,['people','conversations','memories','social','media','gifts']);assert(!failed.progress.gifts)
- await f.store.retryReceipt(receipt,proof,randomUUID());const running=await f.store.claim(f.dispatches.at(-1));await f.store.progress(running,'provider',{deletedAt:new Date().toISOString()})
+ await f.store.retryReceipt(receipt,proof,randomUUID());const running=await f.store.claim(f.dispatches.at(-1));await f.store.progress(running,'provider',{domain:'provider',accountId:a.accountId,requestId:request.id,deletedAt:new Date().toISOString()})
  await assert.rejects(f.store.deletionComplete(running),e=>e.code==='DELETION_INCOMPLETE');await f.store.fail(running,'DEPENDENCY_UNAVAILABLE')
  giftsUnavailable=false;await f.store.retryReceipt(receipt,proof,randomUUID());await engine.run(f.dispatches.at(-1))
  assert.equal((await f.store.row(request.id)).status,'completed');assert.equal((await f.pool.query('SELECT status FROM accounts WHERE id=$1',[a.accountId])).rows[0].status,'deleted');assert.deepEqual(calls,['people','conversations','memories','social','media','gifts','gifts'])
@@ -425,10 +601,16 @@ test('Gifts preflight adapter uses accepted deletion context and preserves expli
 test('security replay applies the exact latest explicit revocation while retaining historical grants without treating them as current authority',async t=>{
  const f=await fixture(t),a=await f.login(),consents=new ConsentStore(f.pool,f.identity),decide=async(purpose,decision,expectedAuthorizationVersion)=>{const p=(await consents.policies('en')).find(p=>p.kind===purpose);return consents.record(a.hash,a.id,randomUUID(),randomUUID(),{policyId:p.id,version:p.version,purpose,decision,expectedAuthorizationVersion})};await decide('privacy_notice','acknowledge',0);await decide('private_story_storage','grant',0)
  const schema=(await f.pool.query('SELECT current_schema() n')).rows[0].n;assert(/^rights_test_[a-f0-9]+$/.test(schema));const target={domain:'identity',kind:'target',runId:randomUUID()},convert=sql=>sql.replaceAll("n.nspname='public'","n.nspname='"+schema+"'").replaceAll('"public".','"'+schema+'".').replaceAll('public.current_consents','"'+schema+'".current_consents').replaceAll('public.consent_events','"'+schema+'".consent_events'),runtime={async query(t,sql){assert.equal(t,target);const rows=(await f.pool.query(convert(sql))).rows;return sql.includes('c.relkind AS kind')?rows.map(r=>({...r,schema:'public',foreignKeys:r.foreignKeys.map(k=>({...k,parentSchema:'public'}))})):rows},async sql(t,sql){assert.equal(t,target);return f.pool.query(convert(sql))},async assertIsolatedTarget(t){assert.equal(t,target);assert.equal((await f.pool.query('SELECT current_schema() n')).rows[0].n,schema)}}
+ await f.pool.query('INSERT INTO model_memory_account_days VALUES($1,CURRENT_DATE,4)',[a.accountId])
+ await f.pool.query('INSERT INTO model_memory_execution_days VALUES(CURRENT_DATE,11)')
  const meter={provider:'openai',model:'gpt-5-mini',resolvedModel:null,state:'failed',elapsedMs:120,inputTokens:null,outputTokens:null,cachedInputTokens:null};
  const old=(await f.pool.query("SELECT * FROM current_consents WHERE account_id=$1 AND purpose='private_story_storage'",[a.accountId])).rows[0],attempt=randomUUID();await f.pool.query("INSERT INTO model_execution_days VALUES($1,CURRENT_DATE,3)",[a.accountId]);await f.pool.query("INSERT INTO model_executions(id,account_id,job_id,service,purpose,authorizations,lease_until) VALUES($1,$2,$3,'gifts','gift_return',$4,clock_timestamp()+interval '45 seconds')",[attempt,a.accountId,randomUUID(),JSON.stringify(Object.fromEntries(Object.entries(await consents.authorizations(a.accountId)).filter(([name])=>name!=='personVoiceStorage')))]);await decide('private_story_storage','revoke',1);await f.pool.query('UPDATE model_execution_days SET attempts=8');await f.pool.query('UPDATE model_executions SET finished_at=clock_timestamp(),result_allowed=false,usage=$1::jsonb',[JSON.stringify(meter)]);const latest=await captureSecurityReplay(runtime,target);assert.equal(latest.revocations.length,1)
  await f.pool.query("BEGIN;SET LOCAL session_replication_role='replica';DELETE FROM consent_events WHERE decision='revoke';COMMIT");await f.pool.query("UPDATE current_consents SET authorization_version=$2,updated_at=$3 WHERE account_id=$1 AND purpose='private_story_storage'",[a.accountId,old.authorization_version,old.updated_at]);await f.pool.query('UPDATE model_execution_days SET attempts=3');await f.pool.query('UPDATE model_executions SET finished_at=NULL,result_allowed=NULL,usage=NULL');assert.equal((await consents.authorizations(a.accountId)).storyStorage.allowed,true)
+ await f.pool.query('UPDATE model_memory_account_days SET attempts=1')
+ await f.pool.query('DELETE FROM model_memory_execution_days')
  const proof=await replaySecurity(runtime,target,latest);assert.equal(proof.revocationsCaptured,1);assert.equal((await consents.authorizations(a.accountId)).storyStorage.allowed,false);assert.equal((await f.pool.query("SELECT authorization_version FROM current_consents WHERE account_id=$1 AND purpose='private_story_storage'",[a.accountId])).rows[0].authorization_version,2);assert.equal((await f.pool.query("SELECT count(*)::integer n FROM consent_events WHERE account_id=$1 AND decision='grant'",[a.accountId])).rows[0].n,1)
+ assert.equal((await f.pool.query('SELECT attempts FROM model_memory_account_days WHERE account_id=$1',[a.accountId])).rows[0].attempts,4)
+ assert.equal((await f.pool.query('SELECT attempts FROM model_memory_execution_days')).rows[0].attempts,11)
  assert.equal((await f.pool.query('SELECT attempts FROM model_execution_days')).rows[0].attempts,8);assert.equal((await f.pool.query('SELECT result_allowed FROM model_executions WHERE id=$1',[attempt])).rows[0].result_allowed,false);assert.deepEqual((await f.pool.query('SELECT usage FROM model_executions WHERE id=$1',[attempt])).rows[0].usage,meter);const mutated=structuredClone(latest);mutated.tables.find(t=>t.name==='model_executions').safeRows[0].usage.elapsedMs=999;await assert.rejects(replaySecurity(runtime,target,mutated),/accepted attempt or audit was rewritten/);const backward=structuredClone(latest);backward.tables.find(t=>t.name==='model_execution_days').safeRows[0].attempts=2;await assert.rejects(replaySecurity(runtime,target,backward),/model budget moved backwards/)
 })
 
@@ -446,13 +628,36 @@ test('credential recovery clears unchanged encrypted operations, retains monoton
  await f.pool.query("INSERT INTO auth_credential_fences(issuer,subject,fenced_at,password_pending)VALUES($1,'recover-password','2026-11-17T00:00:00Z',NULL),($1,'provider-only-subject','2026-11-16T00:00:00Z',$2)",[f.config.issuer.href,randomUUID()])
  const receiptsBefore=(await f.store.ownSnapshot(actor.accountId,'account_data')).data.termsReceipts
  assert.equal(receiptsBefore[0].body,terms.body)
+ await f.pool.query("INSERT INTO login_policy_versions(revision,policy,actor) VALUES(1,'{\"registration\":\"closed\"}', $1)",['policy-owner-test'])
+ await f.pool.query('UPDATE login_policy_head SET revision=1')
+ const actionId=randomUUID()
+ await f.pool.query("INSERT INTO governance_actions(id,account_id,source_type,source_id,subject_type,subject_id,source_version,action,reason) VALUES($1,$2,'image',$3,'image',$4,2,'warning',$5)",[actionId,actor.accountId,randomUUID(),randomUUID(),marker])
+ await f.pool.query("INSERT INTO governance_events(action_id,version,actor,operation,command_id,request_hash) VALUES($1,1,'policy-owner-test','issue',$2,$3)",[actionId,randomUUID(),sha(marker)])
  const latest=await captureSecurityReplay(runtime,target);assert.equal(JSON.stringify(latest).includes(marker),false)
+ for(const name of ['governance_actions','governance_events']){
+  const drift=structuredClone(latest),table=drift.tables.find(t=>t.name===name)
+  assert.deepEqual(table.safeRows,[])
+  assert.equal(table.rows[0].accountId,actor.accountId)
+  table.rows[0].hash=sha('different decision')
+  await assert.rejects(replaySecurity(runtime,target,drift),/governance changed since backup/)
+ }
+ assert.equal(JSON.stringify(latest).includes('policy-owner-test'),false)
+ for(const name of ['login_policy_head','login_policy_versions']){
+  const drift=structuredClone(latest),table=drift.tables.find(t=>t.name===name)
+  assert.deepEqual(table.safeRows,[])
+  table.rows[0].hash=sha('different policy')
+  await assert.rejects(replaySecurity(runtime,target,drift),/login policy changed since backup/)
+ }
+ await f.pool.query('CREATE TABLE login_policy_unreviewed(id integer PRIMARY KEY)')
+ await assert.rejects(captureSecurityReplay(runtime,target),/unsupported table/)
+ await f.pool.query('DROP TABLE login_policy_unreviewed')
  assert.equal(latest.tables.find(t=>t.name==='account_terms_receipts').rows[0].accountId,actor.accountId)
  assert.equal(JSON.stringify(latest).includes(terms.body),false)
  await f.pool.query("UPDATE auth_credential_fences SET fenced_at=fenced_at-interval '1 day'")
  // A backup can contain an older version of a session. Replay drops it and keeps the receipt.
  await f.pool.query("UPDATE app_sessions SET expires_at=expires_at-interval '1 minute' WHERE id=$1",[actor.id])
  const replay=await replaySecurity(runtime,target,latest);assert.equal(replay.releaseReady,false)
+ assert.deepEqual((await f.pool.query('SELECT revision,policy FROM login_policy_head JOIN login_policy_versions USING(revision)')).rows,[{revision:1,policy:{registration:'closed'}}])
  assert.equal((await f.pool.query('SELECT 1 FROM app_sessions WHERE id=$1',[actor.id])).rowCount,0)
  assert.equal((await f.pool.query("SELECT fenced_at::text FROM auth_credential_fences WHERE subject='recover-password'")).rows[0].fenced_at.startsWith('2026-11-17'),true)
  for(const table of ['auth_sms_challenges','native_auth_handoffs','native_wechat_transactions','auth_password_logins','auth_password_challenges'])assert.equal((await f.pool.query('SELECT count(*)::int n FROM '+table)).rows[0].n,0)

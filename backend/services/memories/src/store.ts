@@ -1,16 +1,19 @@
 import {sharedAvailable} from './shared-contributions.js'
+import {selectContext,type SemanticRecall} from './semantic.js'
+import {backgroundExcerpt,latestImportEdge,type ImportEdge} from './background-excerpt.js'
+import {interactionPreference} from '../../../runtime/companion-cues.mjs'
 import {createHash,randomUUID} from 'node:crypto'
 import type {Pool,PoolClient} from 'pg'
 import {MemoryError,conflict,forbidden,invalid,notFound,uuid,type CreateInput,type Memory,type PatchInput} from './contracts.js'
 import type {ContextProvider,AccountContext} from './dependencies.js'
-import {evidenceScore,normalize,searchHits} from './search.js'
+import {chatEvidenceMatcher,chatEvidenceQuery,normalize,searchHits} from './search.js'
 import type {CandidateStore} from './candidates.js'
 export type MemoryRow={id:string;account_id:string;person_id:string;client_memory_id:string;request_hash:string;confirmed_seq:string;origin:'manual'|'ai_candidate'|'shared_contribution'|'import';source_album_id:string|null;source_contribution_id:string|null;source_contribution_version:number|null;candidate_id:string|null;title:string;body:string;source_message_id:string|null;source_message_version:number|null;version:number;created_at:Date;confirmed_at:Date;updated_at:Date;removed_at:Date|null}
 type Reference={id:string;version:number}
 const fingerprint=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const echoAiVersion=(account:AccountContext)=>account.aiTextProcessing?.allowed===true&&account.aiTextProcessing.privateFeedProcessingAllowed===true&&Number.isSafeInteger(account.aiTextProcessing.authorizationVersion)&&account.aiTextProcessing.authorizationVersion>0?account.aiTextProcessing.authorizationVersion:0
 export class MemoryStore{
- constructor(readonly pool:Pool,readonly dependencies:ContextProvider,readonly candidates?:CandidateStore){}
+ constructor(readonly pool:Pool,readonly dependencies:ContextProvider,readonly candidates?:CandidateStore,private readonly semantic?:SemanticRecall){}
  async access(accountId:string,personId:string,requiresStorage=true){
   const [account,person]=await Promise.all([this.dependencies.account(accountId),this.dependencies.person(accountId,personId)])
   if(requiresStorage&&!account.storyStorage.allowed)throw forbidden();return {account,person}
@@ -169,12 +172,41 @@ export class MemoryStore{
   return searchHits(people,worlds,await sharedAvailable(this.dependencies,rows),query,locale)
  }
  async context(accountId:string,personId:string,query=''){
-  await this.access(accountId,personId)
+  const access=()=>this.access(accountId,personId)
+  const scope=await access()
+  const edge=latestImportEdge(query)
+  if(edge==='unspecified')return {personId,memories:[]}
+  if(edge){
+   // Use the requested end of the most recent import batch, even following a
+   // deletion. Never substitute a different file or a shared contribution.
+   const order=edge==='first'?'ASC':'DESC'
+   const {rows}=await this.pool.query<MemoryRow>(`SELECT m.* FROM memory_import_items i
+     JOIN memories m ON m.account_id=i.account_id AND m.person_id=i.person_id AND m.id=i.memory_id
+     WHERE i.account_id=$1 AND i.person_id=$2 AND m.origin='import' AND i.batch_id=(
+       SELECT j.batch_id FROM memory_import_items j JOIN memories n
+         ON n.account_id=j.account_id AND n.person_id=j.person_id AND n.id=j.memory_id
+       WHERE j.account_id=$1 AND j.person_id=$2 ORDER BY n.confirmed_seq DESC LIMIT 1)
+     ORDER BY m.confirmed_seq ${order} LIMIT 1`,[accountId,personId])
+   const row=rows[0]
+   if(!row||row.removed_at)return {personId,memories:[]}
+   const valid=await this.validateContextReferences(accountId,personId,[{id:row.id,version:row.version}])
+   return {personId,memories:valid?[this.contextItem(row,query,edge)]:[]}
+  }
+  const hits=await this.semantic?.search('cherished',accountId,personId,chatEvidenceQuery(query),scope,access,
+   async refs=>refs)??[] // The projection excludes revocable, shared contributions.
   const rows=(await this.pool.query<MemoryRow>('SELECT * FROM memories WHERE account_id=$1 AND person_id=$2 AND removed_at IS NULL ORDER BY confirmed_seq DESC',[accountId,personId])).rows
   const available=await sharedAvailable(this.dependencies,rows)
-  const ranked=query.trim()?available.map(row=>({row,score:Math.max(evidenceScore(row.body,query),evidenceScore(row.title,query))})).filter(item=>item.score>0).sort((a,b)=>b.score-a.score):[]
-  const selected=ranked.length?ranked.slice(0,8).map(item=>item.row):available.slice(0,4)
-  return {personId,memories:selected.map(row=>({id:row.id,version:row.version,title:row.title,body:[...row.body].slice(0,1200).join('')}))}
+  const score=chatEvidenceMatcher(query)
+  const selected=selectContext(available,hits,8,
+   row=>query.trim()?Math.max(score(row.body),score(row.title)):0,
+   row=>row.origin==='manual' && !row.source_message_id?row.body:'',4,query)
+  return {personId,memories:selected.map(row=>this.contextItem(row,query))}
+ }
+ private contextItem(row:MemoryRow,query:string,edge?:ImportEdge){
+  const manual=row.origin==='manual'&&!row.source_message_id
+  const userPreference=manual?interactionPreference(row.body):undefined
+  const body=manual||row.origin==='import'?backgroundExcerpt(row.body,query,edge):[...row.body].slice(0,1200).join('')
+  return {id:row.id,version:row.version,title:row.title,body,...(userPreference?{userPreference}:{})}
  }
  validateContextReferences(accountId:string,personId:string,refs:Reference[]){return this.validateReferences(accountId,personId,refs,true)}
  validateLetterReference(accountId:string,personId:string,refs:Reference[]){return this.validateReferences(accountId,personId,refs,false)}

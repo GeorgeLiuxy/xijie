@@ -110,16 +110,10 @@
   background: var(--ely-primary, var(--seek-action-fill));
   box-shadow: var(--ely-shadow);
 }
-.seek-console-start[data-ready="false"],
 .seek-console-start:disabled {
   color: var(--seek-action-idle-text);
   background: var(--seek-action-idle);
   box-shadow: inset 0 0 0 1px var(--seek-action-idle-edge);
-}
-.seek-root[data-tone="day"] .seek-console-muted.glow-hint { animation-name: seek-hint-day; }
-@keyframes seek-hint-day {
-  0%, 100% { color: var(--seek-orbit-muted); }
-  40% { color: var(--seek-orbit-accent); }
 }
 
 .seek-field,

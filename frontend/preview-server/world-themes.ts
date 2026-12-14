@@ -3,7 +3,8 @@ import path from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Connect, Plugin } from 'vite'
 
-const image = /^(builtin|v[0-9]{13}-[a-f0-9]{12})\/(courtyard|cabin|isles|tide)-(day|sunset|night)\.webp$/
+const image = /^(builtin|v[0-9]{13}-[a-f0-9]{12})\/(courtyard|cabin|isles|tide|w-[a-f0-9]{12})-(day|sunset|night)\.webp$/
+const music = /^v[0-9]{13}-[a-f0-9]{12}\/(courtyard|cabin|isles|tide|w-[a-f0-9]{12})\.mp3$/
 
 function serveThemes(base: string, root: string): Connect.NextHandleFunction {
   const prefix = base + 'world-themes/'
@@ -21,7 +22,7 @@ function serveThemes(base: string, root: string): Connect.NextHandleFunction {
     const name = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : ''
     const manifest = name === 'current.json' || name === 'builtin.json'
     res.setHeader('Cache-Control', 'no-store')
-    if ((req.method !== 'GET' && req.method !== 'HEAD') || (!manifest && !image.test(name))) {
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || (!manifest && !image.test(name) && !music.test(name))) {
       res.writeHead(404).end()
       return
     }
@@ -35,7 +36,7 @@ function serveThemes(base: string, root: string): Connect.NextHandleFunction {
       try {
         const stat = await file.stat()
         if (!stat.isFile()) return void res.writeHead(404).end()
-        res.setHeader('Content-Type', manifest ? 'application/json; charset=utf-8' : 'image/webp')
+        res.setHeader('Content-Type', manifest ? 'application/json; charset=utf-8' : music.test(name) ? 'audio/mpeg' : 'image/webp')
         if (!manifest) res.setHeader('Cache-Control', name.startsWith('v') ? 'public, max-age=31536000, immutable' : 'no-cache')
         res.setHeader('Content-Length', stat.size)
         if (req.method === 'HEAD') res.end()

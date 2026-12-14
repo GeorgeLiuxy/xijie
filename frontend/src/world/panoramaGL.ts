@@ -1,4 +1,4 @@
-import { daylightWeights, radians, type Camera, type PanoramaScene } from './panoramaMath'
+import { daylightWeights, radians, type Camera, type PanoramaKey } from './panoramaMath'
 
 const vertex = `#version 300 es
 out vec2 uv;
@@ -15,6 +15,7 @@ in vec2 uv;
 out vec4 color;
 uniform sampler2D day, sunset, night, previous;
 uniform vec4 eye;
+uniform vec4 season; // spring, summer, autumn, winter. Zero keeps the painted exposure.
 uniform vec4 passage; // outgoing scale, incoming scale, dissolve, defocus
 uniform vec3 weights, north, south;
 uniform float hour, seconds, fade, focalPixels;
@@ -70,7 +71,7 @@ vec3 light(vec3 rgb, vec2 p) {
     float shade = sin(43.*a + 98.*p.y + sin(19.*a)) * sin(28.*a - 187.*p.y);
     float sun = (1.-weights.z) * smoothstep(.34,.47,p.y) * smoothstep(.24,.65,luma);
     rgb *= 1. + vec3(.08,.071,.047) * sun * (smoothstep(-.3,.5,shade) - .5);
-  } else {
+  } else if (scene == 3) {
     // A shallow bank of mist drifts below the horizon. All azimuth terms are periodic.
     float wind = x + t*.014;
     float bank = .54 + .021*sin(5.*wind) + .01*sin(11.*wind + t*.12);
@@ -79,6 +80,56 @@ vec3 light(vec3 rgb, vec2 p) {
     rgb = mix(rgb,mix(vec3(.94,.87,.99),vec3(.43,.5,.86),weights.z),.115*air*veil);
   }
   return rgb;
+}
+// Work in panorama space, after exposure blending. The light stays on the
+// material when turning around and uses no extra texture taps or screen layers.
+vec3 seasonalLight(vec3 rgb, vec2 p) {
+  if (dot(season, season) == 0.) return rgb;
+  float spring = season.x, summer = season.y, autumn = season.z, winter = season.w;
+  float luma = dot(rgb, vec3(.213,.715,.072));
+  float daylight = 1. - .62 * weights.z;
+  float lit = smoothstep(.025,.48,luma) * (1.-.68*smoothstep(.66,.99,luma));
+  float warm = smoothstep(.09,.36,rgb.r-rgb.b);
+  float cool = smoothstep(.0,.27,rgb.b-rgb.r);
+
+  // Reflected light: pearl, sea glass, amber and ice. Keep the darks deep
+  // and preserve the warmth of the stove, boat lantern and station lights.
+  vec3 bounce = spring * vec3(.065,.014,.035) + summer * vec3(-.068,.037,.025)
+              + autumn * vec3(.108,.024,-.068) + winter * vec3(-.043,.036,.102);
+  float chroma = .19*summer + .07*autumn - .13*spring - .34*winter;
+  vec3 result = rgb + (rgb - luma) * chroma + bounce * lit * daylight;
+  if (scene <= 1) {
+    // The water reflects the colour overhead. A low bank of winter haze
+    // sits at the crossing rather than floating over the cabin floor.
+    float water = smoothstep(.50,.55,p.y) * (1. - smoothstep(.57,scene == 0 ? .95 : .62,p.y));
+    float glass = max(cool, water * .76);
+    vec3 reflection = spring * vec3(.045,.105,.021) + summer * vec3(-.065,.085,.02)
+                    + autumn * vec3(.062,-.045,-.024) + winter * vec3(.0,.075,.092);
+    result += reflection * glass * (.35 + .65*lit) * (.46 + .54*daylight);
+    float bank = 1.-smoothstep(.0,.092,abs(p.y-.502));
+    if (scene == 1) bank *= 1.-smoothstep(.56,.6,p.y);
+    result = mix(result,vec3(.89,.95,1.),winter * bank * .38 * daylight);
+  } else if (scene == 2 || scene == 3) {
+    // Separate chlorophyll from timber and brick, retaining the brushwork
+    // within the leaves. Only their light-facing edges catch bloom or frost.
+    float leaf = smoothstep(.004,.08,rgb.g-mix(rgb.r,rgb.b,.3))
+               * smoothstep(.025,.17,rgb.g-rgb.b) * (1.-smoothstep(.65,.86,luma));
+    float tips = smoothstep(.15,.65,luma);
+    vec3 bloom = luma * vec3(1.12,.9,.97) + vec3(.2,.085,.135) * daylight;
+    vec3 frost = mix(vec3(luma),vec3(.86,.94,1.),(.27+.38*tips)*daylight);
+    result += leaf * (
+        spring * (.16+.72*tips) * (bloom-result)
+      + summer * vec3(-.052,.075,.034) * lit
+      + autumn * (vec3(1.41,.81,.46)*luma-result)
+      + winter * (frost-result));
+    if (scene == 3) {
+      float cloud = (1.-smoothstep(.035,.18,abs(p.y-.48))) * lit;
+      result += cloud * (spring*vec3(.081,.007,.037) + autumn*vec3(.068,.032,-.025)
+                         + winter*vec3(.076,.085,.084)) * daylight;
+    }
+  }
+  float lantern = warm * (1.-smoothstep(.74,.99,luma));
+  return mix(result,rgb,.81*lantern);
 }
 void main() {
   bool crossing = fade < 1. && passage.x > 0.;
@@ -100,7 +151,7 @@ void main() {
   vec2 p = vec2(x,y);
   vec3 rgb = sampleSky(p);
   if (crossing && passage.w > .1) {
-    vec2 stepUV = vec2(1.55 * passage.w) / vec2(textureSize(day,0));
+    vec2 stepUV = vec2(1.55 * passage.w) / vec2(max(textureSize(day,0),max(textureSize(sunset,0),textureSize(night,0))));
     rgb = .4 * rgb + .15 * (sampleSky(p+stepUV) + sampleSky(p-stepUV)
       + sampleSky(p+vec2(stepUV.x,-stepUV.y)) + sampleSky(p+vec2(-stepUV.x,stepUV.y)));
   }
@@ -108,6 +159,7 @@ void main() {
   if (edge < .008) rgb = mix(rgb,sampleSky(vec2(1.-x,y)),.5*(1.-smoothstep(0.,.008,edge)));
   rgb = light(rgb,vec2(x,y));
   rgb = mix(y < .5 ? north : south, rgb, smoothstep(.001,.046,min(y,1.-y)));
+  rgb = seasonalLight(rgb,p);
   rgb *= mix(vec3(.86,.89,.98),vec3(1.015,1.005,1.),.5+.5*sin((hour-6.)*.2617994));
   if (crossing) rgb = mix(before,rgb,passage.z) * (1. - .26 * passage.w);
   else if (fade < 1.) rgb = mix(texture(previous,uv).rgb,rgb,smoothstep(0.,1.,fade));
@@ -143,6 +195,7 @@ export function createPanoramaRenderer(canvas: HTMLCanvasElement) {
     const fade = uniform('fade'), scene = uniform('scene'), north = uniform('north'), south = uniform('south')
     const focalPixels = uniform('focalPixels')
     const passage = uniform('passage')
+    const season = uniform('season')
     for (const name of ['day', 'sunset', 'night', 'previous']) {
       const texture = gl.createTexture()
       if (!texture) throw Error('Cannot allocate panorama texture')
@@ -164,16 +217,24 @@ export function createPanoramaRenderer(canvas: HTMLCanvasElement) {
     let maxWidth = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), budget)
     return {
       dispose, releaseSnapshot,
-      upload(key: PanoramaScene, images: HTMLImageElement[], capture: boolean) {
+      upload(key: PanoramaKey, images: (HTMLImageElement | undefined)[], capture: boolean, appendIndex?: number) {
         if (capture) {
           gl.activeTexture(gl.TEXTURE3)
           // The default framebuffer has no alpha channel. Requesting RGBA here fails on mobile WebGL.
           gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGB, 0, 0, canvas.width, canvas.height, 0)
-        } else releaseSnapshot()
+        } else if (appendIndex === undefined) releaseSnapshot()
         const scratch = document.createElement('canvas')
         const ctx = scratch.getContext('2d', { willReadFrequently: true })
         if (!ctx) throw Error('Cannot prepare panorama')
-        const uploadImages = () => images.forEach((image, i) => {
+        const uploadImages = (only?: number) => images.forEach((image, i) => {
+          if (only !== undefined && i !== only) return
+          if (!image) {
+            // Inactive sampler units still need complete storage under WebGL2.
+            gl.activeTexture(gl.TEXTURE0 + i)
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+            polarRows[i] = [[0,0,0], [0,0,0]]
+            return
+          }
           const { naturalWidth: w, naturalHeight: h } = image
           if (!w || w > 8192 || w !== 2 * h) throw Error('Expected a full sphere')
           scratch.width = 64
@@ -194,9 +255,9 @@ export function createPanoramaRenderer(canvas: HTMLCanvasElement) {
           gl.activeTexture(gl.TEXTURE0 + i)
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, w > maxWidth ? scratch : image)
         })
-        uploadImages()
+        uploadImages(appendIndex)
         const error = gl.getError()
-        if (error === gl.OUT_OF_MEMORY && maxWidth > 2048 && images.some(img => img.naturalWidth > 2048)) {
+        if (error === gl.OUT_OF_MEMORY && maxWidth > 2048 && images.some(img => img && img.naturalWidth > 2048)) {
           // A reported RAM tier does not guarantee available GPU memory. Release all
           // three large allocations before one smaller retry for this context.
           maxWidth = 2048
@@ -207,10 +268,11 @@ export function createPanoramaRenderer(canvas: HTMLCanvasElement) {
           uploadImages()
         } else if (error !== gl.NO_ERROR) throw Error('Panorama upload failed')
         scratch.width = scratch.height = 1
-        gl.uniform1i(scene, { tide: 0, cabin: 1, courtyard: 2, isles: 3 }[key])
+        // Custom scenery has no known waterline, trees or lamps to animate.
+        gl.uniform1i(scene, key === 'tide' ? 0 : key === 'cabin' ? 1 : key === 'courtyard' ? 2 : key === 'isles' ? 3 : 4)
         if (gl.getError() !== gl.NO_ERROR) throw Error('Panorama upload failed')
       },
-      draw(camera: Camera, aspect: number, time: number, elapsed: number, transition: number, moving = false, crossing = false) {
+      draw(camera: Camera, aspect: number, time: number, elapsed: number, transition: number, moving: boolean, crossing: boolean, seasons: number[]) {
         const w = daylightWeights(time)
         const pole = (row: number) => [0, 1, 2].map(channel => w.reduce((sum, weight, i) => sum + polarRows[i][row][channel] * weight, 0))
         gl.viewport(0, 0, canvas.width, canvas.height)
@@ -223,6 +285,7 @@ export function createPanoramaRenderer(canvas: HTMLCanvasElement) {
         gl.uniform1f(hour, time)
         gl.uniform1f(seconds, elapsed)
         gl.uniform1f(fade, transition)
+        gl.uniform4fv(season, seasons)
         if (transition < 1) {
           if (crossing) {
             const push = Math.min(1, transition * .925 / .275) ** 2

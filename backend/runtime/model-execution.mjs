@@ -1,5 +1,7 @@
 import {readFileSync,lstatSync} from 'node:fs'
 import {isAbsolute} from 'node:path'
+import {readTextPolicy,textAllowed} from './managed-text.mjs'
+import {readMemoryPolicy,memoryAllowed} from './memory-policy.mjs'
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 export function modelAccountIds(){
@@ -101,7 +103,12 @@ function attemptUsage(config,state,elapsedMs,result){
 // Every actual transport invocation is claimed once. Model errors still consume a daily attempt.
 // The test-only path exercises the same default-off, scope and budget rules without a service.
 export async function executeModel(input,service,purpose,operation,meter){
- if(!modelAccountAllowed(input.accountId))throw new ModelExecutionError('AI_PERMISSION_REQUIRED')
+ const managed=process.env.ELYNEAR_TEXT_POLICY_FILE!==undefined
+ const managedMemory = service==='memories' && purpose==='automatic_memory' && process.env.ELYNEAR_MEMORY_POLICY_FILE!==undefined
+ const allowed = managedMemory ? memoryAllowed(readMemoryPolicy(), input.accountId)
+  : managed ? service==='conversations' && purpose==='text_reply' && textAllowed(readTextPolicy(),input.accountId)
+  : modelAccountAllowed(input.accountId)
+ if(!allowed)throw new ModelExecutionError('AI_PERMISSION_REQUIRED')
  if(!uuid.test(input.attemptId)||!uuid.test(input.jobId)||input.signal?.aborted)throw new ModelExecutionError('AI_PERMISSION_REQUIRED')
  let finish
  if(process.env.NODE_ENV==='test'){

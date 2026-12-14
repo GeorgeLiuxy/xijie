@@ -10,6 +10,8 @@ const fixture=domain=>domain==='identity'?{
  model_execution_days:[{account_id:'owner',utc_day:'2026-11-15',attempts:8}],
  model_executions:[{id:'model-running',account_id:'owner',job_id:'job',service:'gifts',purpose:'gift_return',authorizations:{private:marker},claimed_at:'before',lease_until:'future',finished_at:null,result_allowed:null},{id:'model-done',account_id:'owner',job_id:'job-old',authorizations:{original:true},claimed_at:'before',lease_until:'past',finished_at:'finished',result_allowed:true}],
  content_reports:['open','reviewing','resolved'].map((state,i)=>({id:'report-'+i,account_id:'owner',owner_account_id:'source-owner',source_version:8,source_hash:'source-hash',note:marker,state,resolution:state==='resolved'?'remove':null,decision:state==='open'?null:'remove',reviewer_id:state==='open'?null:'staff',reason_code:'reason',action_key:'accepted-action',version:4,recovery_blocked:false,updated_at:'before'})),
+ governance_actions:[{id:'action',account_id:'owner',version:2,reason:marker,appeal_note:marker,released:false}],
+ governance_events:[{action_id:'action',actor:marker,version:2,operation:'appeal'}],
  content_report_commands:[{account_id:'owner',operation:'create',idempotency_key:'report-key',request_hash:'original-hash',report_id:'report-1'}],
  content_report_audit:[{id:'audit',account_id:'owner',report_id:'report-1',actor:'staff',action:'resolve',reason_code:'reason'}],
 }:domain==='people'?{
@@ -55,7 +57,16 @@ for(const domain of ['identity','people','gifts'])test(domain+' local-completion
  if(domain==='gifts'){assert.equal(rows.commerce_reconciliation_jobs[0].failure_code,'PAYMENT_OUTCOME_UNKNOWN');assert.equal(rows.commerce_operator_commands[0].ordinal,1);assert.deepEqual(rows.commerce_operator_commands[1],old.commerce_operator_commands[1]);assert.equal(rows.financial_retention_records[0].retain_until,'original-expiry')}
  await assert.rejects(quarantine(runtime(fixture(domain),{skip:true}),target),/assertions failed/)
 })
+test('governance checkpoints bind decisions and audit events to the owner without private text',async()=>{
+ const target={domain:'identity',kind:'target',runId:'local-completion-policy'},rows=fixture('identity')
+ const snapshot=await capture(runtime(rows),target)
+ assert(!JSON.stringify(snapshot).includes(marker))
+ assert(snapshot.security.resources.some(r=>r.kind==='governance_event'&&r.id==='action:2'&&r.accountId==='owner'))
+ assert(snapshot.security.resources.some(r=>r.kind==='governance_action'&&r.id==='action'&&r.accountId==='owner'))
+ delete rows.governance_events
+ await assert.rejects(quarantine(runtime(rows),target),/Expected recovery table is missing/)
+})
 test('local-completion recovery rejects partial schemas and any mutation to protected decisions, quota or attribution',async()=>{
- const cases={identity:[r=>r.model_execution_days[0].attempts--,r=>r.model_executions[0].authorizations={},r=>r.content_reports[1].action_key='new-key',r=>r.content_reports[1].version++,r=>r.content_report_audit[0].actor='other',r=>r.account_profile_commands[0].request_hash='changed'],people:[r=>r.person_reminder_settings[0].authorization_version++,r=>r.person_reminder_notifications=[],r=>r.persons[0].personality=[]],gifts:[r=>r.commerce_reconciliation_jobs[0].attempt_count=0,r=>r.commerce_operator_commands[0].ordinal=0,r=>r.commerce_operator_commands[1].result_code='NEW',r=>r.financial_retention_records[0].retain_until='extended']}
+ const cases={identity:[r=>r.governance_actions[0].released=true,r=>r.governance_events[0].actor='other',r=>r.model_execution_days[0].attempts--,r=>r.model_executions[0].authorizations={},r=>r.content_reports[1].action_key='new-key',r=>r.content_reports[1].version++,r=>r.content_report_audit[0].actor='other',r=>r.account_profile_commands[0].request_hash='changed'],people:[r=>r.person_reminder_settings[0].authorization_version++,r=>r.person_reminder_notifications=[],r=>r.persons[0].personality=[]],gifts:[r=>r.commerce_reconciliation_jobs[0].attempt_count=0,r=>r.commerce_operator_commands[0].ordinal=0,r=>r.commerce_operator_commands[1].result_code='NEW',r=>r.financial_retention_records[0].retain_until='extended']}
  for(const [domain,changes]of Object.entries(cases)){const target={domain,kind:'target',runId:'local-completion-policy'};for(const damage of changes)await assert.rejects(quarantine(runtime(fixture(domain),{damage}),target),/preserved business content/);const r=fixture(domain);delete r[domain==='identity'?'content_report_audit':domain==='people'?'person_reminder_commands':'commerce_operator_commands'];await assert.rejects(quarantine(runtime(r),target),/Expected recovery table is missing/)}
 })

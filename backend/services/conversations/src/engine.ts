@@ -1,10 +1,11 @@
 import { ConversationError } from "./contracts.js"
 import type { ConversationStore } from "./store.js"
 import { GenerationError, type GenerationProvider } from "./provider.js"
-import {directTextPermission,type MemoryUse} from './dependencies.js'
+import {directTextPermission, MemoryLookupTransportError, type AutomaticMemoryContext, type MemoryContext, type MemoryUse} from './dependencies.js'
 import {sameVirtualWorldUse,virtualWorldUse} from './virtual-world.js'
 import type {WorldActionResult,WorldEventRef} from './world-action-contracts.js'
 import {needsCurrentSelfHarmSupport,SELF_HARM_SUPPORT_REQUIRED} from './conversation-safety.js'
+import {currentExpandedInputs, currentPrivateInputs, earlierPrivateText, recentUserOriginals} from './private-history.js'
 export class GenerationEngine {
   private readonly active = new Set<AbortController>()
   private stopping=false
@@ -60,7 +61,7 @@ export class GenerationEngine {
       }
       const worldUse=world?virtualWorldUse(world):undefined
       const historyAllowed=Boolean(current.world_action_authorization_version&&before.account.worldActionProcessing?.historicalWorldEventsAllowed===true)
-      const messages = await this.store.context(current,world,historyAllowed,chatOnly)
+      let messages = await this.store.context(current,world,historyAllowed,chatOnly)
       const source = messages.find(value=>value.id===current.source_message_id)
       const query = source?.text ?? ''
       if(source?.author.kind==='self'&&needsCurrentSelfHarmSupport(query)){
@@ -72,17 +73,36 @@ export class GenerationEngine {
       for(const value of messages)for(const ref of value.worldEventContextRefs??[])eventRefs.set(ref.id,ref)
       const actionContext=current.world_action_authorization_version?await this.store.worldActions.context(current,world!,query,[...eventRefs.values()],historyAllowed):undefined
       const readMemories = async () => chatOnly ? [] : await this.store.dependencies.memories?.(current.account_id,current.person_id,query) ?? []
-      const memories = await readMemories()
-      const retrievedAutomatic=chatOnly ? [] : await this.store.dependencies.automaticMemories?.(current.account_id,current.person_id,query)??[]
+      let memories:MemoryContext[]=[], retrievedAutomatic:AutomaticMemoryContext[]=[]
+      let memoryLookupUnavailable=false
+      const inherited=messages.flatMap(value=>(value as typeof value&{memoryContextRefs?:MemoryUse[]}).memoryContextRefs??[])
+      try {
+        memories=await readMemories()
+        if (!chatOnly) retrievedAutomatic=await this.store.dependencies.automaticMemories?.(current.account_id,current.person_id,query)??[]
+      } catch (error) {
+        if (!(error instanceof MemoryLookupTransportError) || chatOnly || current.world_action_authorization_version ||
+            inherited.length || eventRefs.size) throw error
+        messages=await recentUserOriginals(this.store.pool,current,messages)
+        memories=[]
+        memoryLookupUnavailable=true
+      }
       const automaticMemories=historyAllowed?retrievedAutomatic.filter(memory=>memory.sourceKind==='message'):retrievedAutomatic
       const references=new Map<string,MemoryUse>()
-      const inherited=messages.flatMap(value=>(value as typeof value&{memoryContextRefs?:MemoryUse[]}).memoryContextRefs??[])
       for(const reference of [...memories.map(value=>({kind:'cherished' as const,id:value.id,version:value.version})),...inherited,...(actionContext?.memoryUses??[]),...automaticMemories.map(value=>({kind:'automatic' as const,id:value.id,version:value.version,sourceKind:value.sourceKind,sourceId:value.sourceId,sourceVersion:value.sourceVersion,sources:value.sources}))]){
         const key=reference.kind+':'+reference.id,previous=references.get(key)
         if(previous&&previous.version!==reference.version){await this.store.fail(current,'MEMORY_CONTEXT_CHANGED',false,'blocked');return}
         references.set(key,reference)
       }
       const memoryUses=[...references.values()],automaticRefs=memoryUses.filter(value=>value.kind==='automatic').map(value=>({id:value.id,version:value.version}))
+      const cherishedRefs=memoryUses.filter(value=>value.kind==='cherished').map(({id,version})=>({id,version}))
+      const verifyMemoryInputs=async()=>{
+        const deps=this.store.dependencies
+        const [cherished,automatic]=await Promise.all([
+          !cherishedRefs.length || deps.validateMemories?.(current.account_id,current.person_id,cherishedRefs),
+          !automaticRefs.length || deps.validateAutomaticMemories?.(current.account_id,current.person_id,automaticRefs),
+        ])
+        return cherished===true&&automatic===true
+      }
       if(actionContext&&memoryUses.length>64){await this.store.fail(current,'MEMORY_CONTEXT_CHANGED',false,'blocked');return}
       if(automaticRefs.length>32){await this.store.fail(current,'MEMORY_CONTEXT_CHANGED',false,'blocked');return}
       // Reading history/memories is asynchronous; validate again after those reads.
@@ -93,10 +113,24 @@ export class GenerationEngine {
           await this.store.fail(current,'WORLD_EVENT_CONTEXT_CHANGED',false,'blocked');return
         }
       }
+      const earlier = chatOnly ? await earlierPrivateText(this.store.pool,current,messages) : []
+      const inputs = earlier.length ? [...earlier,...messages] : messages
       const beforeModel = await this.store.snapshot(current.account_id, current.person_id)
       if (!this.store.validSnapshot(current, beforeModel)) {
         await this.store.fail(current, this.store.snapshotFailure(current,beforeModel), false, 'blocked')
         return
+      }
+      if (chatOnly && (!current.direct_chat_only || !await currentPrivateInputs(this.store.pool,current,inputs))) {
+        await this.store.fail(current,'CONTEXT_REVOKED',false,'blocked');return
+      }
+      if (!chatOnly && !actionContext && !await currentExpandedInputs(this.store.pool,current,messages)) {
+        await this.store.fail(current,'CONTEXT_REVOKED',false,'blocked');return
+      }
+      const verifyTextBeforeDispatch=async()=>{
+        const latest=await this.store.snapshot(current.account_id,current.person_id)
+        if (!this.store.validSnapshot(current,latest) || latest.account.aiTextProcessing.allowed!==before.account.aiTextProcessing.allowed) return false
+        if (chatOnly) return currentPrivateInputs(this.store.pool,current,inputs)
+        return currentExpandedInputs(this.store.pool,current,messages)
       }
       const output = await this.provider.generate({
         jobId: id,
@@ -105,6 +139,11 @@ export class GenerationEngine {
         aiTextProcessing: directTextPermission(beforeModel.account),
         person: beforeModel.person,
         messages,
+        ...(chatOnly ? {privateTextOnly:true as const} : {}),
+        ...(!actionContext ? {verifyPrivateInputs:verifyTextBeforeDispatch} : {}),
+        ...(memoryLookupUnavailable ? {memoryLookupUnavailable:true as const} : {}),
+        ...(memoryUses.length ? {verifyMemoryInputs} : {}),
+        ...(earlier.length ? {earlierPrivateMessages:earlier.map(item => item.text)} : {}),
         memories,
         automaticMemories,
         virtualWorld:world,
@@ -127,11 +166,24 @@ export class GenerationEngine {
         )
         return
       }
-      const latestMemories = await readMemories()
-      const memoryVersions = (values:typeof memories) => JSON.stringify(values.map(value=>[value.id,value.version]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))
-      if (memoryVersions(memories)!==memoryVersions(latestMemories)) {
-        await this.store.fail(current,'MEMORY_CONTEXT_CHANGED',false,'blocked')
-        return
+      // Building a semantic index or receiving a new unrelated memory may
+      // change search results mid-turn. Validate the references actually used,
+      // including those inherited through older replies, not the new ranking.
+      if (this.store.dependencies.validateMemories) {
+        if (cherishedRefs.length && !await this.store.dependencies.validateMemories(current.account_id,current.person_id,cherishedRefs)) {
+          await this.store.fail(current,'MEMORY_CONTEXT_CHANGED',false,'blocked')
+          return
+        }
+      } else if (!memoryLookupUnavailable) {
+        // Legacy providers which cannot validate references must still
+        // reproduce the selection. Such providers never inherit old replies
+        // containing cherished references.
+        const latestMemories = await readMemories()
+        const memoryVersions = (values:typeof memories) => JSON.stringify(values.map(value=>[value.id,value.version]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))))
+        if (memoryVersions(memories)!==memoryVersions(latestMemories)) {
+          await this.store.fail(current,'MEMORY_CONTEXT_CHANGED',false,'blocked')
+          return
+        }
       }
       // Validate only what this response actually used; unrelated new extraction is harmless.
       if(automaticRefs.length&&(!this.store.dependencies.validateAutomaticMemories||!await this.store.dependencies.validateAutomaticMemories(current.account_id,current.person_id,automaticRefs))){
@@ -151,7 +203,7 @@ export class GenerationEngine {
           current,
           output.text,
           after.person.displayName,
-          messages,
+          inputs,
           memoryUses,
           worldUse,
           actionContext?{output:output as WorldActionResult,context:actionContext}:undefined,
@@ -171,7 +223,7 @@ export class GenerationEngine {
         active.attempt_id !== current.attempt_id
       )
         return
-      if (error instanceof ConversationError && ['AI_PERMISSION_REQUIRED','WORLD_ACTION_PERMISSION_REQUIRED'].includes(error.code))
+      if (error instanceof ConversationError && ['AI_PERMISSION_REQUIRED','WORLD_ACTION_PERMISSION_REQUIRED','MODEL_EXECUTION_UNAVAILABLE'].includes(error.code))
         await this.store.fail(current, error.code, false, 'blocked')
       else if (
         error instanceof ConversationError &&

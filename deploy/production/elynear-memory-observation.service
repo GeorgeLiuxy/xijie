@@ -1,0 +1,26 @@
+[Unit]
+Description=Elynear memory pilot aggregate observation
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=ely-conversations
+Group=ely-memory-report
+SupplementaryGroups=ely-memory-read
+WorkingDirectory=/srv/elynear/current/backend/services/conversations
+EnvironmentFile=/etc/elynear/services/conversations.env
+Environment=ELYNEAR_MEMORY_POLICY_FILE=/run/elynear-memory/policy/live.json
+Environment=ELYNEAR_MEMORY_OBSERVATION_FILE=/var/lib/elynear-memory-observation/counts.json
+ExecStart=/usr/local/bin/node dist/memory-pilot-observation.js
+StateDirectory=elynear-memory-observation
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+BindReadOnlyPaths=/etc/elynear/hosts:/etc/hosts
+UMask=0027

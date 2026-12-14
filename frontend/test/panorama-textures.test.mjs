@@ -32,9 +32,26 @@ function fixture(deviceMemory, errors = [], maxWidth = 8192) {
     document: { createElement: () => ({ getContext: () => ctx }) },
   })
   const renderer = api.createPanoramaRenderer({ getContext: () => gl })
-  return { uploads, freed, load: (width = 4096) => renderer.upload('tide',
+  return { uploads, freed, renderer, load: (width = 4096) => renderer.upload('tide',
     Array(3).fill({ naturalWidth: width, naturalHeight: width / 2 }), false) }
 }
+
+test('inactive light layers use complete placeholders and a late OOM rebuilds previously visible layers', () => {
+  const errors = []
+  const {renderer, uploads, freed} = fixture(8, errors)
+  const sphere = {naturalWidth:4096, naturalHeight:2048}
+  const layers = [undefined, undefined, sphere]
+  renderer.upload('tide', layers, false)
+  assert.deepEqual(uploads, [[2,4096]])
+  assert.deepEqual(freed, [0,1])
+  layers[0] = sphere
+  errors.push(1285)
+  renderer.upload('tide', layers, false, 0)
+  assert.deepEqual(uploads, [[2,4096],[0,4096],[0,2048],[2,2048]])
+  layers[1] = sphere
+  renderer.upload('tide', layers, false, 1)
+  assert.deepEqual(uploads.slice(4), [[1,2048]])
+})
 
 test('GPU budgets apply to every exposure without enlarging packaged artwork', () => {
   for (const [memory, limit] of [[2,2048],[undefined,3072],[4,3072],[8,4096]]) {

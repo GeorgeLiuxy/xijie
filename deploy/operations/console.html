@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/console.css">
+  <script src="/console.js" type="module"></script>
+</head>
+<body data-ops-shell>
+  <header>
+    <div class="bar">
+      <img src="/logo.png" width="39" height="39" alt="西界">
+      <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+      <nav id="panels" aria-label="运营工作区" hidden></nav>
+      <div id="staff" hidden>
+        <span id="operator"></span>
+        <button id="openPassword">修改密码</button>
+        <button id="exit">退出</button>
+      </div>
+    </div>
+  </header>
+  <form id="login" method="post" aria-labelledby="loginTitle" hidden>
+    <h1 id="loginTitle">西界运营中心</h1>
+    <p>请使用员工账号登录</p>
+    <label>员工账号<input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>密码<input id="password" type="password" autocomplete="current-password" required></label>
+    <button id="connect" class="primary">登录</button>
+    <p id="loginError" role="alert"></p>
+  </form>
+  <div id="routeFeedback" role="status" hidden><span id="routeMessage"></span> <button type="button" id="retryRoute" hidden>重试</button></div>
+  <div id="pageSlot">
+  <main id="workspace" hidden>
+    <div class="heading recordHeading">
+      <div>
+        <div class="recordTitle"><h1 id="title"></h1><span class="environment" id="readOnly">只读</span></div>
+        <p id="viewSummary"></p>
+      </div>
+      <button id="refresh">刷新数据</button>
+    </div>
+    <p id="status" role="status"></p>
+    <form id="lookup" role="search" aria-labelledby="lookupLabel">
+      <label for="recordId" id="lookupLabel"></label>
+      <div class="lookupControls">
+        <div class="lookupInput"><input id="recordId" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" aria-describedby="lookupError"></div>
+        <button id="search" class="primary">查询</button>
+        <button id="recent" type="button" hidden>返回最近记录</button>
+      </div>
+      <p id="lookupError" role="alert"></p>
+    </form>
+    <section id="recordResults" aria-labelledby="resultsTitle">
+      <div class="recordMeta">
+        <div><h2 id="resultsTitle"></h2><span id="resultCount"></span></div>
+        <p id="zone">上海时间</p>
+      </div>
+      <table id="records" aria-labelledby="resultsTitle" hidden>
+        <thead><tr id="columns"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="recordState" role="status">
+        <p id="feedback"></p>
+        <p id="recordHint"></p>
+      </div>
+      <p id="copyNotice" role="status"></p>
+      <p id="orderNote" hidden>订单报价不代表实付或退款金额。点击用户 ID 可查看对应账号。</p>
+    </section>
+  </main>
+  </div>
+  <dialog id="passwordDialog" aria-labelledby="passwordTitle">
+    <form id="changePassword" method="post">
+      <h2 id="passwordTitle">修改密码</h2>
+      <p id="passwordUser"></p>
+      <label>当前密码<input id="currentPassword" type="password" required autocomplete="current-password" autofocus></label>
+      <label>新密码<input id="newPassword" type="password" required autocomplete="new-password" aria-describedby="passwordHint"></label>
+      <p id="passwordHint">使用 14 至 128 个字符，不能与当前密码相同。</p>
+      <label>确认新密码<input id="confirmPassword" type="password" required autocomplete="new-password"></label>
+      <p id="passwordError" class="error" role="alert"></p>
+      <div class="actions">
+        <button type="button" id="cancelPassword">取消</button>
+        <button class="primary" id="savePassword">保存新密码</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

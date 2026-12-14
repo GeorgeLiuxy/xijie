@@ -19,6 +19,57 @@ async function noReply(f,jid) {
   assert.equal(result.rows[0].n,0)
 }
 
+test('semantic reranking never invalidates live references; withdrawal reaches every descendant reply',async t=>{
+  const f=await fixture(t)
+  const {account,conversation,sent}=await prepare(f)
+  const fact=memory('我希望你先听我说完。')
+  const send=body=>f.store.send(account.id,conversation.id,randomUUID(),text(body),randomUUID())
+  const expected=[{id:fact.id,version:fact.version}]
+  let selection=[fact], reads=0, valid=true
+  f.dependencies.memories=async()=>{reads++;return structuredClone(selection)}
+  f.dependencies.validateMemories=async(a,p,refs)=>{
+    assert.equal(a,account.id)
+    assert.equal(p,account.person.id)
+    assert.deepEqual(refs,expected)
+    return valid
+  }
+  const run=async(item,generate)=> {
+    await new GenerationEngine(f.store,{generate}).run(item.generationJobId)
+    return (await f.store.getJob(account.id,item.generationJobId)).state
+  }
+  assert.equal(await run(sent,async input=>{
+    assert.equal(await input.verifyMemoryInputs(),true)
+    selection=[memory('A new matching result arrived while encoding.')]
+    return {text:'Synthetic remembered preference A'}
+  }),'succeeded')
+  assert.equal(reads,1)
+  selection=[]
+  const next=await send('换个话题。')
+  assert.equal(await run(next,async input=>{
+    assert.deepEqual(input.memories,[])
+    assert.equal(await input.verifyMemoryInputs(),true)
+    assert.ok(input.messages.some(m=>m.text==='Synthetic remembered preference A'))
+    return {text:'Synthetic inherited preference B'}
+  }),'succeeded')
+  const persisted=(await f.pool.query('SELECT memory_context_refs FROM generation_jobs WHERE id=$1',[next.generationJobId])).rows[0]
+  assert.deepEqual(persisted.memory_context_refs,[{kind:'cherished',...expected[0]}])
+  const interrupted=await send('刚才还聊了什么？')
+  assert.equal(await run(interrupted,async input=>{
+    assert.equal(await input.verifyMemoryInputs(),true)
+    valid=false
+    return {text:'Removed while generating'}
+  }),'blocked')
+  await noReply(f,interrupted.generationJobId)
+  const last=await send('继续其他话题。')
+  assert.equal(await run(last,async input=>{
+    assert.ok(!input.messages.some(m=>m.text.startsWith('Synthetic')))
+    assert.ok(input.messages.some(m=>m.id===next.message.id))
+    return {text:'Only current sources remain.'}
+  }),'succeeded')
+  const history=await f.store.messages(account.id,conversation.id,'older',undefined,20)
+  assert.equal(history.filter(m=>m.text.startsWith('Synthetic')).length,2)
+})
+
 test('confirmed memory context is used and revalidated before a chat reply commits', {timeout:30000}, async t=>{
   const f=await fixture(t)
   await t.test('the provider receives exactly the current confirmed records selected for this person and query',async()=>{
@@ -146,7 +197,9 @@ test('confirmed memory context is used and revalidated before a chat reply commi
 
 test('the memory internal HTTP adapter bounds its request and rejects invalid or unavailable context',async t=>{
   const accountId=randomUUID(),personId=randomUUID(),serviceToken='ab'.repeat(32)
-  const rows=[memory()]
+  const rows=[memory(),{...memory('我希望你先听我说完。'),userPreference:'listen'},
+    {...memory('我希望你先问一个具体问题。'),userPreference:'ask'},
+    {...memory('我更喜欢你说话简短一点。'),userPreference:'brief'}]
   let status=200,data={personId,memories:rows}
   const requests=[]
   const server=createServer((request,response)=>{
@@ -169,6 +222,7 @@ test('the memory internal HTTP adapter bounds its request and rejects invalid or
     {personId,memories:[rows[0],rows[0]]},
     {personId,memories:[{...rows[0],version:0}]},
     {personId,memories:[{...rows[0],body:'x'.repeat(1201)}]},
+    ...['guess',null,true,{},['listen']].map(userPreference=>({personId,memories:[{...rows[0],userPreference}]})),
     {personId,memories:Array.from({length:9},()=>memory())},
   ]) {
     data=malformed

@@ -15,6 +15,10 @@
 
 ## 运行与验收
 
+Memories 启用 pgvector 时，新备份只保存 `memory_semantic_index` 的表结构。恢复目标需要与源数据库兼容的 pgvector 扩展。隔离恢复和安全重放会清空该表，后续检索再按当前账号、人物、授权和来源版本重建。未启用向量检索的库沿用普通 PostgreSQL 恢复流程。
+
+安全重放以最新检查点中的版本摘要校验旧备份。用户在两者之间纠正或删除记忆时，重放会剔除旧正文。要恢复更正后的正文，需要包含该版本的业务备份。可选表发生增删时应在迁移后重新生成对应结构的备份和检查点。
+
 在仓库根目录使用 Node.js 22 或更高版本、PowerShell 7 和 Docker。当前已配置的八个源数据库及 Media 私有对象存储须已运行；按对应 `deploy/*-dev/README.md` 启动，不要重置库或删除卷。图片备份另需在 `deploy/recovery` 安装已锁定的 AWS SDK 依赖（`pnpm install --frozen-lockfile --ignore-workspace`）。选择业务停止写入的时段执行，工具发现数据库或对象在备份期间变化会拒绝将该包标为完成。
 
 | 域 | Compose 项目 / 服务 | 数据库与角色 | PostgreSQL |
@@ -176,6 +180,19 @@ R01 世界迁居的恢复增量（2026-11-12）：新增 People `007_world_movem
 Media006 的 `media_moderation_cases`、`media_moderation_commands`、`media_moderation_audit` 纳入逐资源检查点。恢复副本将全部审核案例单向设为 `recovery_blocked=true`，包括原先 approved、pending 和注销清理中的账号；保留原状态、版本、审核者、理由、决定时间、源媒体版本、策略版本、精确对象摘要及操作审计。不会重启审核、自动批准图片或恢复旧读取凭据。原生约束拒绝普通更新清除此标志；后续放行需独立核验与明确恢复流程。
 
 三张新表只出现部分时恢复失败。旧包完全没有这些表时保留原有隔离边界，不补造通过事实；升级服务仍须对旧图补审。检查点报告只显示资源标识与摘要，不输出照片路径、审核者或内容。`media-moderation-policy.test.mjs` 验证完整事实保持、部分迁移拒绝、隔离断言及历史删除检查；`media-moderation.integration.mjs` 使用显式 `XIJIE_TEST_DATABASE_URL` 在本地独立 schema 验证实际触发器、已注销隔离和重放，不代表完整生产恢复演练。
+
+### 人物照片待审任务（2026-12-10）
+
+People 012 新增 `person_photo_updates`，保存尚未发布的整组选图。安全检查点只用账号、草稿与行摘要核对，禁止从检查点写回选图。隔离演练将存留的待审任务设为 `next_check='infinity'`，保留顺序、授权版本及审核状态，未经复核不会触发 People 轮询。此操作只用于临时恢复副本，演练结束后副本会销毁。正常部署、原库和原库重启不受影响。
+
+单条恢复演练见 `node --test deploy/recovery/person-photo-updates.integration.mjs`（需要本地 `postgres:16-alpine` 镜像）。若另行批准恢复，在核实账号未注销、原选图仍有效、授权版本匹配、Media 审核与清理记录已核对后，按账号、草稿、当前变更编号绑定以下三个参数。只允许返回一行，返回零行时重新核查，禁止去掉条件批量恢复。该语句只恢复调度，People 仍需向身份和媒体服务复核并完成正常绑定。
+
+```sql
+UPDATE public.person_photo_updates SET next_check=clock_timestamp()
+WHERE account_id=$1 AND draft_id=$2 AND change_id=$3
+  AND state='pending' AND next_check='infinity'
+RETURNING draft_id;
+```
 
 ### 人物照片关联增量（2026-11-13）
 

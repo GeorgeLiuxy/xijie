@@ -1,0 +1,16 @@
+#origin {margin:6px 0 12px;overflow-wrap:anywhere}
+#existing {margin-top:20px}
+#layout.creating {grid-template-columns:minmax(0,720px);justify-content:center}
+#desk #state[data-state=appealed] {color:#865614;background:#fff3dd}
+#desk #state[data-state=closed] {color:#166c57;background:#e1f7ec}
+#desk #state[data-state=active] {color:#97314b;background:#fff0f3}
+#decision .choices:has(#duration[hidden]) {grid-template-columns:minmax(0,1fr)}
+#desk #impact {line-height:1.7}
+#hint {text-align:center}
+#consequence {margin:10px 0 18px}
+#confirm {overflow-wrap:anywhere}
+#confirm #approve[data-restrict=true]:hover {background:#90273f}
+@media (max-width:760px) {
+  #layout.creating {grid-template-columns:minmax(0,1fr)}
+  #decision .choices {grid-template-columns:minmax(0,1fr)}
+}

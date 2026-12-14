@@ -63,9 +63,13 @@ export function Lens({ world, avatar, name, size = 52, arcs, className = '', sty
   const preview = worldPreview(world, useContext(NightCtx))
   const worldPhoto = failedWorldPhoto === preview ? DAY_WORLD_SCENES[world] : preview
   const showPortrait = avatar && failedPortrait !== avatar
-  const initial = Array.from(name?.trim() ?? '')[0]
+  const label = name?.trim() ?? ''
+  const pair = /^\p{Script=Han}{2}$/u.test(label)
+  const [first, second] = Array.from(label)
+  const fullPair = pair && size >= 40
+  const initial = fullPair ? label : pair && /^[阿小老大]/.test(label) ? second : first
   const monogram = !showPortrait && initial
-  const tint = monogram ? (monogram.codePointAt(0) ?? 0) % 3 : undefined
+  const tint = monogram ? ((pair ? second : first).codePointAt(0) ?? 0) % 3 : undefined
   return (
     <span className={`relative inline-block shrink-0 rounded-full ${className}`} style={{ width: size, height: size, ...style }}>
       {glow && <span className="absolute -inset-3 rounded-full fx lens-glow" style={{ background: `radial-gradient(circle, ${w.glow}, transparent 68%)` }} />}
@@ -76,7 +80,7 @@ export function Lens({ world, avatar, name, size = 52, arcs, className = '', sty
         </>}
         {showPortrait
           ? <img key={avatar} src={avatar} alt={name ?? ''} onError={() => setFailedPortrait(avatar)} className="absolute rounded-full object-cover" style={{ inset, width: size - inset * 2, height: size - inset * 2, maskImage: 'radial-gradient(circle, #000 64%, transparent 71%)', WebkitMaskImage: 'radial-gradient(circle, #000 64%, transparent 71%)' }} />
-          : <span className="lens-initial absolute inset-0 flex items-center justify-center font-serif" data-tint={tint} style={{ fontSize: size * .4 }}>{initial}</span>}
+          : <span className="lens-initial absolute inset-0 flex items-center justify-center font-serif" data-tint={tint} style={{ fontSize: size * (fullPair ? .32 : .4) }}>{initial}</span>}
         {!monogram && <span className="absolute inset-0 rounded-full" style={{ background: 'radial-gradient(circle at calc(30% + var(--tx, 0) * 14%) calc(24% + var(--ty, 0) * 14%), rgba(255,255,255,0.6), transparent 40%)', mixBlendMode: 'screen' }} />}
         <span className="absolute inset-0 rounded-full" style={{ boxShadow: `inset 0 0 0 1px ${dark ? 'rgba(174,194,255,0.6)' : 'rgba(255,255,255,0.78)'}, inset 0 0 ${Math.round(size / 5)}px rgba(255,243,220,0.35)` }} />
       </span>

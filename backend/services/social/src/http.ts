@@ -265,6 +265,7 @@ class SocialController {
   ) {
     if (Object.keys(request.query).length) throw invalid()
     const { session, key, requestId } = await this.writer(request)
+    if (session.enforcement?.publishingRestricted) throw new SocialError(403, 'PUBLISHING_RESTRICTED', 'Publishing is temporarily restricted.')
     return tagged(
       response,
       await this.store.create(
@@ -340,6 +341,7 @@ class SocialController {
   ) {
     if (Object.keys(request.query).length) throw invalid()
     const { session, key, requestId } = await this.writer(request)
+    if (session.enforcement?.publishingRestricted) throw new SocialError(403, 'PUBLISHING_RESTRICTED', 'Publishing is temporarily restricted.')
     return tagged(
       response,
       await this.store.comment(

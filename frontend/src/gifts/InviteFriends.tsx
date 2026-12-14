@@ -3,10 +3,13 @@ import { LangProvider, isZh, useI18n } from '../i18n'
 import { I, NightCtx, useStatusTone } from '../ui'
 import { PublicGiftFrame } from './PublicGiftFrame'
 import { ContextSheet } from '../mobile/ContextSheet'
+import { deferredPage } from '../deferredPage'
 import { getPublicInvite, inviteStatus, inviteUrl, syncInviteRewards, type InviteStatus } from './client'
 import {createReferralClient,publicReferral,joinReferral,type ReferralContext} from '../serviceReferrals'
 import './goals.css'
 import './invite.css'
+
+const SunsetVisit = deferredPage(() => import('../world/GuestWorlds').then(module => module.GuestWorlds))
 
 function RewardRules() {
   const { lang } = useI18n(), zh = isZh(lang)
@@ -117,6 +120,12 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
           <label className="gg-label">{zh ? '给朋友的留言（可选）' : 'Message for your friend (optional)'}
             <input value={ticketMessage} maxLength={120} onChange={event => setTicketMessage(event.target.value)} />
           </label>
+          {!ticketMessage && <button type="button" className="gi-suggest-note" onClick={() => setTicketMessage(zh
+            ? '想送你一场渡口的黄昏。等你有空，去水边坐一会儿吧。'
+            : 'I saved you a sunset by the water. Come sit for a while whenever you like.')}>
+            <I.PaperBird aria-hidden />{zh ? '用「送你一场黄昏」开头' : 'Start with a sunset invitation'}
+          </button>}
+          <small className="gg-caption">{zh ? '朋友可以先看风景。留言随分享文字发出，请别写入私人故事。' : 'Your friend can explore first. Your note travels with the link. Leave out private details.'}</small>
           <button type="button" className="gg-secondary" onClick={() => void share(ticketMessage)}>{zh ? '分享这张船票' : 'Share this ticket'}</button>
         </section>}
         {service&&status.inviteId&&<button className="gg-secondary" disabled={busy} onClick={revoke}>{zh?'停止使用此邀请链接':'Stop using this invitation link'}</button>}
@@ -143,6 +152,12 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
 
 function PublicInvite({ id }: { id: string }) {
   const { lang } = useI18n(), zh = isZh(lang)
+  const [visiting, setVisiting] = useState(false)
+  const invitation = useRef<HTMLElement>(null)
+  function returnToTicket() {
+    setVisiting(false)
+    requestAnimationFrame(() => invitation.current?.querySelector<HTMLElement>('.gi-sunset')?.focus())
+  }
   const [result, setResult] = useState<{ publicName: string } | null>(null), [failed, setFailed] = useState(false), [retry, setRetry] = useState(0)
   const service=import.meta.env.VITE_XIJIE_AUTH_MODE==='service'
   const [joining,setJoining]=useState(false),[joinFailed,setJoinFailed]=useState(false)
@@ -155,9 +170,15 @@ function PublicInvite({ id }: { id: string }) {
     return () => { live = false;controller.abort() }
   }, [id, retry])
   async function enter(){if(joining)return;setJoining(true);setJoinFailed(false);const controller=new AbortController();joinController.current=controller;try{await joinReferral(id,controller.signal);if(!controller.signal.aborted)location.assign(import.meta.env.BASE_URL)}catch{if(!controller.signal.aborted){setJoinFailed(true);setJoining(false)}}}
-  return <main className="gg-overlay gi-page"><div className="gg-scroll gi-content gi-public">
-    {result ? <><span className="gi-seal"><I.PaperBird /></span>
-      <p>{result.publicName || (zh ? '一位朋友' : 'A friend')}{zh ? '邀请你来到西界' : ' invites you to Elynear'}</p>
+  return <><main className="gg-overlay gi-page" hidden={visiting} inert={visiting} ref={invitation}><div className="gg-scroll gi-content gi-public">
+    {result ? <>
+      <p className="gi-sender"><I.PaperBird aria-hidden /><span>{result.publicName || (zh ? '一位朋友' : 'A friend')}{zh ? '邀请你来到西界' : ' invites you to Elynear'}</span></p>
+      <button type="button" className="gi-sunset" disabled={joining} onClick={() => setVisiting(true)}>
+        <img src={import.meta.env.BASE_URL + 'world-themes/builtin/tide-sunset.webp'} alt="" referrerPolicy="no-referrer" />
+        <span><strong>{zh ? '去渡口看一场黄昏' : 'Watch the sunset'}</strong>
+          <small>{zh ? '免登录体验 · 不参与邀请' : 'Preview without signing in or joining'}</small></span>
+        <I.Chevron aria-hidden />
+      </button>
       <h1>{zh ? '为想念的人，留下一段记忆。' : 'Keep a memory of someone you miss.'}</h1><RewardRules />
       <p>{zh ? '完成后，你和邀请人各得一张基础赠礼券。' : 'After both steps, you and your friend each receive a basic gift voucher.'}</p>
       {service?<button className="gg-primary gi-link" disabled={joining} onClick={enter}>{joining?(zh?'正在进入…':'Entering…'):(zh?'进入西界':'Enter Elynear')}</button>:<a className="gg-primary gi-link" href={import.meta.env.BASE_URL + '?invite=' + encodeURIComponent(id)}>{zh ? '进入西界' : 'Enter Elynear'}</a>}
@@ -165,6 +186,8 @@ function PublicInvite({ id }: { id: string }) {
       <p className="gg-caption">{service?(zh?'进入即参与邀请：记录首次加入与首段正式记忆的保存进度，不公开故事。已有账号也可进入，奖励仅面向首次加入的新用户。':'Entering records invitation progress without sharing stories. Existing accounts can enter; rewards are for new users.'):(zh ? '已有演示账号也可以进入西界。邀请奖励面向首次加入的本机用户。' : 'Existing accounts can also enter. The offer is for first-time local preview users.')}</p>
     </> : failed ? <><h1>{zh ? '暂时无法打开邀请' : 'Invitation unavailable'}</h1><button className="gg-secondary" onClick={() => setRetry(n => n + 1)}>{zh ? '重新读取' : 'Try again'}</button><a className="gi-link" href={import.meta.env.BASE_URL}>{zh ? '回到西界' : 'Open Elynear'}</a></> : <p role="status">{zh ? '正在读取邀请…' : 'Opening invitation…'}</p>}
   </div></main>
+    {visiting && <SunsetVisit sunsetInvitation onBack={returnToTicket} onSignIn={returnToTicket} />}
+  </>
 }
 export function InviteEntry() {
   const id = location.pathname.match(/\/invite\/([^/]+)\/?$/)?.[1] ?? ''

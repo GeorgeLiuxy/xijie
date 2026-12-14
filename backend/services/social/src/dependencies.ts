@@ -29,6 +29,7 @@ export type Storage = {
 }
 
 export type Session = {
+  enforcement?: { suspended: boolean; publishingRestricted: boolean }
   accountId: string
   sessionId: string
   expiresAt: string
@@ -221,6 +222,10 @@ export class Dependencies implements ContextProvider,AlbumDependencies {
       (expected !== undefined && expected !== v.sessionId)
     )
       throw unauthorized()
+    const enforcement = v.enforcement
+    if (enforcement !== undefined && (!enforcement || typeof enforcement.suspended !== 'boolean' ||
+      typeof enforcement.publishingRestricted !== 'boolean')) throw unavailable()
+    if (enforcement?.suspended) throw new SocialError(403, 'ACCOUNT_SUSPENDED', 'Business access is temporarily suspended.')
     return v
   }
 

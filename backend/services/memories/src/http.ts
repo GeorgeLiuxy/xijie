@@ -60,10 +60,12 @@ class MemoriesController{
  @Get('persons/:personId/memories/automatic')
  async managedAutomatic(@Req()request:Request,@Param('personId')personId:string,@Query()query:Record<string,unknown>){
   if(!request.get('X-Xijie-Expected-Session'))throw invalid()
-  const session=await this.session(request),pid=identifier(personId),{limit,cursor}=page(query),scope=['automatic',session.accountId,pid,limit]
+  if(query.view!==undefined&&query.view!=='stopped')throw invalid()
+  const stopped=query.view==='stopped'
+  const session=await this.session(request),pid=identifier(personId),{limit,cursor}=page(query,['view']),scope=[stopped?'automatic-stopped':'automatic',session.accountId,pid,limit]
   let after:{at:string;id:string}|undefined
   if(cursor){const value=this.read(scope,cursor) as {at?:unknown;id?:unknown}|null;if(!value||typeof value.at!=='string'||!Number.isFinite(Date.parse(value.at))||typeof value.id!=='string'||!uuid.test(value.id))throw invalid();after={at:value.at,id:value.id}}
-  const result=await this.controlledMemories().managedList(session.accountId,pid,after,limit)
+  const result=await this.controlledMemories().managedList(session.accountId,pid,after,limit,stopped)
   return {data:result.items,meta:{nextCursor:result.next?this.sign(scope,result.next):null}}
  }
  @Patch('persons/:personId/memories/automatic/:id')
@@ -76,10 +78,11 @@ class MemoriesController{
  @Delete('persons/:personId/memories/automatic/:id')
  @HttpCode(200)
  async stopAutomatic(@Req()request:Request,@Res({passthrough:true})response:Response,@Param('personId')personId:string,@Param('id')id:string,@Body()body:unknown){
-  if(!request.get('X-Xijie-Expected-Session')||Object.keys(request.query).length)throw invalid()
+  const erase=request.query.erase==='1'
+  if(!request.get('X-Xijie-Expected-Session')||Object.keys(request.query).length!==(erase?1:0))throw invalid()
   emptyInput(body)
   const {session,key}=await this.writer(request)
-  return tagged(response,await this.controlledMemories().control(session.accountId,identifier(personId),identifier(id),key,version(request)))
+  return tagged(response,await this.controlledMemories().control(session.accountId,identifier(personId),identifier(id),key,version(request),undefined,erase))
  }
  @Get('persons/:personId/memories/:id')
  async detail(@Req()request:Request,@Res({passthrough:true})response:Response,@Param('personId')personId:string,@Param('id')id:string){const session=await this.session(request);return tagged(response,await this.store.detail(session.accountId,identifier(personId),identifier(id)))}

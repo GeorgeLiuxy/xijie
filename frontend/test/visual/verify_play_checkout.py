@@ -29,15 +29,17 @@ ENTRY = """
 import { createRoot } from 'react-dom/client'
 import { useState } from 'react'
 import { PlayBilling } from '../src/commerce/PlayBilling'
+import { PurchaseEntry } from '../src/commerce/PurchaseEntry'
 import { ServiceCheckout } from '../src/commerce/ServiceCheckoutSheet'
 import { LangProvider } from '../src/i18n'
 import '../src/index.css'
 import '../src/commerce/checkout-preview.css'
 function App() {
-  const [open, set] = useState(true)
+  const [open, set] = useState('purchase')
   return <PlayBilling context={window.ctx} onChanged={() => window.credits++}>
-    {open ? <ServiceCheckout context={window.ctx} onClose={() => set(false)} initialView="purchase"/>
-      : <button onClick={() => set(true)}>Reopen</button>}
+    {open ? <ServiceCheckout context={window.ctx} onClose={() => set('')} initialView={open}/>
+      : <><PurchaseEntry onOpen={() => set('purchase')}>Reopen</PurchaseEntry>
+        <button onClick={() => set('orders')}>Orders</button></>}
   </PlayBilling>
 }
 createRoot(document.getElementById('root')).render(<LangProvider><App /></LangProvider>)
@@ -78,6 +80,8 @@ def verify(browser, origin):
                status="fulfilled", paymentState="paid", fulfillmentStatus="fulfilled", attemptSummary=None,
                refundStatus="none", refund=None)
 
+    offline = False
+
     def intercept(route):
         req = route.request
         path = urlsplit(req.url).path
@@ -86,6 +90,8 @@ def verify(browser, origin):
         if not path.startswith("/v1/"):
             return route.continue_()
         assert req.headers["x-xijie-expected-session"] == session
+        if offline and path in ("/v1/orders", "/v1/play/products"):
+            return route.fulfill(status=503, json={"error": {"code": "UNAVAILABLE"}})
         if req.method == "POST":
             posts.append(path)
             assert req.headers["idempotency-key"]
@@ -100,6 +106,8 @@ def verify(browser, origin):
             data = progress
         elif path == "/v1/play/purchases/" + receipt:
             data = progress
+        elif path == "/v1/orders":
+            return route.fulfill(json={"data": [row], "meta": {"nextCursor": None}})
         elif path == "/v1/orders/" + order:
             data = row
         elif path == "/v1/orders/" + order + "/refunds":
@@ -128,7 +136,49 @@ def verify(browser, origin):
     button("查看订单").tap()
     expect(page.locator(".checkout-receipt")).to_contain_text("Google Play")
     button("申请退款").tap()
+    expect(page.locator(".checkout-header")).to_contain_text("确认退款申请")
+    expect(page.locator(".checkout-receipt")).to_contain_text("3.90")
+    expect(page.locator(".checkout-receipt")).to_contain_text("Google Play")
+    expect(page.locator(".checkout-status")).to_contain_text("40 邮资")
+    button("返回订单").tap()
+    expect(button("申请退款")).to_be_visible()
+    assert not any(path.endswith("/refunds") for path in posts)
+    button("申请退款").tap()
+    page.keyboard.press("Escape")
+    expect(button("申请退款")).to_be_visible()
+    assert not any(path.endswith("/refunds") for path in posts)
+    button("申请退款").tap()
+    button("确认申请退款").evaluate("(button) => { button.click(); button.click() }")
     expect(page.locator(".checkout-status")).to_contain_text("退款审核中")
+    expect(page.locator(".checkout-status")).to_have_attribute("data-status", "pending")
+    row.update(refundStatus="failed", refund=dict(status="failed", refundId=refund, failureCode="DECLINED"))
+    button("查询退款进度").tap()
+    expect(page.locator(".checkout-status")).to_have_attribute("data-status", "failed")
+    row.update(status="refunded", refundStatus="refunded", refund=dict(status="refunded", refundId=refund, failureCode=None))
+    button("查询退款进度").tap()
+    expect(page.locator(".checkout-status")).to_have_attribute("data-status", "refunded")
+    sku.update(purchasable=False)
+    button("关闭").tap()
+    expect(page.get_by_text("购买暂未开放", exact=True)).to_be_visible()
+    expect(button("Reopen")).to_have_count(0)
+    button("Orders").tap()
+    expect(page.locator(".checkout-scroll")).to_contain_text("购买暂未开放")
+    expect(button("购买")).to_have_count(0)
+    page.locator(".checkout-order-list button").tap()
+    expect(page.locator(".checkout-status")).to_have_attribute("data-status", "refunded")
+    page.keyboard.press("Escape")
+    expect(page.locator(".checkout-order-list button")).to_be_visible()
+    offline = True
+    page.keyboard.press("Escape")
+    expect(button("重新查询邮资商品")).to_be_visible()
+    button("Orders").tap()
+    expect(page.locator(".checkout-error")).to_be_visible()
+    expect(button("重试")).to_be_visible()
+    expect(button("重新查询邮资商品")).to_have_count(0)
+    offline = False
+    button("重试").tap()
+    expect(page.locator(".checkout-order-list button")).to_be_visible()
+    expect(page.locator(".checkout-scroll")).to_contain_text("购买暂未开放")
     assert page.evaluate("window.launches === 1 && !JSON.stringify([localStorage,sessionStorage]).includes('fixture-receipt')")
     assert posts == ["/v1/play/intents", "/v1/play/purchases", "/v1/orders/" + order + "/refunds"]
     assert not errors, errors

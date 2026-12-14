@@ -61,6 +61,7 @@ export function useEncounterChat(service: ServiceConversation | undefined, perso
   }, [turn, world, retry])
   return {
     turn, result,
+    canAsk: (text: string) => !!context && !!encounterQuestion(text, !!turn),
     ask(text: string): 'pass' | 'wait' | 'accepted' {
       if (!context) return 'pass'
       const request = encounterQuestion(text,!!turn)

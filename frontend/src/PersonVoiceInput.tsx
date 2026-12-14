@@ -40,7 +40,7 @@ function VoiceEditor(props:Props&{current:()=>boolean}){
    MICROPHONE_DENIED:['没有开启麦克风。可以在手机设置中允许录音，或选择一段已有音频。','Microphone access is off. Allow recording in your phone settings, or choose an existing audio file.'],
    RECORDING_UNAVAILABLE:['这台设备暂时不能录音，可以选择一段已有音频。','Recording is unavailable on this device. You can choose an existing audio file.'],
    NO_AUDIO_CAPTURED:['这次没有录到声音，请重新按住按钮录制。','No sound was recorded. Hold the record button to try again.'],
-   PERSON_VOICE_STORAGE_PERMISSION_REQUIRED:['声音还没保存。请到「我」里的「隐私与 AI 说明」同意相关说明，再回来保存。','The voice is not saved. Agree to the statement in Me → Privacy & AI, then return to save it.'],
+   PERSON_VOICE_STORAGE_PERMISSION_REQUIRED:['声音还没保存。请在「我 → 隐私与 AI 说明」查看「人物声音保存」。','The voice is not saved. Check Character voice storage in Me → Privacy & AI.'],
    VOICE_ORIGINAL_FILE_REQUIRED:['请重新选择刚才那段音频，再点保存；也可以放弃这次保存。','Choose the same audio again and save it, or discard this save.'],
    VOICE_BINDING_UNCONFIRMED:[`还没收到声音保存结果。请点「${saveAction}」查看；如果不想保留，可以移除声音。`,`The save is not yet confirmed. Select ${saveAction} to check, or remove the voice if you no longer want it.`],
    VOICE_UPLOAD_RENEWED:['已准备好重新上传，请再点一次保存。','Ready to upload again. Select Save once more.'],

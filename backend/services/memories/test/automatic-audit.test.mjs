@@ -11,6 +11,8 @@ import {AutomaticMemoryEngine} from '../dist/automatic-engine.js'
 import {MemoryDataRights} from '../dist/data-rights.js'
 import {CandidateQueue} from '../dist/queue.js'
 import {MemoriesModule,MemoryErrors,memoryHeaders} from '../dist/http.js'
+import {readFile} from 'node:fs/promises'
+import {captureSecurityReplay,replaySecurity} from '../../../../deploy/recovery/security-replay.mjs'
 
 const fixedTime='2026-11-10T02:00:00.000Z'
 const automaticTables=['automatic_memory_entries','automatic_memory_jobs','automatic_memory_sources','automatic_memory_receipts']
@@ -52,6 +54,54 @@ async function automaticFixture(t){
  }
  return {...f,messages,automatic,source,event,remember,deliveries,assertNoAutomaticRows}
 }
+
+for(const vector of [false,true])test('memory recovery drops obsolete facts and rebuildable projections (vector='+vector+')',
+ {skip:vector&&process.env.XIJIE_TEST_PGVECTOR!=='1'},async t=>{
+  const f=await automaticFixture(t),a=f.account()
+  if(vector)await f.pool.query(await readFile(new URL('../db/semantic/001_person_index.sql',import.meta.url),'utf8'))
+  const old=await f.remember(f.source(a,'我喜欢红茶。'))
+  const keep=await f.remember(f.source(a,'我喜欢听音乐。','2'))
+  const deleted=await f.remember(f.source(a,'我会在花园等你。','3'))
+  const db=await f.pool.connect()
+  try{
+    if(vector)for(const r of [old,keep,deleted])await db.query(`INSERT INTO memory_semantic_index
+      (account_id,person_id,kind,source_id,source_version,grant_key,model,embedding)
+      VALUES($1,$2,'automatic',$3,1,'v1','qa',$4::public.vector)`,[a.id,a.person.id,r.entry.id,JSON.stringify(Array(384).fill(0.051))])
+    const target={domain:'memories',kind:'target',runId:randomUUID()}
+    assert.match(f.schema,/^memory_test_[a-f0-9]+$/)
+    const convert=sql=>sql.replaceAll("n.nspname='public'","n.nspname='"+f.schema+"'")
+      .replaceAll('"public".','"'+f.schema+'".')
+    const runtime={
+      async assertIsolatedTarget(t){assert.equal(t,target);assert.equal((await db.query('SELECT current_schema() AS s')).rows[0].s,f.schema)},
+      async query(t,sql){
+        assert.equal(t,target)
+        const {rows}=await db.query(convert(sql))
+        return sql.includes('c.relkind AS kind')?rows.map(r=>({...r,schema:'public',foreignKeys:r.foreignKeys.map(fk=>({...fk,parentSchema:'public'}))})):rows
+      },
+      async sql(t,sql){assert.equal(t,target);await db.query(convert(sql))},
+    }
+    // Construct the current security checkpoint inside a transaction, then roll
+    // the fixture back to its original rows to simulate restoring an older dump.
+    await db.query('BEGIN')
+    let latest
+    try{
+      await db.query("UPDATE automatic_memory_entries SET corrected_body='我喜欢绿茶。',corrected_topic='茶',corrected_at=now(),version=version+1 WHERE id=$1",[old.entry.id])
+      await db.query('DELETE FROM automatic_memory_entries WHERE id=$1',[deleted.entry.id])
+      latest=await captureSecurityReplay(runtime,target)
+    } finally{await db.query('ROLLBACK')}
+    assert.doesNotMatch(JSON.stringify(latest),/红茶|绿茶|我会在花园|0\.051/u)
+    if(vector){
+      const index=latest.tables.find(r=>r.name==='memory_semantic_index')
+      assert.deepEqual(index.rows,[]);assert.deepEqual(index.safeRows,[])
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM memory_semantic_index')).rows[0].n,3)
+    }
+    const proof=await replaySecurity(runtime,target,latest)
+    assert.equal(proof.foreignReferencesClosed,true)
+    assert.deepEqual((await db.query('SELECT id FROM automatic_memory_entries')).rows.map(r=>r.id),[keep.entry.id])
+    if(vector)assert.equal((await db.query('SELECT count(*)::int AS n FROM memory_semantic_index')).rows[0].n,0)
+    else assert.equal((await db.query("SELECT to_regclass('memory_semantic_index') AS i")).rows[0].i,null)
+  }finally{db.release()}
+})
 
 test('private automatic memory controls preserve the original source and fence corrected or stopped versions',async t=>{
  const f=await automaticFixture(t),a=f.account(),foreign=f.account(),webOrigin='http://127.0.0.1:5184'
@@ -96,11 +146,122 @@ test('private automatic memory controls preserve the original source and fence c
  await assert.rejects(f.automatic.complete(job,[{body:source.text,topic:'另一个话题',timeDescription:'',evidence:source.text,supersedes:[]}],snapshot),{code:'SOURCE_CHANGED'})
  assert.deepEqual(await f.automatic.context(a.id,a.person.id,'西门'),[])
  assert.deepEqual(await list(),[])
+ const stopped=await request(base+'?view=stopped')
+ assert.equal(stopped.status,200)
+ assert.deepEqual((await stopped.json()).data.map(x=>[x.stopped,x.version,x.body]),[[true,3,patch.body]])
+ assert.equal((await request(base+'?view=any')).status,400)
+ assert.equal((await command(a,'PATCH',3,randomUUID(),patch)).status,404)
+ const eraseHeaders={Origin:webOrigin,'If-Match':'"v3"','Idempotency-Key':randomUUID()}
+ assert.equal((await request(path+'?erase=1',a,'DELETE',eraseHeaders)).status,200)
+ assert.deepEqual((await (await request(base+'?view=stopped')).json()).data,[])
  assert.equal(await f.automatic.validate(a.id,a.person.id,[{id:entry.id,version:2}]),false)
  assert.equal((await f.store.detail(a.id,a.person.id,cherished.id)).body,'用户已珍藏的原文')
  f.accounts.get(a.id).aiTextProcessing={allowed:false,authorizationVersion:2}
  assert.equal((await request(base)).status,403)
  assert.equal((await command(a,'DELETE',2,stopKey)).status,403)
+})
+
+test('deduplication spans jobs and respects edits, scoped forget markers, negation and dates',async t=>{
+ const f=await automaticFixture(t),a=f.account(),other=f.account()
+ let seq=0
+ const extract=async(actor,facts)=>{
+  const source=f.source(actor,'我把一件事又说了一遍。',String(++seq))
+  const accepted=await f.automatic.ingest('conversations',f.event(source))
+  const job=await f.automatic.findJob(accepted.jobId)
+  await new AutomaticMemoryEngine(f.automatic,{async generate(){return {facts:facts.map(([body,timeDescription=''],i)=>({
+   topic:'主题 '+i,body,timeDescription,evidence:source.text,supersedes:[]
+  }))}}}).run(dispatch(job))
+  const result=await f.automatic.findJob(job.id)
+  assert.equal(result.state,'succeeded')
+  return result.entry_count
+ }
+ const original='我喜欢红茶。'
+ assert.equal(await extract(a,[[original],['我喜欢红茶!']]),1)
+ assert.equal(await extract(a,[['我喜欢红茶']]),0)
+ assert.equal(await extract(a,[['用户喜爱红茶。']]),0)
+ const [note]=await f.automatic.context(a.id,a.person.id)
+ await f.automatic.control(a.id,a.person.id,note.id,randomUUID(),1,{topic:'喜好',body:'我喜欢绿茶。'})
+ await f.automatic.control(a.id,a.person.id,note.id,randomUUID(),2,{topic:'喜好',body:'我喜欢果茶。'})
+ assert.equal(await extract(a,[[original],['我喜欢绿茶'],['我喜欢果茶']]),0)
+ assert.equal(await extract(a,[['用户喜爱红茶'],['用户喜欢绿茶。']]),0)
+ assert.deepEqual((await f.automatic.context(a.id,a.person.id)).map(item=>item.body),['我喜欢果茶。'])
+ await f.automatic.control(a.id,a.person.id,note.id,randomUUID(),3)
+ assert.equal(await extract(a,[[original],['我喜欢绿茶'],['我喜欢果茶']]),0)
+ assert.equal(await extract(a,[['我不喜欢红茶。'],['我去了植物园','星期三'],['我去了植物园','星期四']]),3)
+ assert.equal(await extract(a,[['我妹妹喜欢红茶。']]),1)
+ assert.equal(await extract(other,[[original]]),1)
+ const second={...a,person:{...a.person,id:randomUUID()}}
+ f.people.set(second.person.id,second.person)
+ assert.equal(await extract(second,[[original]]),1)
+})
+
+test('only supported durable facts survive a mixed response, even if the model selects a greeting or a transient feeling',async t=>{
+ const f=await automaticFixture(t),a=f.account()
+ const quotes=['你好','我今天很累','我和小周已经结婚了','明天我要去答辩','我喜欢先自己想一会儿','我上周从大学毕业了']
+ const source=f.source(a,quotes.join('。'),'1')
+ const accepted=await f.automatic.ingest('conversations',f.event(source))
+ const job=await f.automatic.findJob(accepted.jobId)
+ await new AutomaticMemoryEngine(f.automatic,{async generate(){
+  return {facts:quotes.map(text=>({body:text,evidence:text,topic:'生活',timeDescription:'',supersedes:[]}))}
+ }}).run(dispatch(job))
+ assert.equal((await f.automatic.findJob(job.id)).entry_count,4)
+ const visible=await f.automatic.managedList(a.id,a.person.id,undefined,12)
+ assert.deepEqual(new Set(visible.items.map(m=>m.body)),new Set(quotes.slice(2)))
+ assert.ok(visible.items.every(m=>m.source.excerpt===m.body))
+})
+
+test('a later grant does not restore an explicitly forgotten preference, even if extraction rewrites its subject',async t=>{
+ const f=await automaticFixture(t),a=f.account()
+ const {entry}=await f.remember(f.source(a,'我喜欢红茶。'))
+ await f.automatic.control(a.id,a.person.id,entry.id,randomUUID(),entry.version,undefined,true)
+ Object.assign(f.accounts.get(a.id).aiTextProcessing,{allowed:false,authorizationVersion:2})
+ assert.deepEqual(await f.automatic.context(a.id,a.person.id),[])
+ Object.assign(f.accounts.get(a.id).aiTextProcessing,{allowed:true,authorizationVersion:3})
+ const next=f.source(a,'我喜欢红茶。','2')
+ next.aiAuthorizationVersion=3
+ const accepted=await f.automatic.ingest('conversations',f.event(next))
+ const job=await f.automatic.findJob(accepted.jobId)
+ await new AutomaticMemoryEngine(f.automatic,{async generate(){return {facts:[{body:'用户喜爱红茶。',topic:'偏好',
+  timeDescription:'',evidence:next.text,supersedes:[]}]}}}).run(dispatch(job))
+ assert.equal((await f.automatic.findJob(job.id)).entry_count,0)
+ assert.deepEqual(await f.automatic.context(a.id,a.person.id),[])
+})
+
+test('explicit deletion clears only the derived note, keeps the original, and prevents exact re-extraction',async t=>{
+ const f=await automaticFixture(t),a=f.account(),foreign=f.account(),webOrigin='http://127.0.0.1:5184'
+ const source=f.source(a,'我会在南门等你。')
+ const {entry}=await f.remember(source,{body:'约定的地点是南门。',topic:'南门'})
+ await f.automatic.control(a.id,a.person.id,entry.id,randomUUID(),1,{topic:'西门',body:'约定的地点是西门。'})
+ const app=await NestFactory.create(MemoriesModule.register({webOrigin,serviceToken:'a'.repeat(64),conversationsToken:'b'.repeat(64)},f.store,undefined,undefined,null,f.automatic),{logger:false,abortOnError:false})
+ app.use(memoryHeaders);app.useGlobalFilters(new MemoryErrors());await app.listen(0,'127.0.0.1')
+ t.after(()=>app.close())
+ const url=await app.getUrl()+'/v1/persons/'+a.person.id+'/memories/automatic/'+entry.id,key=randomUUID()
+ const remove=(actor=a,query='?erase=1',version=2)=>fetch(url+query,{method:'DELETE',headers:{
+  Origin:webOrigin,Cookie:actor.cookie,'X-Xijie-Expected-Session':actor.sid,'If-Match':'"v'+version+'"','Idempotency-Key':key
+ }})
+ assert.equal((await remove(foreign)).status,404)
+ for(const invalid of ['?erase=0','?erase=yes','?erase=1&extra=1','?erase=1&erase=1'])assert.equal((await remove(a,invalid)).status,400)
+ assert.equal((await remove(a,'?erase=1',1)).status,412)
+ for(let n=0;n<2;n++){
+  const response=await remove()
+  assert.equal(response.status,200)
+  assert.deepEqual((await response.json()).data,{id:entry.id,personId:a.person.id,state:'withdrawn',version:3,erased:true})
+ }
+ assert.equal((await remove(a,'')).status,409)
+ const [stored]=(await f.pool.query('SELECT * FROM automatic_memory_entries WHERE id=$1',[entry.id])).rows
+ assert.ok(stored.erased_at)
+ assert.doesNotMatch(JSON.stringify(stored),/南门|西门/u)
+ assert.equal(f.messages.get(source.id).text,'我会在南门等你。')
+ assert.deepEqual(await f.automatic.context(a.id,a.person.id),[])
+ assert.deepEqual((await f.automatic.managedList(a.id,a.person.id,undefined,12)).items,[])
+ const replay=f.source(a,source.text,'2')
+ const result=await f.automatic.ingest('conversations',f.event(replay))
+ const job=await f.automatic.findJob(result.jobId)
+ await new AutomaticMemoryEngine(f.automatic,{async generate(){return {facts:['南门','西门'].map(place=>({
+  body:'约定的地点是'+place+'。',evidence:source.text,topic:'新主题',timeDescription:'',supersedes:[]
+ }))}}}).run(dispatch(job))
+ assert.equal((await f.automatic.findJob(result.jobId)).entry_count,0)
+ assert.equal(await f.automatic.validate(a.id,a.person.id,[{id:entry.id,version:2}]),false)
 })
 
 test('a same-millisecond later correction supersedes the old fact, and deleting or replaying sources never revives it',async t=>{

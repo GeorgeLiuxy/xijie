@@ -4,10 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Readable } from 'node:stream'
-import { check, limit, scenes, ThemeError, themeStore, times } from './themes.mjs'
+import { check, limit, uploadPattern, ThemeError, themeStore } from './themes.mjs'
 
 const ui = new Map([['/', ['index.html', 'text/html']], ['/editor.js', ['editor.js', 'text/javascript']], ['/editor.css', ['editor.css', 'text/css']]])
-const slots = new Set(scenes.flatMap(scene => times.map(time => scene + '-' + time + '.webp')))
 const defaultRoot = fileURLToPath(new URL('../../frontend/public/world-themes/', import.meta.url))
 function parse(value) {
   check(typeof value === 'string' && value.length <= 65536, '配置数据无效')
@@ -33,7 +32,7 @@ export async function start({ dir = defaultRoot, privateDir, port = 8787, token 
   const credential = Buffer.from('Bearer ' + token)
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; media-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     res.setHeader('X-Content-Type-Options', 'nosniff')
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
     res.setHeader('Referrer-Policy', 'no-referrer')
@@ -45,6 +44,9 @@ export async function start({ dir = defaultRoot, privateDir, port = 8787, token 
       const host = '127.0.0.1:' + server.address().port
       check(req.headers.host === host, '仅接受本机地址', 403)
       const path = req.url
+      if (req.method === 'GET' && path === '/logo.png') {
+        return send(await readFile(new URL('../../frontend/public/elynear.png', import.meta.url)), 'image/png')
+      }
       if (req.method === 'GET' && path === '/favicon.ico') {
         res.writeHead(204)
         return res.end()
@@ -57,12 +59,12 @@ export async function start({ dir = defaultRoot, privateDir, port = 8787, token 
       if (req.method === 'GET') {
         if (path === '/api/state') return send(await store.state())
         if (path.startsWith('/api/version/')) return send(await store.version(path.slice('/api/version/'.length)))
-        if (path.startsWith('/api/assets/')) return send(await store.asset(path.slice('/api/assets/'.length)), 'image/webp')
+        if (path.startsWith('/api/assets/')) return send(await store.asset(path.slice('/api/assets/'.length)), path.endsWith('.mp3') ? 'audio/mpeg' : 'image/webp')
       }
       if (req.method === 'POST' && path === '/api/save') {
         check(/^multipart\/form-data;/i.test(req.headers['content-type']), '请使用表单上传', 415)
         let form
-        try { form = await body(req, limit * slots.size + 131072).formData() }
+        try { form = await body(req, limit * 12 + 131072).formData() }
         catch (error) {
           if (error instanceof ThemeError) throw error
           throw new ThemeError('无法读取上传表单')
@@ -71,9 +73,10 @@ export async function start({ dir = defaultRoot, privateDir, port = 8787, token 
         for (const [key, value] of form) {
           check(form.getAll(key).length === 1, '请勿重复提交同一字段')
           if (key === 'name' || key === 'manifest') continue
-          check(slots.has(key), '无效的场景或时段')
+          check(uploadPattern.test(key), '无效的场景或时段')
           files.set(key, value)
         }
+        check([...files.values()].reduce((size, file) => size + file.size, 0) <= limit * 12, '一次保存最多上传 240 MiB', 413)
         return send(await store.save(form.get('name'), parse(form.get('manifest')), files))
       }
       if (req.method === 'POST' && path === '/api/activate') {

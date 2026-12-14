@@ -6,19 +6,22 @@ import {
   ClientSecretBasic,
   discovery,
   enableNonRepudiationChecks,
+  fetchUserInfo,
 } from 'openid-client'
+import { verifiedGoogleIdentity, type GoogleProof } from './google-proof.js'
 
 export type VerifiedPrincipal = {
   issuer: string
   subject: string
   authTime?: number
+  google?: GoogleProof
 }
 
 export interface OidcProvider {
   authorize(input: { state: string; nonce: string; verifier: string; fresh: boolean; provider?:'apple'|'google'|'wechat' }): Promise<string>
   exchange(
     callback: URL,
-    input: { state: string; nonce: string; verifier: string; freshSince?: Date },
+    input: { state: string; nonce: string; verifier: string; freshSince?: Date; google?:boolean },
   ): Promise<VerifiedPrincipal>
 }
 
@@ -74,7 +77,7 @@ export async function createOidcProvider(config: ProviderConfig): Promise<OidcPr
     async authorize({ state, nonce, verifier, fresh, provider }) {
       const params: Record<string, string> = {
         redirect_uri: redirect.href,
-        scope: 'openid',
+        scope: provider === 'google' ? 'openid identities' : 'openid',
         state,
         nonce,
         code_challenge: await calculatePKCECodeChallenge(verifier),
@@ -91,7 +94,7 @@ export async function createOidcProvider(config: ProviderConfig): Promise<OidcPr
       return buildAuthorizationUrl(client, params).href
     },
 
-    async exchange(callback, { state, nonce, verifier, freshSince }) {
+    async exchange(callback, { state, nonce, verifier, freshSince, google }) {
       if (callback.origin !== redirect.origin || callback.pathname !== redirect.pathname
         || callback.username || callback.password || callback.hash) {
         throw new Error('Unexpected OIDC callback URI')
@@ -112,6 +115,17 @@ export async function createOidcProvider(config: ProviderConfig): Promise<OidcPr
         || authTime < Math.floor(freshSince.getTime() / 1000)
         || authTime > Math.floor(Date.now() / 1000) + 30
       )) throw new Error('OIDC authentication is not recent enough')
+      if (google) {
+        if (!Array.isArray(claims.amr) || !claims.amr.includes('fed')) throw Error('Fresh federated sign-in required')
+        const endpoint = metadata.userinfo_endpoint && new URL(metadata.userinfo_endpoint)
+        if (!endpoint || endpoint.origin !== issuer.origin || !tokens.access_token) throw Error('Google identity unavailable')
+        requireTransport(endpoint)
+        const user = await fetchUserInfo(client, tokens.access_token, claims.sub)
+        // "fed" alone does not distinguish two linked social/SSO providers.
+        if (typeof user.identities !== 'object' || user.identities === null || Object.keys(user.identities).length!==1 ||
+            !Array.isArray(user.sso_identities) || user.sso_identities.length!==0) throw Error('Ambiguous federated identity')
+        return {issuer:claims.iss,subject:claims.sub,authTime,google:verifiedGoogleIdentity(user.identities)}
+      }
       return { issuer: claims.iss, subject: claims.sub, authTime }
     },
   }

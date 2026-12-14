@@ -34,11 +34,11 @@ async function fixture(t){
   async photoReplySource(){calls.model++;throw Error('Manual review must never request AI image input')},
  }
  function session(){return{...structuredClone(accounts.get(accountId)),sessionId:accountId,expiresAt:new Date(Date.now()+60000).toISOString()}}
- const config={webOrigin:'http://127.0.0.1:5184',proofKey:'b'.repeat(64),serviceToken:'c'.repeat(64),socialToken:'d'.repeat(64),peopleToken:'e'.repeat(64),giftsToken:'f'.repeat(64),conversationsToken:'1'.repeat(64),rightsToken:'2'.repeat(64),moderation:readMediaModerationConfig({MEDIA_REVIEW_MODE:'manual',MEDIA_REVIEW_OPERATOR_ID:operator,MEDIA_REVIEW_OPERATOR_TOKEN:reviewToken})}
+ const config={contentReviewToken:'3'.repeat(64),webOrigin:'http://127.0.0.1:5184',proofKey:'b'.repeat(64),serviceToken:'c'.repeat(64),socialToken:'d'.repeat(64),peopleToken:'e'.repeat(64),giftsToken:'f'.repeat(64),conversationsToken:'1'.repeat(64),rightsToken:'2'.repeat(64),moderation:readMediaModerationConfig({MEDIA_REVIEW_MODE:'manual',MEDIA_REVIEW_OPERATOR_ID:operator,MEDIA_REVIEW_OPERATOR_TOKEN:reviewToken})}
  const store=new MediaStore(pool,dependencies,storage,config),engine=new MediaEngine(store)
  const bytes=await sharp({create:{width:8,height:5,channels:3,background:'#416b73'}}).withMetadata({orientation:6}).png().toBuffer()
- async function allocate(purpose='post_attachment',activeStore=store){
-  const target=randomUUID(),clientMessageId=randomUUID(),base={mimeType:'image/png',byteSize:bytes.length,sha256:hash(bytes)}
+ async function allocate(purpose='post_attachment',activeStore=store,target=randomUUID()){
+  const clientMessageId=randomUUID(),base={mimeType:'image/png',byteSize:bytes.length,sha256:hash(bytes)}
   let input
   if(purpose==='person_photo'){personTargets.add(target);input={...base,purpose,draftId:target}}
   else if(purpose==='gift_delivery_photo'){giftTargets.set(target,{accountId,deliveryId:target,status:'arrived',photoVersion:1});input={...base,purpose,deliveryId:target}}
@@ -77,9 +77,127 @@ for(const purpose of ['post_attachment','person_photo','gift_delivery_photo','co
  const read=await f.bind(x),proof=await read(),bytes=await f.store.content(f.session(),media.id,proof.readProof);assert.equal(hash(bytes),review.image.sha256)
  assert.equal(f.calls.model,0)
  const approved=await f.store.moderation.current(f.accountId,media.id,media.version)
- await f.store.moderation.restrict(approved.id,randomUUID(),approved.version,{reasonCode:'later_report'},operator)
+ await f.store.moderation.restrict(approved.id,randomUUID(),approved.version,{reasonCode:'privacy_violation'},operator)
+ const violation=await f.store.moderation.violation(approved.id)
+ assert.equal(violation.reasonCode,'privacy_violation')
+ assert.equal(violation.state,'invalidated')
+ assert.equal((await f.store.moderation.list('invalidated')).data[0].governanceEligible,true)
  await assert.rejects(f.store.content(f.session(),media.id,proof.readProof))
  await f.run();assert.equal((await f.storage.list('ready/'+f.accountId+'/'+media.id+'/')).length,0)
+})
+
+async function reviewPersonPhoto(f, photo, decision='approve'){
+ const media=await f.store.row(f.accountId,photo.media.id)
+ const review=await f.store.moderation.current(f.accountId,media.id,media.version)
+ return f.store.moderation.decide(review.id,randomUUID(),review.version,
+  {decision,reasonCode:decision==='approve'?'reviewed_safe':'uncertain_content'},operator)
+}
+
+test('People HTTP prebind holds a mixed selection privately and grants the exact ordered list only after verification',async t=>{
+ const f=await fixture(t),app=await createMediaApp(f.config,f.store)
+ await app.listen(0,'127.0.0.1');t.after(()=>app.close())
+ const x=await f.allocate('person_photo'),draftId=x.target
+ await f.run();await reviewPersonPhoto(f,x);await f.run()
+ const y=await f.allocate('person_photo',f.store,draftId),mediaIds=[x.media.id,y.media.id].sort().reverse()
+ const url=await app.getUrl()+'/internal/v1/people/drafts/'+draftId+'/media-bindings'
+ const call=async(body,token=f.config.peopleToken)=>{
+  const response=await fetch(url,{method:'POST',headers:{'X-Xijie-Account-Id':f.accountId,
+   Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)})
+  return {status:response.status,...await response.json()}
+ }
+ const body={mediaIds,allowPending:true}
+ assert.equal((await call(body,reviewToken)).status,403)
+ assert.equal((await call({...body,allowPending:'true'})).status,422)
+ assert.equal((await call({...body,mediaIds:[x.media.id,x.media.id.toUpperCase()]})).status,422)
+ assert.equal((await call(body)).error.code,'MEDIA_NOT_READY')
+ await f.run()
+ assert.equal((await call({mediaIds})).error.code,'MEDIA_NOT_READY')
+ // Simulate a sweep that inspected an unbound sibling before the next People check.
+ const stale=(await f.pool.query(`UPDATE media_objects SET created_at=clock_timestamp()-interval '20 minutes',
+  verified_at=clock_timestamp()-interval '17 minutes',updated_at=clock_timestamp()-interval '16 minutes'
+  WHERE id=$1 RETURNING *`,[x.media.id])).rows[0]
+ assert.deepEqual(await call(body),{status:200,data:{draftId,pending:true,mediaIds}})
+ await f.store.reconcilePerson(stale)
+ await f.engine.reconcile()
+ assert.equal((await f.store.get(f.accountId,x.media.id)).status,'ready')
+ assert.equal((await f.pool.query('SELECT * FROM media_person_grants')).rowCount,0)
+ await assert.rejects(f.store.readUrl(f.session(),x.media.id,draftId,'person_photo'),code('NOT_FOUND'))
+ await reviewPersonPhoto(f,y)
+ assert.equal((await call(body)).error.code,'MEDIA_NOT_READY')
+ assert.equal((await f.pool.query('SELECT * FROM media_person_grants')).rowCount,0)
+ await f.run()
+ const result=await call(body)
+ assert.equal(result.status,200);assert.equal(result.data.pending,undefined)
+ assert.deepEqual(result.data.media.map(item=>item.id),mediaIds)
+ assert.ok(Date.parse(result.data.expiresAt)>Date.now())
+ assert.equal((await f.pool.query('SELECT * FROM media_person_grants')).rowCount,2)
+ assert.deepEqual((await call({mediaIds})).data.media,result.data.media)
+})
+
+test('People prebind rejects wrong targets, stale grants, withdrawn consent and stale review markers without partial grants',async t=>{
+ const f=await fixture(t),x=await f.allocate('person_photo')
+ await f.run()
+ const y=await f.allocate('person_photo',f.store,x.target)
+ await f.run()
+ const ids=[x.media.id,y.media.id],bind=()=>f.store.bindPerson(f.accountId,x.target,ids,true)
+ const other=await f.allocate('person_photo')
+ await assert.rejects(f.store.bindPerson(f.accountId,x.target,[x.media.id,other.media.id],true),code('MEDIA_NOT_READY'))
+ await assert.rejects(f.store.bindPerson(f.accountId,x.target,[x.media.id,randomUUID()],true),code('NOT_FOUND'))
+ const account=f.accounts.get(f.accountId)
+ account.personPhotoStorage.authorizationVersion++
+ await assert.rejects(bind(),code('AUTHORIZATION_CHANGED'))
+ account.personPhotoStorage.authorizationVersion--
+ account.personPhotoStorage.allowed=false
+ await assert.rejects(bind(),code('PERSON_PHOTO_STORAGE_PERMISSION_REQUIRED'))
+ account.personPhotoStorage.allowed=true
+ await f.pool.query("UPDATE media_jobs SET failure_code='AUTHORIZATION_CHANGED' WHERE media_id=$1",[y.media.id])
+ await assert.rejects(bind(),code('MEDIA_NOT_READY'))
+ await f.pool.query("UPDATE media_jobs SET failure_code='MEDIA_REVIEW_PENDING' WHERE media_id=$1",[y.media.id])
+ await f.pool.query('UPDATE media_moderation_cases SET recovery_blocked=true WHERE media_id=$1',[y.media.id])
+ await assert.rejects(bind(),code('MEDIA_NOT_READY'))
+ await reviewPersonPhoto(f,x,'reject')
+ await assert.rejects(bind(),{status:409,code:'CONTENT_REJECTED'})
+ await assert.rejects(f.store.bindPerson(f.accountId,other.target,[x.media.id],true),code('MEDIA_NOT_READY'))
+ await assert.rejects(f.store.bindPerson(f.accountId,x.target,[x.media.id]),code('MEDIA_NOT_READY'))
+ assert.equal((await f.pool.query('SELECT * FROM media_person_grants')).rowCount,0)
+})
+
+test('People regrant accepts a saved ready source but cannot revive an uncommitted selection',async t=>{
+ const f=await fixture(t),x=await f.allocate('person_photo')
+ await f.run();await reviewPersonPhoto(f,x);await f.run()
+ const saved=await f.store.bindPerson(f.accountId,x.target,[x.media.id])
+ const y=await f.allocate('person_photo',f.store,x.target)
+ await f.run();await reviewPersonPhoto(f,y);await f.run()
+ f.accounts.get(f.accountId).personPhotoStorage.authorizationVersion++
+ const bind=ids=>f.store.bindPerson(f.accountId,x.target,ids,true)
+ await assert.rejects(bind([x.media.id]),code('AUTHORIZATION_CHANGED'))
+ f.personSources.add(x.target+':'+x.media.id+':'+saved.media[0].version)
+ assert.deepEqual((await bind([x.media.id])).media,saved.media)
+ const z=await f.allocate('person_photo',f.store,x.target)
+ await f.run()
+ assert.equal((await bind([x.media.id,z.media.id])).pending,true)
+ await assert.rejects(bind([x.media.id,z.media.id,y.media.id]),code('AUTHORIZATION_CHANGED'))
+ assert.equal((await f.pool.query('SELECT * FROM media_person_grants')).rowCount,1)
+})
+
+test('People prebind checks removed grants, ownership and target changes before responding',async t=>{
+ const f=await fixture(t),x=await f.allocate('person_photo')
+ await f.run();await reviewPersonPhoto(f,x);await f.run()
+ const y=await f.allocate('person_photo',f.store,x.target)
+ await f.run()
+ const ids=[y.media.id,x.media.id],bind=()=>f.store.bindPerson(f.accountId,x.target,ids,true)
+ await f.store.bindPerson(f.accountId,x.target,[x.media.id])
+ const grant=async()=> (await f.pool.query('SELECT * FROM media_person_grants')).rows
+ const previous=await grant()
+ assert.deepEqual(await bind(),{draftId:x.target,pending:true,mediaIds:ids})
+ assert.deepEqual(await grant(),previous)
+ await f.pool.query("UPDATE media_person_grants SET state='revoked',revoked_at=clock_timestamp() WHERE media_id=$1",[x.media.id])
+ await assert.rejects(bind(),code('MEDIA_BINDING_CONFLICT'))
+ const target=f.dependencies.personTarget
+ let calls=0
+ f.dependencies.personTarget=async(...args)=>{if(++calls===2)f.personTargets.delete(x.target);return target(...args)}
+ await assert.rejects(f.store.bindPerson(f.accountId,x.target,[y.media.id],true),code('NOT_FOUND'))
+ assert.equal((await grant()).length,1)
 })
 
 test('HTTP reviewer routes separate credentials, hide object keys, bind CAS/idempotency and serve only exact private WebP evidence',async t=>{
@@ -96,11 +214,18 @@ test('HTTP reviewer routes separate credentials, hide object keys, bind CAS/idem
  response=await fetch(route,{headers});assert.equal(response.status,200);let listing=await response.json();assert.equal(listing.data.length,1)
  assert.equal(JSON.stringify(listing).includes('objectKey'),false);assert.equal(JSON.stringify(listing).includes('ready/'),false)
  const review=listing.data[0]
+ const provenance=route+'/'+review.id+'/violation', auth={headers:{Authorization:'Bearer '+f.config.contentReviewToken}}
+ assert.equal((await fetch(provenance,{headers})).status,403)
+ assert.equal((await fetch(provenance,auth)).status,404)
+ assert.equal(review.governanceEligible,false)
  response=await fetch(route+'/'+review.id+'/content',{headers});assert.equal(response.status,200);assert.equal(response.headers.get('Content-Type'),'image/webp');assert.equal(response.headers.get('X-Content-SHA256'),hash(Buffer.from(await response.arrayBuffer())))
- response=await fetch(route+'/'+review.id+'/decisions',{method:'POST',headers:{...headers,'Idempotency-Key':randomUUID()},body:JSON.stringify({decision:'reject',reasonCode:'harmful'})});assert.equal(response.status,428)
- const command=randomUUID(),decision={method:'POST',headers:{...headers,'Idempotency-Key':command,'If-Match':'"v'+review.version+'"'},body:JSON.stringify({decision:'reject',reasonCode:'harmful'})}
+ response=await fetch(route+'/'+review.id+'/decisions',{method:'POST',headers:{...headers,'Idempotency-Key':randomUUID()},body:JSON.stringify({decision:'reject',reasonCode:'confirmed_violation'})});assert.equal(response.status,428)
+ const command=randomUUID(),decision={method:'POST',headers:{...headers,'Idempotency-Key':command,'If-Match':'"v'+review.version+'"'},body:JSON.stringify({decision:'reject',reasonCode:'confirmed_violation'})}
  response=await fetch(route+'/'+review.id+'/decisions',decision);assert.equal(response.status,200);assert.equal((await response.json()).data.state,'rejected')
  response=await fetch(route+'/'+review.id+'/decisions',decision);assert.equal(response.status,200)
+ response=await fetch(provenance,auth)
+ assert.equal(response.status,200)
+ assert.deepEqual((await response.json()).data,{id:review.id,version:2,mediaId:uploaded.media.id,accountId:f.accountId,state:'rejected',reasonCode:'confirmed_violation'})
  response=await fetch(base+'/v1/media/'+uploaded.media.id,{headers:userHeaders});assert.equal(response.status,200);assert.equal((await response.json()).data.failureCode,'CONTENT_REJECTED')
  await f.run();assert.equal((await f.storage.list('ready/'+f.accountId+'/')).length,0);assert.equal((await f.storage.list('staging/'+f.accountId+'/')).length,0)
  assert.equal(f.calls.model,0)
@@ -125,6 +250,20 @@ test('legacy ready regrant can be manually reviewed without reviving unfinished 
  const y=await f.allocate();await f.run();const original=await f.store.row(f.accountId,y.media.id),yc=await f.store.moderation.current(f.accountId,original.id,original.version)
  account.photoStorage={allowed:true,authorizationVersion:4}
  await assert.rejects(f.store.moderation.decide(yc.id,randomUUID(),yc.version,{decision:'approve',reasonCode:'safe'},operator),code('AUTHORIZATION_CHANGED'))
+})
+
+test('automatic invalidation and inconclusive decisions cannot justify account sanctions',async t=>{
+ for(const reason of [null,'uncertain_content']){
+  const f=await fixture(t)
+  const x=await f.allocate('post_attachment');await f.run()
+  const r=await f.store.row(f.accountId,x.media.id)
+  const review=await f.store.moderation.current(f.accountId,r.id,r.version)
+  if(reason)await f.store.moderation.decide(review.id,randomUUID(),review.version,{decision:'reject',reasonCode:reason},operator)
+  else await f.store.remove(f.accountId,r.id,randomUUID(),r.version)
+  const list=await f.store.moderation.list(reason?'rejected':'invalidated')
+  assert.equal(list.data.find(item=>item.id===review.id)?.governanceEligible,false)
+  await assert.rejects(f.store.moderation.violation(review.id),code('NOT_FOUND'))
+ }
 })
 
 test('target withdrawal during reviewer evidence IO prevents returning private bytes',async t=>{

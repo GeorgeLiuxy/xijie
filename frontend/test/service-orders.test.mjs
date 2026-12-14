@@ -67,11 +67,20 @@ test('original order list separates loading and failure from a real empty result
  const fn=ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='ServiceOrderHistory').getText(ast).replace('export ','')
  const compiled=ts.transpileModule(fn,{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText
  let state=[],index=0;const scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[state[index++]??v,()=>{}],createOrdersClient:()=>({}),playOrderNote:(await harness()).playOrderNote,OrderServiceError:class extends Error{},ContextSheet:'ContextSheet',CaretRight:'CaretRight',Check:'Check',Clock:'Clock',Receipt:'Receipt',WarningCircle:'WarningCircle',X:'X'}
+ let availability='open'
+ scope.usePurchaseEntry=()=>({status:availability})
+ scope.usePlayBilling=()=>({client:null,state:{phase:'idle',busy:false}})
+ scope.orderIndicator=value=>value.status
+ scope.OrderStatusIcon='OrderStatusIcon'
  const render=vm.runInNewContext(compiled+'\nServiceOrderHistory',scope),props={context:context(),onClose(){},onUnavailable(){}}
  const tree=values=>{index=0;state=values;return render(props)}
  assert.match(plain(tree([[],null,false,null,null,true,false])),/正在查询/);assert.doesNotMatch(plain(tree([[],null,false,null,null,true,false])),/还没有订单/)
  assert.match(plain(tree([[],null,false,null,null,false,true])),/暂时无法查看/);assert.doesNotMatch(plain(tree([[],null,false,null,null,false,true])),/还没有订单/)
  const empty=tree([[],null,true,null,null,false,false]);assert.match(plain(empty),/还没有订单/);assert.equal(nodes(empty).find(n=>n.type==='button'&&plain(n)==='购买').props.onClick()??null,null)
+ availability='closed'
+ const closed=tree([[],null,true,null,null,false,false])
+ assert.match(plain(closed),/购买暂未开放/);assert.doesNotMatch(plain(closed),/创建订单后/)
+ assert.equal(nodes(closed).some(n=>n.type==='button'&&plain(n)==='购买'),false)
  const a=order(),detail=tree([[a],null,true,a.orderId,a,false,false]);assert.match(plain(detail),/当时的商品名称/);assert.match(plain(detail),/收银台支付/);assert.doesNotMatch(plain(detail),/server-channel/);assert.doesNotMatch(plain(detail),/模拟付款|演示邮资|App Store|微信支付/)
  const other = order()
  other.productSnapshot.units = 73

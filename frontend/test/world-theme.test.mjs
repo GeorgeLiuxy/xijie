@@ -54,3 +54,27 @@ test('only a credential-free HTTPS origin can opt into remote updates', () => {
   }
   assert.equal(publishedRoot('https://app.example.test/', '/local/'), 'https://app.example.test/world-themes/')
 })
+
+test('new worlds are opt-in data, never relationship-world keys or arbitrary remote assets',()=>{
+  const id='w-71a7fce03510', rev='v1796538084000-a09b3b75ed42'
+  const data=structuredClone(builtin)
+  data.revision=rev
+  data.scenes.tide.music=rev+'/tide.mp3'
+  data.worlds=[{id,title:['湖畔','The lake'],description:['风','Wind'],hotspot:[180,-85],
+    images:Object.fromEntries(['day','sunset','night'].map(phase=>[phase,rev+'/'+id+'-'+phase+'.webp'])),music:rev+'/'+id+'.mp3'}]
+  const parsed=parseWorldTheme(validate(structuredClone(data)),'/art/')
+  assert.equal(parsed.worlds[0].images.day,'/art/'+data.worlds[0].images.day)
+  assert.equal(parsed.scenes.tide.music,'/art/'+data.scenes.tide.music)
+  assert.equal(parsed.worlds[0].music,'/art/'+data.worlds[0].music)
+  assert.deepEqual(Object.keys(parsed.scenes),Object.keys(builtin.scenes))
+  assert.deepEqual(parseWorldTheme(builtin,'/').worlds,[])
+  for(const change of [
+    d=>d.worlds.push(d.worlds[0]),d=>d.worlds[0].description[0]='<img>',
+    d=>d.worlds[0].hotspot[1]=86,d=>d.worlds[0].music='javascript:alert(1)',
+    d=>d.worlds[0].images.day=rev+'/tide-day.webp',d=>d.scenes.tide.music=rev+'/cabin.mp3',
+  ]) {
+    const copy=structuredClone(data)
+    change(copy)
+    assert.equal(parseWorldTheme(copy,'/'),null,change.toString())
+  }
+})

@@ -11,7 +11,7 @@
 .guest-atlas-head .atlas-step { justify-self: start; }
 .guest-atlas-head .atlas-directory-trigger { justify-self: end; }
 .guest-worlds .atlas-world-info { padding-bottom: calc(var(--app-safe-bottom) + 32px); }
-.guest-worlds .world-place[data-panorama=true] { --pano-top: var(--app-status-height); }
+.guest-worlds .world-place[data-panorama-frame] { --pano-top: var(--app-status-height); }
 .guest-worlds .atlas-world-actions { max-width: 320px; margin: clamp(24px, 6vh, 56px) auto 0; }
 .guest-world-hint { margin-top: 14px; color: var(--color-ink-soft); font-size: 13px; line-height: 20px; }
 @container atlas (max-height: 620px) {

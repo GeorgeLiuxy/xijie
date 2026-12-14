@@ -46,6 +46,7 @@ export function readConfig() {
     giftsToken = process.env.XIJIE_GIFTS_SERVICE_TOKEN?.trim(),
     conversationsToken = process.env.XIJIE_CONVERSATIONS_SERVICE_TOKEN?.trim(),
     proofKey = requiredEnv("MEDIA_READ_PROOF_KEY"),
+    contentReviewToken = process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN?.trim(),
     rightsToken = process.env.XIJIE_DATA_RIGHTS_SERVICE_TOKEN?.trim(),
     webOrigin = origin("MEDIA_WEB_ORIGIN")!,
     host = process.env.MEDIA_HOST || "127.0.0.1",
@@ -72,6 +73,11 @@ export function readConfig() {
   )
     throw new Error("Invalid media listener or credentials")
 
+  if (contentReviewToken && (!/^[a-f0-9]{64}$/i.test(contentReviewToken) ||
+    Object.entries(process.env).some(([key, value]) => key !== 'XIJIE_CONTENT_REVIEW_SERVICE_TOKEN' &&
+      (key.endsWith('_SERVICE_TOKEN') || key === 'MEDIA_READ_PROOF_KEY') && value?.trim().toLowerCase() === contentReviewToken.toLowerCase())))
+    throw new Error('Use an independent content review credential')
+
   const bucket = requiredEnv("MEDIA_S3_BUCKET")
 
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket))
@@ -96,6 +102,7 @@ export function readConfig() {
     conversationsToken,
 
     rightsToken,
+    contentReviewToken,
 
     proofKey,
     ffmpegPath,

@@ -9,6 +9,10 @@ const nodes=n=>n&&typeof n==='object'?[n,...(n.props?.children??[]).flat(Infinit
 const text=n=>typeof n==='string'?n:n&&typeof n==='object'?(n.props?.children??[]).flat(Infinity).map(text).join(''):''
 const settle=async()=>{for(let i=0;i<8;i++)await new Promise(r=>setImmediate(r))}
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}}
+const dictionary = { exports: {}, require: id => id === 'react' ? {createContext: () => null} : {} }
+const i18nSource = (await readFile(new URL('../src/i18n.tsx', import.meta.url), 'utf8')).replaceAll('import.meta.env?.VITE_XIJIE_AUTH_MODE', "'service'")
+vm.runInNewContext(ts.transpileModule(i18nSource, {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React}}).outputText, dictionary)
+const { TONES, translate, isZh } = dictionary.exports
 
 test('material advice uses only the exact published purpose and falls back for incomplete or ambiguous records',async()=>{
   const source=await readFile(new URL('../src/auth/MaterialGuidance.tsx',import.meta.url),'utf8')
@@ -75,7 +79,7 @@ test('returning to a character puts the right material scope before each editabl
     useI18n: () => ({lang:'en',t:key=>key}), isZh:()=>false,
     useState(value) { const i=cursor++; if (!(i in states)) states[i]=value; return [states[i], v=>{states[i]=v}] },
     useRef: value=>({current:value}), useEffect() {}, clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
-    MaterialGuidance:'MaterialGuidance', Sheet:'Sheet', Lens:'Lens', ArcRing:'ArcRing',
+    MaterialGuidance:'MaterialGuidance', Sheet:'Sheet', Lens:'Lens', ArcRing:'ArcRing', TONES,
     GearGroup:'GearGroup', Row:'Row', I:{}, Switch:'Switch',
   })
   vm.runInContext(compile(componentSource.join('\n') + '\nglobalThis.components = {GearSheet,EditProfile,AddInline}'), context)
@@ -109,21 +113,27 @@ test('returning to a character puts the right material scope before each editabl
     assertScope(parts,parts.filter(node=>node.type==='input'),'story',serviceMode)
   }
 })
-test('a saved habit can be corrected, retried after a failed save, and removed without changing its neighbors', async () => {
-  const states=[]; let cursor=0, fail=true
+async function characterSettings(person, managed, lang='en', other={}) {
+  const states=[]; let cursor=0
   const context=vm.createContext({
     React:{Fragment:'Fragment',createElement:(type,props,...children)=>({type,props:{...props,children}})},
-    useI18n:()=>({lang:'en',t:key=>key}),isZh:()=>false,
+    useI18n:()=>({lang,t:(key,params)=>translate(lang,key,params)}),isZh,TONES,
     useState(initial){const i=cursor++;if(!(i in states))states[i]=initial;return[states[i],value=>{states[i]=value}]},
     useRef:value=>({current:value}),useEffect(){},clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
     Sheet:'Sheet',Lens:'Lens',ArcRing:'ArcRing',GearGroup:'GearGroup',Row:'Row',I:{},Switch:'Switch',
-    Toast:'Toast',AddInline:'AddInline',MaterialGuidance:'MaterialGuidance',window:{setTimeout(){}},managementFailure:()=>({kind:'other',text:'Retry this edit'})
+    Toast:'Toast',AddInline:'AddInline',MaterialGuidance:'MaterialGuidance',window:{setTimeout(){}},mediaReviewMessage:()=>null,
   })
-  vm.runInContext(compile((await functionSource('../src/PersonSettings.tsx','GearSheet')).replace(/^export\s+/,''))+'\nglobalThis.gear=GearSheet',context)
+  const src = await Promise.all(['managementFailure', 'GearSheet'].map(name => functionSource('../src/PersonSettings.tsx',name)))
+  vm.runInContext(compile(src.join('\n').replace(/^export\s+/m,''))+'\nglobalThis.gear=GearSheet',context)
+  return ()=>{cursor=0;return nodes(context.gear({person,managed,people:[],serviceAccount:true,...other}))}
+}
+
+test('a saved habit can be corrected, retried after a failed save, and removed without changing its neighbors', async () => {
+  let fail=true
   const person={name:'Kai',relation:'Friend',world:'courtyard',personality:['Quiet','Likes to listen'],life:[],unknowns:[]}
   const patches=[]
   const managed={async save(patch){patches.push(Array.from(patch.personality));if(fail)throw Error('offline');person.personality=Array.from(patch.personality)}}
-  const view=()=>{cursor=0;return nodes(context.gear({person,managed,people:[],serviceAccount:true}))}
+  const view=await characterSettings(person,managed)
   const button=label=>view().find(n=>n.props?.['aria-label']===label)
   const edit=()=>view().find(n=>n.type==='AddInline')
   button('Edit habit, Quiet').props.onClick()
@@ -136,6 +146,64 @@ test('a saved habit can be corrected, retried after a failed save, and removed w
   button('Edit habit, Quiet around strangers').props.onClick()
   view().find(n=>n.type==='button'&&text(n)==='Remove this habit').props.onClick();await settle()
   assert.deepEqual(patches,[['Quiet around strangers','Likes to listen'],['Quiet around strangers','Likes to listen'],['Likes to listen']])
+})
+
+test('chat tone follows each saved profile, preserves a habit edit and recovers from a failed write and version conflict', async () => {
+  const person={name:'Kai',relation:'Friend',world:'courtyard',personality:['Listens first'],life:[],unknowns:[],conversationTone:'quiet'}
+  const writes=[], waiting=deferred()
+  const managed={
+    async save(patch) {
+      writes.push({...patch})
+      if (writes.length===1) await waiting.promise
+      if (writes.length===3) throw {code:'VERSION_CONFLICT'}
+      Object.assign(person,patch)
+    },
+    async reload(){person.conversationTone='stern'},
+  }
+  const view=await characterSettings(person,managed)
+  const select=()=>view().find(n=>n.type==='select').props
+  const choose=value=>select().onChange({target:{value}})
+  const button=label=>view().find(n=>n.type==='button'&&text(n)===label).props
+  const edit=()=>view().find(n=>n.type==='AddInline').props
+  assert.deepEqual(view().filter(n=>n.type==='option').map(n=>[n.props.value,text(n)]),[
+    ['', 'Use profile'],['gentle','Gentle'],['witty','Witty'],['quiet','Reserved'],['stern','Precise'],
+  ])
+  view().find(n=>n.props?.['aria-label']==='Edit habit, Listens first').props.onClick()
+  edit().setValue('Listens before offering help')
+  choose('quiet');choose('witty')
+  assert.equal(select().disabled,true)
+  assert.equal(select().value,'quiet')
+  assert.equal(edit().busy,true)
+  assert.match(text(view().find(n=>n.props?.role==='status')),/Witty/)
+  waiting.reject(Error('offline'));await settle()
+  assert.equal(select().value,'quiet')
+  assert.equal(select().disabled,false)
+  button('Retry “Witty”').onClick();await settle()
+  assert.equal(select().value,'witty')
+  assert.equal(edit().value,'Listens before offering help')
+  choose('');await settle()
+  assert.equal(select().disabled,true)
+  button('Reload profile').onClick();await settle()
+  assert.equal(select().value,'stern')
+  choose('');await settle()
+  assert.equal(select().value,'')
+  assert.equal(edit().value,'Listens before offering help')
+  assert.deepEqual(writes,['witty','witty',null,null].map(conversationTone=>({conversationTone})))
+  const reopened=await characterSettings(person,managed,'zh-CN')
+  assert.equal(reopened().find(n=>n.type==='select').props.value,'')
+  assert.deepEqual(reopened().filter(n=>n.type==='option').map(text),['跟随描述','温和','风趣','寡言','严谨'])
+})
+
+test('no real account falls back to changing its tone locally while disconnected', async () => {
+  const person={name:'Kai',relation:'Friend',world:'courtyard',personality:[],life:[],unknowns:[]}
+  const patches=[], onUpdate=patch=>patches.push({...patch})
+  for (const serviceAccount of [true,false]) {
+    const view=await characterSettings(person,undefined,'zh-CN',{serviceAccount,onUpdate})
+    view().find(n=>n.type==='select').props.onChange({target:{value:'gentle'}})
+    await settle()
+    assert.deepEqual(patches,serviceAccount?[]:[{conversationTone:'gentle'}])
+    assert.match(view().find(n=>n.type==='Toast').props.text,serviceAccount?/暂时无法使用/:/已保存/)
+  }
 })
 
 async function reminderHarness(initial){

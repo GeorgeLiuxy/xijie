@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef } from 'react'
 import { createPanoramaRenderer } from './panoramaGL'
-import { clamp, entryView, nearestYaw, projectPoint, radians, type PanoramaScene, type ScreenPoint } from './panoramaMath'
+import { clamp, daylightWeights, entryView, nearestYaw, projectPoint, radians, seasonWeights, type PanoramaKey, type ScreenPoint, type Season } from './panoramaMath'
 
 export type PanoramaProps = {
-  scene: PanoramaScene
+  scene: PanoramaKey
   images: { day: string; sunset: string; night: string }
   hour: number
+  season?: Season
   near: boolean
   calm: boolean
   paused: boolean
@@ -43,11 +44,15 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
   const suspended = () => props.paused || document.hidden
   let renderer: ReturnType<typeof createPanoramaRenderer> | undefined
   let active = false, destroyed = false, loading = false, cancelLoad = () => {}
-  let resident: Pick<PanoramaProps, 'scene' | 'images'> | undefined
+  let resident: (Pick<PanoramaProps, 'scene' | 'images'> & {
+    available: boolean[]; hour: number; cancel: () => void; resume: () => void; failed?: boolean
+  }) | undefined
   let crossing = false
   let width = 0, height = 0, frame = 0, timer = 0, last = 0, elapsed = 0, fade = 1
   let fullRatio = 1, dragRatio = 1, bufferRatio = 0, restoreAt = 0
   let interacting = false, fastFrame = false, dirty = true
+  let season = seasonWeights(initial.season)
+  let seasonChange: { from: number[]; to: number[]; start: number } | undefined
   const entry = () => entryView(props.scene, width || 1, height || 1, props.near, props.hotspot)
   let camera = entry(), goal = { ...camera }, vx = 0, vy = 0, moved = false
   let compassYaw = NaN
@@ -120,7 +125,7 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
       if (canvas.height !== h) canvas.height = h
       bufferRatio = ratio
     }
-    renderer!.draw(camera, width / height, props.hour, elapsed, fade, fast, crossing)
+    renderer!.draw(camera, width / height, resident?.hour ?? props.hour, elapsed, fade, fast, crossing, season)
     fastFrame = fast
     dirty = false
   }
@@ -130,6 +135,14 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
     const dt = last ? clamp((now - last) / 1000, 0, .12) : 1 / 60
     last = now
     const reduced = still()
+    if (seasonChange) {
+      const { from, to, start } = seasonChange
+      const t = reduced ? 1 : clamp((now - start) / 480, 0, 1)
+      const mix = t * t * (3 - 2 * t)
+      season = t === 1 ? to : from.map((v, i) => v + mix * (to[i] - v))
+      if (t === 1) seasonChange = undefined
+      dirty = true
+    }
     if (!reduced) elapsed += dt
     if (!contacts.size && !reduced) {
       goal.yaw += vx * dt
@@ -157,7 +170,15 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
     const animating = moving || (!contacts.size && !!(vx || vy))
     if (!animating && !contacts.size) interacting = false
     const fast = now < restoreAt || (crossing && fade < .85)
-    if (!reduced || dirty || changed || !bufferRatio || fast !== fastFrame) paint(fast)
+    // Schedule against the exposure we can actually show. An upload may be
+    // outstanding when the user jumps to another time of day.
+    if (resident && resident.hour !== props.hour && (resident.available.every(Boolean) ||
+      daylightWeights(props.hour).every((weight, i) => !weight || resident!.available[i]))) resident.hour = props.hour
+    // In the courtyard the shader only animates sunlight (1 - night weight).
+    // The night sky is static. Camera input and clock changes still invalidate it.
+    const animatedLight = !reduced && !resident?.scene.startsWith('w-') &&
+      (resident?.scene !== 'courtyard' || daylightWeights(resident.hour)[2] < 1)
+    if (animatedLight || dirty || changed || !bufferRatio || fast !== fastFrame) paint(fast)
     if (camera.yaw !== compassYaw) {
       compassYaw = camera.yaw
       canvas.parentElement?.style.setProperty('--yaw', -compassYaw + 'deg')
@@ -165,7 +186,8 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
     report(loading || fade < (crossing ? .85 : .6) || props.near || (contacts.size > 0 && dragged)
       ? null : projectPoint(camera, props.hotspot, width, height), changed && !animating)
     if (animating || fade < 1) invalidate()
-    else if (!reduced) timer = window.setTimeout(invalidate, 80)
+    else if (seasonChange) timer = window.setTimeout(invalidate, 20)
+    else if (animatedLight) timer = window.setTimeout(invalidate, 80)
     else if (now < restoreAt) timer = window.setTimeout(invalidate, Math.ceil(restoreAt - now))
     // Only a deliberate approach in the current room can open its object.
     // Read the latest callback after painting, including the reduced-motion snap.
@@ -179,6 +201,8 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
     stop()
     resetGesture()
     active = loading = false
+    cancelLoad()
+    resident?.cancel()
     resident = undefined
     crossing = false
     fade = 1
@@ -195,9 +219,10 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
     resetGesture()
     // Reversing while the other room is still downloading keeps the original
     // textures. A stale image load must not replace a room we already restored.
-    if (active && resident?.scene === props.scene && resident.images.day === props.images.day
+    if (active && resident && !resident.failed && resident.scene === props.scene && resident.images.day === props.images.day
       && resident.images.sunset === props.images.sunset && resident.images.night === props.images.night) {
       loading = false
+      resident.resume()
       finishTransition()
       home(false)
       return
@@ -206,31 +231,83 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
     if (!active) props.onReady(false)
     try { renderer ??= createPanoramaRenderer(canvas) } catch { fail(); return }
     const pending = [props.images.day, props.images.sunset, props.images.night].map(() => new Image())
-    let remaining = pending.length, cancelled = false
+    const decoded = [false, false, false]
+    const available = [false, false, false]
+    const sources = pending.map<HTMLImageElement | undefined>(() => undefined)
+    let cancelled = false, started = false, backgroundFrame = 0
     const timeout = window.setTimeout(reject, 15000)
-    cancelLoad = () => {
+    const cancel = () => {
       cancelled = true
+      document.removeEventListener('visibilitychange', present)
       clearTimeout(timeout)
+      if (backgroundFrame) cancelAnimationFrame(backgroundFrame)
       for (const image of pending) {
         image.onload = image.onerror = null
         image.removeAttribute('src')
       }
       pending.length = 0
+      sources.length = 0
     }
+    cancelLoad = cancel
     function reject() {
       if (cancelled) return
-      cancelLoad()
+      cancel()
+      // A delayed failure from the previous room cannot abort its replacement.
+      if (loading && resident?.available === available) { resident.failed = true; return }
       fail()
     }
-    function loaded() {
-      if (cancelled || --remaining) return
+    function fillRemaining() {
+      backgroundFrame = 0
+      if (cancelled || loading || suspended()) return
+      const index = decoded.findIndex((ready, i) => ready && !available[i])
+      if (index < 0) return
+      sources[index] = pending[index]
+      try { renderer!.upload(props.scene, sources, false, index) } catch { reject(); return }
+      available[index] = true
+      if (props.hour !== resident?.hour) { dirty = true; invalidate() }
+      if (available.every(Boolean)) cancel()
+      else scheduleBackground()
+    }
+    function scheduleBackground() {
+      if (!cancelled && !backgroundFrame && !loading && !suspended() && decoded.some((ready, i) => ready && !available[i])) {
+        backgroundFrame = requestAnimationFrame(fillRemaining)
+      }
+    }
+    function loaded(index: number) {
+      if (cancelled) return
+      decoded[index] = true
+      if (decoded.every(Boolean)) clearTimeout(timeout)
+      if (started) { scheduleBackground(); return }
+      present()
+    }
+    function present() {
+      if (cancelled || started) return
+      // A decode may finish while the app is away. Avoid allocating GPU
+      // textures until the foreground needs them, using the latest clock.
+      if (document.hidden) {
+        document.addEventListener('visibilitychange', present)
+        return
+      }
+      document.removeEventListener('visibilitychange', present)
+      // A 10:08 landing only samples the day sphere. At dawn or dusk wait for
+      // every layer in the actual blend, then upload the rest one per frame.
+      const weights = daylightWeights(props.hour)
+      if (weights.some((weight, i) => weight && !decoded[i])) return
+      started = true
+      weights.forEach((weight, i) => {
+        if (weight) { sources[i] = pending[i]; available[i] = true }
+      })
       try {
         const transition = active && !!width && !!height && !suspended() && !still()
         const passage = transition && ((resident?.scene === 'tide' && props.scene === 'cabin')
           || (resident?.scene === 'cabin' && props.scene === 'tide'))
         if (transition) paint(passage)
-        renderer!.upload(props.scene, pending, transition)
-        resident = { scene: props.scene, images: props.images }
+        resident?.cancel()
+        renderer!.upload(props.scene, sources, transition)
+        resident = { scene: props.scene, images: props.images, available, hour: props.hour, cancel, resume: scheduleBackground }
+        // Keep the original room usable during a download and an immediate Back.
+        // Ownership passes to the resident until another room actually replaces it.
+        cancelLoad = () => {}
         crossing = passage
         fade = transition ? 0 : 1
         active = true
@@ -241,7 +318,8 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
           tick(performance.now())
         }
       } catch { reject(); return }
-      cancelLoad()
+      if (available.every(Boolean)) cancel()
+      else scheduleBackground()
       props.onReady(true)
     }
     const urls = [props.images.day, props.images.sunset, props.images.night]
@@ -249,7 +327,11 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
       image.decoding = 'async'
       image.crossOrigin = 'anonymous'
       image.referrerPolicy = 'no-referrer'
-      image.onload = loaded
+      image.fetchPriority = daylightWeights(props.hour)[i] ? 'high' : 'low'
+      image.onload = () => {
+        if (image.decode) void image.decode().then(() => loaded(i), reject)
+        else loaded(i)
+      }
       image.onerror = reject
       image.src = urls[i]
     })
@@ -258,7 +340,7 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
   function sync() {
     if (suspended() || still()) { resetGesture(); finishTransition() }
     if (suspended()) { stop(); dirty = true }
-    else invalidate()
+    else { resident?.resume(); invalidate() }
   }
   const distance = () => {
     const [a, b] = contacts.values()
@@ -375,6 +457,10 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
     update(next: PanoramaProps) {
       const old = props
       props = next
+      if (old.season !== next.season) {
+        seasonChange = { from: season, to: seasonWeights(next.season), start: performance.now() }
+        dirty = true
+      }
       const retargeted = old.hotspot[0] !== next.hotspot[0] || old.hotspot[1] !== next.hotspot[1]
       if (retargeted) approaching = false
       if (old.scene !== next.scene || old.images.day !== next.images.day || old.images.sunset !== next.images.sunset || old.images.night !== next.images.night) load()
@@ -392,6 +478,7 @@ function attach(canvas: HTMLCanvasElement, initial: PanoramaProps) {
       destroyed = true
       resetGesture()
       cancelLoad()
+      resident?.cancel()
       stop()
       remove.forEach(unsubscribe => unsubscribe())
       canvas.removeEventListener('webglcontextlost', lost)

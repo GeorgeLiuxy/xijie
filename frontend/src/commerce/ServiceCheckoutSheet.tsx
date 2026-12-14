@@ -1,29 +1,37 @@
-import { Check, Clock, Stamp, Wallet, WarningCircle, X } from '@phosphor-icons/react'
+import { Check, Stamp, Wallet, WarningCircle, X } from '@phosphor-icons/react'
+import { orderIndicator, OrderStatusIcon } from './OrderStatusIcon'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { ContextSheet } from '../mobile/ContextSheet'
 import { ServiceOrderHistory } from './ServiceOrderHistory'
 import { PlayPostage } from './PlayPostage'
 import { usePlayBilling } from './PlayBilling'
+import { useRefreshAfterCheckout } from './PurchaseEntry'
 import { createCheckoutClient, type CheckoutProduct } from './serviceCheckout'
 import { playOrderNote, OrderServiceError, validateCheckoutLaunch, type OrderServiceContext, type OrderView } from './serviceOrders'
 
-type View = { kind: 'purchase' | 'orders' } | { kind: 'detail'; id: string }
+type View = { kind: 'purchase' | 'orders' } | { kind: 'detail'; id: string; fromOrders?: boolean }
 export function ServiceCheckout({ context, initialView, onClose, onChanged }: { context: OrderServiceContext; initialView: 'purchase' | 'orders'; onClose: () => void; onChanged?: () => void }) {
   const { lang } = useI18n(), zh = isZh(lang), copy = (cn: string, en: string) => zh ? cn : en
   const latest = useRef({ context, onChanged }); latest.current = { context, onChanged }
   const { state: play } = usePlayBilling()
+  useRefreshAfterCheckout()
   const client = useMemo(() => createCheckoutClient({ ...context, onUnauthorized: () => latest.current.context.onUnauthorized() }), [context.accountId, context.sessionId])
   const [view, setView] = useState<View>({ kind: initialView }), [products, setProducts] = useState<CheckoutProduct[]>([]), [productId, setProductId] = useState('')
   const [enabled, setEnabled] = useState(false), [ready, setReady] = useState(false), [order, setOrder] = useState<OrderView | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [recoveryProduct, setRecoveryProduct] = useState<CheckoutProduct | undefined>(), [pending, setPending] = useState<string | undefined>()
   const [pendingId, setPendingId] = useState<string | undefined>()
   const [retry, setRetry] = useState(0)
+  const [refundReview, setRefundReview] = useState<OrderView | null>(null)
   const active = useRef(false), revision = useRef(0), lock = useRef<number | null>(null), scroll = useRef<HTMLDivElement>(null), heading = useRef<HTMLHeadingElement>(null)
   const detailId = view.kind === 'detail' ? view.id : null
   const product = client.hostedCheckoutAvailable && ready ? recoveryProduct ?? products.find(p => p.id === productId) ?? products[0] : undefined
   const pendingElsewhere = Boolean(pending && (pendingId && pendingId !== detailId || pending === 'quote' || pending === 'order'))
   const resume = pendingElsewhere ? undefined : pending
+  const canRefund = order && !pending && (!order.playStatus || order.playStatus === 'ready') && order.paymentState === 'paid'
+    && order.fulfillmentStatus === 'fulfilled' && (!order.refund || order.refund.status === 'failed')
+  const refundBusy = busy || !!order && play.orderId === order.orderId && play.phase === 'credited'
+  const reviewing = !!order && order === refundReview && detailId === order.orderId && (canRefund || resume === 'refund')
   const message = (cause: unknown) => {
     const code = cause instanceof OrderServiceError ? cause.code : ''
     return code === 'PURCHASE_UNAVAILABLE' ? copy('购买暂未开放，请稍后再来。', 'Purchasing is not available yet. Please come back later.')
@@ -68,7 +76,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
   }, [client])
   useEffect(() => { active.current = true; client.activate(); return () => { active.current = false; revision.current++; client.dispose() } }, [client])
   useEffect(() => {
-    revision.current++; setError(''); setOrder(null); setReady(false)
+    revision.current++; setError(''); setOrder(null); setReady(false); setRefundReview(null)
     if (view.kind === 'orders' || view.kind === 'purchase' && !client.hostedCheckoutAvailable) return
     const captured = revision.current
     void perform(async () => {
@@ -87,8 +95,8 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
     const timer = window.setInterval(read, 10000)
     window.addEventListener('focus', read); document.addEventListener('visibilitychange', read)
     return () => { window.clearInterval(timer); window.removeEventListener('focus', read); document.removeEventListener('visibilitychange', read) }
-  }, [detailId, order?.paymentState, order?.refund?.status, perform, refreshOrder])
-  useLayoutEffect(() => { scroll.current?.scrollTo({ top: 0 }); heading.current?.focus({ preventScroll: true }) }, [view.kind, detailId])
+  }, [detailId, order?.paymentState, order?.playStatus, order?.refund?.status, perform, refreshOrder])
+  useLayoutEffect(() => { scroll.current?.scrollTo({ top: 0 }); heading.current?.focus({ preventScroll: true }) }, [view.kind, detailId, reviewing])
   const amount = (price: CheckoutProduct['price']) => { const format = new Intl.NumberFormat(lang, { style: 'currency', currency: price.currency }); return format.format(price.amount / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2)) }
   const cancelling = resume === 'close' && order?.paymentState === 'awaiting_payment'
   const label = (v: OrderView) => playOrderNote(v, copy) ?? (cancelling ? copy('取消待确认', 'Cancellation pending')
@@ -110,7 +118,12 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
     if (resume === 'attempt') return copy('请继续核对上次付款，避免重复支付。', 'Check the previous payment before trying again.')
     return copy('请查看订单金额，再前往收银台选择付款方式。', 'Review the total, then choose a payment method at checkout.')
   }
-  const accept = (value: OrderView) => { if (!active.current) return; setOrder(value); setView({ kind: 'detail', id: value.orderId }); if (value.paymentState === 'paid') latest.current.onChanged?.() }
+  const accept = (value: OrderView) => {
+    if (!active.current) return
+    setOrder(value)
+    setView(current => current.kind === 'detail' && current.id === value.orderId ? current : { kind: 'detail', id: value.orderId })
+    if (value.paymentState === 'paid') latest.current.onChanged?.()
+  }
   const update = (kind: 'attempt' | 'close' | 'refund') => {
     if (!detailId) return
     void perform(async () => {
@@ -135,9 +148,39 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       window.open(launch.url, '_blank', 'noopener,noreferrer')
     } catch { setError(copy('付款入口暂时无法打开，请查询原订单。','The payment page is unavailable. Check the original order.')) }
   }
-  const title = view.kind === 'purchase' ? copy('购买邮资','Buy postage') : copy('订单详情','Order details')
-  if (view.kind === 'orders') return <ServiceOrderHistory key={play.orderId} context={context} onClose={onClose} onUnavailable={() => setView({ kind: 'purchase' })} onSelect={v => setView({ kind: 'detail', id: v.orderId })} />
-  return <ContextSheet label={title} className="checkout-preview" onClose={onClose} closeDisabled={busy} backPriority={50}>
+  const title = reviewing ? copy('确认退款申请', 'Review refund request') : view.kind === 'purchase' ? copy('购买邮资','Buy postage') : copy('订单详情','Order details')
+  if (view.kind === 'orders') return <ServiceOrderHistory key={play.orderId} context={context} onClose={onClose} onUnavailable={() => setView({ kind: 'purchase' })} onSelect={v => setView({ kind: 'detail', id: v.orderId, fromOrders: true })} />
+  if (reviewing && order && order.paidAmount) {
+    const cancel = () => setRefundReview(null)
+    const channel = order.channel === 'google-play' ? 'Google Play' : copy('原支付渠道', 'Original payment method')
+    return <ContextSheet label={title} className="checkout-preview" onClose={cancel} closeDisabled={busy} backPriority={50}>
+      <header className="checkout-header">
+        <h2 ref={heading} tabIndex={-1}>{title}</h2>
+        <button type="button" data-context-close className="checkout-close" aria-label={copy('关闭', 'Close')} disabled={busy} onClick={cancel}><X size={21} aria-hidden /></button>
+      </header>
+      <div ref={scroll} className="checkout-scroll scroll-quiet">
+        <section className="checkout-status" data-status="cancelled">
+          <span className="checkout-symbol"><WarningCircle weight="duotone" size={28} aria-hidden /></span>
+          <div><h3>{order.productSnapshot.name}</h3><p>{copy(
+            `申请后，这笔订单的 ${order.productSnapshot.units} 邮资可能暂时无法使用。退款成功后将收回相应邮资。`,
+            `The ${order.productSnapshot.units} postage units from this order may be held during review and will be removed if refunded.`
+          )}</p></div>
+        </section>
+        <dl className="checkout-receipt">
+          <div><dt>{copy('实付金额', 'Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>
+          <div><dt>{copy('退款渠道', 'Refund via')}</dt><dd>{channel}</dd></div>
+          <div><dt>{copy('订单编号', 'Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div>
+        </dl>
+        {resume === 'refund' && <p role="status" className="checkout-error">{copy('上次申请的结果尚未确认，本次会继续同一笔申请。', 'Your previous request is unconfirmed. This will resume the same request.')}</p>}
+      </div>
+      <footer className="checkout-footer">
+        <button className="checkout-primary btn-dark" disabled={refundBusy} onClick={() => { cancel(); update('refund') }}>{copy('确认申请退款', 'Submit refund request')}</button>
+        <div className="checkout-secondary-actions"><button disabled={busy} onClick={cancel}>{copy('返回订单', 'Back to order')}</button></div>
+      </footer>
+    </ContextSheet>
+  }
+  const back = view.kind === 'detail' && view.fromOrders ? () => setView({ kind: 'orders' }) : onClose
+  return <ContextSheet label={title} className="checkout-preview" onClose={back} closeDisabled={busy} backPriority={50}>
     <header className="checkout-header"><div><p className="checkout-kicker">{copy('当前账号','CURRENT ACCOUNT')}</p><h2 ref={heading} tabIndex={-1}>{title}</h2></div>
       <div className="checkout-header-actions"><button className="checkout-text-action" disabled={busy} onClick={() => setView({ kind: 'orders' })}>{copy('订单记录','Order history')}</button><button type="button" data-context-close className="checkout-close" aria-label={copy('关闭','Close')} disabled={busy} onClick={onClose}><X size={21} aria-hidden /></button></div></header>
     <div ref={scroll} className="checkout-scroll scroll-quiet" aria-busy={busy}>
@@ -151,7 +194,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       </>}
       {view.kind === 'purchase' && client.hostedCheckoutAvailable && ready && !product && <div className="checkout-empty"><span className="checkout-symbol"><Stamp weight="duotone" size={28} aria-hidden /></span><h3>{copy('购买暂未开放','Purchasing is not available yet')}</h3><p>{copy('已有订单仍可在订单记录中查看。','Your existing orders remain available in order history.')}</p></div>}
       {view.kind === 'detail' && order && <>
-        <section className="checkout-status" data-status={order.status === 'closed' ? 'cancelled' : order.refund?.status === 'failed' ? 'failed' : order.status} role="status"><span className="checkout-symbol">{order.paymentState === 'paid' ? <Check size={28} weight="bold" aria-hidden /> : order.paymentState === 'closed' ? <WarningCircle weight="duotone" size={28} aria-hidden /> : <Clock weight="duotone" size={28} aria-hidden />}</span><div><h3>{label(order)}</h3><p>{detailMessage(order)}</p></div></section>
+        <section className="checkout-status" data-status={orderIndicator(order)} role="status"><OrderStatusIcon order={order} /><div><h3>{label(order)}</h3><p>{detailMessage(order)}</p></div></section>
         <dl className="checkout-receipt"><div><dt>{copy('商品','Item')}</dt><dd>{order.productSnapshot.name}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div></dl>
       </>}
       {view.kind === 'detail' && pendingElsewhere && <div className="checkout-error" role="status">
@@ -172,11 +215,11 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
         {cancelling && !error && <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询原订单','Check original order')}</button>}
         {order.paymentState === 'confirming' && launch && <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询支付结果','Check payment')}</button>}
         {!pending && order.paymentState === 'awaiting_payment' && <button disabled={busy} onClick={() => update('close')}>{copy('取消订单','Cancel order')}</button>}
-        {!pending && (!order.playStatus || order.playStatus === 'ready') && order.paymentState === 'paid' && order.fulfillmentStatus === 'fulfilled' && (!order.refund || order.refund.status === 'failed') && <button disabled={busy || play.orderId === order.orderId && play.phase === 'credited'} onClick={() => update('refund')}>{copy('申请退款','Request refund')}</button>}
+        {canRefund && <button disabled={refundBusy} onClick={() => setRefundReview(order)}>{copy('申请退款','Request refund')}</button>}
         {order.refund && <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询退款进度','Check refund status')}</button>}
         {client.hostedCheckoutAvailable && resume === 'attempt' && !['paid','closed'].includes(order.paymentState) && <button disabled={busy} onClick={() => update('attempt')}>{copy('继续上次付款','Continue previous payment')}</button>}
         {cancelling && <button disabled={busy} onClick={() => update('close')}>{copy('继续取消订单','Continue cancellation')}</button>}
-        {resume === 'refund' && <button disabled={busy} onClick={() => update('refund')}>{copy('继续申请退款','Continue refund request')}</button>}
+        {resume === 'refund' && <button disabled={refundBusy} onClick={() => setRefundReview(order)}>{copy('继续申请退款','Continue refund request')}</button>}
       </div>
     </footer>}
   </ContextSheet>

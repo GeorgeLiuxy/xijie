@@ -7,10 +7,12 @@ import { ChatPhotoUpload, readChatPhotoIntent, type ChatPhotoIntent } from './se
 import type { ReadPrivatePhoto } from './PrivatePhoto'
 import { giftMessageText } from './gifts/messageText'
 import type { ConversationAnchor } from './serviceConversationSearch'
+import { needsCurrentSelfHarmSupport } from '../../backend/services/conversations/src/conversation-safety'
 import type { ChatCaptureClient, CaptureRecord } from './mobile/chatCapture'
 
 export type ConversationTarget = { kind: 'direct'; personId: string } | { kind: 'gather'; worldId: string }
 export type ServiceConversation = {
+  historyHint?: string
   chatCapture?: ChatCaptureClient
   storyBranchId?: string
   storyBranchName?: string
@@ -21,6 +23,7 @@ export type ServiceConversation = {
   onOpenSettings?: () => void
   onMissing?: () => void
   onMessages?: (messages: Msg[]) => void
+  onRemoved?: (messageId: string) => void
 } & ({ personId: string; target?: never } | { target: ConversationTarget; personId?: never })
 const targetOf = (service: ServiceConversation): ConversationTarget => service.target ?? { kind: 'direct', personId: service.personId! }
 const targetKey = (service: ServiceConversation) => { const target = targetOf(service); return service.storyBranchId?'story:'+service.storyBranchId:target.kind + ':' + (target.kind === 'direct' ? target.personId : target.worldId) }
@@ -54,21 +57,45 @@ type Job = {
   kind?: 'gather_reply' | 'photo_reply' | 'story_reply'; replyIds?: string[]
 }
 type Envelope<T> = { data: T; meta?: { nextCursor?: string | null; afterCursor?: string | null } }
-type Intent = { accountId: string; storyBranchId?:string; conversationId?: string; text: string; clientMessageId: string; key: string; target: ConversationTarget; body: { clientMessageId: string; kind: 'text'; text: string; inputMode: 'typed'|'transcribed' } }
+type ReplyAvailability = {
+  directChatModelAvailable?: boolean
+  aiTextProcessing?: { allowed: boolean }
+  directTextProcessing?: { allowed: boolean }
+  requiresProductionModelConsent?: boolean
+  productionModelExecution?: { allowed: boolean }
+  storyStorage?: { allowed: boolean; authorizationVersion: number }
+  chatPhotoStorage?: { allowed: boolean; authorizationVersion: number }
+  chatImageReplies?: { allowed: boolean; authorizationVersion: number }
+}
+function photoAuthority(meta?: ReplyAvailability) {
+  const grants = [meta?.storyStorage, meta?.chatPhotoStorage, meta?.chatImageReplies]
+  if (grants.every(grant => grant?.allowed === true && Number.isSafeInteger(grant.authorizationVersion) && grant.authorizationVersion > 0))
+    return grants.map(grant => grant!.authorizationVersion).join('.')
+}
+type Intent = { accountId: string; storyBranchId?:string; conversationId?: string; text: string; clientMessageId: string; key: string; target: ConversationTarget; body: { clientMessageId: string; kind: 'text'; text: string; inputMode: 'typed'|'transcribed' }; awaitingReceipt?: boolean; editable?: true }
+type ReplyProgress = 'waiting' | 'running' | 'syncing' | 'offline'
 type Scope = {
   key: string; service: ServiceConversation; lifetime: AbortController; requests: Set<AbortController>
   conversation?: string; opening?: Promise<string>; openKey: string
   messages: Map<string, Message>; ids: Map<string, number>; removed: Set<string>
   pages: number; older: string | null; after: string | null; readVersion: number; reading?: AbortController
   anchor?: string; olderPages: number; newerPages: number; authorityRevision: number; expanding: boolean
-  jobs: Map<string, { terminal: boolean; active?: boolean; notify: boolean; kind?: 'gather_reply' | 'photo_reply' | 'story_reply' }>; sending: boolean
+  jobs: Map<string, { terminal: boolean; progress?: ReplyProgress; checking?: boolean; notify: boolean; kind?: 'gather_reply' | 'photo_reply' | 'story_reply' }>; sending: boolean
+  latestDirectJob?: string
+  pollSoon?: (directTextJob?: string) => void
   deleteKeys: Map<string, string>; deleting: Set<string>; polling: boolean; intent?: Intent; uiMessages?: Msg[]; inaccessible?: boolean
   replyBaseline?: string; noticedReplies: Set<string>
   editableIntent?: Intent
+  replyCheck?: AbortController
+  repliesPaused?: boolean
+  cannotAcceptText?: boolean
+  ordinaryTextPaused?: boolean
+  photoAuthority?: string
   canSend?: boolean
   photoUpload?: ChatPhotoUpload; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string
+  checkingReview?: boolean; reviewedPhotoSending?: boolean; reviewDelay?: number; nextReviewAt?: number
 }
-type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'; pendingPhoto?: boolean; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string }
+type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; replyProgress?: ReplyProgress; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'; pendingPhoto?: boolean; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const emptyView = (key = ''): View => ({ key, messages: [], loading: false, sending: false, typing: false, hasOlder: false, hasNewer: false })
 
@@ -108,6 +135,7 @@ async function read<T>(path: string, sessionId: string, signal: AbortSignal, ini
   const response = await fetch(path, { ...init, headers, signal, credentials: 'same-origin', cache: 'no-store' })
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: { code?: string } } | null
+    if (response.status === 403 && !signal.aborted && body?.error?.code === 'ACCOUNT_SUSPENDED') window.dispatchEvent(new CustomEvent('xijie:governance-change', {detail:sessionId}))
     throw new ConversationError(response.status, body?.error?.code ?? 'REQUEST_FAILED')
   }
   const body = await response.json() as Envelope<T>
@@ -162,7 +190,7 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
     let active = true
     let pending: AbortController | undefined
     const refresh = () => {
-      if (!active || pending || latest.current.scope !== scope || document.visibilityState === 'hidden') return
+      if (!active || pending || latest.current.scope !== scope || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
       const request = new AbortController()
       pending = request
       const current = () => active && !request.signal.aborted && pending === request && latest.current.scope === scope
@@ -188,11 +216,13 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
     refresh()
     const timer = window.setInterval(refresh, 10000)
     window.addEventListener('focus', refresh)
+    window.addEventListener('online', refresh)
     window.addEventListener('xijie:consents-changed', invalidate)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       active = false; pending?.abort(); window.clearInterval(timer)
       window.removeEventListener('focus', refresh)
+      window.removeEventListener('online', refresh)
       window.removeEventListener('xijie:consents-changed', invalidate)
       document.removeEventListener('visibilitychange', refresh)
     }
@@ -201,9 +231,21 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
 }
 
 const intentKey = (service: ServiceConversation) => 'xijie.chat.intent.' + service.accountId + '.' + (service.storyBranchId||gathering(service) ? targetKey(service) : (targetOf(service) as { personId: string }).personId)
+// A blocked session store must not turn returning to a chat into a new POST.
+// Null masks an obsolete copy when removal failed. This fallback is tab-local.
+const volatileIntents = new Map<string, Intent | null>()
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('xijie:private-drafts-erased', event => {
+    const account = (event as CustomEvent<{ accountId?: string }>).detail?.accountId
+    if (typeof account !== 'string') return
+    for (const key of volatileIntents.keys()) if (key.startsWith('xijie.chat.intent.' + account + '.')) volatileIntents.delete(key)
+  })
+}
 function readIntent(service: ServiceConversation): Intent | undefined {
+  const key = intentKey(service)
+  if (volatileIntents.has(key)) return volatileIntents.get(key) ?? undefined
   try {
-    const value = JSON.parse(sessionStorage.getItem(intentKey(service)) ?? 'null') as Intent | null
+    const value = JSON.parse(sessionStorage.getItem(key) ?? 'null') as Intent | null
     if (!value || typeof value.text !== 'string' || !value.text.trim() || [...value.text].length > 4000 || !uuid.test(value.clientMessageId)
       || value.accountId !== undefined && value.accountId !== service.accountId
       || value.storyBranchId !== service.storyBranchId
@@ -214,20 +256,40 @@ function readIntent(service: ServiceConversation): Intent | undefined {
     if (!legacyDirect && (value.key !== value.clientMessageId || JSON.stringify(value.target) !== JSON.stringify(targetOf(service))
       || value.body?.clientMessageId !== value.clientMessageId || value.body.kind !== 'text' || !['typed','transcribed'].includes(value.body.inputMode)
       || value.body.text !== value.text)) return
-    return { ...value, accountId: service.accountId, key: value.clientMessageId, target: targetOf(service),
+    return { ...value, awaitingReceipt: value.awaitingReceipt !== false, accountId: service.accountId, key: value.clientMessageId, target: targetOf(service),
       body: value.body ?? { clientMessageId: value.clientMessageId, kind: 'text', text: value.text, inputMode: 'typed' } }
   } catch { /* An unavailable browser store does not establish an identity. */ }
 }
 function saveIntent(scope: Scope, intent?: Intent) {
   if (scope.editableIntent !== intent) scope.editableIntent = undefined
   scope.intent = intent
+  const key = intentKey(scope.service)
   try {
-    if (intent) sessionStorage.setItem(intentKey(scope.service), JSON.stringify(intent))
-    else sessionStorage.removeItem(intentKey(scope.service))
-  } catch { /* The live scope retains retry identity when browser storage is unavailable. */ }
+    if (intent) sessionStorage.setItem(key, JSON.stringify(intent))
+    else sessionStorage.removeItem(key)
+    volatileIntents.delete(key)
+  } catch { volatileIntents.set(key, intent ?? null) }
 }
 
-export function useServiceConversation(service?: ServiceConversation, onNewReply?: (message: Msg) => void) {
+// Only mark a command editable after a known refusal. An unconfirmed POST
+// must retain its original body and key even if a later read fails.
+function allowEditing(scope: Scope, intent: Intent) {
+  if (scope.intent !== intent || intent.awaitingReceipt !== false) return
+  intent.editable = true
+  scope.editableIntent = intent
+  saveIntent(scope, intent)
+}
+
+function confirmsText(scope: Scope, intent: Intent) {
+  if (!intent.conversationId || scope.conversation !== intent.conversationId) return false
+  const kind = scope.service.storyBranchId ? 'story_reply' : gathering(scope.service) ? 'gather_reply' : undefined
+  return [...scope.messages.values()].some(message => message.conversationId === intent.conversationId
+    && message.clientMessageId === intent.clientMessageId && message.author.kind === 'self' && message.kind === 'text'
+    && message.text === intent.body.text && (message.inputMode ?? 'typed') === intent.body.inputMode
+    && message.generationKind === kind && !scope.removed.has(message.id))
+}
+
+export function useServiceConversation(service?: ServiceConversation, onNewReply?: (message: Msg) => void, onRecoveredText?: (text: string) => void) {
   const { lang } = useI18n()
   const zh = isZh(lang)
   const key = service ? JSON.stringify([service.accountId, targetKey(service), service.sessionId, lang, service.anchor]) : ''
@@ -236,10 +298,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   callbacks.current = service
   const replyCallback = useRef(onNewReply)
   replyCallback.current = onNewReply
+  const recovered = useRef(onRecoveredText)
+  recovered.current = onRecoveredText
   const [view, setView] = useState<View>(() => emptyView(key))
   const [feedback, setFeedback] = useState<{ id: number; text: string; placement: 'toast' | 'composer' } | null>(null)
   const [support, setSupport] = useState<{ scopeKey: string; jobId: string } | null>(null)
   const [chatPermission, setChatPermission] = useState<{ scope: Scope; intent: Intent } | null>(null)
+  const [replyNotice, setReplyNotice] = useState<{ scope: Scope; checking: boolean; failed: boolean } | null>(null)
   const feedbackId = useRef(0)
   const live = (scope: Scope) => current.current === scope && !scope.lifetime.signal.aborted
     && callbacks.current?.accountId === scope.service.accountId && targetKey(callbacks.current) === targetKey(scope.service)
@@ -263,21 +328,21 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     } else if (error instanceof ConversationError && error.status === 404) {
       report(zh ? '这位人物或消息已无法访问，请返回后重新打开。' : 'This person or message is no longer available. Reopen the conversation.')
     } else if (error instanceof ConversationError && ['CHAT_PHOTO_STORAGE_PERMISSION_REQUIRED', 'CHAT_IMAGE_REPLY_PERMISSION_REQUIRED'].includes(error.code)) {
-      notify(scope, zh ? '照片发送暂未完成，文字已保留。请到「我」里的「隐私与 AI 说明」同意相关说明，再回来继续。' : 'Photo sending is not complete, and your text is kept. Agree to the statement in Me → Privacy & AI, then return to continue.')
+      notify(scope, zh ? '照片发送暂未完成，文字已保留。请在「我 → 隐私与 AI 说明」查看「聊天照片保存」和「AI 看图回应」。' : 'Photo sending is not complete, and your text is kept. Check Chat photo storage and AI image replies in Me → Privacy & AI.')
     } else if (error instanceof ConversationError && error.code === 'PHOTO_INTENT_PENDING') {
       notify(scope, zh ? '上一张照片还没收到发送结果，请先重新选择那张照片，再试一次。' : 'Sending the previous photo has not been confirmed. Select that photo again to retry.')
     } else if (error instanceof ConversationError && error.code === 'GATHER_PERMISSION_REQUIRED') {
-      report(zh ? '输入已保留。请到「我」里的「隐私与 AI 说明」同意相关说明，再回来发送。' : 'Your text is kept. Agree to the statement in Me → Privacy & AI, then return to send it.')
+      report(zh ? '输入已保留。请在「我 → 隐私与 AI 说明」查看「围坐回应」。' : 'Your text is kept. Check Gathering replies in Me → Privacy & AI.')
     } else if (error instanceof ConversationError && error.code === 'GATHER_UNAVAILABLE') {
       report(zh ? '现在还不能围坐，输入已保留。请等这里至少有两位人物后再试。' : 'This gathering is not available. Your input is kept; try when at least two characters are here.')
     } else if (error instanceof ConversationError && error.code === 'AI_PERMISSION_REQUIRED') {
-      report(zh ? '输入已保留。请到「我」里的「隐私与 AI 说明」同意相关说明，再回来发送。' : 'Your text is kept. Agree to the statement in Me → Privacy & AI, then return to send it.')
+      report(zh ? '输入已保留。请在「我 → 隐私与 AI 说明」查看「AI 对话与记忆」。' : 'Your text is kept. Check AI conversations and memory in Me → Privacy & AI.')
     } else if (error instanceof ConversationError && error.code === 'WORLD_ACTION_PERMISSION_REQUIRED') {
       notify(scope, zh ? '消息已保存。请在「隐私与 AI 说明」确认故事行动授权，再重新发起行动。' : 'Message saved. Review story action permissions in Privacy & AI before requesting the action again.', 'composer')
     } else if (error instanceof ConversationError && error.code === 'WORLD_EVENT_CONTEXT_CHANGED') {
       notify(scope, zh ? '故事经历已更新，这次未生成回复，消息已保存。' : 'The story has changed. Your message is saved and no reply was generated.', 'composer')
     } else if (error instanceof ConversationError && error.code === 'STORAGE_PERMISSION_REQUIRED') {
-      report(zh ? '输入已保留。请到「我」里的「隐私与 AI 说明」同意相关说明，再回来发送。' : 'Your text is kept. Agree to the statement in Me → Privacy & AI, then return to send it.')
+      report(zh ? '输入已保留。请在「我 → 隐私与 AI 说明」查看「人物、对话与珍藏」。' : 'Your text is kept. Check Characters, conversations and treasures in Me → Privacy & AI.')
     } else if (error instanceof ConversationError && error.status === 403) {
       report(zh ? '这次操作暂时无法完成，请返回后重新打开对话。' : 'This action is unavailable. Go back and reopen the conversation.')
     } else if (sending && error instanceof ConversationError && error.status === 400) {
@@ -296,6 +361,35 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const timeout = window.setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), 10_000)
     try { return await read<T>(path, scope.service.sessionId, controller.signal, init) }
     finally { window.clearTimeout(timeout); scope.requests.delete(controller) }
+  }
+
+  // An availability hint never establishes permission. Normal sends and ambiguous
+  // retries still use the server's account, consent and message checks.
+  async function checkReplies(scope: Scope) {
+    if (!live(scope) || scope.inaccessible || gathering(scope.service) || scope.service.storyBranchId || scope.replyCheck) return
+    const controller = new AbortController()
+    scope.replyCheck = controller
+    if (scope.repliesPaused) setReplyNotice({ scope, checking: true, failed: false })
+    try {
+      const result = await api<unknown[]>(scope, '/v1/accounts/me/consents?limit=1', undefined, controller)
+      if (!live(scope) || scope.inaccessible || scope.replyCheck !== controller) return
+      const meta = result.meta as ReplyAvailability | undefined
+      scope.photoAuthority = Array.isArray(result.data) ? photoAuthority(meta) : undefined
+      if (!Array.isArray(result.data) || typeof meta?.directChatModelAvailable !== 'boolean') throw new ConversationError(502, 'INVALID_RESPONSE')
+      scope.repliesPaused = !meta.directChatModelAvailable
+      // Full text accounts may still save ordinary messages without a reply.
+      // The direct-only path mirrors ConversationStore.requireAi.
+      scope.ordinaryTextPaused = scope.repliesPaused && meta.aiTextProcessing?.allowed === false
+      scope.cannotAcceptText = scope.repliesPaused && (meta.directTextProcessing?.allowed !== true ||
+        meta.requiresProductionModelConsent === true && meta.productionModelExecution?.allowed !== true)
+      setReplyNotice(scope.repliesPaused ? { scope, checking: false, failed: false } : null)
+    } catch (error) {
+      if (!live(scope) || scope.inaccessible || scope.replyCheck !== controller) return
+      if (error instanceof ConversationError && error.status === 401) callbacks.current?.onUnauthorized()
+      if (scope.repliesPaused) setReplyNotice({ scope, checking: false, failed: true })
+    } finally {
+      if (scope.replyCheck === controller) scope.replyCheck = undefined
+    }
   }
 
   function publish(scope: Scope, loading = false) {
@@ -330,14 +424,29 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       && (message.kind !== 'him' || messages[index].kind !== 'him' || message.speakerDisplayName === messages[index].speakerDisplayName && message.speakerPersonId === messages[index].speakerPersonId))
     const visible = same ? previous : messages
     scope.uiMessages = visible
-    const typing = [...scope.jobs.values()].some(job => job.active && !job.terminal), hasOlder = !!scope.older, hasNewer = !!scope.anchor && !!scope.after
+    const direct = !gathering(scope.service) && !scope.service.storyBranchId
+    scope.latestDirectJob = undefined
+    if (direct && !scope.anchor) {
+      for (let i = visible.length - 1; i >= 0; i--) {
+        const message = visible[i]
+        if (message.kind !== 'me' && message.kind !== 'photo') continue
+        scope.latestDirectJob = message.generationJobId
+        break
+      }
+    }
+    const latest = scope.latestDirectJob && scope.jobs.get(scope.latestDirectJob)
+    const replyProgress = latest && !latest.terminal && latest.progress
+      ? globalThis.navigator?.onLine === false ? 'offline' : latest.progress
+      : undefined
+    const typing = direct ? replyProgress === 'running' : [...scope.jobs.values()].some(job => !job.terminal && (job.progress === 'running' || job.progress === 'waiting'))
+    const hasOlder = !!scope.older, hasNewer = !!scope.anchor && !!scope.after
     const target = targetOf(scope.service)
     const pendingPhoto = target.kind === 'direct' && !!(scope.photoUpload?.intent ?? readChatPhotoIntent(scope.service.accountId, target.personId))
     setView(previous => previous.key === scope.key && previous.messages === visible && previous.loading === loading
-      && previous.sending === scope.sending && previous.typing === typing && previous.hasOlder === hasOlder && previous.hasNewer === hasNewer && previous.focusServerId === scope.anchor
+      && previous.sending === scope.sending && previous.typing === typing && previous.replyProgress === replyProgress && previous.hasOlder === hasOlder && previous.hasNewer === hasNewer && previous.focusServerId === scope.anchor
       && previous.canSend === scope.canSend && previous.pendingText === scope.intent?.text && previous.pendingInputMode===scope.intent?.body.inputMode
       && previous.pendingPhoto === pendingPhoto && previous.photoNeedsSelection === scope.photoNeedsSelection && previous.photoCaptureMissing === scope.photoCaptureMissing && previous.photoReviewCode === scope.photoReviewCode
-      ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode, pendingPhoto, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing, photoReviewCode: scope.photoReviewCode })
+      ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, replyProgress, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode, pendingPhoto, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing, photoReviewCode: scope.photoReviewCode })
     if (!same) callbacks.current?.onMessages?.(visible)
     if (!scope.anchor && scope.replyBaseline !== undefined) for (const message of visible) {
       if (message.kind !== 'him' || !message.serverId || !message.sequence || !message.generationJobId
@@ -405,15 +514,26 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   async function history(scope: Scope, loading = false) {
     const authority = scope.authorityRevision
-    const id = await conversation(scope)
+    const beforeOpen = scope.readVersion
+    // The summary can start a read, but only the verified binding may select its result.
+    const hint = loading && !scope.conversation && !scope.intent && !scope.anchor &&
+      !scope.service.storyBranchId && !gathering(scope.service) ? scope.service.historyHint : undefined
+    const opening = conversation(scope)
+    const preview = hint && uuid.test(hint) ? new AbortController() : undefined
+    const firstPage = preview && api<Message[]>(scope, '/v1/conversations/' + hint + '/messages?direction=older&limit=50', undefined, preview)
+      .then(page => ({ page }), (error: unknown) => ({ error }))
+    let id: string
+    try { id = await opening } catch (error) { preview?.abort(); throw error }
     if (gathering(scope.service)) {
       const detail = (await api<Detail>(scope, '/v1/conversations/' + id)).data
       if (detail.id !== id) throw new ConversationError(502, 'INVALID_RESPONSE')
       acceptDetail(scope, detail)
     }
-    if (!live(scope) || authority !== scope.authorityRevision) return
+    if (!live(scope) || authority !== scope.authorityRevision || scope.inaccessible) { preview?.abort(); return }
+    const reuse = hint === id && beforeOpen === scope.readVersion ? firstPage : undefined
+    if (!reuse) preview?.abort()
     scope.reading?.abort()
-    const controller = new AbortController()
+    const controller = reuse && preview ? preview : new AbortController()
     scope.reading = controller
     const version = ++scope.readVersion
     if (loading) setView(previous => previous.key === scope.key ? { ...previous, loading: true } : { ...emptyView(scope.key), loading: true })
@@ -456,7 +576,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     } else for (let index = 0; index < scope.pages; index++) {
       const query = new URLSearchParams({ direction: 'older', limit: '50' })
       if (cursor) query.set('cursor', cursor)
-      const result = await api<Message[]>(scope, conversationPath(scope,id) + '/messages?' + query, undefined, controller)
+      let result: Envelope<Message[]>
+      if (index === 0 && reuse) {
+        const early = await reuse
+        if (!live(scope) || version !== scope.readVersion) return
+        if ('error' in early) throw early.error
+        result = early.page
+      } else result = await api<Message[]>(scope, conversationPath(scope,id) + '/messages?' + query, undefined, controller)
       if (!Array.isArray(result.data) || result.data.some(message => !validMessage(message, id, gathering(scope.service)))) throw new ConversationError(502, 'INVALID_RESPONSE')
       result.data.forEach(message => { if (!scope.removed.has(message.id)) rows.set(message.id, message) })
       if (index === 0) after = result.meta?.afterCursor ?? null
@@ -469,11 +595,29 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     scope.messages = rows
     scope.older = cursor
     scope.after = after
+    // A later authorized read can confirm a lost receipt, even after leaving
+    // and reopening the thread. Never infer acceptance from the prose alone.
+    const pending = scope.intent
+    if (!scope.sending && pending?.awaitingReceipt && confirmsText(scope, pending)) {
+      saveIntent(scope)
+      recovered.current?.(pending.text)
+    }
     const ordered = [...rows.values()].sort((a, b) => compareSequence(a.sequence, b.sequence))
     if (scope.replyBaseline === undefined) scope.replyBaseline = ordered[ordered.length - 1]?.sequence ?? '0'
     const latestSelf = [...ordered].reverse().find(message => message.author.kind === 'self')
-    for (const message of ordered) if (message.generationJobId && !scope.jobs.has(message.generationJobId)) {
-      scope.jobs.set(message.generationJobId, { terminal: false, notify: message.id === latestSelf?.id, kind: message.generationKind })
+    for (const message of ordered) {
+      const id = message.generationJobId
+      if (!id) continue
+      // Ordinary direct text and photo replies commit atomically with their job.
+      // Gatherings can have partial replies. World actions have separate failures.
+      const status = scope.jobs.get(id)
+      if (message.author.kind === 'persona' && !message.sourceDomain && !gathering(scope.service) && !scope.service.storyBranchId
+        && (!message.generationKind || message.generationKind === 'photo_reply')) {
+        if (status) status.terminal = true
+        else scope.jobs.set(id, { terminal: true, notify: false, kind: message.generationKind })
+      } else if (!status) {
+        scope.jobs.set(id, { terminal: false, notify: message.id === latestSelf?.id, kind: message.generationKind })
+      }
     }
     publish(scope)
   }
@@ -508,19 +652,23 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const authority = scope.authorityRevision
     let committed = false
     // Keep provider status requests bounded even when loading a long transcript for the first time.
-    const pending = [...scope.jobs].filter(([, state]) => !state.terminal)
+    const pending = [...scope.jobs].filter(([, state]) => !state.terminal && !state.checking)
+    if (!pending.length) return
     for (let offset = 0; offset < pending.length; offset += 4) {
+      if (!live(scope) || authority !== scope.authorityRevision || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
       await Promise.all(pending.slice(offset, offset + 4).map(async ([id, status]) => {
+        if (status.terminal || status.checking || scope.jobs.get(id) !== status) return
+        status.checking = true
         try {
           const kind = status.kind ?? (gathering(scope.service) ? 'gather_reply' : undefined)
           const result = await api<Job>(scope, scope.service.storyBranchId?'/v1/story-generation-jobs/'+id:'/v1/generation-jobs/' + id + (kind ? '?kind=' + kind : ''))
-          if (!live(scope) || authority !== scope.authorityRevision || status.terminal) return
+          if (!live(scope) || authority !== scope.authorityRevision || status.terminal || scope.jobs.get(id) !== status) return
           const job = result.data
           if (job.id !== id || !['queued', 'running', 'succeeded', 'failed', 'blocked', 'canceled'].includes(job.state)
             || kind === 'gather_reply' && (job.kind !== 'gather_reply' || !Array.isArray(job.replyIds) || job.replyIds.some(value => !uuid.test(value)))
             || kind === 'photo_reply' && job.kind !== 'photo_reply' || scope.service.storyBranchId&&job.kind!=='story_reply') throw new ConversationError(502, 'INVALID_RESPONSE')
-          status.active = job.state === 'queued' || job.state === 'running'
-          if (!status.active) {
+          status.progress = job.state === 'queued' ? 'waiting' : job.state === 'running' ? 'running' : undefined
+          if (!status.progress) {
             status.terminal = true
             if (job.state === 'succeeded') committed = true
             if (job.state === 'blocked' && job.failure?.code === 'SELF_HARM_SUPPORT_REQUIRED') {
@@ -532,7 +680,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
               fail(scope, new ConversationError(409, job.failure!.code))
               return
             }
-            if (status.notify && (job.state === 'failed' || job.state === 'blocked')) {
+            // A previous turn can finish after the user has already sent another
+            // message. Do not replace the current turn's feedback with its error.
+            if (status.notify && (gathering(scope.service) || scope.service.storyBranchId || scope.latestDirectJob === id)
+                && (job.state === 'failed' || job.state === 'blocked')) {
               const code = job.failure?.code
               notify(scope, ['AI_PERMISSION_REQUIRED','AUTHORIZATION_CHANGED','PRODUCTION_MODEL_PERMISSION_REQUIRED'].includes(code ?? '')
                 ? zh ? '消息已保存，这次回复已停止。请到「我」里的「隐私与 AI 说明」确认同意状态，之后可重新开始对话。' : 'Your message is saved, but this reply stopped. Review your agreement in Me → Privacy & AI before starting a new exchange.'
@@ -545,15 +696,74 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
           }
         } catch (error) {
           if (!live(scope) || authority !== scope.authorityRevision) return
-          status.active = false
+          if (status.progress) status.progress = 'syncing'
           if (error instanceof ConversationError && error.status === 404) status.terminal = true
           else if (error instanceof ConversationError && error.status === 401) fail(scope, error)
-        }
+        } finally { status.checking = false }
       }))
     }
     if (live(scope) && authority === scope.authorityRevision) {
-      if (committed) await newer(scope)
+      if (committed && document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) await newer(scope)
       else publish(scope)
+    }
+  }
+
+  async function checkPhotoReview(scope: Scope) {
+    const id = scope.conversation, target = targetOf(scope.service)
+    if (!id || !live(scope) || scope.inaccessible || scope.sending || scope.checkingReview || scope.reviewedPhotoSending ||
+      scope.service.storyBranchId || target.kind !== 'direct' || document.visibilityState === 'hidden') return
+    const authority = scope.authorityRevision
+    if (!scope.photoUpload) {
+      const saved = readChatPhotoIntent(scope.service.accountId, target.personId)
+      if (!saved || saved.conversationId !== id || saved.reviewSession !== scope.service.sessionId) return
+      const valid = () => live(scope) && scope.authorityRevision === authority && !scope.inaccessible
+      try {
+        let transaction
+        // A restored camera file still needs the existing explicit continuation.
+        if (saved.key === saved.clientMessageId) {
+          const client = scope.service.chatCapture, record = client?.pending()
+          if (!client || !record || record.restored || record.operationId !== saved.key ||
+            record.state !== 'ready' || !record.plan?.mediaIntent?.mediaId) return
+          transaction = client.transaction(record, valid)
+        }
+        scope.photoUpload = new ChatPhotoUpload({ accountId: scope.service.accountId, sessionId: scope.service.sessionId,
+          live: valid, onUnauthorized: scope.service.onUnauthorized }, target.personId, id, transaction)
+      } catch { return }
+      scope.photoReviewCode = 'MEDIA_REVIEW_PENDING'
+      publish(scope)
+    }
+    const upload = scope.photoUpload, intent = upload.intent
+    if (!intent || scope.photoReviewCode !== 'MEDIA_REVIEW_PENDING' || Date.now() < (scope.nextReviewAt ?? 0)) return
+    const active = () => live(scope) && !scope.inaccessible && scope.authorityRevision === authority &&
+      scope.photoUpload === upload && upload.intent === intent && scope.photoReviewCode === 'MEDIA_REVIEW_PENDING'
+    scope.checkingReview = true
+    try {
+      const photo = await upload.reviewedPhoto()
+      if (!active() || scope.sending) return
+      // Approval of the image is separate from an account's current right to
+      // send it. Re-read all three grants even when the chat was unmounted.
+      const current = await api<unknown[]>(scope, '/v1/accounts/me/consents?limit=1')
+      if (!active() || scope.sending) return
+      const grants = Array.isArray(current.data) ? photoAuthority(current.meta as ReplyAvailability) : undefined
+      if (!grants || (intent.reviewAuthority && grants !== intent.reviewAuthority)) throw new MediaError(409, 'AUTHORIZATION_CHANGED')
+      const resume = () => sendPhoto(undefined, undefined, { upload, intent, photo })
+      if (upload.capture && scope.service.chatCapture) await scope.service.chatCapture.run(intent.key, resume)
+      else await resume()
+    } catch (error) {
+      if (!active() || scope.sending) return
+      if (error instanceof MediaError || error instanceof ConversationError) {
+        if (error.status === 401) callbacks.current?.onUnauthorized()
+        if (error.code === 'MEDIA_REVIEW_PENDING' || error.code === 'MEDIA_PROCESSING' || error.status >= 500) return
+        try { upload.markReview(false) } catch { /* The credential and target are rechecked by the server on every access. */ }
+        scope.photoReviewCode = ['CONTENT_REJECTED', 'AUTHORIZATION_CHANGED'].includes(error.code) ? error.code : 'MEDIA_REVIEW_UNAVAILABLE'
+        publish(scope)
+      }
+    } finally {
+      scope.checkingReview = false
+      if (active()) {
+        scope.reviewDelay = Math.min((scope.reviewDelay ?? 1500) * 2, 30000)
+        scope.nextReviewAt = Date.now() + scope.reviewDelay
+      }
     }
   }
 
@@ -567,39 +777,97 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       intent: readIntent(service),
       noticedReplies: new Set(),
     }
+    if (scope.intent?.editable === true && scope.intent.awaitingReceipt === false && !gathering(service) && !service.storyBranchId) {
+      scope.editableIntent = scope.intent
+    }
     current.current = scope
     setChatPermission(null)
+    setReplyNotice(null)
     setFeedback(null)
     setView({ ...emptyView(key), loading: true, pendingText: scope.intent?.text,pendingInputMode:scope.intent?.body.inputMode })
-    let timer = 0
-    async function tick(initial = false) {
+    let timer = 0, readFailed = false, expedite = false
+    let recentTextJob: string | undefined, quickReads = 0
+    const visible = () => document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false
+    function schedule() {
+      window.clearTimeout(timer)
+      if (!live(scope) || scope.inaccessible || !visible() || scope.polling) return
+      const pending = [...scope.jobs].filter(([, job]) => !job.terminal)
+      const otherWork = readFailed || scope.expanding || scope.intent?.awaitingReceipt || gathering(scope.service) ||
+        scope.photoReviewCode === 'MEDIA_REVIEW_PENDING'
+      // After the first full refresh, use at most two small status reads for
+      // the single newly sent text. jobs() fetches the new reply on success.
+      const fast = !expedite && !otherWork && recentTextJob && quickReads < 2 &&
+        scope.latestDirectJob === recentTextJob && pending.length === 1 && pending[0][0] === recentTextJob &&
+        !pending[0][1].checking && ['waiting', 'running'].includes(pending[0][1].progress ?? '')
+      const delay = expedite ? 750 : fast ? 450 : otherWork || pending.length ? 2000 : 5000
+      timer = window.setTimeout(() => { void tick(false, !!fast) }, delay)
+    }
+    scope.pollSoon = id => { recentTextJob = id; quickReads = 0; expedite = true; schedule() }
+    async function tick(initial = false, statusOnly = false) {
       if (!live(scope) || scope.polling || scope.inaccessible) return
-      if (scope.expanding) { timer = window.setTimeout(() => { void tick() }, 2000); return }
-      if (!initial && document.visibilityState === 'hidden') { timer = window.setTimeout(() => { void tick() }, 2000); return }
+      if (!initial && !visible()) return
+      if (scope.expanding) { schedule(); return }
+      expedite = false
       scope.polling = true
       const authority = scope.authorityRevision
-      try { await history(scope, initial); if (live(scope)) await jobs(scope) }
+      try {
+        if (statusOnly && recentTextJob && scope.latestDirectJob === recentTextJob) quickReads++
+        else await history(scope, initial)
+        if (live(scope) && authority === scope.authorityRevision) {
+          void checkPhotoReview(scope)
+          await jobs(scope)
+          readFailed = false
+        }
+      }
       catch (error) { if (live(scope) && authority === scope.authorityRevision && !(error instanceof DOMException && error.name === 'AbortError')) {
-        for (const job of scope.jobs.values()) job.active = false
+        for (const job of scope.jobs.values()) if (job.progress && !job.terminal) job.progress = 'syncing'
         if (error instanceof ConversationError && (error.status === 404 || error.status === 401)) hide(scope)
         else if (error instanceof ConversationError && error.status === 403) { scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null }
-        fail(scope, error); publish(scope)
+        const transient = !(error instanceof ConversationError) || error.status >= 500
+        if (!transient || (!readFailed && !scope.intent?.awaitingReceipt)) fail(scope, error)
+        readFailed = transient
+        publish(scope)
       } }
       finally {
         scope.polling = false
-        if (live(scope) && !scope.inaccessible) timer = window.setTimeout(() => { void tick() }, 2000)
+        if (authority !== scope.authorityRevision) expedite = true
+        schedule()
       }
     }
-    const focus = () => { if (document.visibilityState !== 'hidden') { window.clearTimeout(timer); void tick() } }
+    const focus = () => {
+      window.clearTimeout(timer)
+      if (globalThis.navigator?.onLine === false && scope.latestDirectJob) {
+        const job = scope.jobs.get(scope.latestDirectJob)
+        if (job?.progress && !job.terminal) { job.progress = 'syncing'; publish(scope) }
+      }
+      if (!visible()) return
+      scope.nextReviewAt = 0
+      void tick()
+      if (scope.repliesPaused) void checkReplies(scope)
+    }
     void tick(true)
+    void checkReplies(scope)
     window.addEventListener('focus', focus)
-    const changed = () => {
+    window.addEventListener('online', focus)
+    window.addEventListener('offline', focus)
+    const reloadVisibleMessages = () => {
+      if (scope.photoUpload?.intent?.reviewSession && scope.photoReviewCode === 'MEDIA_REVIEW_PENDING') {
+        scope.photoUpload.dispose(); scope.photoUpload = undefined
+      }
       scope.authorityRevision++; scope.readVersion++; scope.reading?.abort()
-      scope.photoUpload?.dispose(); scope.photoUpload = undefined; scope.photoNeedsSelection = false; scope.photoCaptureMissing = false; scope.photoReviewCode = undefined
       scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null
       publish(scope); focus()
     }
+    const changed = () => {
+      scope.replyCheck?.abort()
+      scope.replyCheck = undefined
+      void checkReplies(scope)
+      try { scope.photoUpload?.markReview(false) } catch { /* Do not resume a stale operation in this view. */ }
+      scope.photoUpload?.dispose(); scope.photoUpload = undefined; scope.photoNeedsSelection = false; scope.photoCaptureMissing = false; scope.photoReviewCode = undefined
+      reloadVisibleMessages()
+    }
     window.addEventListener('xijie:consents-changed', changed)
+    window.addEventListener('xijie:reported-message-hidden', reloadVisibleMessages)
     document.addEventListener('visibilitychange', focus)
     return () => {
       scope.lifetime.abort()
@@ -607,7 +875,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       scope.requests.forEach(request => request.abort())
       window.clearTimeout(timer)
       window.removeEventListener('focus', focus)
+      window.removeEventListener('online', focus)
+      window.removeEventListener('offline', focus)
       window.removeEventListener('xijie:consents-changed', changed)
+      window.removeEventListener('xijie:reported-message-hidden', reloadVisibleMessages)
       document.removeEventListener('visibilitychange', focus)
       if (current.current === scope) current.current = null
     }
@@ -627,7 +898,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   async function stopPhotoRetry(expected?: ChatPhotoIntent): Promise<boolean> {
     const scope = current.current, upload = scope?.photoUpload
-    if (!expected || !scope || scope.key !== key || !live(scope) || scope.inaccessible || scope.sending || gathering(scope.service) || scope.service.storyBranchId
+    if (!expected || !scope || scope.key !== key || !live(scope) || scope.inaccessible || scope.sending || scope.reviewedPhotoSending || gathering(scope.service) || scope.service.storyBranchId
       || !upload || !(scope.photoReviewCode || scope.photoCaptureMissing || scope.photoNeedsSelection && upload.needsSelection) || upload.intent !== expected) return false
     const authority = scope.authorityRevision
     scope.sending = true; publish(scope)
@@ -636,8 +907,11 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       else if (scope.photoCaptureMissing) await upload.stopMissingCapture(expected.key)
       else await upload.stopRetry(expected.key)
       if (!live(scope) || authority !== scope.authorityRevision || scope.photoUpload !== upload) return false
+      const review = scope.photoReviewCode
       scope.photoUpload = undefined; scope.photoNeedsSelection = false; scope.photoCaptureMissing = false; scope.photoReviewCode = undefined
-      notify(scope, zh ? '已停止在本机重试。若上次照片已发出，它仍会留在聊天里；现在可以选择新照片。' : 'Retrying has stopped on this device. If the photo was already sent, it stays in the chat. You can now choose a new photo.')
+      if (review === 'MEDIA_REVIEW_PENDING') notify(scope, zh ? '已取消发送这张照片。' : 'Photo sending canceled.')
+      else if (review === 'CONTENT_REJECTED' || review === 'AUTHORIZATION_CHANGED') notify(scope, zh ? '已移除这张照片，可以换一张。' : 'Photo removed. You can choose another.')
+      else notify(scope, zh ? '已停止在本机重试。若上次照片已发出，它仍会留在聊天里；现在可以选择新照片。' : 'Retrying has stopped on this device. If the photo was already sent, it stays in the chat. You can now choose a new photo.')
       return true
     } catch {
       if (live(scope) && authority === scope.authorityRevision) notify(scope, zh ? '暂时无法停止重试，请保留当前页面再试一次。' : 'Retrying could not be stopped. Keep this page open and try again.')
@@ -701,14 +975,18 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     } finally { if (live(scope)) { scope.sending = false; publish(scope) } }
   }
 
-  async function sendPhoto(file?: File, captureRecord?: CaptureRecord): Promise<boolean> {
+  async function sendPhoto(file?: File, captureRecord?: CaptureRecord, approved?: { upload: ChatPhotoUpload; intent: ChatPhotoIntent; photo: PostPhoto }): Promise<boolean> {
     const scope = current.current
-    if (!scope || !live(scope) || scope.inaccessible || scope.sending || gathering(scope.service)||scope.service.storyBranchId) return false
+    if (!scope || !live(scope) || scope.inaccessible || scope.sending || scope.reviewedPhotoSending || gathering(scope.service)||scope.service.storyBranchId) return false
+    if (approved && (scope.photoUpload !== approved.upload || approved.upload.intent !== approved.intent ||
+        scope.photoReviewCode !== 'MEDIA_REVIEW_PENDING' || document.visibilityState === 'hidden')) return false
     const authority = scope.authorityRevision, target = targetOf(scope.service)
     if (target.kind !== 'direct') return false
     const previous = scope.photoUpload?.intent ?? readChatPhotoIntent(scope.service.accountId, target.personId)
-    if (!captureRecord && !file && scope.service.chatCapture && previous?.key === previous?.clientMessageId && previous) return resumeCapture(previous.key)
-    scope.sending = true; publish(scope)
+    if (!approved && !captureRecord && !file && scope.service.chatCapture && previous?.key === previous?.clientMessageId && previous) return resumeCapture(previous.key)
+    if (approved) scope.reviewedPhotoSending = true
+    else scope.sending = true
+    publish(scope)
     try {
       const id = await conversation(scope)
       scope.photoCaptureMissing = false
@@ -726,9 +1004,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const upload = scope.photoUpload
       if (file) await upload.select(file)
       publish(scope)
-      const intent = await upload.ready()
+      const intent = await upload.ready(approved?.photo)
       if (!live(scope) || authority !== scope.authorityRevision) return false
       scope.photoNeedsSelection = false; scope.photoReviewCode = undefined
+      if (approved) publish(scope)
       await upload.capture?.beforeMessage()
       if (!live(scope) || authority !== scope.authorityRevision) return false
       scope.readVersion++; scope.reading?.abort()
@@ -743,6 +1022,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         || message.generationJobId !== result.data.generationJobId) throw new ConversationError(502, 'INVALID_RESPONSE')
       appendSent(scope, message)
       scope.jobs.set(result.data.generationJobId, { terminal: false, notify: true, kind: 'photo_reply' })
+      scope.pollSoon?.()
       await upload.capture?.sent({ messageId: message.id, conversationId: id, clientMessageId: intent.clientMessageId, mediaId: intent.media.id, mediaVersion: intent.media.version })
       await upload.finish()
       if (upload.capture && scope.photoUpload === upload) scope.photoUpload = undefined
@@ -757,8 +1037,17 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const code = error instanceof MediaError || error instanceof ConversationError ? error.code : ''
       const review = mediaReviewMessage(code, zh)
       if (review) {
+        if (!scope.photoUpload?.intent || !['MEDIA_REVIEW_PENDING', 'MEDIA_REVIEW_UNAVAILABLE', 'CONTENT_REJECTED'].includes(code)) {
+          notify(scope, review, 'composer')
+          return false
+        }
         scope.photoReviewCode = code; scope.photoNeedsSelection = false
-        notify(scope, review, 'composer')
+        if (code === 'MEDIA_REVIEW_PENDING') {
+          scope.photoUpload?.markReview(true, scope.photoAuthority)
+          scope.reviewDelay = approved ? Math.min(30000, (scope.reviewDelay ?? 1500) * 2) : 3000
+          scope.nextReviewAt = Date.now() + scope.reviewDelay
+          if (!approved) scope.pollSoon?.()
+        }
         return false
       }
       if (error instanceof MediaError && code === 'AUTHORIZATION_CHANGED' && !scope.photoUpload?.intent?.media) {
@@ -781,13 +1070,30 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
           : zh ? '照片发送结果尚未确认，请再次点「照片」重试，文字已保留。' : 'Photo sending is not confirmed. Tap Photos again to retry. Your text is kept.')
       }
       return false
-    } finally { if (live(scope)) { scope.sending = false; publish(scope) } }
+    } finally {
+      if (live(scope)) {
+        if (approved) scope.reviewedPhotoSending = false
+        else scope.sending = false
+        publish(scope)
+      }
+    }
+  }
+
+  function draftOnly(scope: Scope, text: string) {
+    if (scope.intent && scope.intent !== scope.editableIntent) return false
+    return !!scope.cannotAcceptText || (!!scope.ordinaryTextPaused && !needsCurrentSelfHarmSupport(text.trim()))
   }
 
   async function send(text: string,inputMode:'typed'|'transcribed'='typed'): Promise<boolean> {
     const scope = current.current
     const value = scope?.intent ? scope.intent.text : text.trim()
     if (!scope || !live(scope) || scope.inaccessible || scope.sending || !value) return false
+    // Keep journal actions and already-submitted messages usable. An unavailable
+    // model cannot be fixed by showing an unconsented account a grant dialog.
+    if (draftOnly(scope, value)) {
+      notify(scope, zh ? '暂时无法发送。原文已留在输入框里。' : 'Sending is unavailable. Your draft is still here.', 'composer')
+      return false
+    }
     if (gathering(scope.service) && !scope.intent && scope.canSend === false) {
       notify(scope, zh ? '输入已保留。围坐至少需要两位人物；如果人数已够，请到「我」里的「隐私与 AI 说明」确认同意状态后再试。' : 'Your text is kept. A gathering needs at least two characters. If they are already here, review your agreement in Me → Privacy & AI and retry.', 'composer')
       return false
@@ -800,6 +1106,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const clientMessageId = crypto.randomUUID()
     const intent: Intent = scope.intent ?? { text: value, clientMessageId, accountId: scope.service.accountId,storyBranchId:scope.service.storyBranchId,
       key: clientMessageId, target: targetOf(scope.service), body: { clientMessageId, kind: 'text', text: value, inputMode } }
+    intent.awaitingReceipt = true
+    delete intent.editable
     saveIntent(scope, intent)
     publish(scope)
     scope.readVersion++
@@ -825,7 +1133,9 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         throw new ConversationError(502, 'INVALID_RESPONSE')
       }
       appendSent(scope, result.data.message)
-      scope.jobs.set(result.data.generationJobId, { terminal: false, notify: true })
+      scope.jobs.set(result.data.generationJobId, { terminal: false, notify: true,
+        progress: !gathering(scope.service) && !scope.service.storyBranchId ? 'waiting' : undefined })
+      scope.pollSoon?.(!gathering(scope.service) && !scope.service.storyBranchId ? result.data.generationJobId : undefined)
       saveIntent(scope)
       publish(scope)
       void history(scope).catch(error => fail(scope, error))
@@ -833,29 +1143,57 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       return true
     } catch (error) {
       if (!live(scope) || authority !== scope.authorityRevision) return false
-      if (!(error instanceof ConversationError) || error.status >= 500) {
+      if (!(error instanceof ConversationError) || error.status >= 500 || error.status === 408 || error.status === 429) {
         try {
           await history(scope)
           if (!live(scope) || authority !== scope.authorityRevision) return false
-          if ([...scope.messages.values()].some(message => message.clientMessageId === intent.clientMessageId && message.conversationId === intent.conversationId
-            && message.kind === 'text' && message.author.kind === 'self' && message.text === intent.body.text
-            && (intent.body.inputMode!=='transcribed'||message.inputMode==='transcribed'))) {
+          if (confirmsText(scope, intent)) {
             saveIntent(scope)
-            recent(scope)
-            await history(scope)
+            if (scope.anchor) {
+              recent(scope)
+              void history(scope).catch(problem => fail(scope, problem))
+            }
             void jobs(scope).catch(problem => fail(scope, problem))
             return true
           }
-        } catch { /* An unknown result retains the same durable operation identity for retry. */ }
+        } catch (problem) {
+          // The original POST remains ambiguous even if the follow-up read is denied.
+          if (live(scope) && authority === scope.authorityRevision && problem instanceof ConversationError && [401, 403, 404].includes(problem.status)) {
+            if (problem.status === 403) {
+              scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null
+            } else hide(scope)
+            fail(scope, problem)
+          }
+        }
+        return false
+      } else if (intent.awaitingReceipt) {
+        intent.awaitingReceipt = false
+        saveIntent(scope, intent)
       }
       if (error instanceof ConversationError && error.code === 'INVALID_ARGUMENT') saveIntent(scope)
       if (error instanceof ConversationError && (error.status === 404 || error.status === 401)) hide(scope)
       if (error instanceof ConversationError && error.status === 403 && error.code === 'AI_PERMISSION_REQUIRED'
           && !gathering(scope.service) && !scope.service.storyBranchId) {
-        setChatPermission({ scope, intent })
+        // A very fast send may finish before the initial read. Recheck the
+        // service before asking for a permission that cannot enable replies.
+        if (!scope.repliesPaused) {
+          scope.replyCheck?.abort()
+          scope.replyCheck = undefined
+          await checkReplies(scope)
+          if (!live(scope) || scope.inaccessible || authority !== scope.authorityRevision || scope.intent !== intent) return false
+        }
+        if (scope.repliesPaused) {
+          allowEditing(scope, intent)
+          scope.cannotAcceptText = true
+        } else setChatPermission({ scope, intent })
       } else if (error instanceof ConversationError && error.status === 409 && error.code === 'MODEL_EXECUTION_UNAVAILABLE'
           && !gathering(scope.service) && !scope.service.storyBranchId) {
-        scope.editableIntent = intent
+        allowEditing(scope, intent)
+        scope.replyCheck?.abort()
+        scope.replyCheck = undefined
+        scope.repliesPaused = true
+        scope.ordinaryTextPaused = true
+        setReplyNotice({ scope, checking: false, failed: false })
         notify(scope, zh ? 'AI 回复暂未开放。这条消息没有发送。你可以继续编辑，稍后再试。'
           : 'AI replies are currently unavailable. Your message has not been sent. You can keep editing and try again later.', 'composer')
       } else {
@@ -887,6 +1225,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       scope.reading?.abort()
       scope.removed.add(id)
       scope.messages.delete(id)
+      if (!scope.service.storyBranchId) callbacks.current?.onRemoved?.(id)
       if (message.generationJobId) scope.jobs.delete(message.generationJobId)
       if (scope.anchor === id) { recent(scope); void history(scope).catch(error => fail(scope, error)) }
       publish(scope)
@@ -939,7 +1278,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (!permission || !live(permission.scope) || permission.scope.inaccessible || permission.scope.intent !== permission.intent) return false
     setChatPermission(null)
     if (agreed) {
-      permission.scope.editableIntent = permission.intent
+      allowEditing(permission.scope, permission.intent)
     } else {
       // An explicit permission refusal precedes acceptance. Release only this rejected command for editing.
       saveIntent(permission.scope)
@@ -951,6 +1290,11 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     return true
   }
   const scope = current.current
+  const retry = scope && live(scope) && !scope.inaccessible && scope.intent?.awaitingReceipt && !scope.sending ? scope.intent : undefined
+  function retryText() {
+    if (!scope || !retry || !live(scope) || scope.intent !== retry || !retry.awaitingReceipt || scope.sending) return Promise.resolve(false)
+    return send(retry.text, retry.body.inputMode)
+  }
   const editable = scope && live(scope) && !scope.sending && scope.intent && scope.editableIntent === scope.intent ? scope.intent : undefined
   function editRejectedText() {
     if (!scope || !editable || !live(scope) || scope.sending || scope.editableIntent !== editable || scope.intent !== editable) return
@@ -959,7 +1303,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   }
   const retryPhoto = displayed.pendingPhoto && (displayed.photoReviewCode || displayed.photoNeedsSelection || displayed.photoCaptureMissing) && current.current?.key === key ? current.current.photoUpload?.intent : undefined
   return { ...displayed, conversationId:current.current?.key===key?current.current.conversation:undefined,feedback, clearFeedback,
+    replyNotice: replyNotice && live(replyNotice.scope) && !replyNotice.scope.inaccessible ? {
+      checking: replyNotice.checking, failed: replyNotice.failed,
+      draftOnly: (text: string) => draftOnly(replyNotice.scope, text),
+      recheck: () => checkReplies(replyNotice.scope),
+    } : undefined,
     editRejectedText: editable ? editRejectedText : undefined,
+    retryText: retry ? retryText : undefined,
     chatPermission: permission ? { id: permission.intent.clientMessageId, finish: finishChatPermission } : undefined,
     safetySupport: support?.scopeKey === key ? support.jobId : undefined,
     dismissSafetySupport: () => setSupport(null),

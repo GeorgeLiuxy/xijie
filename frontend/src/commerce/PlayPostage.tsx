@@ -3,6 +3,26 @@ import { isZh, useI18n } from '../i18n'
 import { createOrdersClient, type OrderServiceContext } from './serviceOrders'
 import { lookupPlayPrice, type StorePrice } from './playCatalog'
 import { usePlayBilling } from './PlayBilling'
+import type { PlayState } from './playPayments'
+
+export function playProgressMessage(phase: PlayState['phase'], zh: boolean) {
+  return {
+    idle: '',
+    clear: zh ? '未查到待处理的购买，已完成的交易可在订单记录中查看。' : 'No outstanding purchases. Completed purchases are in Order history.',
+    opening: zh ? '正在打开 Google Play…' : 'Opening Google Play…',
+    verifying: zh ? '正在核对付款，请勿重复购买。' : 'Checking payment. Please don’t pay again.',
+    pending: zh ? 'Google Play 正在等待付款，完成后邮资会自动到账。' : 'Payment is pending in Google Play. Postage will be added once confirmed.',
+    credited: zh ? '邮资已到账，正在完成商店确认。' : 'Postage added. Finishing confirmation with Google Play.',
+    consumed: zh ? '邮资已到账。' : 'Postage added.',
+    cancelled: zh ? '本次购买已取消。' : 'Purchase cancelled.',
+    refunded: zh ? '退款已确认。' : 'Refund confirmed.',
+    review: zh ? '这笔付款需要进一步核对，请勿重复购买。' : 'Your payment is under review. Please don’t pay again.',
+    retry: zh ? '暂时无法确认付款结果，请先查询进度。' : 'Payment status is unavailable. Check before purchasing again.',
+    unavailable: zh ? '暂时无法购买，请稍后重新读取商店信息。' : 'Purchasing is unavailable. Refresh store details later.',
+    changed: zh ? '商店价格有变，请重新读取。' : 'The price changed. Refresh the store information.',
+    mismatch: zh ? '这笔购买与当前账号不匹配，请切换到购买时的账号。' : 'This purchase belongs to another account. Sign in with the original account.',
+  }[phase]
+}
 
 export function PlayPostage({ context, onOrder }: { context: OrderServiceContext; onOrder: (id: string) => void }) {
   const zh = isZh(useI18n().lang)
@@ -34,22 +54,7 @@ export function PlayPostage({ context, onOrder }: { context: OrderServiceContext
     }
   }, [context.accountId, context.sessionId, retry])
 
-  const message = {
-    idle: '',
-    clear: zh ? '未查到待处理的购买，已完成的交易可在订单记录中查看。' : 'No outstanding purchases. Completed purchases are in Order history.',
-    opening: zh ? '正在打开 Google Play…' : 'Opening Google Play…',
-    verifying: zh ? '正在核对付款，请勿重复购买。' : 'Checking payment. Please don’t pay again.',
-    pending: zh ? 'Google Play 正在等待付款，完成后邮资会自动到账。' : 'Payment is pending in Google Play. Postage will be added once confirmed.',
-    credited: zh ? '邮资已到账，正在完成商店确认。' : 'Postage added. Finishing confirmation with Google Play.',
-    consumed: zh ? '邮资已到账。' : 'Postage added.',
-    cancelled: zh ? '本次购买已取消。' : 'Purchase cancelled.',
-    refunded: zh ? '退款已确认。' : 'Refund confirmed.',
-    review: zh ? '这笔付款需要进一步核对，请勿重复购买。' : 'Your payment is under review. Please don’t pay again.',
-    retry: zh ? '暂时无法确认付款结果，请先查询进度。' : 'Payment status is unavailable. Check before purchasing again.',
-    unavailable: zh ? '暂时无法购买，请稍后重新读取商店信息。' : 'Purchasing is unavailable. Refresh store details later.',
-    changed: zh ? '商店价格有变，请重新读取。' : 'The price changed. Refresh the store information.',
-    mismatch: zh ? '这笔购买与当前账号不匹配，请切换到购买时的账号。' : 'This purchase belongs to another account. Sign in with the original account.',
-  }[state.phase]
+  const message = playProgressMessage(state.phase, zh)
   const refresh = () => { setRetry(n => n + 1); void billing?.sync(true) }
   const canBuy = billing && price && typeof price === 'object' && price.priceMicros
     && ['idle', 'clear', 'consumed', 'cancelled', 'refunded'].includes(state.phase)

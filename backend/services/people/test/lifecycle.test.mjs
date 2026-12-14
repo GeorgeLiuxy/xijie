@@ -1,7 +1,7 @@
 import 'reflect-metadata'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { test } from 'node:test'
@@ -23,7 +23,7 @@ test('person lifecycle keeps updates, tombstones, source visibility and events c
     await pool.end()
     try { await admin.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE') } finally { await admin.end() }
   })
-  for (const filename of ['001_person_drafts.sql', '002_person_confirmation.sql', '003_person_lifecycle.sql', '004_original_seek_fields.sql', '005_data_rights.sql','006_automatic_memory_sources.sql','007_world_movements.sql','008_person_photos.sql','009_structured_profile.sql','010_person_reminders.sql','011_voice_samples_and_preferences.sql']) {
+  for (const filename of (await readdir(new URL('../db/', import.meta.url))).filter(name => /^\d+_.+\.sql$/.test(name)).sort()) {
     await pool.query(await readFile(new URL('../db/' + filename, import.meta.url), 'utf8'))
   }
   const store = new PeopleStore(pool)

@@ -1,10 +1,11 @@
-import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const [raw, ...rest] = process.argv.slice(2)
+const market = process.env.XIJIE_MARKET || 'global'
+if (!['global','mainland'].includes(market)) throw new Error('XIJIE_MARKET must be global or mainland.')
 if (!raw || rest.length) throw new Error('Usage: node mobile/ios/prepare.mjs https://your-service-host')
 const url = new URL(raw)
 const dns = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
@@ -25,21 +26,50 @@ if (!buildOwnsLock) mkdirSync(lock)
 try {
   mkdirSync(generated, { recursive: true })
   rmSync(settings, { force: true })
-  const env = { ...process.env, VITE_XIJIE_AUTH_MODE: 'service', XIJIE_IDENTITY_URL: url.origin }
-  delete env.FIGMA_PUBLIC_URL
-  const build = spawnSync(process.execPath, [
-    path.join(repo, 'node_modules/vite/bin/vite.js'), 'build', '--mode', 'production',
-    '--outDir', assets, '--emptyOutDir',
-  ], { cwd: repo, env, stdio: 'inherit' })
-  if (build.error) throw build.error
-  if (build.status !== 0) throw new Error('The service frontend build did not complete.')
+  process.chdir(repo)
+  Object.assign(process.env, { VITE_XIJIE_AUTH_MODE: 'service', VITE_XIJIE_MARKET: market, XIJIE_IDENTITY_URL: url.origin })
+  delete process.env.FIGMA_PUBLIC_URL
+  const { build } = await import('vite')
+  await build({ mode: 'production', build: { outDir: assets, emptyOutDir: true } })
+
+  // WebKit cannot intercept HTTPS subresources. Keep the shared public build
+  // intact, and compile a self-contained root document from the same sources.
+  const { output } = await build({
+    mode: 'production', logLevel: 'error',
+    build: {
+      write: false, modulePreload: false, cssCodeSplit: false,
+      assetsInlineLimit: file => /[/\\]src[/\\]brand[/\\]/.test(file) ? true : undefined,
+      rolldownOptions: { output: { codeSplitting: false } },
+    },
+  })
+  const scripts = output.filter(file => file.type === 'chunk')
+  const styles = output.filter(file => file.fileName.endsWith('.css'))
+  const html = output.find(file => file.fileName === 'index.html')?.source
+  // Rolldown retains self references in dynamicImports after inlining.
+  if (!html || scripts.length !== 1 || !scripts[0].isEntry || scripts[0].imports.length ||
+      scripts[0].dynamicImports.some(file => file !== scripts[0].fileName) ||
+      styles.length !== 1 || /<\/style/i.test(styles[0].source)) {
+    throw new Error('The iOS app entry requires one self-contained module and stylesheet.')
+  }
+  const scriptTag = '<script type="module" crossorigin src="/' + scripts[0].fileName + '"></script>'
+  const styleTag = '<link rel="stylesheet" crossorigin href="/' + styles[0].fileName + '">'
+  if (!html.includes(scriptTag) || !html.includes(styleTag) || !html.includes('</body>')) {
+    throw new Error('Unexpected iOS app entry markup.')
+  }
+  // Let WebKit parse the launch markup before the large inline module.
+  const entry = html
+    .replace(scriptTag, '')
+    .replace('</body>', () => '<script type="module">' + scripts[0].code.replace(/<\/script/gi, '<\\/script') + '</script>\n  </body>')
+    .replace(styleTag, () => '<style>' + styles[0].source + '</style>')
+  writeFileSync(path.join(generated, 'AppEntry.html'), entry)
 
   const config = {
     appId: 'app.elysium.xijie', appName: '西界', webDir: 'public', loggingBehavior: 'none',
     packageClassList: [], server: { url: url.origin, errorPath: 'release-offline.html' },
-    ios: { limitsNavigationsToAppBoundDomains: true, webContentsDebuggingEnabled: false },
+    ios: { limitsNavigationsToAppBoundDomains: true, webContentsDebuggingEnabled: false, appendUserAgent: 'ElynearMarket/' + market },
   }
-  copyFileSync(path.join(ios, 'offline.html'), path.join(assets, 'release-offline.html'))
+  const offline = readFileSync(path.join(ios, '../release-offline.html'), 'utf8')
+  writeFileSync(path.join(assets, 'release-offline.html'), offline.replace('{{APP_HOME}}', url.origin + '/'))
   writeFileSync(path.join(generated, 'capacitor.config.json'), JSON.stringify(config, null, 2) + '\n')
   writeFileSync(settings, 'XIJIE_SERVICE_HOST = ' + url.hostname + '\n')
   console.log('Prepared iOS service resources for ' + url.origin)

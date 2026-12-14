@@ -71,6 +71,10 @@ export function clearConversationDraft(owner: string, threadId: string | number)
   }
 }
 
+export function hasConversationDraft(owner: string, threadId: string | number, durable = false) {
+  return !!readPart(draftKey(owner, threadId), durable).trim()
+}
+
 export function useConversationDraft(owner: string, threadId: string | number, durable = false) {
   const key = draftKey(owner, threadId)
   const modeKey = JSON.stringify([owner, threadId, 'dictated'])

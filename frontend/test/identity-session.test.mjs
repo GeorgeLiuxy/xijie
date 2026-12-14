@@ -7,24 +7,29 @@ import ts from '../../node_modules/typescript/lib/typescript.js'
 
 const code = ts.transpileModule(await readFile(new URL('../src/auth/useIdentitySession.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
 const passwordCode = ts.transpileModule(await readFile(new URL('../src/auth/password.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+const identifierPath = '../../../backend/services/identity/src/account-identifier.ts'
+const identifierCode = ts.transpileModule(await readFile(new URL('../../backend/services/identity/src/account-identifier.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
 const data = value => new Response(JSON.stringify({ data: value }))
+const loginCode = ts.transpileModule(await readFile(new URL('../src/auth/loginPolicy.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
 const denied = () => new Response(JSON.stringify({ error: { code: 'UNAUTHENTICATED' } }), { status: 401 })
 const deferred = () => { let resolve; const promise = new Promise(r => resolve = r); return { promise, resolve } }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)) }
 const actor = () => ({ session: { id: randomUUID(), accountId: randomUUID(), expiresAt: '2099-01-01T00:00:00Z' }, account: { id: '', displayName: 'Synthetic' } })
 
-async function harness({ native = false, nativeHandler, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
+async function harness({ native = false, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
   let si = 0, ri = 0, ei = 0, ci = 0, currentActor, last
   const states = [], refs = [], effects = [], callbacks = [], queued = [], storage = new Map(), requests = [], nativeCalls = [], assigned = [], listeners = new Map()
   const context = vm.createContext({ AbortController, AbortSignal, DOMException, TextEncoder, URLSearchParams, URL, Date, crypto: globalThis.crypto,
     sessionStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     location: { search: '', pathname: '/', assign: value => assigned.push(value) },
+    navigator: { userAgent },
     history: { replaceState() {} },
     window: { setTimeout: () => 1, clearTimeout() {},setInterval:()=>1,clearInterval(){}, addEventListener: (name, fn) => { const all = listeners.get(name) ?? new Set(); all.add(fn); listeners.set(name, all) }, removeEventListener: (name, fn) => listeners.get(name)?.delete(fn) },
-    document:{addEventListener(){},removeEventListener(){}},
+    document:{documentElement:{lang:uiLanguage},addEventListener(){},removeEventListener(){}},
     fetch: async (path, init = {}) => {
       requests.push({ path, init })
-      if (path === '/v1/auth/providers') return data(providers)
+      if (path === '/v1/auth/providers') return Response.json({ data: providers, meta: { loginPolicy } })
+      if (identityRead && ['/v1/sessions/current', '/v1/accounts/me'].includes(path)) return identityRead(path, init)
       if (path === '/v1/sessions/current') return currentActor ? data(currentActor.session) : denied()
       if (path === '/v1/accounts/me') return currentActor ? data(currentActor.account) : denied()
       return fetcher(path, init)
@@ -39,11 +44,51 @@ async function harness({ native = false, nativeHandler, providers = [{ id: 'appl
   })
   const passwordModule=new vm.SourceTextModule(passwordCode,{context});await passwordModule.link(()=>assert.fail('Unexpected password import'));await passwordModule.evaluate()
   const imports = { react, './password':passwordModule, '../mobile/back': synthetic({ isNativeRuntime: () => native }), './nativeAuth': synthetic({ nativeAuth: async (...args) => { nativeCalls.push(args);if(nativeHandler)return nativeHandler(...args);throw Object.assign(Error('Legacy bridge method unavailable'),{code:'UNIMPLEMENTED'}) } }), '../mobile/chatCapture': synthetic({ clearKnownChatCapture: async () => {} }) }
-  const module = new vm.SourceTextModule(code, { context }); await module.link(name => imports[name] ?? assert.fail('Unexpected import: ' + name)); await module.evaluate()
+  const loginModule = new vm.SourceTextModule(loginCode, { context })
+  await loginModule.link(() => assert.fail('Unexpected login import')); await loginModule.evaluate()
+  imports['./loginPolicy'] = loginModule
+  const identifierModule=new vm.SourceTextModule(identifierCode,{context})
+  await identifierModule.link(()=>assert.fail('Unexpected identifier import'));await identifierModule.evaluate()
+  imports[identifierPath]=identifierModule
+  imports['../operations/platform'] = synthetic({platform: () => native ? 'android' : 'web'})
+  const module = new vm.SourceTextModule(code, { context, initializeImportMeta(meta) { meta.env = { VITE_XIJIE_MARKET:webMarket } } }); await module.link(name => imports[name] ?? assert.fail('Unexpected import: ' + name)); await module.evaluate()
   const render = () => { si = ri = ei = ci = 0; last = module.namespace.useIdentitySession(); while (queued.length) queued.shift()(); return last }
   render(); await settle(); render()
   return { render, storage, requests, nativeCalls, assigned, get current() { return last },setServerActor(next){if(next)next.account.id=next.session.accountId;currentActor=next},async focus(){for(const fn of listeners.get('focus')??[])fn();await settle();render()}, async useActor(next) { next.account.id = next.session.accountId; currentActor = next; await last.refresh(); render() }, unmount() { effects.forEach(effect => effect?.cleanup?.()) } }
 }
+
+test('only transient startup failures may show a cached home, and a partially verified account constrains its owner', async () => {
+  const { session } = actor()
+  for (const [status, restore] of [[503, true], [403, false], [401, false], [200, false]]) {
+    const h = await harness({ native: true, identityRead: path => path === '/v1/sessions/current' ? data(session)
+      : status === 200 ? data({ id: randomUUID(), displayName: 'Another account' }) : Response.json({}, { status }) })
+    const view = h.current.view
+    assert.equal(view.kind, status === 401 ? 'signed-out' : 'unavailable')
+    assert.equal(!!view.restoreHome, restore)
+    if (restore) assert.equal(view.session.id, session.id)
+    h.unmount()
+  }
+})
+
+test('native logout retires the verified view on DELETE success without depending on a follow-up GET', async () => {
+  const { session } = actor()
+  let deleted = false
+  const h = await harness({ native: true, identityRead: (path, init) => {
+    if (init.method === 'DELETE') {
+      assert.equal(init.headers['X-Xijie-Expected-Session'], session.id)
+      deleted = true
+      return new Response(null, { status: 204 })
+    }
+    assert.equal(deleted, false)
+    return data(path === '/v1/sessions/current' ? session : { id: session.accountId, displayName: 'Synthetic' })
+  } })
+  assert.equal(h.current.view.kind, 'signed-in')
+  assert.equal(await h.current.perform('logout'), true)
+  assert.equal(h.render().view.kind, 'signed-out')
+  assert.equal(deleted, true)
+  assert.deepEqual(h.requests.filter(r => r.path === '/v1/sessions/current').map(r => r.init.method ?? 'GET'), ['GET', 'DELETE'])
+  h.unmount()
+})
 
 test('web capabilities accept Google without assuming exactly two providers and route the real attempt with its fixed selection', async () => {
   const attempt = randomUUID(), h = await harness({ fetcher: (path, init) => { assert.equal(path, '/v1/auth/attempts'); assert.equal(JSON.parse(init.body).provider, 'google'); assert.equal(init.redirect, 'error'); return data({ attemptId: attempt, expiresAt: '2099-01-01T00:00:00Z', authorizationUrl: 'https://identity.example/oidc/auth?direct_sign_in=social%3Agoogle' }) } })
@@ -61,6 +106,47 @@ test('a legacy two-provider response remains usable and a native bridge without 
   assert(native.nativeCalls.every(call=>call[0]==='getCapabilities')); native.unmount()
 })
 
+test('published policy limits sign-in without removing bound reauthentication, including platform on every auth request', async () => {
+  const loginPolicy = {revision:1,channels:['guest'],registration:'closed',preferred:'auto',resetEnabled:false,maintenance:true}
+  const h = await harness({loginPolicy,providers:[{id:'google',enabled:false}],fetcher:()=>denied()})
+  assert.equal(h.current.loginPolicy.maintenance,true)
+  assert.equal(h.current.providers.google,false)
+  assert.equal(h.current.reauthProviders.google,true)
+  await assert.rejects(h.current.startProvider('google','sign_in',new AbortController().signal),err=>err.code==='AUTH_PROVIDER_UNAVAILABLE')
+  await assert.rejects(h.current.password.policy(new AbortController().signal))
+  assert.ok(h.requests.filter(r=>r.path.startsWith('/v1/auth/')).every(r=>r.init.headers['X-Xijie-Platform']==='web'))
+  h.unmount()
+  const native = await harness({native:true,loginPolicy,providers:[{id:'google',enabled:false,nativeHandoffEnabled:true}],
+    nativeHandler:method=>method==='getCapabilities'?{version:1,browserProviders:['google'],wechatNative:{configured:false,installed:false}}:{pending:false}})
+  assert.equal(native.current.providers.google,false)
+  assert.equal(native.current.reauthProviders.google,true)
+  assert.equal(native.requests.find(r=>r.path==='/v1/auth/providers').init.headers['X-Xijie-Platform'],'android')
+  native.unmount()
+})
+
+test('native login uses the package market, web login uses its build and old native packages default to global', async () => {
+  for (const [native, userAgent, webMarket, expected] of [
+    [true, 'WebView ElynearMarket/mainland', 'global', 'mainland'],
+    [true, 'WebView', 'mainland', 'global'],
+    [false, 'ElynearMarket/mainland', 'global', 'global'],
+    [false, 'Browser', 'mainland', 'mainland'],
+  ]) {
+    const h = await harness({native, userAgent, webMarket})
+    assert.equal(h.requests.find(r=>r.path==='/v1/auth/providers').init.headers['X-Xijie-Market'], expected)
+    h.unmount()
+  }
+})
+
+test('invalid channel lists and unsupported defaults never enable a provider', async () => {
+  const policy = {revision:2,channels:['sms'],registration:'open',preferred:'auto',resetEnabled:true,maintenance:false}
+  for (const invalid of [{preferred:'google'},{channels:['sms','sms']},{channels:['unknown']},{maintenance:true},{revision:-1},{registration:'unknown'}]) {
+    const h = await harness({loginPolicy:{...policy,...invalid}})
+    assert.equal(h.current.providerState,'failed')
+    assert.equal(h.current.providers.google,false)
+    h.unmount()
+  }
+})
+
 test('a canceled SMS response cannot restore an attempt even when its transport ignores cancellation', async () => {
   const gate = deferred(), id = randomUUID(), h = await harness({ fetcher: () => gate.promise }), controller = new AbortController()
   const sending = h.current.requestCode('sign_in', '+86', '13800000000', controller.signal); controller.abort()
@@ -76,6 +162,45 @@ test('switching the verified account fences both a late SMS response and an old 
   await assert.rejects(sending, error => error.name === 'AbortError'); assert.equal(h.storage.size, 0)
   const before = h.requests.length; await assert.rejects(old.requestCode('switch', '+86', '13900000000', new AbortController().signal), error => error.name === 'AbortError')
   assert.equal(h.requests.length, before); assert.equal(h.render().pending, null); h.unmount()
+})
+
+test('Android Google uses the system picker only on supported global devices and honors explicit browser fallback',async()=>{
+  for (const [device,server,market,fallback,google,unavailable] of [
+    [true,true,'global',false,true],[true,true,'global',true,false],[false,true,'global',false,false],
+    [true,false,'global',false,false],[true,true,'mainland',false,false],[true,true,'global',false,true,true],
+  ]){
+    const id=randomUUID(), startKey=randomUUID(), nonce='n'.repeat(43), serverClientId='123-web.apps.googleusercontent.com'
+    const journal={pending:true,provider:'google',purpose:'sign_in',startKey,redeemKey:randomUUID(),verifierChallenge:'a'.repeat(64),launchProof:'b'.repeat(43),expiresAt:Date.now()+250000}
+    let pending={pending:false}
+    const h=await harness({native:true,userAgent:'ElynearMarket/'+market,providers:[{id:'google',enabled:true,nativeHandoffEnabled:true,nativeSdkEnabled:server}],
+      nativeHandler:(method,args)=>{
+        if(method==='getCapabilities')return {version:1,googleNative:device,browserProviders:['google'],wechatNative:{configured:false,installed:false}}
+        if(method==='getPending')return pending
+        if(method==='prepare'){assert.equal(args.transport,google?'google_sdk':undefined);return journal}
+        if(method==='launch'){
+          assert.equal(args.transport,google?'google_sdk':undefined)
+          assert.equal(args.nonce,google?nonce:undefined)
+          assert.equal(args.serverClientId,google?serverClientId:undefined)
+          pending={...journal,attemptId:id,transport:args.transport,failed:true,stage:'failed',failureCode:unavailable?'AUTH_PROVIDER_UNAVAILABLE':'AUTH_CANCELLED'}
+          return {}
+        }
+        if(method==='clear'){pending={pending:false};return {}}
+        assert.fail(method)
+      },
+      fetcher:(path,init)=>{
+        assert.equal(path,'/v1/auth/native-attempts')
+        assert.equal(JSON.parse(init.body).transport,google?'google_sdk':undefined)
+        return data({attemptId:id,expiresAt:new Date(journal.expiresAt).toISOString(),...(google?{nonce,serverClientId}:{launchUrl:'https://app.example/launch'})})
+      }})
+    await h.current.startProvider('google','sign_in',new AbortController().signal,undefined,fallback)
+    h.render()
+    await h.focus()
+    assert.equal(h.current.pending,null)
+    if(google)assert.equal(h.current.notice,unavailable?'google-picker-unavailable':null)
+    assert.equal(h.nativeCalls.filter(([method])=>method==='launch').length,1)
+    assert.equal(h.assigned.length,0)
+    h.unmount()
+  }
 })
 
 test('modern native Google requires both server and bridge capability and launches the original first-party handoff',async()=>{
@@ -118,7 +243,101 @@ test('password APIs preserve the exact password only in the request body, and si
   const person=actor();let h;h=await harness({fetcher:(path,init)=>{assert.equal(path,'/v1/auth/password-attempts');assert.equal(init.redirect,'error');assert.equal(JSON.parse(init.body).password,'  private test password!  ');assert(!path.includes('private'));h.setServerActor(person);return data({status:'verified'})}})
   await h.current.password.signIn({dial:'+86',phone:'13800000000',password:'  private test password!  ',purpose:'sign_in'},randomUUID(),new AbortController().signal)
   assert.equal(h.current.view.kind,'signed-out');assert.equal(h.storage.size,0)
-  h.current.completePassword();await settle();assert.equal(h.render().view.account.id,person.session.accountId);assert(![...h.storage.values()].some(v=>v.includes('password')));h.unmount()
+  assert.equal(await h.current.completePassword(),true)
+  assert.equal(h.render().view.account.id,person.session.accountId);assert(![...h.storage.values()].some(v=>v.includes('password')));h.unmount()
+})
+
+test('the same password proof cannot be consumed twice and an unverified session releases the form', async () => {
+  const h = await harness({ fetcher: path => {
+    assert.equal(path, '/v1/auth/password-attempts')
+    return data({ status: 'verified' })
+  } })
+  const login = () => h.current.password.signIn({ dial: '+86', phone: '13800000000', password: 'sample test password', purpose: 'sign_in' }, randomUUID(), new AbortController().signal)
+  await login()
+  const count = h.requests.length
+  const first = h.current.completePassword()
+  assert.equal(h.requests[count].path, '/v1/sessions/current')
+  assert.equal(await h.current.completePassword(), false)
+  assert.equal(await first, false)
+  assert.equal(h.requests.length, count + 1)
+  assert.equal(h.render().view.kind, 'signed-out')
+  const person = actor()
+  await login()
+  h.setServerActor(person)
+  assert.equal(await h.current.completePassword(), true)
+  assert.equal(h.render().view.account.id, person.session.accountId)
+  h.unmount()
+})
+
+test('email verification uses the interface language independently of the release market',async()=>{
+  for (const [webMarket,uiLanguage,language] of [['global','zh-TW','zh-CN'],['mainland','en','en'],['global','ja','en']]) {
+    const h=await harness({webMarket,uiLanguage,fetcher:(path,init)=>{
+      assert.equal(path,'/v1/auth/account/email-code')
+      assert.equal(init.headers['Accept-Language'],language)
+      return data({status:'sent'})
+    }})
+    await h.current.password.account({action:'email-code',body:{identifier:'person@example.org',purpose:'login'}},randomUUID(),new AbortController().signal)
+    h.unmount()
+  }
+})
+
+test('account registration sends platform, terms and the exact password but persists neither password nor recovery code',async()=>{
+  const person=actor(),key=randomUUID(),secret='  sample password  ',recoveryCode='1A23-4D56-7890-ABCD-0123-4567-89AB-CDEF'
+  const loginPolicy={revision:1,channels:['account','email','guest'],preferred:'account',registration:'open',maintenance:false,resetEnabled:false}
+  const body={identifier:'Somebody',password:secret,acceptedTerms:'a'.repeat(64)}
+  const h=await harness({loginPolicy,fetcher:(path,init)=>{
+    assert.equal(path,'/v1/auth/account/register')
+    assert.equal(init.headers['Idempotency-Key'],key)
+    assert.equal(init.headers['X-Xijie-Platform'],'web')
+    assert.deepEqual(JSON.parse(init.body),body)
+    h.setServerActor(person)
+    return data({status:'verified',recoveryCode})
+  }})
+  assert.equal(h.requests.find(r=>r.path==='/v1/auth/providers').init.headers['X-Xijie-Login-Version'],'2')
+  assert.equal(h.current.loginPolicy.preferred,'account')
+  const result=await h.current.password.account({action:'register',body},key,new AbortController().signal)
+  assert.equal(result.recoveryCode,recoveryCode)
+  assert.equal(h.current.view.kind,'signed-out')
+  assert.equal(await h.current.completePassword(),true)
+  assert.equal(h.render().view.account.id,person.session.accountId)
+  assert(![...h.storage.values()].some(value=>value.includes(secret)||value.includes(recoveryCode)))
+  h.unmount()
+})
+
+test('a late account proof cannot authorize another session and invalid recovery responses cannot create a success',async()=>{
+  const late=deferred(),first=actor()
+  const h=await harness({fetcher:(path,init)=>{
+    if(path.endsWith('/recover'))return data({status:'reset'})
+    assert.equal(path,'/v1/auth/account/reauthenticate')
+    assert.equal(init.headers['X-Xijie-Expected-Session'],first.session.id)
+    return late.promise
+  }})
+  await assert.rejects(h.current.password.account({action:'recover',body:{}},randomUUID(),new AbortController().signal),{code:'INVALID_RESPONSE'})
+  await h.useActor(first)
+  const proof=h.current.password.account({action:'reauthenticate',body:{password:'example'}},randomUUID(),new AbortController().signal)
+  await h.useActor(actor())
+  late.resolve(data({status:'reauthenticated'}))
+  await assert.rejects(proof)
+  h.unmount()
+})
+
+test('implicit registration requires a usable Elynear ID before showing a new owner their receipt',async()=>{
+  const body={password:'a new password',acceptedTerms:'a'.repeat(64)}
+  const recoveryCode='1A23-4D56-7890-ABCD-0123-4567-89AB-CDEF'
+  let assignedIdentifier
+  const h=await harness({fetcher:(path,init)=>{
+    assert.equal(path,'/v1/auth/account/register')
+    assert.deepEqual(JSON.parse(init.body),body)
+    return data({status:'verified',recoveryCode,assignedIdentifier})
+  }})
+  for (const unfit of [undefined,'contact@example.org']) {
+    assignedIdentifier=unfit
+    await assert.rejects(h.current.password.account({action:'register',body},randomUUID(),new AbortController().signal),{code:'INVALID_RESPONSE'})
+  }
+  assignedIdentifier='ely-141b-e351-3d42-e0f1'
+  const receipt=await h.current.password.account({action:'register',body},randomUUID(),new AbortController().signal)
+  assert.equal(receipt.assignedIdentifier,assignedIdentifier)
+  h.unmount()
 })
 
 test('a late password challenge cannot enter a new account and the manage body never repeats or replaces its phone',async()=>{
@@ -141,6 +360,47 @@ test('native reauthentication accepts only its special result and the original v
     assert.equal(h.current.reauthenticated, outcome === 'same-owner' ? 1 : 0, outcome)
     assert.equal(h.current.view.session.id, original.session.id, outcome); assert.equal(h.current.view.account.id, original.session.accountId, outcome)
     assert(!h.requests.some(r => r.path === '/v1/auth/attempts' || r.path === '/v1/auth/native-attempts'), 'Reauthentication must not start a new sign-in')
+    h.unmount()
+  }
+})
+
+test('Google linking requires both a compatible native host and the enabled public capability', async () => {
+  for (const [enabled, googleLink] of [[true,false],[false,true],[true,true]]) {
+    const h = await harness({native:true, providers:[{id:'google',enabled,nativeHandoffEnabled:true}],
+      nativeHandler:method=>method==='getCapabilities'
+        ? {version:1,googleLink,browserProviders:['google'],wechatNative:{configured:false,installed:false}}
+        : method==='getPending'?{pending:false}:assert.fail(method)})
+    await h.useActor(actor())
+    assert.equal(h.current.googleLinkAvailable,enabled && googleLink)
+    if (!enabled || !googleLink) {
+      await assert.rejects(h.current.startProvider('google','link_google',new AbortController().signal),cause=>cause.code==='AUTH_PROVIDER_UNAVAILABLE')
+      assert(!h.requests.some(r=>r.path==='/v1/auth/native-attempts'))
+    }
+    h.unmount()
+  }
+})
+
+test('Google link receipts must preserve owner and session, and distinct failures reach the user', async()=>{
+  for(const outcome of ['linked','wrong-session','wrong-provider','login-receipt','conflict','trial']){
+    const owner=actor()
+    const attempt={pending:true,provider:'google',purpose:'link_google',stage:'verified',attemptId:randomUUID(),startKey:randomUUID(),redeemKey:randomUUID(),previousAccountId:owner.session.accountId,expectedSessionId:owner.session.id,expiresAt:Date.now()+300000,verifier:'v'.repeat(43),ticket:'t'.repeat(43)}
+    let received=false
+    const h=await harness({native:true,providers:[{id:'google',enabled:true,nativeHandoffEnabled:true}],
+      nativeHandler:method=>method==='getCapabilities'?{version:1,googleLink:true,browserProviders:['google'],wechatNative:{configured:false,installed:false}}
+        :method==='getPending'?(received?attempt:{pending:false}):method==='clear'?(received=false,{}):assert.fail(method),
+      fetcher:(path,init)=>{
+        assert.equal(path,'/v1/auth/native-attempts/'+attempt.attemptId+'/redeem')
+        assert.equal(init.headers['X-Xijie-Expected-Session'],owner.session.id)
+        if(outcome==='conflict')return Response.json({error:{code:'AUTH_GOOGLE_ALREADY_LINKED'}},{status:409})
+        if(outcome==='trial')return Response.json({error:{code:'AUTH_GOOGLE_TRIAL_UNAVAILABLE'}},{status:403})
+        return data({status:outcome==='login-receipt'?'verified':'linked',provider:outcome==='wrong-provider'?'apple':'google',sessionId:outcome==='wrong-session'?randomUUID():owner.session.id})
+      }})
+    await h.useActor(owner);received=true;await h.focus();await settle();h.render()
+    assert.equal(h.current.googleLinkRevision,outcome==='linked'?1:0,outcome)
+    assert.equal(h.current.view.session.id,owner.session.id)
+    assert.equal(h.current.view.account.id,owner.session.accountId)
+    if(outcome==='conflict')assert.equal(h.current.notice,'google-linked-elsewhere')
+    if(outcome==='trial')assert.equal(h.current.notice,'google-trial-restricted')
     h.unmount()
   }
 })

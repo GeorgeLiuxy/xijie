@@ -1,0 +1,48 @@
+.important-days { position:absolute; inset:0; background:var(--ely-wash,var(--color-canvas)); color:var(--color-ink); }
+.dates-scroll { height:100%; overflow-y:auto; overscroll-behavior:contain; padding:var(--app-status-height) 20px calc(32px + var(--app-safe-bottom)); }
+.dates-header { display:flex; align-items:center; min-height:68px; gap:4px; margin:0 -10px; }
+.dates-header :is(h1,h2) { flex:1; font:500 23px/1.35 var(--font-serif); }
+.dates-header button,.dates-detail button,.dates-actions button { display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px; gap:6px; }
+.dates-header button { font-size:14px; padding:0 9px; color:var(--color-sky-deep); }
+.dates-header svg,.dates-actions svg { width:18px; height:18px; flex:none; }
+.dates-header button:first-child { color:var(--color-ink); }
+.dates-cover { position:relative; isolation:isolate; overflow:hidden; border-radius:23px; background:#243653; color:#fff; padding:22px 19px 11px; min-height:176px; display:flex; align-items:end; }
+.dates-cover img,.dates-cover::before { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; z-index:-2; }
+.dates-cover::before { content:''; z-index:-1; background:linear-gradient(0deg,#091933f5,#15234399 72%,#15234325); }
+.dates-cover>div { min-width:0; width:100%; }
+.dates-cover p { font-size:14px; text-shadow:0 1px 6px #112233; }
+.dates-cover h2 { font:500 24px/1.55 var(--font-serif); margin:4px 0 13px; text-shadow:0 1px 10px #0a173b; overflow-wrap:anywhere; }
+.dates-actions { display:flex; flex-wrap:wrap; gap:0 24px; padding-top:3px; border-top:1px solid #ffffff42; font-size:14px; }
+.dates-detail { display:flex; justify-content:end; }
+.dates-detail button { font-size:13px; color:var(--color-sky-deep); }
+.dates-detail svg { width:13px; height:13px; }
+.dates-scroll h3 { font-size:13px; color:var(--color-ink-soft); margin:14px 0 5px; }
+.date-row { display:grid; width:100%; grid-template-columns:auto 1fr auto; align-items:center; min-height:65px; gap:14px; border-bottom:1px solid var(--color-line); text-align:start; padding:10px 0; font-size:14px; }
+.date-row>span { min-width:0; overflow-wrap:anywhere; }
+.date-row>span:first-child { min-width:73px; font:500 15px/1.6 var(--font-serif); font-variant-numeric:tabular-nums; }
+.date-row b { font-weight:500; font-size:16px; }
+.date-row small { display:block; color:var(--color-ink-soft); font-size:13px; }
+.date-row>span:last-child { color:var(--color-ink-soft); font-size:13px; }
+.date-row[aria-pressed=true]>span:first-child,.date-row[aria-pressed=true]>span:last-child { color:var(--color-sky-deep); font-weight:600; }
+.dates-preference { background:var(--ely-glass,var(--color-paper)); margin:21px 0 10px; border-radius:18px; border:1px solid var(--color-line); }
+.dates-caption,.day-fields p { font-size:13px; color:var(--color-ink-soft); line-height:1.7; overflow-wrap:anywhere; }
+.day-fields p[role=alert],.dates-caption[role=alert] { color:var(--color-coral); }
+.dates-empty { padding:15vh 8px 20px; color:var(--color-ink-soft); text-align:center; }
+.dates-empty h2 { color:var(--color-ink); font:500 22px/1.6 var(--font-serif); margin:12px 0; }
+.dates-empty svg { margin:auto; width:38px; height:38px; color:var(--color-sky-deep); }
+.dates-empty button { display:block; margin:10px auto; color:var(--color-sky-deep); min-height:44px; }
+.day-editor .context-sheet__panel { height:auto; }
+.day-editor .dates-header { position:sticky; top:0; padding:0 12px 0 21px; margin:0; min-height:52px; background:var(--color-canvas); }
+.day-fields { display:flex; flex-direction:column; gap:14px; padding:8px 20px calc(18px + var(--app-safe-bottom)); }
+.day-fields label { min-width:0; display:block; color:var(--color-ink-soft); font-size:14px; }
+.day-fields :is(select,input) { display:block; width:100%; font-size:16px; min-height:46px; margin-top:5px; border:1px solid var(--color-line); padding:8px 10px; background:var(--color-paper); color:var(--color-ink); border-radius:12px; }
+.day-fields button { min-height:46px; }
+.important-days :is(button,input,select):focus-visible { outline:2px solid var(--color-sky-deep); outline-offset:-2px; }
+@media(max-width:355px) {
+  .dates-scroll { padding-inline:14px; }
+  .dates-header h1 { font-size:20px; }
+  .date-row { gap:8px; }
+  .date-row>span:last-child { max-width:72px; }
+  .dates-actions { gap:0 14px; }
+  .dates-header button span { display:none; }
+}

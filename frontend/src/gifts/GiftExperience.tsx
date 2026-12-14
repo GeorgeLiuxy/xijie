@@ -56,9 +56,15 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const photoOperation = useRef(false), mounted = useRef(true)
   const photoOwner = useRef(owner); photoOwner.current = owner
   const photoService = useRef(service?.photos); photoService.current = service?.photos
-  const watchPhoto = useRef({ version: 1, revision: 0 })
+  const watchPhoto = useRef<{version:number;revision:number} | null>(null)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => { setWatch(null); setNotice('') }, [owner, service?.photos?.revision])
+  function photoNotice(error: unknown) {
+    const code = error instanceof Error && 'code' in error ? String(error.code) : undefined
+    // The receipt follows the live review. A separate toast would outlive the decision.
+    if (code === 'MEDIA_REVIEW_PENDING') return error instanceof MediaError && error.reviewMediaId ? '' : giftPhotoMessage(undefined, zh)
+    return giftPhotoMessage(code, zh)
+  }
   async function watchJourney(receipt: GiftReceipt) {
     if (!service) { setWatch(receipt); return }
     const photos = service.photos
@@ -66,21 +72,21 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
     const current = () => mounted.current && photoOwner.current === owner && photoService.current?.save === photos.save && photoService.current.revision === photos.revision
     photoOperation.current = true; setPhotoBusy(true); setNotice('')
     try {
-      if (photos.pending(receipt.id)) {
+      if (photos.pending(receipt.id) && photos.reviewStatus?.[receipt.id] !== 'MEDIA_REVIEW_PENDING') {
         await photos.retry(receipt.id)
         if (current()) setNotice(zh ? '这次投递留影已保存。' : 'Your arrival photo is saved.')
       } else {
         const fresh = await service.readDelivery(receipt.id)
         const photo = await photos.prepare(fresh)
-        if (current()) { watchPhoto.current = { version: photo.version, revision: photos.revision }; setWatch(fresh) }
+        if (current()) { watchPhoto.current = photo ? { version: photo.version, revision: photos.revision } : null; setWatch(fresh) }
       }
     } catch (error) {
-      if (current() && !(error instanceof DOMException && error.name === 'AbortError')) setNotice(giftPhotoMessage(error instanceof Error && 'code' in error ? String(error.code) : undefined, zh))
+      if (current() && !(error instanceof DOMException && error.name === 'AbortError')) setNotice(photoNotice(error))
     } finally { photoOperation.current = false; if (mounted.current) setPhotoBusy(false) }
   }
   async function saveJourney(receipt: GiftReceipt, photo: string) {
     const photos = service?.photos
-    if (!photos) return
+    if (!photos || !watchPhoto.current) return
     const current = () => mounted.current && photoOwner.current === owner && photoService.current?.save === photos.save && photoService.current.revision === photos.revision
     photoOperation.current = true; setPhotoBusy(true)
     if (current()) setNotice(zh ? '正在保存这次投递留影…' : 'Saving your arrival photo…')
@@ -88,7 +94,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
       await photos.save(receipt.id, watchPhoto.current.version, photo, watchPhoto.current.revision)
       if (current()) setNotice('')
     } catch (error) {
-      if (current() && !(error instanceof DOMException && error.name === 'AbortError')) setNotice(giftPhotoMessage(error instanceof MediaError ? error.code : undefined, zh))
+      if (current() && !(error instanceof DOMException && error.name === 'AbortError')) setNotice(photoNotice(error))
     } finally { photoOperation.current = false; if (mounted.current) setPhotoBusy(false) }
   }
   // Keep the frame and Studio mounted while expanding; initial gift props must
@@ -152,6 +158,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
         onLand={(_stamps, skipped, photo) => {
           setWatch(null)
           if (service) {
+            if (!watchPhoto.current) return
             if (photo) void saveJourney(watch, photo)
             else if (!skipped) setNotice(zh ? '这次投递留影未能生成，可以重新观看旅途。' : 'This arrival photo could not be captured. You can watch the journey again.')
           } else if (photo) void saveGiftPhoto(owner, watch.id, photo).catch(() => setNotice(zh ? '寄件回执已保存，这次投递留影未能存入本机。' : 'Your receipt is saved, but the arrival photo could not be stored.'))

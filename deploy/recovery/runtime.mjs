@@ -18,6 +18,8 @@ const LABEL = 'app.xijie.recovery.run'
 const ARCHIVE = '/tmp/xijie-recovery.dump'
 const RUN = /^[a-z0-9][a-z0-9-]{7,63}$/
 const ID = /^[a-f0-9]{64}$/
+const sourceImageAllowed = (spec,image) => new RegExp('^postgres:' + spec.major + '(?:[.-]|$)').test(image)
+  || (spec.domain === 'memories' && image === 'pgvector/pgvector:pg' + spec.major)
 const INSPECT = '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"imageId":{{json .Image}},"labels":{{json .Config.Labels}},"running":{{json .State.Running}},"networkMode":{{json .HostConfig.NetworkMode}},"ports":{{json .HostConfig.PortBindings}},"mounts":{{json .Mounts}}}'
 const fail = message => new Error(message)
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -108,7 +110,7 @@ export class DockerRuntime {
     const actual = await this.#inspect(spec.name)
     if (!actual.running || actual.name !== spec.name || actual.labels?.['com.docker.compose.project'] !== spec.project
       || actual.labels?.['com.docker.compose.service'] !== spec.service || actual.labels?.['com.docker.compose.oneoff'] === 'True') throw fail('Source container does not match its Compose ownership')
-    if (!new RegExp('^postgres:' + spec.major + '(?:[.-]|$)').test(actual.image)) throw fail('Unexpected source PostgreSQL image')
+    if (!sourceImageAllowed(spec, actual.image)) throw fail('Unexpected source PostgreSQL image')
     const target = { ...spec, id: actual.id, image: actual.image, imageId: actual.imageId, kind: 'source' }
     this.#sources.set(target.id, target)
     try {
@@ -153,6 +155,7 @@ export class DockerRuntime {
     const known = this.#known(source)
     if (known.kind !== 'source') throw fail('Backup requires an inspected source')
     const args = ['exec', known.id, 'env', 'PGOPTIONS=-c timezone=UTC -c datestyle=ISO,YMD -c default_transaction_read_only=on', 'pg_dump', '-U', known.user, '-d', known.db, '--format=custom']
+    if (known.domain === 'memories') args.push('--exclude-table-data=public.memory_semantic_index')
     if (known.domain !== 'logto') args.push('--no-owner', '--no-acl')
     return this.#spawn(args)
   }
@@ -186,7 +189,7 @@ export class DockerRuntime {
     // It does not register that metadata as a live source, so dump/sql cannot use it to reach a source DB.
     const spec = SOURCE_SPECS.find(item => item.domain === source?.domain)
     if (!spec || !ID.test(source.id ?? '') || !/^sha256:[a-f0-9]{64}$/.test(source.imageId ?? '')
-      || !new RegExp('^postgres:' + spec.major + '(?:[.-]|$)').test(source.image ?? '')
+      || !sourceImageAllowed(spec, source.image ?? '')
       || ['name', 'project', 'service', 'db', 'user', 'major'].some(key => source[key] !== spec[key])) throw fail('Restore metadata differs from the source allowlist')
     await this.#nativeImage(source.imageId, spec.major)
     const known = { ...source, ...spec, kind: 'source' }
@@ -255,6 +258,7 @@ export class DockerRuntime {
       await this.sql(known, filtered)
     }
     const args = ['exec', known.id, 'env', 'PGOPTIONS=-c timezone=UTC -c datestyle=ISO,YMD', 'pg_restore', '--exit-on-error', '--single-transaction', '-U', known.user, '-d', known.db]
+    if (known.domain === 'memories') args.push('--exclude-table-data=public.memory_semantic_index')
     if (known.domain !== 'logto') args.push('--no-owner', '--no-acl')
     args.push(ARCHIVE)
     try { await this.#run(args, undefined, { operation: 'Isolated archive restore' }) }

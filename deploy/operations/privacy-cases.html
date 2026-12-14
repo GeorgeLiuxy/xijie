@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>隐私工单 · 西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/privacy.css">
+  <script type="module" src="/privacy-cases.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <img src="/logo.png" width="39" height="39" alt="西界">
+      <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+      <nav id="panels" aria-label="运营工作区" hidden></nav>
+      <span id="operator"></span>
+      <button id="exit" hidden>退出</button>
+    </div>
+  </header>
+  <div id="staffNotice" role="alert" hidden><p>暂时无法打开工作区，请刷新后重试。</p><a href="/">返回运营中心</a></div>
+  <main class="casework staff-cases" hidden>
+<div class="tools"><h1>隐私工单</h1><button id="reload">刷新</button></div>
+<p>回复会显示在用户的工单中。请勿索取密码、验证码或恢复码。需要注销时，请引导用户完成身份验证和本人确认。</p>
+<div class="case-columns">
+<section aria-label="工单列表"><div id="cases"></div><div class="tools"><button id="prev">上一页</button><button id="next">下一页</button></div></section>
+<section id="desk" hidden><h2 id="subject"></h2><p id="detail"></p><div id="messages"></div>
+<div id="answer"><label for="response">公开给持码人的回复</label><textarea id="response" maxlength="600" rows="5" autocomplete="off"></textarea>
+<div class="tools"><button class="primary" id="send">发送回复</button><button id="complete">回复并结束工单</button></div></div>
+</section></div>
+<p id="notice" role="status"></p>
+</main></body></html>

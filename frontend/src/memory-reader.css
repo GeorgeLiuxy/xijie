@@ -1,4 +1,4 @@
-.memory-reader-sheet .context-sheet__panel { height: auto; padding-bottom: var(--app-safe-bottom); }
+.memory-reader-sheet .context-sheet__panel { height: auto; padding-bottom: max(var(--app-safe-bottom, 0px), 16px); }
 .memory-reader-heading {
   position: sticky;
   top: 0;
@@ -22,6 +22,7 @@
   color: var(--color-ink-soft);
 }
 .memory-reader-heading svg { width: 17px; height: 17px; }
+.memory-reader-heading [data-context-close] { background: var(--color-cloud); color: var(--color-ink); }
 .memory-reader-content {
   flex: none;
   margin: 1px 20px 20px;
@@ -29,6 +30,56 @@
   border-top: 1px solid var(--ely-stroke);
   overflow-wrap: anywhere;
 }
-.memory-reader-content > p:first-child { color: var(--color-sky-deep); font-size: 13px; font-weight: 500; }
+.memory-reader-byline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  color: var(--color-sky-deep);
+  font-size: 13px;
+  font-weight: 500;
+}
+.memory-reader-byline > p { flex: 1 1 110px; }
+.memory-bookmark-action { margin: -7px 0; text-align: right; }
+.memory-bookmark-action button,
+.memory-filters button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  font-size: 14px;
+}
+.memory-bookmark-action svg, .memory-filters svg { width: 18px; height: 18px; }
+.memory-bookmark-action small { display: block; font-size: 13px; color: var(--color-ink-soft); }
+.memory-filters {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin-bottom: 14px;
+  background: var(--color-canvas);
+  border-bottom: 1px solid var(--ely-stroke);
+}
+.memory-filters button {
+  padding-inline: 6px;
+  color: var(--color-ink-soft);
+  border-bottom: 2px solid transparent;
+}
+.memory-filters button[aria-pressed="true"] {
+  border-color: var(--color-sky-deep);
+  color: var(--color-ink);
+  font-weight: 600;
+}
+.memory-filters button[aria-pressed="true"] svg { color: var(--color-sky-deep); }
+.memory-filters button span { font-variant-numeric: tabular-nums; }
+.memory-directory-entry { scroll-margin-top: 54px; }
+.memory-bookmark-action button:focus-visible, .memory-filters button:focus-visible, .memory-directory-entry:focus-visible {
+  outline: 2px solid var(--color-sky-deep);
+  outline-offset: 2px;
+}
 .memory-reader-content h3 { margin-top: 12px; font: 500 24px/1.45 var(--font-serif); }
 .memory-reader-original { margin-top: 16px; font: 400 16.5px/1.86 var(--font-sans); white-space: pre-wrap; line-break: strict; }

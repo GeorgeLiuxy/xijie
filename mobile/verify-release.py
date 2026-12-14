@@ -103,6 +103,7 @@ manifest=run(aapt,'dump','xmltree',args.apk,'--file','AndroidManifest.xml')
 apk_tree=aapt_manifest(manifest)
 auth_manifest=verify_auth_manifest(apk_tree,'app.elysium.xijie',play=args.play)
 release_info=verify_release_manifest(apk_tree)
+assert 'android.permission.ACCESS_NETWORK_STATE' in manifest, 'WebView offline recovery needs network state.'
 assert 'android.permission.RECORD_AUDIO' in manifest
 assert 'android.permission.MODIFY_AUDIO_SETTINGS' in manifest, 'Capacitor audio capture also requires MODIFY_AUDIO_SETTINGS.'
 assert camera_query_declared(manifest), 'The external camera intent must be visible inside manifest queries.'
@@ -161,7 +162,7 @@ report.update(release_info)
 report.update({'playVariant':args.play,'offlineRetryDeclared':True,'adaptiveAndMonochromeIcons':True})
 if args.signed:report['signingCertificateSha256']=certs[0]
 report['wechatSdkDeclaredVersion']='6.8.40'
-report['permissionSetUnchanged']=not args.play
+report['networkStatePermissionDeclared']=True
 report['variantPermissionsVerified']=True
 if args.aab:
  with zipfile.ZipFile(args.aab) as bundle:
@@ -182,6 +183,7 @@ if args.aab:
   bundle_auth_dex=verify_auth_dex(bundle,sdk,prefix='base/dex/',application_id='app.elysium.xijie',play=args.play)
   assert bundle_auth_manifest==auth_manifest,'APK and AAB authentication manifest policy must agree.'
   assert b'android.permission.MODIFY_AUDIO_SETTINGS' in manifest, 'AAB must also declare Capacitor audio settings permission.'
+  assert b'android.permission.ACCESS_NETWORK_STATE' in manifest, 'AAB must support WebView offline recovery.'
   assert b'queries' in manifest and b'android.media.action.IMAGE_CAPTURE' in manifest, 'AAB must retain the external camera visibility query.'
   assert b'android.permission.CAMERA' not in manifest
   assert b'android.permission.QUERY_ALL_PACKAGES' not in manifest

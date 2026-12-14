@@ -3,6 +3,7 @@ import type { PeopleConfig } from './config.js'
 import { PeopleError, unauthenticated, uuid } from './contracts.js'
 
 type SessionContext = {
+  enforcement?: { suspended: boolean; publishingRestricted: boolean }
   accountId: string
   sessionId: string
   expiresAt: string
@@ -55,6 +56,10 @@ export async function resolveSession(
   if (Date.parse(session.expiresAt) <= Date.now() || (expectedSession !== undefined && expectedSession !== session.sessionId)) {
     throw unauthenticated()
   }
+  const enforcement = session.enforcement
+  if (enforcement !== undefined && (!enforcement || typeof enforcement.suspended !== 'boolean' ||
+    typeof enforcement.publishingRestricted !== 'boolean')) throw unavailable()
+  if (enforcement?.suspended) throw new PeopleError(403, 'ACCOUNT_SUSPENDED', 'Business access is temporarily suspended.')
   return session
 }
 

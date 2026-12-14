@@ -157,7 +157,7 @@ test('embedded authentication keeps provider verification and application-sessio
   })
   await admin.query('CREATE SCHEMA ' + schema)
   pool = new Pool({ connectionString, options: '-c search_path=' + schema })
-  for (const migration of ['001_identity.sql', '003_embedded_auth.sql', '005_data_rights.sql','038_service_terms.sql']) {
+  for (const migration of ['001_identity.sql', '003_embedded_auth.sql', '005_data_rights.sql','038_service_terms.sql','040_login_policy.sql']) {
     await pool.query(await readFile(new URL('../db/' + migration, import.meta.url), 'utf8'))
   }
   const store = new IdentityStore(pool)
@@ -293,5 +293,26 @@ test('embedded authentication keeps provider verification and application-sessio
     assert.equal((await store.current(digest(first.session))).id,session.id)
   })
 
+  await t.test('a registration pause after SMS dispatch prevents Logto Register without denying existing users',async()=>{
+    const policy={registration:'open',maintenance:false,channels:[{id:'sms',enabled:true,platforms:['web']}]}
+    store.useLoginPolicy({current:async()=>policy})
+    const browser='new-when-paused',phone='+16505550113'
+    const challenge=await start(browser,phone)
+    const barrier=provider.pauseNextCheck()
+    const result=verify(challenge,browser)
+    await barrier.entered
+    policy.registration='closed'
+    barrier.release()
+    await rejectsCode(result,'AUTH_REGISTRATION_CLOSED')
+    assert.equal(provider.users.has(phone.slice(1)),false)
+    await clearCooldown('browser-reauth')
+    const existing='existing-when-paused'
+    const signedIn=await verify(await start(existing,'+16505550111'),existing)
+    assert.equal(signedIn.status,'verified')
+    policy.registration='invite'
+    const unknown='unknown-without-invitation'
+    await rejectsCode(verify(await start(unknown,'+16505550114'),unknown),'AUTH_REGISTRATION_CLOSED')
+    assert.equal(provider.users.has('16505550114'),false)
+  })
 
 })

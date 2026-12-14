@@ -14,7 +14,8 @@ export function playStore(store: Store | undefined = (window as Window & { Capac
 }
 
 export async function lookupPlayPrice(catalog: (signal: AbortSignal) => Promise<unknown>, signal: AbortSignal,
-                                      store: Store | undefined = (window as Window & { Capacitor?: Store }).Capacitor): Promise<StorePrice | null> {
+                                      store: Store | undefined = (window as Window & { Capacitor?: Store }).Capacitor,
+                                      purchasableOnly = false): Promise<StorePrice | null> {
   if (!store?.nativePromise || !playStore(store)) return null
   const products = await catalog(signal)
   if (signal.aborted) return null
@@ -25,6 +26,7 @@ export async function lookupPlayPrice(catalog: (signal: AbortSignal) => Promise<
     || item.version !== 1 || item.units !== 40 || typeof item.purchasable !== 'boolean'
     || item.purchasable && (item.currency !== 'SGD' || !Number.isSafeInteger(item.amount) || item.amount <= 0
       || !Number.isSafeInteger(item.amount * 10_000))) throw Error('Unsupported store product')
+  if (purchasableOnly && !item.purchasable) return null
   const reply = await store.nativePromise('PlayCatalog', 'lookup', { productId: item.productId })
   if (signal.aborted) return null
   const price = reply as Record<string, unknown> | null

@@ -7,17 +7,22 @@ const stable=v=>Array.isArray(v)?'['+v.map(stable).join(',')+']':v&&typeof v==='
 const hash=v=>createHash('sha256').update(stable(v)).digest('hex'),key=r=>stable(r.key),fail=m=>{throw Error('Security replay '+m)}
 const digest=/^[a-f0-9]{64}$/,uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i
 const tokenStores=new Set(['oidc_model_instances','oidc_session_extensions','idp_initiated_saml_sso_sessions','saml_application_sessions'])
-const transientIdentity=new Set(['auth_sms_challenges','native_auth_handoffs','native_wechat_transactions','auth_password_challenges','auth_password_logins'])
+const transientIdentity=new Set(['account_auth_receipts','account_email_challenges','account_rate_limits','auth_sms_challenges','native_auth_handoffs','native_wechat_transactions','auth_password_challenges','auth_password_logins'])
 const fences=new Set(['account_erasure_fences','memory_account_write_gates','memory_erasure_receipts','social_account_write_gates','media_account_write_gates','media_erase_receipts','gifts_account_write_gates','gifts_erase_receipts'])
+const isMemoryIndex=(domain,t)=>domain==='memories'&&t.schema==='public'&&t.name==='memory_semantic_index'
 const safeColumns=new Set(['account_id','request_id','version','created_at','updated_at','erased_at','completed_at','state','financial_retention'])
 const accountColumns=new Set(['id','registration_id','status','display_name','locale','version','access_version','memory_confirmation_seq','registered_at','updated_at','deletion_requested_at','deleted_at','credential_fenced_at','credential_password_pending','call_interest_version','voice_call_interest_at','video_call_interest_at'])
 const credentialColumns=new Set(['issuer','subject','fenced_at','password_pending'])
 const eventColumns=new Set(['id','account_id','purpose','policy_id','policy_version','decision','authorization_version','recorded_at','idempotency_key','request_fingerprint','notice_authorization_version','notice_purpose'])
 const currentColumns=new Set(['account_id','purpose','authorization_version','updated_at'])
+const accountBudgetTables=new Set(['model_execution_days','model_memory_account_days'])
+const totalBudgetTables=new Set(['model_text_execution_days','model_memory_execution_days'])
+const budgetTables=new Set([...accountBudgetTables,...totalBudgetTables])
+const textDayColumns=new Set(['utc_day','attempts'])
 const dayColumns=new Set(['account_id','utc_day','attempts']),executionColumns=new Set(['id','account_id','job_id','service','purpose','authorizations','claimed_at','lease_until','finished_at','result_allowed','usage'])
 const operatorColumns=new Set(['id','account_id','order_id','kind','resource_id','deletion_request_id','action','reviewer','reason_code','request_hash','ordinal','state','lease_until','result_code','created_at','finished_at','applied_txid'])
 const authorizationNames=new Set(['productionModelExecution','voiceCalls','storyStorage','aiTextProcessing','directTextProcessing','photoStorage','giftStorage','giftReturns','personPhotoStorage','giftPhotoStorage','letterStorage','letterReplies','gatherReplies','chatPhotoStorage','worldActionProcessing','storyBranches','offlineLife','chatImageReplies','chatReplySpeech']),authorizationFields=new Set(['allowed','authorizationVersion','privateFeedAllowed','automaticMemoryAllowed','privateFeedProcessingAllowed','historicalWorldEventsAllowed'])
-const metadataTables=new Set(['financial_retention_records','model_execution_days','model_executions','commerce_operator_commands','auth_credential_fences','play_purchases','play_scan','play_actions'])
+const metadataTables=new Set(['financial_retention_records',...budgetTables,'model_executions','commerce_operator_commands','auth_credential_fences','play_purchases','play_scan','play_actions'])
 // Only anonymous erasure fences may survive through safeRows. No purchase
 // token, push secret, account binding or store order may leave PostgreSQL.
 const playFenceColumns=new Set('id fingerprint mode package_name product_id status attempts last_error dirty consumed_at refund_requested_at refund_approved_at refund_sent_at void_hint shortfall_units review_resolution erased_at created_at updated_at'.split(' '))
@@ -26,16 +31,17 @@ const playActionColumns=new Set('id purchase_id action reviewer reason_code crea
 // Reviewed application schemas. A new table needs an explicit ownership review
 // before a checkpoint may authorize deletion or carry safe metadata from it.
 const knownTables=Object.fromEntries(Object.entries({
- identity:'account_profile_commands accounts app_session_slots app_sessions auth_attempts auth_identities auth_sms_challenges auth_credential_fences auth_password_challenges auth_password_logins consent_events content_report_audit content_report_commands content_reports current_consents data_export_grants data_exports data_request_receipts data_requests data_rights_commands model_execution_days model_executions native_auth_handoffs native_wechat_transactions outbox_events policy_versions referral_attributions referral_auth_bindings referral_commands referral_join_intents referral_links referral_reward_receipts service_terms_documents account_terms_receipts',
- people:'account_erasure_fences automatic_memory_event_acks outbox_events person_draft_commands person_draft_media person_draft_voice person_draft_voice_epochs person_drafts person_previews person_reminder_commands person_reminder_notifications person_reminder_settings person_world_movements persons worlds',
+ identity:'account_auth_receipts account_credentials account_login_aliases account_google_emails account_email_challenges account_rate_limits account_profile_commands accounts app_session_slots app_sessions auth_attempts auth_identities auth_sms_challenges auth_credential_fences auth_password_challenges auth_password_logins consent_events content_report_audit content_report_commands content_reports governance_actions governance_events current_consents data_export_grants data_exports data_request_receipts data_requests data_rights_commands login_policy_head login_policy_versions model_execution_days model_text_execution_days model_memory_account_days model_memory_execution_days model_executions native_auth_handoffs native_wechat_transactions outbox_events policy_versions referral_attributions referral_auth_bindings referral_commands referral_join_intents referral_links referral_reward_receipts service_terms_documents account_terms_receipts',
+ people:'account_erasure_fences automatic_memory_event_acks outbox_events person_draft_commands person_draft_media person_draft_voice person_draft_voice_epochs person_drafts person_photo_updates person_previews person_reminder_commands person_reminder_notifications person_reminder_settings person_world_movements persons worlds',
  conversations:'encounter_plans encounter_events account_erasure_fences automatic_memory_event_acks call_sessions call_grants chat_reply_speech conversation_commands conversations gather_reply_jobs gather_reply_participants gather_reply_slots generation_jobs letter_read_cursors letter_replies letter_reply_jobs letters message_media messages offline_life_plans offline_life_runs outbox_events person_world_events photo_reply_jobs story_branches story_events story_jobs story_messages',
- memories:'automatic_memory_entries automatic_memory_jobs automatic_memory_receipts automatic_memory_sources candidate_commands memories memory_account_cursors memory_account_write_gates memory_candidates memory_commands memory_erasure_receipts memory_generation_jobs memory_import_batches memory_import_items outbox_events shared_memory_receipts social_memory_event_acks',
+ memories:'memory_semantic_index automatic_memory_entries automatic_memory_jobs automatic_memory_receipts automatic_memory_sources candidate_commands memories memory_account_cursors memory_account_write_gates memory_candidates memory_commands memory_erasure_receipts memory_generation_jobs memory_import_batches memory_import_items outbox_events shared_memory_receipts social_memory_event_acks',
  social:'outbox_events post_comments post_media post_reactions posts shared_album_adoptions shared_album_commands shared_album_contributions shared_album_decisions shared_album_rewards shared_album_source_cleanup shared_albums social_account_write_gates social_commands social_generation_jobs social_memory_receipts social_memory_sources social_person_sync',
  media:'media_account_write_gates media_commands media_conversation_grants media_erase_receipts media_gift_grants media_jobs media_moderation_audit media_moderation_cases media_moderation_commands media_objects media_person_grants media_upload_slots media_use_grants person_voice_assets person_voice_upload_slots person_voice_jobs person_voice_grants person_voice_commands',
  gifts:'album_reward_receipts asset_lots commerce_commands commerce_operator_commands commerce_orders commerce_payment_attempts commerce_quotes commerce_reconciliation_jobs commerce_refund_reservations commerce_refunds commerce_verified_evidence financial_retention_records gift_catalog_items gift_deliveries gift_delivery_photos gift_mutation_receipts gift_notifications gift_photo_commands gift_received_projection_jobs gift_return_jobs gifts_account_write_gates gifts_erase_receipts gifts_jobs ledger_entries ledger_transactions outbox_events received_gifts referral_reward_awards referral_reward_receipts play_environment play_accounts play_intents play_purchases play_commands play_messages play_actions play_scan',
 }).map(([domain,list])=>[domain,new Set([...list.split(' '),domain+'_schema_migrations'])]))
 const scalar=v=>v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number'&&Number.isSafeInteger(v)
 function validateSafe(t,r){
+ if(t.name==='person_photo_updates')fail('cannot import a private photo selection')
  if(t.name==='play_actions'){
   if(!r||Object.keys(r).some(k=>!playActionColumns.has(k)||!scalar(r[k]))||!uuid.test(r.id)||!uuid.test(r.purchase_id)
    ||!['retry','refund','reject','resolve','clear_review'].includes(r.action)||!Number.isFinite(Date.parse(r.created_at))
@@ -53,7 +59,7 @@ function validateSafe(t,r){
   return
  }
  if(t.name==='financial_retention_records'){verifyFinancialOperations({financial_retention_records:[r]});return}
- const allowed=t.name==='accounts'?accountColumns:t.name==='auth_credential_fences'?credentialColumns:t.name==='consent_events'?eventColumns:t.name==='current_consents'?currentColumns:t.name==='model_execution_days'?dayColumns:t.name==='model_executions'?executionColumns:t.name==='commerce_operator_commands'?operatorColumns:safeColumns
+ const allowed=t.name==='accounts'?accountColumns:t.name==='auth_credential_fences'?credentialColumns:t.name==='consent_events'?eventColumns:t.name==='current_consents'?currentColumns:totalBudgetTables.has(t.name)?textDayColumns:accountBudgetTables.has(t.name)?dayColumns:t.name==='model_executions'?executionColumns:t.name==='commerce_operator_commands'?operatorColumns:safeColumns
  if(!r||Object.keys(r).some(k=>!allowed.has(k)||!['financial_retention','authorizations','usage'].includes(k)&&!scalar(r[k])))fail('safe metadata shape is unsupported')
  if(t.name==='accounts'&&(r.status!=='deleted'||r.display_name!==''||r.locale!=='und'||r.voice_call_interest_at!=null||r.video_call_interest_at!=null||r.call_interest_version!==undefined&&r.call_interest_version!==1))fail('deleted identity is not scrubbed')
  if(t.name==='accounts'&&(r.credential_fenced_at!=null||r.credential_password_pending!=null))fail('deleted identity retained a credential operation')
@@ -62,14 +68,20 @@ function validateSafe(t,r){
   if(!['http:','https:'].includes(issuer.protocol)||issuer.username||issuer.password||issuer.hash||issuer.search||typeof r.subject!=='string'||!r.subject||r.subject.length>256||/[\x00-\x20\x7f]/.test(r.subject)||!Number.isFinite(Date.parse(r.fenced_at))||r.password_pending!==null&&!uuid.test(r.password_pending))fail('credential fence metadata differs')
  }
  if(t.name==='consent_events'&&(r.decision!=='revoke'||!uuid.test(r.account_id)||!Number.isSafeInteger(r.authorization_version)))fail('cannot import an authorization grant')
- if(t.name==='model_execution_days'&&(!uuid.test(r.account_id)||!Number.isSafeInteger(r.attempts)||r.attempts<1||!/^\d{4}-\d{2}-\d{2}$/.test(r.utc_day)))fail('model budget metadata differs')
- if(t.name==='model_executions'&&(!uuid.test(r.id)||!uuid.test(r.account_id)||!uuid.test(r.job_id)||!['conversations','memories','social','gifts'].includes(r.service)||!['voice_call','speech_reply','text_reply','world_action','letter_reply','gather_reply','photo_reply','story_branch','offline_life','memory_suggest','automatic_memory','memory_echo','gift_return'].includes(r.purpose)||!r.authorizations||Object.entries(r.authorizations).some(([k,v])=>!authorizationNames.has(k)||!v||typeof v!=='object'||Array.isArray(v)||Object.entries(v).some(([name,value])=>!authorizationFields.has(name)||(name==='authorizationVersion'?!Number.isSafeInteger(value)||value<0:typeof value!=='boolean')))))fail('model attempt metadata differs')
+ if(budgetTables.has(t.name)&&((accountBudgetTables.has(t.name)&&!uuid.test(r.account_id))||!Number.isSafeInteger(r.attempts)||r.attempts<1||!/^\d{4}-\d{2}-\d{2}$/.test(r.utc_day)))fail('model budget metadata differs')
+ if(t.name==='model_executions'&&(!uuid.test(r.id)||!uuid.test(r.account_id)||!uuid.test(r.job_id)||!['conversations','memories','social','gifts'].includes(r.service)||!['voice_call','speech_reply','text_reply','world_action','letter_reply','gather_reply','photo_reply','story_branch','offline_life','memory_suggest','automatic_memory','memory_echo','gift_return'].includes(r.purpose)||!r.authorizations||Object.entries(r.authorizations).some(([k,v])=>(k==='managedTextRevision'||k==='managedMemoryRevision') ? (k==='managedTextRevision' ? r.service!=='conversations'||r.purpose!=='text_reply' : r.service!=='memories'||r.purpose!=='automatic_memory')||typeof v!=='string'||!uuid.test(v) : !authorizationNames.has(k)||!v||typeof v!=='object'||Array.isArray(v)||Object.entries(v).some(([name,value])=>!authorizationFields.has(name)||(name==='authorizationVersion'?!Number.isSafeInteger(value)||value<0:typeof value!=='boolean')))))fail('model attempt metadata differs')
  if(t.name==='model_executions'&&r.usage!=null&&(!isModelAttemptUsage(r.usage)||!r.finished_at||r.result_allowed&&r.usage.state!=='returned'))fail('model usage metadata differs')
  if(t.name==='commerce_operator_commands'&&(!uuid.test(r.id)||!/^[-a-zA-Z0-9._@]{1,80}$/.test(r.reviewer)||!/^[-a-zA-Z0-9._]{1,80}$/.test(r.reason_code)||!digest.test(r.request_hash)))fail('operator metadata differs')
  if(r.financial_retention!=null){const v=r.financial_retention;if(v.status==='none'){if(Object.keys(v).length!==1)fail('financial receipt shape differs')}else if(v.status!=='retained'||!uuid.test(v.archiveId)||!/^[-a-zA-Z0-9._]{1,80}$/.test(v.policyVersion)||!Number.isFinite(Date.parse(v.retainUntil))||Object.keys(v).some(k=>!['status','archiveId','policyVersion','retainUntil'].includes(k)))fail('financial receipt shape differs')}
 }
 function shape(domain,tables){return hash({domain,tables:tables.map(({schema,name,pk,columns,foreignKeys,skip})=>({schema,name,pk,columns,foreignKeys,skip}))})}
-const keySql=(t,alias='r')=>'jsonb_build_array('+t.pk.map(k=>alias+'.'+ident(k)+'::text').join(',')+')'
+// Governance command keys contain an operator label (or the appellant's
+// account). Only a digest is needed to compare and prune command receipts.
+const keySql=(t,alias='r')=>'jsonb_build_array('+t.pk.map(k=>{
+ const value=alias+'.'+ident(k)+'::text'
+ return t.name==='governance_events'&&k==='actor'?"encode(sha256(convert_to("+value+",'UTF8')),'hex')":value
+}).join(',')+')'
+const governanceTables=new Set(['governance_actions','governance_events'])
 export async function captureSecurityReplay(runtime,target){
  const selected=target.domain==='logto'?"n.nspname<>'information_schema' AND n.nspname!~'^pg_'":"n.nspname='public'"
  const defs=await runtime.query(target,`SELECT n.nspname AS schema,c.relname AS name,c.relkind AS kind,
@@ -83,10 +95,11 @@ export async function captureSecurityReplay(runtime,target){
   if(d.kind!=='r')fail('does not support partitioned tables')
   const t={schema:d.schema,name:d.name,pk:d.pk,columns:d.columns,foreignKeys:d.foreignKeys,skip:target.domain==='logto'&&tokenStores.has(d.name),rows:[],safeRows:[]}
   if(!Array.isArray(t.pk)||!Array.isArray(t.columns)||!Array.isArray(t.foreignKeys))fail('catalog differs')
-  if(!t.skip){
+  // Embeddings are derived from permissioned source versions and rebuilt on demand.
+  if(!t.skip&&!isMemoryIndex(target.domain,t)){
    if(!t.pk.length){if((await runtime.query(target,'SELECT 1 FROM '+table(t)+' LIMIT 1')).length)fail('nonempty table has no primary key')}
    else{
-    const owner=target.domain==='logto'?'NULL::text':t.columns.some(c=>c.name==='account_id')?'r.account_id::text':target.domain==='identity'&&t.name==='accounts'?'r.id::text':target.domain==='identity'&&t.name==='auth_credential_fences'?'(SELECT i.account_id::text FROM '+ident(t.schema)+'.auth_identities i WHERE i.issuer=r.issuer AND i.subject=r.subject LIMIT 1)':'NULL::text'
+    const owner=target.domain==='logto'?'NULL::text':t.columns.some(c=>c.name==='account_id')?'r.account_id::text':target.domain==='identity'&&t.name==='accounts'?'r.id::text':target.domain==='identity'&&t.name==='governance_events'?'(SELECT g.account_id::text FROM '+ident(t.schema)+'.governance_actions g WHERE g.id=r.action_id)':target.domain==='identity'&&t.name==='account_google_emails'?'(SELECT i.account_id::text FROM '+ident(t.schema)+'.auth_identities i WHERE i.id=r.identity_id)':target.domain==='identity'&&t.name==='auth_credential_fences'?'(SELECT i.account_id::text FROM '+ident(t.schema)+'.auth_identities i WHERE i.issuer=r.issuer AND i.subject=r.subject LIMIT 1)':'NULL::text'
     t.rows=await runtime.query(target,`SELECT ${keySql(t)} AS key,encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex') AS hash,${owner} AS "accountId" FROM ${table(t)} r ORDER BY ${t.pk.map(k=>'r.'+ident(k)).join(',')}`)
     if(t.rows.length>100000)fail('row metadata exceeds supported bound')
     if(fences.has(t.name)||metadataTables.has(t.name)||target.domain==='identity'&&t.name==='accounts'){
@@ -105,7 +118,7 @@ export async function captureSecurityReplay(runtime,target){
 export function validateReplayDomain(d){
  if(!d||typeof d.domain!=='string'||!digest.test(d.schemaHash)||!Array.isArray(d.tables)||d.tables.length>1000||!Array.isArray(d.revocations))fail('metadata is invalid')
  const names=new Set()
- for(const t of d.tables){const name=t.schema+'.'+t.name;if(names.has(name)||typeof t.schema!=='string'||typeof t.name!=='string'||!Array.isArray(t.pk)||!Array.isArray(t.columns)||!Array.isArray(t.foreignKeys)||!Array.isArray(t.rows)||!Array.isArray(t.safeRows)||typeof t.skip!=='boolean')fail('table metadata is invalid');names.add(name);const keys=new Set();for(const r of t.rows){if(!Array.isArray(r.key)||!t.pk.length||r.key.length!==t.pk.length||r.key.some(k=>typeof k!=='string'||k.length>4096)||!digest.test(r.hash)||r.accountId!=null&&!uuid.test(r.accountId)||keys.has(key(r)))fail('row metadata is invalid');keys.add(key(r))}for(const r of t.safeRows)validateSafe(t,r);if(t.skip&&(d.domain!=='logto'||!tokenStores.has(t.name)||t.rows.length||t.safeRows.length))fail('table skip is unsupported')}
+ for(const t of d.tables){const name=t.schema+'.'+t.name;if(names.has(name)||typeof t.schema!=='string'||typeof t.name!=='string'||!Array.isArray(t.pk)||!Array.isArray(t.columns)||!Array.isArray(t.foreignKeys)||!Array.isArray(t.rows)||!Array.isArray(t.safeRows)||typeof t.skip!=='boolean')fail('table metadata is invalid');names.add(name);if(isMemoryIndex(d.domain,t)&&(t.rows.length||t.safeRows.length||t.skip))fail('derived memory index cannot carry rows');const keys=new Set();for(const r of t.rows){if(!Array.isArray(r.key)||!t.pk.length||r.key.length!==t.pk.length||r.key.some(k=>typeof k!=='string'||k.length>4096)||!digest.test(r.hash)||r.accountId!=null&&!uuid.test(r.accountId)||keys.has(key(r)))fail('row metadata is invalid');keys.add(key(r))}for(const r of t.safeRows)validateSafe(t,r);if(t.skip&&(d.domain!=='logto'||!tokenStores.has(t.name)||t.rows.length||t.safeRows.length))fail('table skip is unsupported')}
  if(shape(d.domain,d.tables)!==d.schemaHash)fail('schema metadata authentication differs')
  for(const t of d.tables)for(const fk of t.foreignKeys)if(!names.has(fk.parentSchema+'.'+fk.parentTable)||!['s','f'].includes(fk.match)||!Array.isArray(fk.columns)||!fk.columns.length||!Array.isArray(fk.parentColumns)||fk.columns.length!==fk.parentColumns.length)fail('foreign reference closure is unsupported')
  for(const r of d.revocations){validateSafe({name:'consent_events'},r.event);validateSafe({name:'current_consents'},r.current);if(r.current.account_id!==r.event.account_id||r.current.purpose!==r.event.purpose||r.current.authorization_version!==r.event.authorization_version)fail('revocation reference differs')}
@@ -121,7 +134,27 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  await runtime.assertIsolatedTarget(target)
  validateReplayDomain(latest);const before=baseline??await captureSecurityReplay(runtime,target);validateReplayDomain(before)
  if(before.domain!==latest.domain||target.domain!==latest.domain||before.schemaHash!==latest.schemaHash)fail('schema changed since backup')
+ // Policy documents and staff identities are never exported in safeRows.
+ // A changed pointer cannot be discarded or reset to the pre-publication defaults.
+ if(target.domain==='identity')for(const t of before.tables)if(t.name==='login_policy_head'||t.name==='login_policy_versions'){
+  const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
+  if((t.name==='login_policy_head'&&t.rows.length!==1)||stable(t.rows)!==stable(next.rows))fail('login policy changed since backup')
+ }
  const removed=new Set(deletedAccounts);if([...removed].some(id=>!uuid.test(id)))fail('deleted account metadata is invalid')
+ // Restoring a stale suspension can both re-impose an overturned penalty and
+ // silently lift a current one. Opaque hashes cannot reconstruct the decision.
+ if(target.domain==='identity')for(const t of before.tables)if(governanceTables.has(t.name)){
+  const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
+  const live=rows=>rows.filter(row=>!removed.has(row.accountId))
+  if(stable(live(t.rows))!==stable(live(next.rows)))fail('governance changed since backup')
+ }
+ // A password or recovery-code rotation cannot be reconstructed from opaque row hashes.
+ // Never restore a superseded verifier or silently orphan a surviving user's login.
+ if(target.domain==='identity')for(const t of before.tables)if(['account_credentials','account_login_aliases','account_google_emails'].includes(t.name)){
+  const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
+  const live=rows=>rows.filter(row=>!removed.has(row.accountId))
+  if(stable(live(t.rows))!==stable(live(next.rows)))fail('account credentials changed since backup')
+ }
  if(!Number.isFinite(Date.parse(capturedAt)))fail('checkpoint capture time is invalid')
  for(const t of before.tables)if(t.name==='play_purchases'||t.name==='play_actions'){
   const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
@@ -135,15 +168,16 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
   for(const old of t.safeRows){const current=next.safeRows.find(r=>r.issuer===old.issuer&&r.subject===old.subject),owner=t.rows.find(r=>r.key[0]===old.issuer&&r.key[1]===old.subject)?.accountId;if(!current&&(!owner||!removed.has(owner))||current&&Date.parse(current.fenced_at)<Date.parse(old.fenced_at))fail('credential fence moved backwards')}
  }
  for(const t of before.tables)if(fences.has(t.name))for(const old of t.safeRows)if(old.erased_at){const current=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name).safeRows.find(r=>r.account_id===old.account_id);if(!current||current.request_id!==old.request_id||Date.parse(current.erased_at)!==Date.parse(old.erased_at))fail('erasure fence moved backwards')}
- for(const t of before.tables)if(['model_execution_days','model_executions','commerce_operator_commands'].includes(t.name)){
+ for(const t of before.tables)if((budgetTables.has(t.name)||t.name==='model_executions'||t.name==='commerce_operator_commands')){
   const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
   for(const old of t.safeRows){if(old.account_id&&removed.has(old.account_id))continue;const current=next.safeRows.find(r=>t.pk.every(k=>String(r[k])===String(old[k])));if(!current)fail('accepted attempt or audit disappeared')
-   if(t.name==='model_execution_days'){if(current.attempts<old.attempts)fail('model budget moved backwards')}
+   if(budgetTables.has(t.name)){if(current.attempts<old.attempts)fail('model budget moved backwards')}
    else{const mutable=t.name==='model_executions'?['lease_until','finished_at','result_allowed','usage']:['state','lease_until','finished_at','result_code'],frozen=r=>Object.fromEntries(Object.entries(r).filter(([k])=>!mutable.includes(k)));if(stable(frozen(old))!==stable(frozen(current))||(t.name==='model_executions'?old.finished_at!=null:old.state!=='running')&&stable(old)!==stable(current))fail('accepted attempt or audit was rewritten')}
   }
  }
  const commands=['BEGIN',"SET LOCAL session_replication_role='replica'"],expected=new Map()
  for(const t of before.tables){const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name),allowed=new Map(next.rows.map(r=>[key(r),r]));expected.set(t.schema+'.'+t.name,allowed)
+  if(isMemoryIndex(target.domain,t)){commands.push('DELETE FROM '+table(t));continue}
   if(t.skip||!t.pk.length)continue
   const invalid=t.rows.filter(r=>{const v=allowed.get(key(r));return target.domain==='identity'&&transientIdentity.has(t.name)||!v||v.hash!==r.hash||r.accountId&&removed.has(r.accountId)&&!fences.has(t.name)&&t.name!=='financial_retention_records'&&t.name!=='accounts'})
   if(t.name==='financial_retention_records'&&invalid.some(r=>allowed.has(key(r))))fail('retained financial archive changed')
@@ -173,11 +207,27 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  commands.push('DO $replay$ DECLARE changed bigint; n bigint; rounds integer:=0; BEGIN LOOP changed:=0;'+deletes.map(sql=>sql+';GET DIAGNOSTICS n=ROW_COUNT;changed:=changed+n;').join('')+'EXIT WHEN changed=0;rounds:=rounds+1;IF rounds>1000 THEN RAISE EXCEPTION \'Security replay reference closure exceeded bound\';END IF;END LOOP;END $replay$')
  commands.push('COMMIT');await runtime.sql(target,commands.join(';\n')+';')
  const after=await captureSecurityReplay(runtime,target),kept=new Map(after.tables.map(t=>[t.schema+'.'+t.name,t]));let invalidated=0,preserved=0
+ if(target.domain==='identity')for(const t of latest.tables)if(t.name==='login_policy_head'||t.name==='login_policy_versions'){
+  if(stable(t.rows)!==stable(kept.get(t.schema+'.'+t.name)?.rows))fail('login policy changed during replay')
+ }
+ if(target.domain==='identity')for(const t of latest.tables)if(governanceTables.has(t.name)){
+  const live=t.rows.filter(row=>!removed.has(row.accountId))
+  if(stable(live)!==stable(kept.get(t.schema+'.'+t.name)?.rows))fail('governance record missing after replay')
+ }
+ if(target.domain==='identity')for(const t of latest.tables)if(['account_credentials','account_login_aliases','account_google_emails'].includes(t.name)){
+  const live=t.rows.filter(row=>!removed.has(row.accountId))
+  if(stable(live)!==stable(kept.get(t.schema+'.'+t.name)?.rows))fail('account credential missing after replay')
+  if(t.name!=='account_credentials')continue
+  const invalid=await runtime.query(target,"SELECT 1 AS invalid FROM "+table(t)+" c WHERE NOT EXISTS (SELECT 1 FROM "+ident(t.schema)+".auth_identities i WHERE i.account_id=c.account_id AND i.issuer='urn:elynear:account' AND i.subject=c.subject::text) LIMIT 1")
+  if(invalid.length)fail('account credential mapping missing after replay')
+ }
  for(const t of latest.tables)if(t.name==='play_purchases'||t.name==='play_scan'){
   const restored=kept.get(t.schema+'.'+t.name).safeRows
   if(stable(restored.map(stable).sort())!==stable(t.safeRows.map(stable).sort()))fail('Play erasure fence or reconciliation marker missing')
  }
  for(const t of before.tables){const got=kept.get(t.schema+'.'+t.name),allowed=expected.get(t.schema+'.'+t.name),previous=new Map(t.rows.map(r=>[key(r),r])),current=new Map(got.rows.map(r=>[key(r),r]));for(const r of got.rows){const a=allowed.get(key(r));if(!a||a.hash!==r.hash)fail('old or untrusted row survived');if(r.accountId&&removed.has(r.accountId)&&!fences.has(t.name)&&!['financial_retention_records','accounts'].includes(t.name))fail('deleted account private row survived');if(previous.has(key(r)))preserved++}invalidated+=t.rows.filter(r=>current.get(key(r))?.hash!==r.hash).length}
+ const index=before.tables.find(t=>isMemoryIndex(target.domain,t))
+ if(index&&(await runtime.query(target,'SELECT 1 AS stale FROM '+table(index)+' LIMIT 1')).length)fail('derived memory index survived replay')
  const foreign=before.tables.flatMap(t=>t.skip?[]:t.foreignKeys.map(fk=>'(SELECT count(*) FROM '+table(t)+' r WHERE '+dangling(t,fk)+')')).join('+')||'0'
  const count=(await runtime.query(target,'SELECT ('+foreign+')::text AS dangling_references'))[0];if(!count||String(count.dangling_references)!=='0')fail('foreign reference closure is incomplete')
  return{applied:true,releaseReady:false,scope:'invalidate_old_versions_only',invalidatedRows:invalidated,preservedRows:preserved,deletedAccountCount:removed.size,revocationsCaptured:latest.revocations.length,foreignReferencesClosed:true}

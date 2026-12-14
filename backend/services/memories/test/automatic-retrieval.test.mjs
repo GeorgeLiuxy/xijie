@@ -44,4 +44,9 @@ test('query ranks all authorized history before its 200-candidate bound and reta
  }
  assert.equal((await f.pool.query('SELECT state FROM automatic_memory_entries WHERE id=$1',[obsolete])).rows[0].state,'superseded')
  assert.equal(evidenceTerms(Array.from({length:100},(_,index)=>'token'+index).join(' ')).length,64)
+ // A previous authorization must not occupy all 200 candidates after regrant.
+ f.accounts.get(a.id).aiTextProcessing.authorizationVersion=3
+ await f.pool.query('UPDATE automatic_memory_entries SET ai_authorization_version=3 WHERE id=$1',[target])
+ assert.deepEqual(await store.context(a.id,a.person.id,'无关的合成日常事项'),[])
+ assert.deepEqual((await store.context(a.id,a.person.id,'霁蓝码头')).map(item=>item.id),[target])
 })

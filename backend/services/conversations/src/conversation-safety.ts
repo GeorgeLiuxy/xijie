@@ -31,7 +31,7 @@ const enFrame = /^(?:(?:if|suppose|imagine|for example|quote|translate|yesterday
 export function needsCurrentSelfHarmSupport(text: string): boolean {
   const statements = text.normalize('NFKC')
     .replace(quotations, ' ')
-    .replaceAll('’', "'")
+    .replace(/’/g, "'")
     .toLowerCase()
     .split(statementBoundary)
 

@@ -13,8 +13,9 @@ import { IdentityStore } from "./store.js"
 import { hasTermsCatalog, termsReceipts } from './service-terms.js'
 import {referralExport,eraseReferrals} from './referrals.js'
 import {exportReports,eraseReports} from './content-reports.js'
+import {exportGovernance} from './governance.js'
 
-import { rightsDomains, type RightsConfig } from "./rights-config.js"
+import { rightsDomains, type RightsConfig, type RightsDomain } from "./rights-config.js"
 
 export class RightsError extends Error {
   constructor(
@@ -95,6 +96,33 @@ export const publicRequest = (row: RightsRow) => ({
 })
 
 const notFound = () => new RightsError(404, "NOT_FOUND")
+
+type Principal = { issuer: string; subject: string }
+
+// Keep the accepted scope stable across worker restarts, configuration changes
+// and receipt retries. The progress record need not contain any raw subject.
+function deletionPlan(row: RightsRow, config: RightsConfig, identities: Principal[]) {
+  if (!identities.length) throw new RightsError(409, "DELETION_INCOMPLETE")
+  return {
+    domains: rightsDomains(config),
+    identityDigest: digest(JSON.stringify([row.account_id, row.id, identities.map(i => [i.issuer, i.subject])])),
+  }
+}
+function verifyPlan(row: RightsRow, config: RightsConfig, identities: Principal[]) {
+  const expected = deletionPlan(row, config, identities)
+  const plan = row.progress.plan as Partial<typeof expected> | undefined
+  if (plan !== undefined && (plan?.identityDigest !== expected.identityDigest ||
+      !Array.isArray(plan.domains) || plan.domains.some(d => !expected.domains.includes(d))))
+    throw new RightsError(409, "DELETION_INCOMPLETE")
+  return expected
+}
+
+export function hasErasureReceipt(row: RightsRow, domain: RightsDomain | 'provider') {
+  const receipt = row.progress[domain] as Record<string, unknown> | undefined
+  const timestamp = domain === 'provider' ? receipt?.deletedAt : receipt?.erasedAt
+  return receipt?.requestId === row.id && receipt.accountId === row.account_id &&
+    receipt.domain === domain && typeof timestamp === 'string' && Number.isFinite(Date.parse(timestamp))
+}
 
 /** Static SQL fragments shared by normal erasure and rolling-upgrade reconciliation. */
 function authenticationErasureScope(owner:string,cutoff:string){
@@ -247,6 +275,8 @@ export class RightsStore {
         ).rows[0]
 
         if (input.kind === "delete_account") {
+          const plan = deletionPlan(row, this.config, await this.identities(row.account_id, db))
+          await db.query("UPDATE data_requests SET progress=$2 WHERE id=$1", [row.id, {plan}])
           const receipt = await db.query(
             "SELECT request_id FROM data_request_receipts WHERE receipt_id=$1",
             [input.deletionReceiptId],
@@ -274,6 +304,11 @@ export class RightsStore {
             "DELETE FROM data_exports WHERE request_id IN(SELECT id FROM data_requests WHERE account_id=$1)",
             [session.accountId],
           )
+          // Cut off all devices and previously replayable sign-in responses
+          // even if the queue is delayed or financial reconciliation is pending.
+          await db.query("UPDATE app_sessions SET status='revoked',revoked_at=clock_timestamp(),reauthenticated_at=NULL WHERE account_id=$1 AND status='active'", [session.accountId])
+          if ((await db.query("SELECT to_regclass('account_auth_receipts') AS receipts")).rows[0].receipts)
+            await db.query("DELETE FROM account_auth_receipts WHERE account_id=$1", [session.accountId])
 
           await db.query(
             "INSERT INTO outbox_events(type,schema_version,account_id,aggregate_type,aggregate_id,aggregate_version,occurred_at,request_id,payload) VALUES('AccountAccessRevoked.v1',1,$1,'account',$1,$2,$3,$4,$5)",
@@ -534,6 +569,7 @@ export class RightsStore {
               ).rows,
               ...await referralExport(db,accountId),
               ...await exportReports(db,accountId),
+              ...await exportGovernance(db,accountId),
             }
           : { accountId }
       return {
@@ -590,22 +626,35 @@ export class RightsStore {
     })
   }
 
-  async identities(accountId: string) {
+  private async identities(accountId: string, db: PoolClient) {
     return (
-      await this.pool.query<{ issuer: string; subject: string }>(
-        "SELECT issuer,subject FROM auth_identities WHERE account_id=$1 ORDER BY issuer,subject",
+      await db.query<Principal>(
+        "SELECT issuer,subject FROM auth_identities WHERE account_id=$1 ORDER BY issuer,subject FOR SHARE",
         [accountId],
       )
     ).rows
   }
 
+  async prepareDeletion(row: RightsRow) {
+    return this.tx(async db => {
+      const live = await this.running(db, row)
+      const identities = await this.identities(live.account_id, db)
+      const plan = verifyPlan(live, this.config, identities)
+      // Legacy requests acquire their plan on first execution. Adding a new
+      // domain is allowed, silently dropping a previously required one is not.
+      await db.query("UPDATE data_requests SET progress=$2 WHERE id=$1", [live.id, {...live.progress, plan}])
+      return identities
+    })
+  }
+
   async deletionComplete(row: RightsRow) {
     return this.tx(async (db) => {
       const live = await this.running(db, row)
+      verifyPlan(live, this.config, await this.identities(live.account_id, db))
       if(this.config.giftsUrl&&!live.progress.financialPreflight)throw new RightsError(409,'FINANCIAL_PREFLIGHT_REQUIRED')
       if (
-        [...rightsDomains(this.config), "provider"].some(
-          (domain) => !live.progress[domain],
+        [...rightsDomains(this.config), "provider" as const].some(
+          (domain) => !hasErasureReceipt(live, domain),
         )
       )
         throw new RightsError(409, "DELETION_INCOMPLETE")
@@ -613,7 +662,9 @@ export class RightsStore {
       await db.query('DELETE FROM account_profile_commands WHERE account_id=$1',[row.account_id])
       await db.query('DELETE FROM model_executions WHERE account_id=$1',[row.account_id])
       await db.query('DELETE FROM model_execution_days WHERE account_id=$1',[row.account_id])
+      await db.query('DELETE FROM model_memory_account_days WHERE account_id=$1',[row.account_id])
       await eraseReports(db,row.account_id)
+      await db.query("DELETE FROM governance_actions WHERE account_id=$1",[row.account_id])
       await db.query("DELETE FROM current_consents WHERE account_id=$1", [
         row.account_id,
       ])
@@ -633,6 +684,13 @@ export class RightsStore {
         [row.account_id],
       )
       await this.eraseAuthenticationAdditions(db,row.account_id)
+      if ((await db.query("SELECT to_regclass('account_credentials') AS credentials")).rows[0].credentials) {
+        await db.query('DELETE FROM account_auth_receipts WHERE account_id=$1',[row.account_id])
+        await db.query('DELETE FROM account_credentials WHERE account_id=$1',[row.account_id])
+        await db.query(`UPDATE auth_attempts a SET account_method=NULL WHERE account_method IS NOT NULL AND
+          (EXISTS (SELECT 1 FROM app_sessions s WHERE s.auth_attempt_id=a.id AND s.account_id=$1)
+          OR (a.state<>'completed' AND EXISTS (SELECT 1 FROM app_sessions s WHERE s.id=a.initiating_session_id AND s.account_id=$1)))`,[row.account_id])
+      }
       if (await hasTermsCatalog(db)) {
         await db.query(
           `UPDATE auth_attempts a SET accepted_terms_sha256=NULL WHERE a.accepted_terms_sha256 IS NOT NULL
@@ -845,7 +903,22 @@ export class RightsStore {
       Object.keys(revisions).length !== snapshotsNow.length
     )
       throw new RightsError(409, "EXPORT_STALE")
-    await this.requireRecent(hash, expected)
+    // A cross-service snapshot may outlive the one-minute grant. Recheck
+    // both the session and this exact download authorization before decrypting.
+    await this.identity.withLockedSession(hash, expected, async (db, live) => {
+      await this.recent(db, live)
+      const valid = await db.query(
+        `SELECT 1 FROM data_export_grants g
+          JOIN data_exports e USING(request_id)
+          JOIN data_requests r ON r.id=g.request_id
+          WHERE g.id=$1 AND g.request_id=$2 AND g.session_id=$3 AND r.account_id=$4
+            AND g.expires_at>clock_timestamp() AND e.expires_at>clock_timestamp()
+            AND r.status='completed' AND r.result_expires_at>clock_timestamp()
+            AND e.digest=$5`,
+        [grant, id, live.id, live.accountId, artifact.digest],
+      )
+      if (!valid.rowCount) throw new RightsError(410, "DOWNLOAD_GRANT_EXPIRED")
+    })
     const cipher = createDecipheriv(
       "aes-256-gcm",
       this.config.encryptionKey,

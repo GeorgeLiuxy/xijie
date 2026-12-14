@@ -5,6 +5,7 @@ import type { CaptureRecord, CaptureTransaction } from './mobile/chatCapture'
 export type ChatPhotoIntent = {
   personId: string; conversationId: string; clientMessageId: string; key: string
   metadata: PhotoUploadMetadata; media?: PostPhoto
+  reviewSession?: string; reviewAuthority?: string
 }
 
 /** Exact local cleanup for a positively identified native operation; no services. */
@@ -62,13 +63,49 @@ export class ChatPhotoUpload {
       if (this.intent && (this.intent.key !== capture.operationId || this.intent.clientMessageId !== capture.operationId)) throw new MediaError(409, 'PHOTO_INTENT_PENDING')
       const restored = capture.plan?.photoIntent
       if (this.intent && restored && ['mimeType', 'byteSize', 'sha256'].some(key => this.intent!.metadata[key as keyof PhotoUploadMetadata] !== restored.metadata[key as keyof PhotoUploadMetadata])) throw new MediaError(409, 'PHOTO_INTENT_PENDING')
-      if (restored) this.intent = JSON.parse(JSON.stringify(restored))
+      if (restored) {
+        const reviewSession = this.intent?.reviewSession, reviewAuthority = this.intent?.reviewAuthority
+        this.intent = JSON.parse(JSON.stringify(restored))
+        if (reviewSession && this.intent) Object.assign(this.intent, { reviewSession, reviewAuthority })
+      }
     }
   }
   private current() { if (this.lifetime.signal.aborted || !this.context.live()) throw new DOMException('Canceled', 'AbortError') }
   private async save(intent: ChatPhotoIntent) {
     this.current(); if (this.capture) { await this.capture.photo(intent); this.current() }; this.intent = intent
     try { sessionStorage.setItem(storageKey(this.context.accountId, this.personId), JSON.stringify(intent)) } catch { /* The live operation remains stable. */ }
+  }
+  // Only a definite pending decision can opt in to continuation. This local
+  // marker is consumed before the message attempt, never sent to native code.
+  markReview(waiting: boolean, authority?: string) {
+    this.current()
+    if (!this.intent) return
+    const { reviewSession, reviewAuthority: _authority, ...intent } = this.intent
+    if (!waiting && !reviewSession) return
+    const next = waiting ? { ...intent, reviewSession: this.context.sessionId, reviewAuthority: authority } : intent
+    const key = storageKey(this.context.accountId, this.personId)
+    try {
+      const stored = sessionStorage.getItem(key)
+      if (stored !== JSON.stringify(this.intent)) throw new MediaError(409, 'PHOTO_RETRY_CHANGED')
+      sessionStorage.setItem(key, JSON.stringify(next))
+      if (sessionStorage.getItem(key) !== JSON.stringify(next)) throw new MediaError(503, 'PHOTO_RETRY_STORAGE_UNAVAILABLE')
+    } catch (error) {
+      if (!waiting) throw error
+      return
+    }
+    this.intent = next
+  }
+  async reviewedPhoto() {
+    this.current()
+    const intent = this.intent
+    if (!intent) throw new MediaError(409, 'PHOTO_RETRY_CHANGED')
+    const {mediaId} = await this.media.conversationUploadJournal(intent.metadata, intent.clientMessageId, intent.key)
+    this.current()
+    if (!mediaId || this.intent !== intent || intent.media && intent.media.id !== mediaId) throw new MediaError(409, 'PHOTO_RETRY_CHANGED')
+    const photo = await this.media.describe(mediaId)
+    this.current()
+    if (this.intent !== intent || intent.media && intent.media.version !== photo.version) throw new MediaError(409, 'PHOTO_RETRY_CHANGED')
+    return photo
   }
   async select(file: File) {
     this.current()
@@ -85,20 +122,25 @@ export class ChatPhotoUpload {
   }
   async selectPrepared(photo: PreparedPhoto) {
     this.current(); this.capture?.current()
+    this.markReview(false)
     if (!this.capture || photo.mimeType !== 'image/jpeg' || photo.blob.type !== photo.mimeType || photo.blob.size !== photo.byteSize || photo.byteSize < 1 || photo.byteSize > 1024 * 1024 || !/^[a-f0-9]{64}$/.test(photo.sha256)) throw new MediaError(400, 'INVALID_PHOTO_INPUT')
     const { blob: _blob, ...metadata } = photo
     if (this.intent && (this.intent.metadata.sha256 !== metadata.sha256 || this.intent.metadata.byteSize !== metadata.byteSize || this.intent.metadata.mimeType !== metadata.mimeType)) throw new MediaError(409, 'PHOTO_INTENT_PENDING')
     await this.save(this.intent ?? { personId: this.personId, conversationId: this.conversationId, clientMessageId: this.capture.operationId, key: this.capture.operationId, metadata })
     this.prepared = photo
   }
-  async ready(): Promise<ChatPhotoIntent & { media: PostPhoto }> {
+  async ready(reviewed?: PostPhoto): Promise<ChatPhotoIntent & { media: PostPhoto }> {
     this.current()
+    this.markReview(false)
     const intent = this.intent
     if (!intent) throw new MediaError(400, 'PHOTO_SELECTION_REQUIRED')
     if (intent.media) return intent as ChatPhotoIntent & { media: PostPhoto }
-    const [id] = this.prepared ? await this.media.upload([this.prepared], intent.clientMessageId, intent.key)
-      : await this.media.resumeUpload([intent.metadata], intent.clientMessageId, intent.key)
-    const described = await this.media.describe(id)
+    let described = reviewed
+    if (!described) {
+      const [id] = this.prepared ? await this.media.upload([this.prepared], intent.clientMessageId, intent.key)
+        : await this.media.resumeUpload([intent.metadata], intent.clientMessageId, intent.key)
+      described = await this.media.describe(id)
+    }
     const photo = this.capture ? { id: described.id, version: described.version, mimeType: described.mimeType, byteSize: described.byteSize, width: described.width, height: described.height } : described
     this.current(); await this.save({ ...intent, media: photo }); this.prepared = undefined
     return this.intent as ChatPhotoIntent & { media: PostPhoto }

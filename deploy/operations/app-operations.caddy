@@ -1,0 +1,47 @@
+		# BEGIN elynear-delivery
+		@privacyHelp {
+			method GET
+			path /privacy-help /privacy-help.js /privacy.css
+		}
+		handle @privacyHelp {
+			reverse_proxy 127.0.0.1:8792 {
+				header_up X-Ops-Client {http.request.remote.host}
+				header_up -Authorization
+				header_up -Cookie
+				header_up X-Forwarded-Proto https
+			}
+		}
+		@privacyRequests {
+			method POST
+			path /v1/operations/privacy-requests
+		}
+		handle @privacyRequests {
+			request_body {
+				max_size 4KB
+			}
+			reverse_proxy 127.0.0.1:8792 {
+				header_up X-Ops-Client {http.request.remote.host}
+				header_up -Authorization
+				header_up -Cookie
+				header_up X-Forwarded-Proto https
+			}
+		}
+		@delivery {
+			method POST
+			path /v1/operations/resolve /v1/operations/impression /v1/operations/activity
+		}
+		handle @delivery {
+			request_body {
+				max_size 4KB
+			}
+			reverse_proxy 127.0.0.1:8792 {
+				header_up X-Ops-Client {http.request.remote.host}
+				header_up -Authorization
+				header_up X-Forwarded-Proto https
+				transport http {
+					dial_timeout 1s
+					response_header_timeout 5s
+				}
+			}
+		}
+		# END elynear-delivery

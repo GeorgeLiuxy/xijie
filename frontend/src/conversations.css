@@ -249,6 +249,54 @@
   font-size: 15px;
 }
 .meet-cta svg { width: 15px; height: 15px; }
+.meet-copy .meet-has-draft { display: flex; align-items: center; gap: 5px; color: var(--color-sky-deep); }
+.meet-empty.meet-arrival {
+  padding-block: clamp(12px, 7dvh, 72px) 16px;
+  gap: 10px;
+}
+.meet-home-list { container: meet-list / size; }
+.meet-arrival h2 { font-size: clamp(23px, 6.5vw, 28px); letter-spacing: .035em; }
+.meet-arrival p { max-width: 21em; text-wrap: balance; line-height: 1.8; }
+.meet-arrival .meet-cta { min-height: 48px; border-radius: 30px; padding-inline: 32px; margin-top: 16px; }
+.meet-visit { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; color: var(--color-ink-soft); font-size: 14px; }
+.meet-visit svg { width: 19px; height: 19px; }
+.meet-horizon {
+  position: relative;
+  width: clamp(122px, 23vh, 210px);
+  width: clamp(122px, 23dvh, 210px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  margin-bottom: clamp(18px, 4dvh, 42px);
+  isolation: isolate;
+  box-shadow: 0 21px 32px -18px #2d5ca361, 0 0 38px #64cfff36, 0 0 0 1px #fffe;
+}
+.meet-horizon img { height: 100%; width: 100%; object-fit: cover; border-radius: inherit; transition: transform .3s ease-out; }
+.meet-horizon [data-world=courtyard] { object-position: left; }
+.meet-horizon [data-world=isles] { object-position: right; }
+.meet-horizon::before, .meet-horizon::after {
+  content: ""; position: absolute; inset: 16% -36%;
+  border-radius: 50%; border: 1px solid var(--color-line); opacity: .8;
+  transform: rotate(-16deg); z-index: -1; pointer-events: none;
+}
+.meet-horizon::after { transform: rotate(14deg); opacity: .55; }
+.meet-horizon:active img { transform: scale(.96); }
+@container meet-list (max-height: 480px) {
+  .meet-empty.meet-arrival { padding-top: 14px; gap: 6px; }
+  .meet-horizon { width: 138px; margin-bottom: 12px; }
+  .meet-arrival h2 { font-size: 22px; }
+  .meet-arrival .meet-cta { margin-top: 6px; }
+}
+@media (max-height: 650px) {
+  .meet-empty.meet-arrival { padding-top: 8px; gap: 5px; }
+  .meet-horizon { width: 112px; margin-bottom: 12px; }
+  .meet-arrival .meet-cta { margin-top: 6px; }
+}
+@container meet-list (max-height: 355px) {
+  .meet-empty.meet-arrival { padding-top: 4px; gap: 4px; }
+  .meet-horizon { width: 94px; margin-bottom: 9px; }
+  .meet-arrival .meet-cta { margin-top: 4px; }
+}
+@media (prefers-reduced-motion: reduce) { .meet-horizon img { transition: none; } }
 .meet-empty-link { color: var(--color-sky-deep); text-decoration: underline; text-underline-offset: 4px; }
 .meet-picker-head { display: flex; align-items: center; gap: 13px; padding: 50px 20px 14px; }
 .meet-picker-head h1 { font-size: 22px; }
@@ -274,4 +322,29 @@
 .meet-unread { width: 9px; height: 9px; margin-inline-end: 3px; border-radius: 50%; background: var(--color-sky-deep); }
 .meet-search-toggle:active { background: var(--color-sky-tint); }
 .meet-home-list .meet-row:focus-visible { border-radius: 12px; }
+.today-suggestion {
+  display:flex; align-items:center; gap:0; margin:18px 16px 12px; padding:5px 3px 5px 6px;
+  color:var(--color-ink-soft); border:1px solid var(--ely-stroke); border-radius:20px;
+  background:linear-gradient(100deg,var(--ely-glass),var(--color-paper));
+}
+.today-suggestion button { flex:none; display:grid; place-items:center; min-width:44px; min-height:44px; border-radius:15px; }
+.today-suggestion button:active { background:var(--color-sky-tint); }
+.today-suggestion svg { width:18px; height:18px; }
+.today-suggestion button:last-child svg { width:14px; height:14px; }
+.today-suggestion .today-choice { display:flex; gap:12px; min-width:0; flex:1; text-align:start; padding:4px; }
+.today-choice img { width:56px; height:58px; flex:none; object-fit:cover; border-radius:13px; }
+.today-choice span { flex:1; min-width:0; }
+.today-choice small { display:flex; align-items:center; gap:6px; font-size:12.5px; }
+.today-choice small svg { width:14px; height:14px; flex:none; }
+.today-choice strong { display:block; font:500 16px/1.6 var(--font-serif); color:var(--color-ink); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+@container meet-list (max-width:370px) {
+  .today-suggestion { margin-inline:10px; }
+  .today-suggestion .today-choice { gap:8px; }
+  .today-choice img { width:42px; height:54px; }
+}
+@container meet-list (max-width:327px) {
+  .today-choice img { display:none; }
+  .today-choice small { overflow-wrap:anywhere; }
+  .today-suggestion .today-choice { padding-inline-start:10px; }
+}
 @media (hover: hover) { .meet-search-toggle:hover { background: var(--ely-glass); } }

@@ -422,9 +422,10 @@ public class ChatCapturePlugin extends Plugin {
     @PluginMethod public void getPending(PluginCall call) {
         run(call, () -> {
             fields(call.getData(), "identity,pageId", ""); JSONObject identity = identity(call.getData().getJSONObject("identity"), false); String pageId = id(call.getData().get("pageId"));
+            page(origin());
             JSONObject value; synchronized (lock) { value = journal(); }
-            session(identity);
             if (value == null) { call.resolve(new JSObject().put("pending", false)); return; }
+            session(identity);
             if (!sameIdentity(identity, value.getJSONObject("owner"))) { retire(value); call.resolve(new JSObject().put("pending", false)); return; }
             synchronized (lock) { value = current(value); }
             authorize(value.getJSONObject("owner"), value);
@@ -543,6 +544,11 @@ public class ChatCapturePlugin extends Plugin {
             }
             if (call.getData().has("expectedOwner") || call.getData().has("expectedOperationId")) throw new Failure(400,"INVALID_ARGUMENT");
             run(call, () -> {
+                // An empty journal needs no network probe. Re-read under the lock
+                // after verification before acting on any existing capture.
+                synchronized (lock) {
+                    if (!prefs().contains("pending")) { call.resolve(new JSObject().put("cleared",false)); return; }
+                }
                 session(identity); JSONObject value;
                 synchronized (lock) { value = cleanupJournal(); if (value == null || sameIdentity(identity,value.getJSONObject("owner"))) { call.resolve(new JSObject().put("cleared",false)); return; } value = tombstone(value); }
                 retire(value); call.resolve(new JSObject().put("cleared",true));

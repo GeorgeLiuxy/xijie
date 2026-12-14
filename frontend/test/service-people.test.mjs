@@ -71,6 +71,34 @@ test('structured portrait fields round trip independently from the original stor
  await h.render(randomUUID(),view(p)).save(input);assert.deepEqual(JSON.parse(calls[0].body),{personality:['温和'],life:['清晨散步'],unknowns:[],catchphrase:null});assert.equal(calls[0].headers['If-Match'],'"v1"');h.unmount()
 })
 
+test('a tone-only save verifies the current server value, including an explicit reset to the profile', async () => {
+ const p={...person(),conversationTone:'gentle',personality:['Listens first'],catchphrase:'Take your time'},writes=[]
+ const session=randomUUID()
+ const h=await harness(async(route,init)=>{
+  if(route==='/v1/worlds/'+p.worldId)return json(worlds[0])
+  assert.equal(route,'/v1/persons/'+p.id)
+  assert.equal(init.method,'PATCH')
+  assert.equal(init.headers['X-Xijie-Expected-Session'],session)
+  assert.equal(init.headers['If-Match'],'"v'+p.version+'"')
+  const patch=JSON.parse(init.body)
+  writes.push(patch)
+  // A replay may return a newer profile than the acknowledged write.
+  p.conversationTone=writes.length===3?'quiet':patch.conversationTone
+  p.version++
+  return json(p)
+ })
+ const save=tone=>h.render(session,h.api.displayConfirmedPerson(p,'courtyard',3)).save({conversationTone:tone})
+ await save('witty')
+ assert.equal(h.api.displayConfirmedPerson(p,'courtyard',3).conversationTone,'witty')
+ await save(null)
+ assert.equal(h.api.displayConfirmedPerson(p,'courtyard',3).conversationTone,null)
+ await assert.rejects(save('stern'),error=>error.code==='VERSION_CONFLICT')
+ assert.deepEqual(writes,[{conversationTone:'witty'},{conversationTone:null},{conversationTone:'stern'}])
+ assert.equal(h.log.saved.at(-1).version,p.version)
+ assert.throws(()=>h.api.personProfileInput({conversationTone:'Precise'}),error=>error.code==='INVALID_ARGUMENT')
+ h.unmount()
+})
+
 test('lost acknowledgement retries the same mutation instead of committing a new client intent',async()=>{
  const p=person(),session=randomUUID(),keys=[];let post=0
  const h=await harness(async(route,init)=>{
@@ -81,6 +109,15 @@ test('lost acknowledgement retries the same mutation instead of committing a new
  })
  const managed=h.render(session,view(p));await assert.rejects(()=>managed.move('isles'));assert.equal(h.log.saved.length,0)
  await managed.move('isles');assert.equal(keys[0],keys[1]);assert.equal(h.log.saved[0].world,'isles');h.unmount()
+})
+
+test('world story never renders a revised profile under the previous signature', async () => {
+ const p=person(), session=randomUUID(), signal=new AbortController().signal
+ const h=await harness(async()=>json({...p,displayName:'新的称呼',version:2}))
+ const read=(id,version)=>h.api.readPersonStory(session,id,signal,()=>true,()=>assert.fail(),version)
+ await assert.rejects(read(p.id,1),e=>e.code==='PERSON_CHANGED')
+ await assert.rejects(read(randomUUID(),2),e=>e.code==='INVALID_RESPONSE')
+ assert.equal(await read(p.id,2),p.story)
 })
 
 test('original story uses only the current owner read and drops delayed responses after a scope change', async () => {

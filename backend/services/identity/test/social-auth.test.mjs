@@ -15,28 +15,35 @@ import {NativeAuthStore} from '../dist/native-auth.js'
 test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original session boundary and never links by equal email',async()=>{
  const connectionString=process.env.XIJIE_TEST_DATABASE_URL;if(!connectionString)throw new Error('Isolated database required')
  const admin=new pg.Pool({connectionString}),schema='social_auth_'+randomUUID().replaceAll('-',''),pool=new pg.Pool({connectionString,options:'-c search_path='+schema}),old=process.env.NODE_ENV
- let app,origin,providerOrigin,invalidSignature=false,fixtureFailure,exchangeFailure
+ let app,origin,providerOrigin,invalidSignature=false,fixtureFailure,exchangeFailure,googleEvidence='verified'
  const clientId='synthetic-social-client',clientSecret='synthetic-only-'+randomUUID(),codes=new Map(),keys=generateKeyPairSync('rsa',{modulusLength:2048}),wrong=generateKeyPairSync('rsa',{modulusLength:2048})
  const publicJwk={...keys.publicKey.export({format:'jwk'}),kid:'synthetic-rsa',alg:'RS256',use:'sig'}
  const json=(res,status,data)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(data))}
  const provider=createServer((req,res)=>{void(async()=>{
   const url=new URL(req.url,providerOrigin),issuer=providerOrigin+'/oidc'
-  if(url.pathname.includes('.well-known'))return json(res,200,{issuer,authorization_endpoint:issuer+'/auth',token_endpoint:issuer+'/token',jwks_uri:issuer+'/jwks',response_types_supported:['code'],subject_types_supported:['public'],id_token_signing_alg_values_supported:['RS256'],token_endpoint_auth_methods_supported:['client_secret_basic']})
+  if(url.pathname.includes('.well-known'))return json(res,200,{issuer,authorization_endpoint:issuer+'/auth',token_endpoint:issuer+'/token',userinfo_endpoint:issuer+'/userinfo',jwks_uri:issuer+'/jwks',response_types_supported:['code'],subject_types_supported:['public'],id_token_signing_alg_values_supported:['RS256'],token_endpoint_auth_methods_supported:['client_secret_basic']})
   if(url.pathname==='/oidc/jwks')return json(res,200,{keys:[publicJwk]})
+  if(url.pathname==='/oidc/userinfo'){
+   assert.equal(req.headers.authorization,'Bearer synthetic-access-token')
+   const email='same-synthetic@example.test',id='12345'
+   const identities={google:{userId:id,details:{id,email,rawData:{sub:id,email,email_verified:googleEvidence!=='unverified'}}}}
+   if (googleEvidence==='multiple') identities.apple={userId:'other'}
+   return json(res,200,{sub:googleEvidence==='other-sub'?'other-user':'social:google-synthetic-subject',sso_identities:googleEvidence==='sso'?[{}]:[],identities})
+  }
   if(url.pathname==='/oidc/auth'){
-   const route=url.searchParams.get('direct_sign_in');assert.ok(['social:apple','social:google','social:wechat'].includes(route));assert.equal(url.searchParams.get('scope'),'openid');assert.equal(url.searchParams.get('code_challenge_method'),'S256');assert.equal(url.searchParams.get('prompt'),'login')
+   const route=url.searchParams.get('direct_sign_in');assert.ok(['social:apple','social:google','social:wechat'].includes(route));assert.equal(url.searchParams.get('scope'),route==='social:google'?'openid identities':'openid');assert.equal(url.searchParams.get('code_challenge_method'),'S256');assert.equal(url.searchParams.get('prompt'),'login')
    const code=randomUUID();codes.set(code,{route,nonce:url.searchParams.get('nonce'),challenge:url.searchParams.get('code_challenge')});const callback=new URL('http://127.0.0.1:5184/v1/auth/callback');callback.searchParams.set('state',url.searchParams.get('state'));callback.searchParams.set('code',code);res.writeHead(302,{location:callback.href});return res.end()
   }
   if(url.pathname==='/oidc/token'){
    let body='';for await(const chunk of req)body+=chunk;const fields=new URLSearchParams(body),code=codes.get(fields.get('code'));assert.ok(code);codes.delete(fields.get('code'));assert.deepEqual(Buffer.from(req.headers.authorization.slice(6),'base64').toString().split(':').map(decodeURIComponent),[clientId,clientSecret]);assert.equal(createHash('sha256').update(fields.get('code_verifier')).digest('base64url'),code.challenge)
-   const now=Math.floor(Date.now()/1000),head=Buffer.from(JSON.stringify({alg:'RS256',kid:'synthetic-rsa'})).toString('base64url'),payload=Buffer.from(JSON.stringify({iss:issuer,aud:clientId,sub:code.route+'-synthetic-subject',email:'same-synthetic@example.test',nonce:code.nonce,iat:now,exp:now+300,auth_time:now})).toString('base64url'),data=head+'.'+payload,signature=createSign('RSA-SHA256').update(data).sign(invalidSignature?wrong.privateKey:keys.privateKey).toString('base64url')
+   const now=Math.floor(Date.now()/1000),head=Buffer.from(JSON.stringify({alg:'RS256',kid:'synthetic-rsa'})).toString('base64url'),payload=Buffer.from(JSON.stringify({iss:issuer,aud:clientId,sub:code.route+'-synthetic-subject',email:'same-synthetic@example.test',nonce:code.nonce,iat:now,exp:now+300,auth_time:now,amr:googleEvidence==='password'?['pwd']:['fed']})).toString('base64url'),data=head+'.'+payload,signature=createSign('RSA-SHA256').update(data).sign(invalidSignature?wrong.privateKey:keys.privateKey).toString('base64url')
    return json(res,200,{access_token:'synthetic-access-token',token_type:'Bearer',expires_in:300,scope:'openid',id_token:data+'.'+signature})
   }
   json(res,404,{error:'not_found'})
  })().catch(error=>{fixtureFailure={name:error.name,message:error.message};json(res,500,{error:'synthetic_fixture_failed'})})})
  try{
   process.env.NODE_ENV='test';await new Promise(r=>provider.listen(0,'127.0.0.1',r));providerOrigin='http://127.0.0.1:'+provider.address().port
-  await admin.query('CREATE SCHEMA '+schema);for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','038_service_terms.sql','039_elynear_terms.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
+  await admin.query('CREATE SCHEMA '+schema);for(const file of ['001_identity.sql','002_consents.sql','003_embedded_auth.sql','004_ai_text_processing.sql','005_data_rights.sql','025_social_auth_attempts.sql','026_native_auth_handoff.sql','029_google_social_auth.sql','038_service_terms.sql','039_elynear_terms.sql','041_account_credentials.sql','049_google_account_link.sql'])await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
   const config={issuer:new URL(providerOrigin+'/oidc'),clientId,clientSecret,callbackUrl:'http://127.0.0.1:5184/v1/auth/callback',origin:'http://127.0.0.1:5184',clientRegistrationKey:'web-social-test',secure:false,socialProviders:{apple:true,google:true,wechat:true},nativeHandoffEnabled:false}
   const store=new IdentityStore(pool),oidc=await createOidcProvider(config),exchange=oidc.exchange.bind(oidc);oidc.exchange=async(...args)=>{try{return await exchange(...args)}catch(error){exchangeFailure={name:error.name,code:error.code,message:error.message,cause:error.cause?.code};throw error}};app=await NestFactory.create(IdentityModule.register(config,store,oidc,new ConsentStore(pool,store),undefined,undefined,undefined,undefined,new NativeAuthStore(pool,store,oidc,config)),{logger:false,abortOnError:false});app.use(identityHeaders);app.useGlobalFilters(new IdentityErrors());await app.listen(0,'127.0.0.1');origin=await app.getUrl()
   const caps=await(await fetch(origin+'/v1/auth/providers')).json();assert.deepEqual(caps.data,[{id:'apple',enabled:true,nativeHandoffEnabled:false},{id:'google',enabled:true,nativeHandoffEnabled:false},{id:'wechat',enabled:true,nativeHandoffEnabled:false}])
@@ -53,6 +60,13 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   async function complete(attempt){const upstream=await fetch(attempt.body.data.authorizationUrl,{redirect:'manual'});assert.equal(upstream.status,302);const target=new URL(upstream.headers.get('location'));return fetch(origin+target.pathname+target.search,{headers:{Cookie:attempt.cookie},redirect:'manual'})}
   const signed=await complete(apple);assert.equal(signed.headers.get('location'),'/?auth=success',JSON.stringify({fixtureFailure,exchangeFailure}));assert.ok(signed.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
   assert.equal((await complete(await begin('wechat'))).headers.get('location'),'/?auth=success');assert.equal((await complete(await begin('google'))).headers.get('location'),'/?auth=success');assert.equal((await pool.query('SELECT count(*)::integer AS n FROM accounts')).rows[0].n,3,'same email never merges verified subjects')
+  for (const missingProof of ['unverified','multiple','sso','password','other-sub']) {
+    googleEvidence=missingProof
+    const denied=await complete(await begin('google'))
+    assert.equal(denied.headers.get('location'),'/?auth=failed')
+    assert.ok(!denied.headers.getSetCookie().some(v=>v.startsWith('xijie_dev_session=')))
+  }
+  googleEvidence='verified'
   const originalSession=signed.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_session=')).split(';')[0],originalCookies=apple.cookie+'; '+originalSession,originalCurrent=(await(await fetch(origin+'/v1/sessions/current',{headers:{Cookie:originalCookies}})).json()).data
   const history=await fetch(origin+'/v1/accounts/me/terms-receipts',{headers:{Cookie:originalCookies,'X-Xijie-Expected-Session':originalCurrent.id}})
   assert.equal(history.status,200);assert.equal((await history.json()).data[0].body,body)

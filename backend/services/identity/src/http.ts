@@ -11,16 +11,17 @@ import { sendPublicPolicyPage } from './public-policy-page.js'
 import { EmbeddedAuth, EmbeddedError } from './embedded.js'
 import type { OidcProvider } from './oidc.js'
 import { termsReceipts } from './service-terms.js'
-import { IdentityStore, StoreError } from './store.js'
+import { IdentityStore, StoreError, type ClientPurpose } from './store.js'
 import { RightsError, RightsStore, type CreateRequest } from './rights.js'
 import { RightsDependencies } from './rights-provider.js'
 import { RightsEngine } from './rights-engine.js'
 import { Readable } from 'node:stream'
 import {ReferralError,ReferralsStore} from './referrals.js'
 import {ContentReportsModule} from './content-reports-http.js'
+import { GovernanceStore } from './governance.js'
 import {ReportError} from './content-reports.js'
 import {AccountProfileStore,AccountProfileError,accountProfileInput} from './account-profile.js'
-import {ModelExecutionStore,ModelExecutionError,modelPurposes,directChatModelAvailable,type ModelService} from './model-execution.js'
+import {ModelExecutionStore,ModelExecutionError,modelPurposes,directChatModelAvailable,conversationModelAvailability,type ModelService} from './model-execution.js'
 import {isModelAttemptUsage} from '../../../runtime/model-execution.mjs'
 import { CallInterestError, CallInterestStore, callInterestInput } from './call-interests.js'
 import {NativeAuthStore,NativeAuthError} from './native-auth.js'
@@ -28,6 +29,9 @@ import {PasswordAuth} from './password.js'
 import { accountPhoneNumber } from './phone-number.js'
 import {PasswordError} from './password-provider.js'
 import {NativeWechatAuth} from './native-wechat.js'
+import { LoginPolicyError, LoginPolicyStore, loginPlatformScope } from './login-policy.js'
+import { AccountAuth } from './account-auth.js'
+import { AccountSessions } from './account-sessions.js'
 
 const CONFIG = Symbol('IdentityConfig')
 const OIDC = Symbol('OidcProvider')
@@ -46,7 +50,7 @@ class ApiError extends Error {
 const invalid = () => new ApiError(400, 'INVALID_ARGUMENT', 'The authentication request is invalid.')
 function acceptedTerms(input: Record<string, unknown>): string | undefined {
   if (input.acceptedTerms === undefined) return undefined
-  if (input.purpose === 'reauthenticate' || typeof input.acceptedTerms !== 'string' || !/^[a-f0-9]{64}$/.test(input.acceptedTerms)) throw invalid()
+  if (input.purpose === 'reauthenticate' || input.purpose === 'link_google' || typeof input.acceptedTerms !== 'string' || !/^[a-f0-9]{64}$/.test(input.acceptedTerms)) throw invalid()
   return input.acceptedTerms
 }
 const unauthorized = () => new ApiError(401, 'UNAUTHENTICATED', 'Sign in to continue.')
@@ -104,11 +108,16 @@ function consentInput(body: unknown): ConsentInput {
   throw invalid()
 }
 
-export function identityHeaders(_request: Request, response: Response, next: () => void) {
+export function identityHeaders(request: Request, response: Response, next: () => void) {
   response.setHeader('X-Request-Id', randomUUID())
   response.setHeader('Cache-Control', 'no-store')
   response.setHeader('Referrer-Policy', 'no-referrer')
-  next()
+  const platform = request.get('X-Xijie-Platform')
+  if (platform !== undefined && !['android', 'ios', 'web'].includes(platform)) {
+    response.status(400).json({ error: { code: 'INVALID_ARGUMENT', message: 'Unsupported platform.' } })
+    return
+  }
+  loginPlatformScope(platform, next)
 }
 
 @Catch()
@@ -120,6 +129,7 @@ export class IdentityErrors implements ExceptionFilter {
     const requestId = response.getHeader('X-Request-Id')
     let problem = new ApiError(500, 'INTERNAL_ERROR', 'The identity service could not complete the request.')
     if (error instanceof ApiError) problem = error
+    else if (error instanceof LoginPolicyError) problem = new ApiError(error.status, error.code, error.message)
     else if (error instanceof EmbeddedError) {
       problem = new ApiError(error.status, error.code, 'The sign-in request could not be completed.', error.retryAfter ? { retryAfter: error.retryAfter } : undefined)
       if (error.retryAfter) response.setHeader('Retry-After', error.retryAfter)
@@ -136,6 +146,7 @@ export class IdentityErrors implements ExceptionFilter {
       if(error.code==='AUTH_RATE_LIMITED'){response.setHeader('Retry-After','600');response.status(429).json({error:{code:error.code,message:'Please wait before starting another sign-in.',details:{retryAfter:600}}});return}
       if (error.code === 'TERMS_CHANGED') problem = new ApiError(412, error.code, 'Review the current Terms of Service before signing in.')
       else if (error.code === 'UNAUTHENTICATED') problem = unauthorized()
+      else if (error.code === 'REAUTHENTICATION_REQUIRED' || error.code === 'AUTH_GOOGLE_TRIAL_UNAVAILABLE') problem = new ApiError(403,error.code,'This sign-in is unavailable for this session.')
       else problem = new ApiError(409, error.code, 'The authentication request no longer matches the current session.')
     } else if (error instanceof HttpException && error.getStatus() < 500) {
       problem = error.getStatus() === 404 ? new ApiError(404, 'NOT_FOUND', 'This endpoint was not found.') : invalid()
@@ -160,6 +171,8 @@ class IdentityController {
     @Optional() @Inject(NativeAuthStore) private readonly native?:NativeAuthStore,
     @Optional() @Inject(PasswordAuth) private readonly passwords?:PasswordAuth,
     @Optional() @Inject(NativeWechatAuth) private readonly wechat?:NativeWechatAuth,
+    @Optional() @Inject(LoginPolicyStore) private readonly loginPolicy?: LoginPolicyStore,
+    @Optional() @Inject(AccountAuth) private readonly accounts?: AccountAuth,
   ) {}
 
   private writeCookie(response: Response, kind: 'session' | 'browser' | 'native_browser', value: string, maxAge: number) {
@@ -222,6 +235,7 @@ class IdentityController {
         !['sign_in','switch','reauthenticate'].includes(String(input.purpose))) throw invalid()
     if (input.purpose==='reauthenticate'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if (request.get('X-Xijie-Expected-Session') !== undefined || input.purpose !== 'sign_in') await activeSession(this.config, this.store, request)
+    await this.loginPolicy?.allow('sms', input.purpose)
     if (!(await this.passwordService().policy()).smsEnabled) throw new ApiError(503, 'AUTH_PROVIDER_UNAVAILABLE', 'Phone sign-in is not configured.')
     const browser = readCookie(this.config, request, 'browser') ?? token()
     // Persist browser binding even when provider delivery fails, so retries cannot bypass recipient/browser throttles.
@@ -251,7 +265,21 @@ class IdentityController {
   }
 
   @Get('auth/providers')
-  async authProviders(){return{data:(['apple','google','wechat'] as const).map(id=>({id,enabled:this.config.socialProviders?.[id]===true,nativeHandoffEnabled:this.config.nativeHandoffEnabled===true&&!!this.native,...(id==='wechat'&&this.wechat?{nativeSdkEnabled:this.wechat.enabled}:{})}))}}
+  async authProviders(@Req() request: Request, @Res({passthrough:true}) response: Response) {
+    const v2 = request.get('X-Xijie-Login-Version') === '2'
+    if (v2 && this.accounts && !readCookie(this.config,request,'browser')) {
+      this.writeCookie(response,'browser',token(),86400)
+    }
+    const market = request.get('X-Xijie-Market')
+    const loginPolicy = await this.loginPolicy?.forClient(v2, v2 && (market === 'global' || market === 'mainland') ? market : undefined)
+    const data = (['apple','google','wechat'] as const).map(id => ({
+      id, enabled: this.config.socialProviders?.[id] === true && (!loginPolicy || loginPolicy.channels.includes(id)),
+      nativeHandoffEnabled: this.config.nativeHandoffEnabled === true && !!this.native,
+      ...(id === 'google' && this.native?.googleEnabled && market==='global' && request.get('X-Xijie-Platform')==='android' ? {nativeSdkEnabled:true} : {}),
+      ...(id === 'wechat' && this.wechat ? {nativeSdkEnabled:this.wechat.enabled} : {}),
+    }))
+    return {data, ...(loginPolicy ? {meta: {loginPolicy}} : {})}
+  }
 
   private passwordService(){if(!this.passwords)throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE');return this.passwords}
   private passwordScope(request:Request){const browser=readCookie(this.config,request,'browser'),session=readCookie(this.config,request,'session'),expected=request.get('X-Xijie-Expected-Session');if(!browser)throw new PasswordError(404,'NOT_FOUND');if(expected!==undefined&&!UUID.test(expected))throw invalid();return{browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:expected}}
@@ -263,13 +291,43 @@ class IdentityController {
   }
   private passwordValue(value:unknown){if(typeof value!=='string'||value.length<1||value.length>4096)throw invalid();return value}
   @Get('auth/password-policy')
-  async passwordPolicy(@Req()request:Request){if(Object.keys(request.query).length)throw invalid();return{data:await this.passwordService().policy()}}
+  async passwordPolicy(@Req()request:Request){
+    if(Object.keys(request.query).length)throw invalid()
+    return {data: this.loginPolicy ? await this.loginPolicy.phone() : await this.passwordService().policy()}
+  }
   @Get('accounts/me/authentication')
-  async authenticationMethods(@Req()request:Request){if(Object.keys(request.query).length)throw invalid();const session=readCookie(this.config,request,'session'),expected=request.get('X-Xijie-Expected-Session');if(!session||!expected||!UUID.test(expected))throw unauthorized();return{data:await this.passwordService().authentication(digest(session),expected)}}
+  async authenticationMethods(@Req()request:Request){
+    if(Object.keys(request.query).length)throw invalid()
+    const {hash,expected}=this.referralSession(request)
+    const account = await this.accounts?.authentication(hash,expected)
+    return {data:account ?? await this.passwordService().authentication(hash,expected)}
+  }
+
+  @Post('auth/account/:action') @HttpCode(200)
+  async accountAction(@Req() request:Request,@Res({passthrough:true}) response:Response,
+    @Param('action') action:string,@Body() body:unknown) {
+    this.assertOrigin(request)
+    if (!this.accounts) throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE')
+    if (Object.keys(request.query).length || !request.is('application/json')) throw invalid()
+    const key = this.referralKey(request)
+    const browser = readCookie(this.config,request,'browser') ?? token()
+    const current = readCookie(this.config,request,'session')
+    const expected = request.get('X-Xijie-Expected-Session')
+    if (expected!==undefined && !UUID.test(expected)) throw invalid()
+    this.writeCookie(response,'browser',browser,86400)
+    const {session,...data} = await this.accounts.run(action,body,{
+      key,expected,browserHash:digest(browser),sessionHash:current?digest(current):null,
+        locale:request.acceptsLanguages('en','zh') === 'zh' ? 'zh-CN' : 'en',
+      requestId:String(response.getHeader('X-Request-Id')),
+    })
+    if (session) this.writeCookie(response,'session',session,SESSION_SECONDS)
+    return {data}
+  }
   @Post('auth/password-attempts') @HttpCode(200)
   async passwordAttempt(@Req()request:Request,@Res({passthrough:true})response:Response,@Body()body:unknown){
     this.assertOrigin(request);const input=this.passwordInput(body,['dial','phone','password','purpose','acceptedTerms']),phone=this.passwordPhone(input),password=this.passwordValue(input.password),key=this.referralKey(request)
     if(input.purpose!=='sign_in'&&input.purpose!=='switch')throw invalid()
+    await this.loginPolicy?.allow('password', input.purpose)
     if(input.purpose==='switch'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if(input.purpose==='switch'||request.get('X-Xijie-Expected-Session')!==undefined)await activeSession(this.config,this.store,request)
     const browser=readCookie(this.config,request,'browser')??token();this.writeCookie(response,'browser',browser,86400)
@@ -282,6 +340,7 @@ class IdentityController {
     if(input.purpose!=='manage'&&input.purpose!=='reset')throw invalid();if(input.purpose==='manage'&&Object.keys(input).length!==1)throw invalid()
     const phone=input.purpose==='reset'?this.passwordPhone(input):undefined
     if(input.purpose==='manage'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
+    await this.loginPolicy?.allow(input.purpose === 'manage' ? 'password' : 'reset', input.purpose)
     const browser=readCookie(this.config,request,'browser')??token();this.writeCookie(response,'browser',browser,86400)
     const session=readCookie(this.config,request,'session');return{data:await this.passwordService().start({browserHash:digest(browser),sessionHash:session?digest(session):null,expectedSessionId:request.get('X-Xijie-Expected-Session'),purpose:input.purpose,phone,key})}
   }
@@ -299,24 +358,37 @@ class IdentityController {
     this.assertOrigin(request);if(!this.native||this.config.nativeHandoffEnabled!==true)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE')
     if(!body||typeof body!=='object'||Array.isArray(body))throw invalid()
     const v=body as Record<string,unknown>,key=request.get('Idempotency-Key'),expected=request.get('X-Xijie-Expected-Session')
-    if(Object.keys(v).some(k=>!['provider','purpose','verifierChallenge','launchProof','transport','acceptedTerms'].includes(k))||Object.keys(v).length<4||!key||!UUID.test(key)||!['apple','google','wechat'].includes(String(v.provider))||!['sign_in','switch','reauthenticate'].includes(String(v.purpose))||typeof v.verifierChallenge!=='string'||!/^[a-f0-9]{64}$/.test(v.verifierChallenge)||typeof v.launchProof!=='string'||!PROOF.test(v.launchProof)||v.transport!==undefined&&!['browser','wechat_sdk'].includes(String(v.transport)))throw invalid()
-    const provider=v.provider as 'apple'|'google'|'wechat',purpose=v.purpose as 'sign_in'|'switch'|'reauthenticate'
-    const transport=(v.transport??'browser') as 'browser'|'wechat_sdk'
+    if(Object.keys(v).some(k=>!['provider','purpose','verifierChallenge','launchProof','transport','acceptedTerms'].includes(k))||Object.keys(v).length<4||!key||!UUID.test(key)||!['apple','google','wechat'].includes(String(v.provider))||!['sign_in','switch','reauthenticate','link_google'].includes(String(v.purpose))||typeof v.verifierChallenge!=='string'||!/^[a-f0-9]{64}$/.test(v.verifierChallenge)||typeof v.launchProof!=='string'||!PROOF.test(v.launchProof)||v.transport!==undefined&&!['browser','wechat_sdk','google_sdk'].includes(String(v.transport)))throw invalid()
+    const provider=v.provider as 'apple'|'google'|'wechat',purpose=v.purpose as ClientPurpose
+    if(purpose==='link_google'&&provider!=='google')throw invalid()
+    const transport=(v.transport??'browser') as 'browser'|'wechat_sdk'|'google_sdk'
+    if(transport==='google_sdk' && (provider!=='google' || !['sign_in','switch'].includes(purpose) || request.get('X-Xijie-Platform')!=='android'))throw invalid()
     if(transport==='wechat_sdk'&&provider!=='wechat')throw invalid()
     if(transport==='wechat_sdk'&&!this.wechat?.enabled)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE')
     if(this.config.socialProviders?.[provider]!==true)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE')
+    await this.loginPolicy?.allow(provider, purpose, true)
     if(purpose!=='sign_in'&&!expected)throw unauthorized()
     if(expected!==undefined||purpose!=='sign_in')await activeSession(this.config,this.store,request)
     const browser=readCookie(this.config,request,'browser')??token(),session=readCookie(this.config,request,'session'),state=token(),nonce=token(),verifier=token()
-    const draft={id:randomUUID(),acceptedTerms:acceptedTerms(v),browserHash:digest(browser),sessionHash:session?digest(session):null,clientRegistrationKey:this.config.clientRegistrationKey,key,purpose,provider,stateHash:digest(state),nonce,verifier,authorizationUrl:await this.oidc.authorize({state,nonce,verifier,fresh:true,...(transport==='browser'?{provider}:{})}),expiresAt:new Date(Date.now()+ATTEMPT_SECONDS*1000)},extra={expectedSessionId:expected,verifierChallenge:v.verifierChallenge,launchProof:v.launchProof,transport}
-    const result=transport==='wechat_sdk'?await this.wechat!.start(draft,extra):await this.native.start(draft,extra)
+    const draft={id:randomUUID(),acceptedTerms:acceptedTerms(v),browserHash:digest(browser),sessionHash:session?digest(session):null,clientRegistrationKey:this.config.clientRegistrationKey,key,purpose,provider,stateHash:digest(state),nonce,verifier,authorizationUrl:transport==='google_sdk'?this.config.origin:await this.oidc.authorize({state,nonce,verifier,fresh:true,...(transport==='browser'?{provider}:{})}),expiresAt:new Date(Date.now()+ATTEMPT_SECONDS*1000)},extra={expectedSessionId:expected,verifierChallenge:v.verifierChallenge,launchProof:v.launchProof,transport}
+    const result=transport==='wechat_sdk'?await this.wechat!.start(draft,{...extra,transport}):await this.native.start(draft,extra)
     this.writeCookie(response,'browser',browser,24*60*60);return{data:result}
   }
-  private nativeWechatScope(request:Request){const browser=readCookie(this.config,request,'browser'),session=readCookie(this.config,request,'session'),expectedSessionId=request.get('X-Xijie-Expected-Session');if(!browser)throw new NativeAuthError(403,'AUTH_RESTART_REQUIRED');if(expectedSessionId!==undefined&&!UUID.test(expectedSessionId))throw invalid();return{browserHash:digest(browser),sessionHash:session?digest(session):undefined,expectedSessionId,key:this.referralKey(request)}}
+  private nativeSdkScope(request:Request){const browser=readCookie(this.config,request,'browser'),session=readCookie(this.config,request,'session'),expectedSessionId=request.get('X-Xijie-Expected-Session');if(!browser)throw new NativeAuthError(403,'AUTH_RESTART_REQUIRED');if(expectedSessionId!==undefined&&!UUID.test(expectedSessionId))throw invalid();return{browserHash:digest(browser),sessionHash:session?digest(session):undefined,expectedSessionId,key:this.referralKey(request)}}
+  @Post('auth/native-google/:id/complete') @HttpCode(200)
+  async completeNativeGoogle(@Req()request:Request,@Param('id')id:string,@Body()body:unknown){
+    this.assertOrigin(request)
+    if(!this.native?.googleEnabled || !this.config.socialProviders.google)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE')
+    const input=this.passwordInput(body,['idToken','verifier'])
+    if(!UUID.test(id)||!request.is('application/json')||request.get('X-Xijie-Platform')!=='android'||
+        typeof input.idToken!=='string'||input.idToken.length>8192||!/^[-a-zA-Z0-9_]+[.][-a-zA-Z0-9_]+[.][-a-zA-Z0-9_]+$/.test(input.idToken)||
+        typeof input.verifier!=='string'||!PROOF.test(input.verifier))throw invalid()
+    return {data:await this.native.completeGoogle(id.toLowerCase(),{...this.nativeSdkScope(request),idToken:input.idToken,verifier:input.verifier})}
+  }
   @Post('auth/native-wechat/:id/launch') @HttpCode(200)
-  async launchNativeWechat(@Req()request:Request,@Param('id')id:string,@Body()body:unknown){this.assertOrigin(request);if(!this.wechat?.enabled)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE');const input=this.passwordInput(body,['launchProof']);if(!UUID.test(id)||typeof input.launchProof!=='string'||!PROOF.test(input.launchProof))throw invalid();return{data:await this.wechat.launch(id.toLowerCase(),{...this.nativeWechatScope(request),launchProof:input.launchProof})}}
+  async launchNativeWechat(@Req()request:Request,@Param('id')id:string,@Body()body:unknown){this.assertOrigin(request);if(!this.wechat?.enabled)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE');const input=this.passwordInput(body,['launchProof']);if(!UUID.test(id)||typeof input.launchProof!=='string'||!PROOF.test(input.launchProof))throw invalid();return{data:await this.wechat.launch(id.toLowerCase(),{...this.nativeSdkScope(request),launchProof:input.launchProof})}}
   @Post('auth/native-wechat/:id/complete') @HttpCode(200)
-  async completeNativeWechat(@Req()request:Request,@Res({passthrough:true})response:Response,@Param('id')id:string,@Body()body:unknown){this.assertOrigin(request);if(!this.wechat?.enabled)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE');const input=this.passwordInput(body,['code','state','verifier']);if(!UUID.test(id)||typeof input.code!=='string'||!input.code||input.code.length>2048||/[^\x21-\x7e]/.test(input.code)||typeof input.state!=='string'||!PROOF.test(input.state)||typeof input.verifier!=='string'||!PROOF.test(input.verifier))throw invalid();return{data:await this.wechat.complete(id.toLowerCase(),{...this.nativeWechatScope(request),code:input.code,state:input.state,verifier:input.verifier,requestId:String(response.getHeader('X-Request-Id'))})}}
+  async completeNativeWechat(@Req()request:Request,@Res({passthrough:true})response:Response,@Param('id')id:string,@Body()body:unknown){this.assertOrigin(request);if(!this.wechat?.enabled)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE');const input=this.passwordInput(body,['code','state','verifier']);if(!UUID.test(id)||typeof input.code!=='string'||!input.code||input.code.length>2048||/[^\x21-\x7e]/.test(input.code)||typeof input.state!=='string'||!PROOF.test(input.state)||typeof input.verifier!=='string'||!PROOF.test(input.verifier))throw invalid();return{data:await this.wechat.complete(id.toLowerCase(),{...this.nativeSdkScope(request),code:input.code,state:input.state,verifier:input.verifier,requestId:String(response.getHeader('X-Request-Id'))})}}
   @Get('auth/native-launch/:id')
   async launchNative(@Req()request:Request,@Res()response:Response,@Param('id')id:string,@Query('proof')proof:unknown){
     if(!this.native||!UUID.test(id)||typeof proof!=='string'||!PROOF.test(proof)||Object.keys(request.query).length!==1)throw invalid()
@@ -347,6 +419,7 @@ class IdentityController {
     if (input.returnRouteKey !== undefined && input.returnRouteKey !== 'home') throw invalid()
     if(input.provider!==undefined&&!['apple','google','wechat'].includes(String(input.provider)))throw invalid()
     if(input.provider!==undefined&&this.config.socialProviders?.[input.provider as 'apple'|'google'|'wechat']!==true)throw new ApiError(503,'AUTH_PROVIDER_UNAVAILABLE','This sign-in method is unavailable.')
+    await this.loginPolicy?.allow(input.provider, input.purpose)
 
     if(input.purpose!=='sign_in'&&!request.get('X-Xijie-Expected-Session'))throw unauthorized()
     if (input.purpose === 'reauthenticate' && !input.provider) throw unauthorized()
@@ -406,7 +479,7 @@ class IdentityController {
     try {
       principal = await this.oidc.exchange(callback, {
         state, nonce: attempt.nonce, verifier: attempt.verifier,
-        freshSince: attempt.purpose !== 'sign_in' ? attempt.createdAt : undefined,
+        google: attempt.google, freshSince: attempt.google || attempt.purpose !== 'sign_in' ? attempt.createdAt : undefined,
       })
     } catch {
       await markFailed()
@@ -418,10 +491,13 @@ class IdentityController {
       browserHash, attemptId: attempt.id, claimId, sessionHash: digest(session),
       requestId: String(response.getHeader('X-Request-Id')),
       principal: {
-        issuer: principal.issuer, subject: principal.subject,
+        issuer: principal.issuer, subject: principal.subject, google:principal.google,
         authenticatedAt: principal.authTime === undefined ? new Date() : new Date(principal.authTime * 1000),
         authenticationTimeVerified:Number.isSafeInteger(principal.authTime),
       },
+    }).catch(async error=>{
+      if (error instanceof StoreError && attempt.google) { await markFailed();return false }
+      throw error
     })
     if (!accepted) return redirect('failed')
     if (attempt.purpose !== 'reauthenticate') this.writeCookie(response, 'session', session, SESSION_SECONDS)
@@ -439,6 +515,21 @@ class IdentityController {
     if (state === 'missing') throw new ApiError(404, 'NOT_FOUND', 'The authentication attempt was not found.')
     if (state === 'completed') throw new ApiError(409, 'CONFLICT', 'Authentication has already completed.')
     if(browser)await this.native?.cancel(digest(browser),id.toLowerCase())
+  }
+
+  @Get('sessions/devices')
+  async devices(@Req()request:Request) {
+    if (Object.keys(request.query).length) throw invalid()
+    const {hash,expected} = this.referralSession(request)
+    return {data:await new AccountSessions(this.store).list(hash,expected)}
+  }
+
+  @Delete('sessions/devices/:id') @HttpCode(200)
+  async revokeDevice(@Req()request:Request,@Param('id') id:string) {
+    this.assertOrigin(request)
+    if (Object.keys(request.query).length || !UUID.test(id)) throw invalid()
+    const {hash,expected} = this.referralSession(request)
+    return {data:await new AccountSessions(this.store).revoke(hash,expected,id)}
   }
 
   @Get('sessions/current')
@@ -507,12 +598,12 @@ class IdentityController {
 
   @Get('policies/privacy')
   async publicPrivacy(@Query('locale') locale: unknown, @Res() response: Response) {
-    sendPublicPolicyPage(response, 'privacy', policyLocale(locale), await this.consents.publicPrivacyNotice())
+    sendPublicPolicyPage(response, 'privacy', policyLocale(locale), await this.consents.publicPrivacyNotice(), !!this.rights)
   }
 
   @Get('policies/delete-account')
   async publicDeletion(@Query('locale') locale: unknown, @Res() response: Response) {
-    sendPublicPolicyPage(response, 'delete-account', policyLocale(locale), await this.consents.publicPrivacyNotice())
+    sendPublicPolicyPage(response, 'delete-account', policyLocale(locale), await this.consents.publicPrivacyNotice(), !!this.rights)
   }
 
   @Get('policies/:id/:version')
@@ -591,7 +682,23 @@ class InternalIdentityController {
     @Optional() @Inject(RightsStore) private readonly rights?:RightsStore,
     @Optional() @Inject(ReferralsStore) private readonly referrals?:ReferralsStore,
     @Optional() @Inject(ModelExecutionStore) private readonly models?:ModelExecutionStore,
+    @Optional() @Inject(LoginPolicyStore) private readonly loginPolicy?: LoginPolicyStore,
+    @Optional() @Inject(GovernanceStore) private readonly governance?: GovernanceStore,
   ) {}
+
+  private policyAdmin(request: Request) {
+    if (!this.loginPolicy || request.get('Origin') || Object.keys(request.query).length) throw new ApiError(404, 'NOT_FOUND', 'Not found.')
+    this.loginPolicy.authorize(request.get('Authorization'))
+    return this.loginPolicy
+  }
+  @Get('login-policy')
+  async readLoginPolicy(@Req() request: Request) {
+    return {data: await this.policyAdmin(request).admin()}
+  }
+  @Post('login-policy') @HttpCode(200)
+  async publishLoginPolicy(@Req() request: Request, @Body() body: unknown) {
+    return {data: await this.policyAdmin(request).publish(body)}
+  }
 
   private authorize(request: Request, accountContext = false) {
     const allowed = accountContext
@@ -661,7 +768,9 @@ class InternalIdentityController {
     this.authorize(request)
     const active = await activeSession(this.config, this.store, request)
     const authorizations = await this.consents.authorizations(active.accountId)
-    return { data: { accountId: active.accountId, sessionId: active.id, expiresAt: active.expiresAt.toISOString(), ...authorizations } }
+    const enforcement = this.governance ? await this.governance.enforcement(active.accountId) : undefined
+    return { data: { accountId: active.accountId, sessionId: active.id, expiresAt: active.expiresAt.toISOString(), ...authorizations,
+      ...(enforcement ? { enforcement } : {}) } }
   }
 
   @Get('data-requests/:id/context')
@@ -674,15 +783,13 @@ class InternalIdentityController {
     const account = await this.store.accountContext(id.toLowerCase())
     if (!account) throw new ApiError(404, 'NOT_FOUND', 'The requested account was not found.')
     const grants = await this.consents.authorizations(account.accountId)
-    return { data: { ...account, ...grants, ...(grants.directTextProcessing ? {
-      directChatModelAvailable: directChatModelAvailable(account.accountId),
-    } : {}) } }
+    return { data: { ...account, ...grants, ...conversationModelAvailability(account.accountId, !!grants.directTextProcessing) } }
   }
 }
 
 @Module({})
 export class IdentityModule {
-  static register(config: IdentityConfig, store: IdentityStore, oidc: OidcProvider, consents: ConsentStore, embedded?: EmbeddedAuth,rights?:RightsStore,referrals?:ReferralsStore,models?:ModelExecutionStore,native?:NativeAuthStore,passwords?:PasswordAuth,wechat?:NativeWechatAuth): DynamicModule {
+  static register(config: IdentityConfig, store: IdentityStore, oidc: OidcProvider, consents: ConsentStore, embedded?: EmbeddedAuth,rights?:RightsStore,referrals?:ReferralsStore,models?:ModelExecutionStore,native?:NativeAuthStore,passwords?:PasswordAuth,wechat?:NativeWechatAuth, loginPolicy?:LoginPolicyStore, accounts?:AccountAuth): DynamicModule {
     return {
       module: IdentityModule, imports:[ContentReportsModule.register(store,config.origin)],controllers: [IdentityController, InternalIdentityController],
       providers: [
@@ -697,6 +804,8 @@ export class IdentityModule {
         ...(native ? [{provide:NativeAuthStore,useValue:native}]:[]),
         ...(passwords ? [{provide:PasswordAuth,useValue:passwords}]:[]),
         ...(wechat ? [{provide:NativeWechatAuth,useValue:wechat}]:[]),
+        ...(loginPolicy ? [{provide:LoginPolicyStore,useValue:loginPolicy}]:[]),
+        ...(accounts ? [{provide:AccountAuth,useValue:accounts}]:[]),
       ],
     }
   }

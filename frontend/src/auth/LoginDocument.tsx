@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { Sheet } from '../ui'
 import { currentPrivacyNotice } from './currentPrivacyNotice'
+import { ActivitySetting } from '../operations/ActivitySetting'
 
 export type LoginDocumentKind = 'terms' | 'privacy' | 'ai'
 
@@ -105,6 +106,8 @@ export function LoginDocument({ kind, terms, dark, onGuest, onClose }: {
   const privacy = useLoginDocumentText(kind === 'privacy' ? kind : undefined, zh ? 'zh-CN' : 'en')
   return <Sheet dark={dark} onClose={onClose} title={loginDocumentTitle(kind, zh)}>
     <DocumentContent kind={kind} document={kind === 'terms' ? terms : privacy} onGuest={onGuest} />
+    {import.meta.env.VITE_XIJIE_OPERATIONS_STATS === '1' && kind === 'privacy' && onGuest &&
+      <ActivitySetting zh={zh} dark={dark} />}
   </Sheet>
 }
 

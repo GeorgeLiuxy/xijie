@@ -38,7 +38,8 @@ mock 渠道所需字段使用虚构值，验证码仍由 Logto 随机生成和�
   "fromMessagingServiceSID": "local-test",
   "templates": [
     { "usageType": "SignIn", "content": "Local sign-in code: {{code}}" },
-    { "usageType": "Register", "content": "Local registration code: {{code}}" }
+    { "usageType": "Register", "content": "Local registration code: {{code}}" },
+    { "usageType": "ForgotPassword", "content": "Local password reset code: {{code}}" }
   ]
 }
 ```
@@ -50,6 +51,8 @@ OIDC_CLIENT_ID=<Logto Traditional Web App ID>
 OIDC_CLIENT_SECRET=<Logto Traditional Web App Secret>
 OIDC_CALLBACK_URL=http://127.0.0.1:5184/v1/auth/callback
 IDENTITY_PORT=3101
+# 仅限上述本机 Logto 和 Mock SMS。不要复制到生产环境。
+OIDC_SMS_DELIVERY_ENABLED=true
 # 本机默认启用；显式 false 可关闭最小 openid 技术授权处理
 OIDC_FIRST_PARTY_EXPERIENCE=true
 ```
@@ -57,6 +60,10 @@ OIDC_FIRST_PARTY_EXPERIENCE=true
 业务服务启动和迁移命令见 [后端说明](../../backend/README.md)。升级已有本机数据库时也要运行迁移，确保 `003_embedded_auth.sql` 已应用；不要修改已经应用的迁移文件。该表保存浏览器及手机号摘要、五分钟挑战、六十秒重发间隔、处理租约和加密桥接上下文。上下文及短时结果使用 AES-256-GCM 绑定挑战 ID 加密，密钥从当前 OIDC Client Secret 派生；更换 Secret 后应重新获取验证码。
 
 打开联调前端后，在原页面输入合成手机号并获取验证码。本机测试可读取 Logto 容器内的 `/tmp/logto/mock_sms_record.txt`；该文件只保存最近一次 mock 投递，测试应串行读取并核对号码。它不会向真实手机投递短信，前端和公开 API 也没有读码入口。不要把此开发 mock 接入生产渠道。
+
+联调密码和找回时，按[本地登录渠道配置](../logto-auth/README.md#本地准备)启用手机号密码和只读视图，重启本机 Identity。先确认连接器只有本机 Mock SMS，再检查应用同源的 `GET /v1/auth/password-policy` 中 `smsEnabled`、`enabled`、`resetEnabled` 均为 true。仅在 Logto 控制台启用短信不会打开应用侧开关。
+
+用两个独立浏览器上下文验证同一个合成账号。输错验证码应停在原页且当前会话返回 401，正确验证码才建立账号。找回密码后原会话失效，找回页本身也没有登录态。分别用新密码登录，账号 ID 应相同，会话 ID 应不同。启动本机 People 服务后，先验证未授权保存被拒绝，再确认总告知并单独授权文字保存。一端创建合成人物草稿，另一端核对原文。第一端退出后应无法读取，第二端仍应可读。
 
 `OIDC_FIRST_PARTY_EXPERIENCE=false` 会关闭自动最小授权处理；生产环境默认关闭，只有先确认当前登记应用的 `isThirdParty=false`，才可显式设为 `true`。允许范围仅为当前应用的精确 `openid`，同意数据还须匹配该应用及回跳，且没有额外 scope、资源、组织。此技术授权独立于原登录页协议和人物资料保存授权。旧授权 URL/回跳接口继续用于兼容回归，原 App 主入口使用短信挑战接口。
 

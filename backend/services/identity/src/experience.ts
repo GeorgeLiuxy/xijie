@@ -144,7 +144,7 @@ export class ExperienceProvider {
     await this.api(state,'/api/experience/submit','POST');state.stage='submitted'
   }
 
-  async verify(state: ExperienceState, code: string): Promise<{ callback: URL; state: ExperienceState }> {
+  async verify(state: ExperienceState, code: string, beforeRegister?: () => Promise<void>): Promise<{ callback: URL; state: ExperienceState }> {
     if (state.version !== 1 || !state.verificationId || !/^\d{6}$/.test(code)) {
       throw new ExperienceError('experience.invalid_verification', 400)
     }
@@ -156,13 +156,13 @@ export class ExperienceProvider {
       state.verificationId = this.requiredString(verified, 'verificationId')
       state.stage = 'verified'
     }
-    return this.completeSignIn(state)
+    return this.completeSignIn(state, beforeRegister)
   }
 
-  protected async completeSignIn(state:ExperienceState):Promise<{callback:URL;state:ExperienceState}>{
+  protected async completeSignIn(state:ExperienceState, beforeRegister?: () => Promise<void>):Promise<{callback:URL;state:ExperienceState}>{
     if(state.interactionEvent==='ForgotPassword')throw new ExperienceError('experience.invalid_state',409)
     if (state.stage === 'verified') {
-      await this.identify(state)
+      await this.identify(state, beforeRegister)
       state.stage = 'identified'
     }
     if (state.stage === 'identified') {
@@ -180,7 +180,7 @@ export class ExperienceProvider {
     return { callback, state }
   }
 
-  protected async identify(state: ExperienceState) {
+  protected async identify(state: ExperienceState, beforeRegister?: () => Promise<void>) {
     try {
       await this.api(state, '/api/experience/identification', 'POST', {
         verificationId: state.verificationId,
@@ -188,6 +188,7 @@ export class ExperienceProvider {
     } catch (error) {
       if (!(error instanceof ExperienceError)) throw error
       if (state.allowRegister !== false && state.interactionEvent === 'SignIn' && error.code === 'user.user_not_exist') {
+        await beforeRegister?.()
         // Same sequence as Logto experience's registerWithVerifiedIdentifier().
         await this.switchEvent(state, 'Register')
         try {

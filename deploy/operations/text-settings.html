@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>AI 对话 · 西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/text-settings.css">
+  <script type="module" src="/text-settings.js"></script>
+</head>
+<body>
+<header><div class="bar">
+  <img src="/logo.png" width="39" height="39" alt="西界">
+  <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+  <nav id="panels" aria-label="运营工作区" hidden></nav>
+  <span id="operator"></span><button id="exit" hidden>退出</button>
+</div></header>
+<div id="staffNotice" role="alert" hidden>暂时无法打开工作区。<a href="/">返回运营中心</a></div>
+<main hidden>
+  <div class="heading"><h1>AI 对话</h1><button id="refresh">刷新状态</button></div>
+  <nav class="settingsNav" aria-label="AI 配置"><a href="/text-settings" aria-current="page">文字私聊</a><a href="/memory-settings">自动长期记忆</a></nav>
+  <p id="feedbackText" role="status" aria-live="polite"></p>
+  <div id="configuration" hidden>
+    <section class="current">
+      <div class="line"><h2>文字私聊</h2><strong id="state"></strong></div>
+      <p id="liveSummary"></p>
+      <div class="line"><button id="prepare" hidden>调整开放范围</button><button id="pause" hidden>暂停服务</button></div>
+    </section>
+    <section class="access">
+      <div class="line"><h2>连接 OpenAI</h2><span id="model"></span></div>
+      <p id="keyHint"></p>
+      <form id="secret" autocomplete="off">
+        <label for="key">API 密钥</label>
+        <div class="field"><input id="key" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" required maxlength="504" placeholder="sk-…"><button id="save" type="submit">保存密钥</button></div>
+      </form>
+      <div id="connection" hidden>
+        <div class="line"><strong id="testState"></strong><button id="test">测试连接</button><button id="discard">放弃更改</button></div>
+        <p>测试会发送一条固定短句，可能产生少量费用。不会使用用户资料。</p>
+      </div>
+      <p class="fine">密钥在服务器加密保存，保存后无法回看。更换时，原配置持续生效至发布。</p>
+    </section>
+    <section class="scope">
+      <h2>开放范围</h2>
+      <form id="publishForm"><fieldset id="limits" disabled>
+        <label for="audience">可使用的用户</label>
+        <select id="audience"><option value="trial">指定试用账号</option><option value="all">全部已授权用户</option></select>
+        <div id="trial">
+          <label for="accounts">用户 ID</label>
+          <textarea id="accounts" rows="3" placeholder="每行一个用户 ID，最多 100 个" aria-describedby="where"></textarea>
+          <p id="where">可从<a href="/#users" target="_blank" rel="noopener">用户查询</a>复制完整 ID。</p>
+        </div>
+        <div class="pair">
+          <label>每人每日上限<input id="daily" type="number" inputmode="numeric" required min="1" max="500" value="20"></label>
+          <label>全站每日上限<input id="total" type="number" inputmode="numeric" required min="1" max="10000" value="200"></label>
+        </div>
+        <p>按调用尝试次数计数，失败也可能计入。每天北京时间 08:00 重置。次数上限不能保证具体费用。</p>
+        <label id="ack" hidden><input type="checkbox" id="all">我确认向全部已授权用户开放，并承担调用费用。</label>
+        <button id="publish" class="primary" type="submit">发布文字对话</button>
+      </fieldset></form>
+      <p id="scopeHint">保存并通过连接测试后，才能发布。</p>
+    </section>
+    <div class="foot"><p>仅处理用户已授权的文字私聊。语音、识图及自动记忆保持原有设置。</p><button id="remove" class="danger" hidden>移除密钥</button></div>
+  </div>
+</main>
+<dialog aria-labelledby="confirmTitle">
+  <h2 id="confirmTitle"></h2><p id="detail"></p>
+  <form method="dialog" class="line"><button value="cancel" autofocus>取消</button><button value="yes" id="approve" class="primary">确认</button></form>
+</dialog>
+</body>
+</html>

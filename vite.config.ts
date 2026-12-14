@@ -11,7 +11,7 @@ import siteConfiguration from './.figma/make/site.json'
 
 
 // Vite config — https://vitejs.dev/config/
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   // .figma/make/deploy-preview passes `--mode development` for cached-preview builds.
   const emitSourcemaps = mode === 'development'
   const frontendRoot = path.resolve(__dirname, 'frontend')
@@ -23,6 +23,8 @@ export default defineConfig(({ mode }) => {
   // A missing proxy is a same-origin deployment, never a local account.
   // Test fixtures require an explicit opt-in and cannot enter a production build.
   const authMode = requestedMode || 'service'
+  const market = loadEnv(mode, __dirname, 'VITE_XIJIE_MARKET').VITE_XIJIE_MARKET || 'global'
+  if (market !== 'global' && market !== 'mainland') throw new Error('VITE_XIJIE_MARKET must be global or mainland.')
   if (authMode !== 'service' && authMode !== 'preview') throw new Error('Unknown identity mode.')
   if (authMode === 'preview' && (!['development', 'test'].includes(mode) || identityUrl)) {
     throw new Error('Local account fixtures require an isolated development or test build without a service proxy.')
@@ -34,6 +36,13 @@ export default defineConfig(({ mode }) => {
   if (mediaUrl && authMode !== 'service') throw new Error('XIJIE_MEDIA_URL requires service mode.')
   if (giftsUrl && authMode !== 'service') throw new Error('XIJIE_GIFTS_URL requires service mode.')
   const giftsTarget = proxyOrigin('XIJIE_GIFTS_URL', giftsUrl)
+  // Only explicitly enabled client endpoints can reach the local integration service.
+  // Operator access lives on a different loopback port and is never proxied.
+  const campaigns = loadEnv(mode, __dirname, 'VITE_XIJIE_CAMPAIGNS').VITE_XIJIE_CAMPAIGNS === '1'
+  const ops = loadEnv(mode, __dirname, ['VITE_XIJIE_OPERATIONS_STATS', 'VITE_XIJIE_WEB_REVISION'])
+  const stats = ops.VITE_XIJIE_OPERATIONS_STATS === '1'
+  const revision = ops.VITE_XIJIE_WEB_REVISION || (command === 'build' ? 'web-' + Date.now() : 'dev')
+  if (stats && !/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,79}$/.test(revision)) throw new Error('Invalid web revision.')
   const identityTarget = proxyOrigin('XIJIE_IDENTITY_URL', identityUrl)
   const peopleTarget = proxyOrigin('XIJIE_PEOPLE_URL', peopleUrl)
   const conversationsTarget = proxyOrigin('XIJIE_CONVERSATIONS_URL', conversationsUrl)
@@ -41,6 +50,12 @@ export default defineConfig(({ mode }) => {
   const socialTarget = proxyOrigin('XIJIE_SOCIAL_URL', socialUrl)
   const mediaTarget = proxyOrigin('XIJIE_MEDIA_URL', mediaUrl)
   const serviceProxy = {
+    ...(stats ? { '^/v1/operations/activity$': {
+      target: 'http://127.0.0.1:8792', changeOrigin: true,
+    } } : {}),
+    ...(campaigns ? { '^/v1/operations/(resolve|impression)$': {
+      target: 'http://127.0.0.1:8792', changeOrigin: true,
+    } } : {}),
     ...(giftsTarget ? { '^/v1/play/(products|intents|purchases)([/?]|$)': { target: giftsTarget }, '^/v1/(gift-catalog|gift-deliveries|gift-delivery-photos|received-gifts|notifications|wallet|products|purchase-quotes|orders)([/?]|$)': { target: giftsTarget }, '^/v1/callbacks/payments/google-play([?]|$)': {target:giftsTarget}, '^/v1/callbacks/(payments|refunds)/(jeepay|hyperswitch)([/?]|$)': {target:giftsTarget} } : {}),
     ...(identityTarget ? { '^/v1/(auth|sessions|accounts|policies|data-request-receipts|referrals|content-reports)([/?]|$)': { target: identityTarget }, '^/v1/public/referrals([/?]|$)': {target:identityTarget} } : {}),
     ...(conversationsTarget ? {
@@ -64,7 +79,11 @@ export default defineConfig(({ mode }) => {
 
   return {
     root: frontendRoot,
-    define: { 'import.meta.env.VITE_XIJIE_AUTH_MODE': JSON.stringify(authMode) },
+    define: {
+      'import.meta.env.VITE_XIJIE_AUTH_MODE': JSON.stringify(authMode),
+      'import.meta.env.VITE_XIJIE_MARKET': JSON.stringify(market),
+      'import.meta.env.VITE_XIJIE_WEB_REVISION': JSON.stringify(stats ? revision : ''),
+    },
     envDir: __dirname,
     base: process.env.FIGMA_PUBLIC_URL ? `${process.env.FIGMA_PUBLIC_URL}/` : '/',
     build: {

@@ -1,10 +1,12 @@
 import type {SharedSource} from './shared-contributions.js'
 import {parse,serialize} from 'cookie'
 import type {MemoryConfig} from './config.js'
-import {notFound,unauthorized,unavailable,uuid} from './contracts.js'
+import {MemoryError,notFound,unauthorized,unavailable,uuid} from './contracts.js'
 import type {AutoDependencies,AutomaticMessage,AutomaticOrigin,AutomaticRef,AutomaticSourceEvent} from './automatic-contracts.js'
 export type StorageContext={allowed:boolean;authorizationVersion:number;automaticMemoryAllowed?:boolean;privateFeedAllowed?:boolean;privateFeedProcessingAllowed?:boolean}
-export type SessionContext={accountId:string;sessionId:string;expiresAt:string;storyStorage:StorageContext;aiTextProcessing:StorageContext}
+export type SessionContext={
+  enforcement?: { suspended: boolean; publishingRestricted: boolean }
+  accountId:string;sessionId:string;expiresAt:string;storyStorage:StorageContext;aiTextProcessing:StorageContext}
 export type AccountContext={accountId:string;status:'active';accessVersion:number;storyStorage:StorageContext;aiTextProcessing:StorageContext}
 export type PersonContext={id:string;accountId:string;displayName:string;relationship:string;story:string;worldId:string;status:'active';version:number;accessVersion:number;calledMe?:string;realName?:string;place?:string;birthMonthDay?:string;yearsText?:string;conversationTone?:'gentle'|'witty'|'quiet'|'stern'|null;voiceTimbre?:'warm'|'bright'|'deep'|null;personality?:string[];life?:string[];unknowns?:string[];catchphrase?:string|null}
 export type WorldContext={id:string;code:string;displayName:string;enabled:boolean;catalogVersion:number}
@@ -74,7 +76,12 @@ export class Dependencies implements AutoDependencies{
   const credential=parse(cookie)[this.config.sessionCookie];if(!credential||!/^[A-Za-z0-9_-]{43}$/.test(credential))throw unauthorized()
   const value=await this.get(this.config.identityOrigin,'/internal/v1/session-context',{Cookie:serialize(this.config.sessionCookie,credential)}) as SessionContext
   if(!value||!uuid.test(value.accountId)||!uuid.test(value.sessionId)||!validPurposeContext(value.storyStorage)||!validPurposeContext(value.aiTextProcessing)||!Number.isFinite(Date.parse(value.expiresAt)))throw unavailable()
-  if(Date.parse(value.expiresAt)<=Date.now()||expected!==undefined&&value.sessionId!==expected)throw unauthorized();return value
+  if(Date.parse(value.expiresAt)<=Date.now()||expected!==undefined&&value.sessionId!==expected)throw unauthorized()
+  const enforcement = value.enforcement
+  if (enforcement !== undefined && (!enforcement || typeof enforcement.suspended !== 'boolean' ||
+    typeof enforcement.publishingRestricted !== 'boolean')) throw unavailable()
+  if (enforcement?.suspended) throw new MemoryError(403, 'ACCOUNT_SUSPENDED', 'Business access is temporarily suspended.')
+  return value
  }
  async account(id:string){
   const value=await this.get(this.config.identityOrigin,'/internal/v1/accounts/'+id+'/context') as AccountContext

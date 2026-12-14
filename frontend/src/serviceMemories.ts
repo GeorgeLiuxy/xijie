@@ -27,9 +27,17 @@ export class MemoryCandidateError extends Error {
 }
 export type AutomaticMemory = {
   id: string; personId: string; version: number; topic: string; body: string; userCorrected: boolean
+  stopped?: true
   source: { kind: 'profile' | 'message'; excerpt: string; createdAt: string }
 }
-export type AutomaticMemoryPage = { items: AutomaticMemory[]; nextCursor: string | null }
+export type AutomaticMemoryPage = { access: 'review' | 'chat' | 'off'; items: AutomaticMemory[]; nextCursor: string | null }
+type MemoryPermissions = {
+  currentAuthorizationVersions: { ai_text_processing: number }
+  currentDecisions: { ai_text_processing?: string }
+  aiTextProcessing: { allowed: boolean; authorizationVersion: number; automaticMemoryAllowed?: boolean }
+  directTextProcessing?: { allowed: boolean; authorizationVersion: number }
+  storyStorage: { allowed: boolean }
+}
 export type AutomaticMemoryCorrection = { title: string; body: string }
 export type MemoryService = {
   read: (personId: string, memory: Memory) => Promise<Memory | undefined>
@@ -41,10 +49,10 @@ export type MemoryService = {
   update: (personId: string, memory: Memory, draft: Memory) => Promise<Memory | undefined>
   remove: (personId: string, memory: Memory) => Promise<boolean>
   search: (query: string, locale: string, signal: AbortSignal) => Promise<MemorySearchHit[]>
-  refresh: (personIds: string[]) => Promise<void>
+  refresh: (personIds: string[], signal?: AbortSignal) => Promise<void>
   report: (message: string) => void
-  listAutomatic: (personId: string, cursor: string | null, signal: AbortSignal) => Promise<AutomaticMemoryPage>
-  controlAutomatic: (memory: AutomaticMemory, key: string, correction: AutomaticMemoryCorrection | undefined, signal: AbortSignal) => Promise<void>
+  listAutomatic: (personId: string, cursor: string | null, signal: AbortSignal, stopped?: boolean) => Promise<AutomaticMemoryPage>
+  controlAutomatic: (memory: AutomaticMemory, key: string, correction: AutomaticMemoryCorrection | undefined, signal: AbortSignal, erase?: boolean) => Promise<void>
 }
 type Context = { sessionId: string; accountId: string; onUnauthorized: () => void }
 type Scope = {
@@ -53,11 +61,14 @@ type Scope = {
   removed: Set<string>
   candidateJobs: Map<string, string>
   refreshFailures: Map<string, string>
+  status: Map<string, 'ready' | 'error'>
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const emptyRecords: Record<string, Memory[]> = {}
+const emptyStatus: Record<string, 'ready' | 'error'> = {}
 export class MemoryError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
-type Envelope<T> = { data: T; meta?: { nextCursor?: string | null } }
+type PageMeta = { nextCursor?: string | null }
+type Envelope<T, Meta = PageMeta> = { data: T; meta?: Meta }
 const same = (a: Memory[], b: Memory[]) => a.length === b.length && a.every((item, index) =>
   item.serverId === b[index].serverId && item.serverVersion === b[index].serverVersion && item.title === b[index].title && item.body === b[index].body
   && JSON.stringify(item.source) === JSON.stringify(b[index].source))
@@ -67,11 +78,12 @@ export function useServiceMemories(context?: Context) {
   const key = context ? JSON.stringify([context.accountId, context.sessionId]) : ''
   const rendered = useRef(key); rendered.current = key
   const callbacks = useRef(context); callbacks.current = context
-  const [state, setState] = useState<{ key: string; records: Record<string, Memory[]> }>({ key: '', records: {} })
+  const [state, setState] = useState({ key: '', records: emptyRecords, status: emptyStatus })
   const [notice, setNotice] = useState<string | null>(null)
+  const noticeOperation = useRef<string | undefined>(undefined)
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 3000); return () => clearTimeout(timer) }, [notice])
   const scope = useMemo<Scope | undefined>(() => context ? {
-    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(),
+    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(), status: new Map(),
   } : undefined, [key]) // The callbacks are deliberately read through the current render.
   useEffect(() => {
     if (!scope) return
@@ -82,13 +94,28 @@ export function useServiceMemories(context?: Context) {
     if (!scope) return
     const live = () => !scope.stopped && rendered.current === scope.key
     const publish = () => {
-      if (live()) setState({ key: scope.key, records: Object.fromEntries(scope.cache) })
+      if (live()) setState({ key: scope.key, records: Object.fromEntries(scope.cache), status: Object.fromEntries(scope.status) })
     }
-    const report = (message: string) => { if (live()) setNotice(message) }
-    const fail = (error: unknown, writing = false) => {
+    const report = (message: string, operation?: string) => {
       if (!live()) return
+      noticeOperation.current = operation
+      setNotice(message)
+    }
+    // An acknowledged retry resolves only its own failure, even if a different
+    // write produced the same notice while this request was in flight.
+    const acknowledged = (operation: string) => {
+      if (!live() || noticeOperation.current !== operation) return
+      noticeOperation.current = undefined
+      setNotice(null)
+    }
+    const fail = (error: unknown, operation?: string) => {
+      if (!live()) return
+      if (error instanceof MemoryError && error.code === 'ACCOUNT_SUSPENDED') {
+        report(zh ? '账号已暂停使用。请到「我 → 账号状态与申诉」查看原因。' : 'Your account is suspended. See Me → Account status and appeals.')
+        return
+      }
       report(error instanceof MemoryError && error.code === 'AI_PERMISSION_REQUIRED'
-        ? zh ? '如需让 AI 帮你整理，请到「我」的「隐私与 AI 说明」同意说明。你也可以自己填写并保存。' : 'To use AI suggestions, agree to the statement in Me → Privacy & AI. You can also write and save the memory yourself.'
+        ? zh ? '如需让 AI 帮你整理，请在「我 → 隐私与 AI 说明」查看「AI 对话与记忆」。你也可以自己填写并保存。' : 'For AI suggestions, check AI conversations and memory in Me → Privacy & AI. You can also write and save the memory yourself.'
         : error instanceof MemoryError && error.code === 'ORIGINAL_BODY_READ_ONLY'
         ? zh ? '聊天原话会保留，你可以修改标题。' : 'The original chat message is preserved. You can edit its title.'
         : error instanceof MemoryError && error.status === 409
@@ -97,10 +124,10 @@ export function useServiceMemories(context?: Context) {
           ? zh ? '这段记忆或人物已无法访问，请重新打开。' : 'This memory or person is no longer available.'
           : error instanceof MemoryError && error.status === 403
             ? zh ? '暂时无法查看或保存记忆，请到「我」的「隐私与 AI 说明」查看同意状态。' : 'Memories cannot be viewed or saved right now. Review your agreement in Me → Privacy & AI.'
-            : writing ? zh ? '还没能确认记忆是否保存，内容已保留，请重试。' : 'We could not confirm whether the memory was saved. Your input is kept; please retry.'
-              : zh ? '暂时无法读取记忆，请稍后重试。' : 'Memories could not be loaded. Try again shortly.')
+            : operation ? zh ? '还没能确认记忆是否保存，内容已保留，请重试。' : 'We could not confirm whether the memory was saved. Your input is kept; please retry.'
+              : zh ? '暂时无法读取记忆，请稍后重试。' : 'Memories could not be loaded. Try again shortly.', operation)
     }
-    async function request<T>(path: string, init?: RequestInit, signal?: AbortSignal): Promise<Envelope<T>> {
+    async function request<T, Meta = PageMeta>(path: string, init?: RequestInit, signal?: AbortSignal): Promise<Envelope<T, Meta>> {
       if (!live()) throw new DOMException('Canceled', 'AbortError')
       const controller = new AbortController(), cancel = () => controller.abort()
       scope!.requests.add(controller)
@@ -112,9 +139,10 @@ export function useServiceMemories(context?: Context) {
         if (!response.ok) {
           const body = await response.json().catch(() => null)
           if (response.status === 401 && live()) callbacks.current?.onUnauthorized()
+          if (response.status === 403 && live() && body?.error?.code === 'ACCOUNT_SUSPENDED') window.dispatchEvent(new CustomEvent('xijie:governance-change', {detail:scope!.context.sessionId}))
           throw new MemoryError(response.status, body?.error?.code ?? 'REQUEST_FAILED')
         }
-        const result = await response.json() as Envelope<T>
+        const result = await response.json() as Envelope<T, Meta>
         if (!live()) throw new DOMException('Canceled', 'AbortError')
         if (result.data == null) throw new MemoryError(502, 'INVALID_RESPONSE')
         return result
@@ -248,7 +276,7 @@ export function useServiceMemories(context?: Context) {
         if (!signal.aborted && live()) {
           if (error instanceof MemoryError && error.status === 404) rememberJob(cacheKey)
           report(error instanceof MemoryError && error.code === 'AI_PERMISSION_REQUIRED'
-            ? zh ? '如需让 AI 帮你整理，请到「我」的「隐私与 AI 说明」同意说明。你也可以直接修改并保存这段文字。' : 'AI suggestions are not permitted. Manage this in Me → Settings → Privacy & AI; you can still edit and keep the original text.'
+            ? zh ? '如需让 AI 帮你整理，请在「我 → 隐私与 AI 说明」查看「AI 对话与记忆」。你也可以直接修改并保存这段文字。' : 'Check AI conversations and memory in Me → Privacy & AI. You can still edit and save your text.'
             : zh ? '暂时没能整理，仍可修改并珍藏原文。' : 'The suggestion is unavailable. You can still edit and keep the original text.')
         }
       }
@@ -266,64 +294,100 @@ export function useServiceMemories(context?: Context) {
       const body = { clientMemoryId: id, ...values, ...source }
       return convert((await request<RemoteMemory>(pathFor(personId), { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id }, body: JSON.stringify(body) })).data, personId)
     }
-    async function refresh(personIds: string[]) {
-      await Promise.all(personIds.map(async personId => {
-        const version = (scope!.reading.get(personId) ?? 0) + 1; scope!.reading.set(personId, version)
+    async function refresh(personIds: string[], signal?: AbortSignal) {
+      // Reserve versions before queueing so newer single-person reads and edits win.
+      if (!live() || signal?.aborted) return
+      const queue = [...new Set(personIds)].map(personId => {
+        const version = (scope!.reading.get(personId) ?? 0) + 1
+        scope!.reading.set(personId, version)
+        return { personId, version }
+      })
+      async function refreshOne({ personId, version }: typeof queue[number]) {
+        const current = () => live() && !signal?.aborted && scope!.reading.get(personId) === version
+        if (!current()) return
         try {
           const all: Memory[] = [], seen = new Set<string>(); let cursor: string | null = null
           do {
             const query = new URLSearchParams({ include: 'body', limit: '100' }); if (cursor) query.set('cursor', cursor)
-            const page = await request<RemoteMemory[]>(pathFor(personId) + '?' + query)
+            const page = await request<RemoteMemory[]>(pathFor(personId) + '?' + query, undefined, signal)
+            if (!current()) return
             if (!Array.isArray(page.data)) throw new MemoryError(502, 'INVALID_RESPONSE')
             all.push(...page.data.filter(item => !scope!.removed.has(item.id)).map(item => convert(item, personId))); cursor = page.meta?.nextCursor ?? null
             if (cursor && seen.has(cursor)) throw new MemoryError(502, 'INVALID_RESPONSE'); if (cursor) seen.add(cursor)
           } while (cursor)
-          if (!live() || scope!.reading.get(personId) !== version) return
+          if (!current()) return
           scope!.refreshFailures.delete(personId)
-          if (!same(scope!.cache.get(personId) ?? [], all)) {
+          const firstSuccess = scope!.status.get(personId) !== 'ready'
+          scope!.status.set(personId, 'ready')
+          if (firstSuccess || !same(scope!.cache.get(personId) ?? [], all)) {
             const remaining = new Set(all.map(memory => memory.serverId))
             for (const previous of scope!.cache.get(personId) ?? []) if (previous.serverId && !remaining.has(previous.serverId)) scope!.removed.add(previous.serverId)
             scope!.cache.set(personId, all); publish()
           }
         } catch (error) {
-          if (!live() || scope!.reading.get(personId) !== version) return
+          if (!current()) return
+          const firstFailure = scope!.status.get(personId) !== 'error'
+          scope!.status.set(personId, 'error')
           if (error instanceof MemoryError && [401, 403, 404].includes(error.status)) {
-            scope!.cache.set(personId, []); publish()
+            if (firstFailure || scope!.cache.get(personId)?.length) { scope!.cache.set(personId, []); publish() }
             if (error.status !== 404) fail(error)
             return
           }
           // One notice per continuing background failure; keep retrying and retain cached memories.
+          if (firstFailure) publish()
           const failure = error instanceof MemoryError ? JSON.stringify([error.status, error.code]) : 'REQUEST_FAILED'
           if (scope!.refreshFailures.get(personId) !== failure) {
             scope!.refreshFailures.set(personId, failure); fail(error)
           }
         }
+      }
+      let next = 0
+      await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
+        while (next < queue.length && live() && !signal?.aborted) await refreshOne(queue[next++])
       }))
     }
     return {
-      async listAutomatic(personId, cursor, signal) {
+      async listAutomatic(personId, cursor, signal, stopped = false) {
         if (!uuid.test(personId)) throw new MemoryError(400, 'INVALID_ARGUMENT')
-        const query = new URLSearchParams({ limit: '12', ...(cursor ? { cursor } : {}) })
+        // A private chat grant does not permit reading derived notes. The
+        // memories service still checks access on every page and edit.
+        if (!cursor) {
+          const { meta } = await request<unknown[], MemoryPermissions>('/v1/accounts/me/consents?limit=1', undefined, signal)
+          signal.throwIfAborted()
+          const ai = meta?.aiTextProcessing, chat = meta?.directTextProcessing
+          if (!meta?.currentDecisions || !ai || typeof ai.allowed !== 'boolean' || typeof meta.storyStorage?.allowed !== 'boolean'
+            || !Number.isSafeInteger(ai.authorizationVersion) || ai.authorizationVersion < 0
+            || ai.authorizationVersion !== meta.currentAuthorizationVersions?.ai_text_processing
+            || chat && (typeof chat.allowed !== 'boolean' || chat.authorizationVersion !== ai.authorizationVersion)
+            || (ai.allowed || chat?.allowed) && (!ai.authorizationVersion || meta.currentDecisions.ai_text_processing !== 'grant'))
+            throw new MemoryError(502, 'INVALID_RESPONSE')
+          if (!meta.storyStorage.allowed || !ai.allowed || ai.automaticMemoryAllowed !== true) {
+            const chatOnly = meta.storyStorage.allowed && !ai.allowed && chat?.allowed
+            return { access: chatOnly ? 'chat' : 'off', items: [], nextCursor: null }
+          }
+        }
+        const query = new URLSearchParams({ limit: '12', ...(cursor ? { cursor } : {}), ...(stopped ? { view: 'stopped' } : {}) })
         const { data, meta } = await request<AutomaticMemory[]>(pathFor(personId) + '/automatic?' + query, undefined, signal)
         if (!Array.isArray(data) || data.length > 12 || new Set(data.map(item => item?.id)).size !== data.length
           || data.some(item => !item || !uuid.test(item.id) || item.personId !== personId
+            || item.stopped !== (stopped ? true : undefined)
             || !Number.isSafeInteger(item.version) || item.version < 1
             || typeof item.topic !== 'string' || typeof item.body !== 'string' || typeof item.userCorrected !== 'boolean'
             || !item.source || !['profile', 'message'].includes(item.source.kind)
             || typeof item.source.excerpt !== 'string' || !Number.isFinite(Date.parse(item.source.createdAt)))
           || meta?.nextCursor !== null && (typeof meta?.nextCursor !== 'string' || !meta.nextCursor || meta.nextCursor === cursor))
           throw new MemoryError(502, 'INVALID_RESPONSE')
-        return { items: data, nextCursor: meta.nextCursor }
+        return { access: 'review', items: data, nextCursor: meta.nextCursor }
       },
-      async controlAutomatic(memory, key, correction, signal) {
-        if (!uuid.test(memory.personId) || !uuid.test(memory.id) || !uuid.test(key)) throw new MemoryError(400, 'INVALID_ARGUMENT')
+      async controlAutomatic(memory, key, correction, signal, erase = false) {
+        if (erase && correction || memory.stopped && !erase || !uuid.test(memory.personId) || !uuid.test(memory.id) || !uuid.test(key)) throw new MemoryError(400, 'INVALID_ARGUMENT')
         const headers = new Headers({ 'Idempotency-Key': key, 'If-Match': '"v' + memory.version + '"' })
         if (correction) headers.set('Content-Type', 'application/json')
-        const { data } = await request<{ id: string; personId: string; version: number; state: 'active' | 'withdrawn' }>(
-          pathFor(memory.personId) + '/automatic/' + memory.id,
+        const { data } = await request<{ id: string; personId: string; version: number; state: 'active' | 'withdrawn'; erased?: true }>(
+          pathFor(memory.personId) + '/automatic/' + memory.id + (erase ? '?erase=1' : ''),
           { method: correction ? 'PATCH' : 'DELETE', headers, ...(correction ? { body: JSON.stringify(correction) } : {}) }, signal)
         if (data.id !== memory.id || data.personId !== memory.personId || data.version !== memory.version + 1
-          || data.state !== (correction ? 'active' : 'withdrawn')) throw new MemoryError(502, 'INVALID_RESPONSE')
+          || data.state !== (correction ? 'active' : 'withdrawn') || (data.erased === true) !== erase) throw new MemoryError(502, 'INVALID_RESPONSE')
       },
       refresh, report, prepareCandidate,
       async retryCandidateJob(personId, job, signal) {
@@ -347,13 +411,13 @@ export function useServiceMemories(context?: Context) {
         const fingerprint = JSON.stringify(intentId ? ['create', personId, values, source ?? null, intentId] : ['create', personId, values, source ?? null]), id = operationKey(fingerprint)
         try {
           const result = await createOriginal(personId, values, id, source)
-          apply(personId, result); completeOperation(fingerprint); return result
+          apply(personId, result); acknowledged(id); completeOperation(fingerprint); return result
         } catch (error) {
           if (error instanceof MemoryError && source && ('candidateId' in source && candidateFailure(error.code) || error.code === 'SOURCE_CHANGED')) {
             report(zh ? '来源或整理建议已失效，填写的内容已保留。' : 'The source or suggestion is no longer valid. Your input is kept.')
             throw new MemoryCandidateError(error.code)
           }
-          fail(error, true)
+          fail(error, id)
         }
       },
       async saveGuestOriginal(personId, memory, clientMemoryId) {
@@ -364,8 +428,9 @@ export function useServiceMemories(context?: Context) {
           if (result.origin !== 'manual' || result.title !== values.title || result.body !== values.body)
             throw new MemoryError(502, 'INVALID_RESPONSE')
           apply(personId, result)
+          acknowledged(clientMemoryId)
           return result
-        } catch (error) { fail(error, true) }
+        } catch (error) { fail(error, clientMemoryId) }
       },
       async update(personId, memory, draft) {
         const validated = validate(draft); if (!validated || !memory.serverId || !memory.serverVersion) return
@@ -374,16 +439,16 @@ export function useServiceMemories(context?: Context) {
         const id = operationKey(JSON.stringify(['update', personId, memory.serverId, memory.serverVersion, values]))
         try {
           const result = convert((await request<RemoteMemory>(pathFor(personId, memory), { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id, 'If-Match': '"v' + memory.serverVersion + '"' }, body: JSON.stringify(values) })).data, personId)
-          apply(personId, result); return result
-        } catch (error) { fail(error, true) }
+          apply(personId, result); acknowledged(id); return result
+        } catch (error) { fail(error, id) }
       },
       async remove(personId, memory) {
         if (!memory.serverId || !memory.serverVersion) return false
         const id = operationKey(JSON.stringify(['remove', personId, memory.serverId, memory.serverVersion]))
         try {
           await request(pathFor(personId, memory), { method: 'DELETE', headers: { 'Idempotency-Key': id, 'If-Match': '"v' + memory.serverVersion + '"' } })
-          forget(personId, memory); return true
-        } catch (error) { fail(error, true); return false }
+          forget(personId, memory); acknowledged(id); return true
+        } catch (error) { fail(error, id); return false }
       },
       async search(query, locale, signal) {
         const all: MemorySearchHit[] = [], seen = new Set<string>(); let cursor: string | null = null
@@ -400,10 +465,10 @@ export function useServiceMemories(context?: Context) {
           const cached = scope!.cache.get(hit.personId)?.find(memory => memory.serverId === hit.memoryId)
           return !cached || hit.version !== undefined && (cached.serverVersion ?? 0) < hit.version ? [hit.personId] : []
         }))]
-        if (missingPeople.length) await refresh(missingPeople)
+        if (missingPeople.length) await refresh(missingPeople, signal)
         return all
       },
     }
   }, [scope, zh])
-  return { service, records: state.key === key ? state.records : emptyRecords, notice }
+  return { service, records: state.key === key ? state.records : emptyRecords, status: state.key === key ? state.status : emptyStatus, notice }
 }

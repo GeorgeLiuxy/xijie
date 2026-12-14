@@ -8,7 +8,9 @@
 }
 .atlas-directory-trigger { padding-inline: 15px; font-size: 14px; }
 .atlas-directory-trigger svg, .atlas-world-actions svg { width: 18px; height: 18px; flex: none; }
-.atlas-world-count { margin-top: 8px; font-size: 12px; letter-spacing: .04em; color: var(--color-ink-soft); }
+.atlas-head { padding-top: calc(var(--app-status-height) + 9px); }
+.atlas-head h1 { margin-top: 4px; font: 600 30px/1.2 var(--font-sans); letter-spacing: .035em; }
+.atlas-world-count { margin-top: 3px; font-size: 12px; letter-spacing: .04em; color: var(--color-ink-soft); }
 .atlas-carousel { display: flex; flex: 1 0 auto; flex-direction: column; }
 .atlas-stage { position: relative; flex: 1; min-height: 130px; perspective: 1100px; touch-action: pan-y; user-select: none; }
 .atlas-orbits { position: absolute; left: 50%; top: 52%; transform-style: preserve-3d; }
@@ -109,17 +111,29 @@
   .atlas-world-actions button { font-size: 14px; gap: 4px; letter-spacing: normal; }
   .atlas-root:lang(en) .atlas-caption h2 { font-size: 21px; }
 }
-@container atlas (max-height: 540px) {
-  .atlas-head { padding-top: var(--app-status-height); align-items: center; }
-  .atlas-head h1 { font-size: 24px; }
-  .atlas-world-count { display: none; }
+/* Account for the smaller layout height when the app magnifies large text.
+   Release unused space before the controls can fall behind the tab bar. */
+@container atlas (max-height: 600px) {
   .atlas-stage { min-height: 90px; }
   .atlas-pages button { height: 35px; }
-  .atlas-pages small { bottom: 0; }
-  .atlas-caption { padding-inline: 12px; }
-  .atlas-residents { margin-block: 5px 8px; }
+  .atlas-pages small { bottom: 3px; }
+  .atlas-caption { padding-inline: 8px; gap: 2px; }
+  .atlas-law { line-height: 17px; letter-spacing: normal; }
+  .atlas-root:lang(en) .atlas-law { min-height: 0; }
+  .atlas-residents { margin-block: 4px 8px; }
+  .atlas-residents[data-count="0"] { min-height: 30px; }
   .atlas-resident-link { gap: 3px; padding-inline: 4px 6px; }
   .atlas-world-info { padding-inline: 12px; }
+  .atlas-world-actions button { min-height: 44px; }
+}
+@container atlas (max-height: 540px) {
+  .atlas-head { padding-top: var(--app-status-height); align-items: center; }
+  .atlas-head h1 { font-size: 27px; margin-top: 0; }
+  .atlas-world-count { display: none; }
+  .atlas-caption { margin-top: -5px; }
+  .atlas-root:lang(en) .atlas-caption h2 { font-size: 20px; line-height: 1.1; }
+  .atlas-root:lang(en) .atlas-law { font-size: 12px; text-wrap: pretty; }
+  .atlas-residents { margin-block: 2px 6px; }
 }
 @supports not (container-type: size) {
   @media (max-height: 700px) {

@@ -41,7 +41,7 @@ async function harness(options = {}) {
   const module = new vm.SourceTextModule(code, { context })
   await module.link(name => name === 'react' ? react : name === '../i18n' ? synthetic({ useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true }) : name === './consentBundle' ? bundle : Promise.reject(Error('Unexpected import ' + name)))
   await module.evaluate()
-  props = { sessionId: randomUUID(), onUnauthorized() {} }
+  props = { sessionId: randomUUID(), scope: 'story', onUnauthorized() {} }
   const render = (next = {}) => {
     props = { ...props, ...next }; si = ri = ei = 0
     tree = module.namespace.PrivacyStatement(props)
@@ -139,19 +139,31 @@ test('a late grant from a departed session cannot resume either caller or update
   h.unmount()
 })
 
-test('settings shows one disabled Agreed action after readback and does not auto-grant or mount fine-grained controls', async () => {
-  const h = await harness({ props: { children: 'Advanced controls are optional' } })
+test('reading the full statement cannot grant or resume a bundle, even with missing permissions', async () => {
+  for (const complete of [false, true]) {
+    const h = await harness({ props: { scope: 'all' }, load: () => snapshot(complete) })
+    await settle()
+    assert.equal(nodes(h.render()).filter(node => node.type === 'button').length, 0)
+    assert.doesNotMatch(h.text, /同意并继续/)
+    assert.equal(h.calls.filter(([kind]) => kind === 'grant' || kind === 'retry').length, 0)
+    h.unmount()
+  }
+})
+
+test('posting text without photos does not grant storage or run the photo continuation', async () => {
+  let textOnly = 0, posted = 0
+  const h = await harness({ props: { scope: 'postPhotos', onTextOnly() { textOnly++ }, onAgreed() { posted++ } }, load: () => snapshot(false) })
   await settle()
-  assert.equal(h.find('已同意').props.disabled, true)
-  assert.equal(nodes(h.render()).filter(node => node.type === 'button').length, 1)
-  assert.equal(h.text.includes('Advanced controls are optional'), false)
+  h.find('移除配图，只发文字').props.onClick()
+  await settle()
+  assert.equal(textOnly, 1)
+  assert.equal(posted, 0)
   assert.equal(h.calls.filter(([kind]) => kind === 'grant' || kind === 'retry').length, 0)
   h.unmount()
 })
 
-
 test('the same privacy statement discloses limited authorized photo review without expanding AI or third-party use',async()=>{
- const h=await harness();await settle()
+ const h=await harness({props:{scope:'all'}});await settle()
  assert.match(h.text,/安全审核/);assert.match(h.text,/获授权的审核人员.*最小范围/)
  assert.match(h.text,/不授予新的照片生成、人物模仿或第三方外发权限/)
  assert.doesNotMatch(h.text,/私人内容仅自己可见/)

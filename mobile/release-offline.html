@@ -29,8 +29,36 @@
   <main>
     <small>西界 · ELYNEAR</small>
     <h1>暂时无法连接</h1>
-    <p>请检查网络连接，或稍后再试。</p>
+    <p role="status">请检查网络连接，或稍后再试。</p>
     <a href="{{APP_HOME}}">重新连接</a>
   </main>
+  <script>
+    const link = document.querySelector('a')
+    const message = document.querySelector('[role="status"]')
+    const zh = navigator.language.toLowerCase().startsWith('zh')
+    if (!zh) {
+      document.documentElement.lang = 'en'
+      document.title = 'Elynear · Unable to connect'
+      document.querySelector('h1').textContent = 'Unable to connect'
+      link.textContent = 'Reconnect'
+    }
+    let waiting = false
+    function disconnected() {
+      waiting = true
+      message.textContent = zh ? '网络已断开，联网后会自动重试。' : 'You’re offline. We’ll retry when you reconnect.'
+    }
+    function resume() {
+      if (!waiting || document.hidden || navigator.onLine === false) return
+      waiting = false
+      message.textContent = zh ? '正在重新连接…' : 'Reconnecting…'
+      location.replace(link.href)
+    }
+    // Retry only after a real offline period. A server error must not trigger a reload loop.
+    if (navigator.onLine === false) disconnected()
+    else if (!zh) message.textContent = 'Check your connection or try again later.'
+    window.addEventListener('offline', disconnected)
+    window.addEventListener('online', resume)
+    document.addEventListener('visibilitychange', resume)
+  </script>
 </body>
 </html>

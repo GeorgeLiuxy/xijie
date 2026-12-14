@@ -42,6 +42,12 @@ test('privacy notice publication keeps historical reads, requires reviewed facts
   assert.throws(() => preparePrivacyNotice({...data, en: {...data.en, operator: 'TODO'}}))
   assert.throws(() => preparePrivacyNotice({...data, 'zh-CN': data.en}))
   assert.throws(() => preparePrivacyNotice({...data, en: {...data.en, retention: ''}}))
+  for (const path of ['/v1/policies/delete-account?locale=en', '/v1/policies/priv%61cy/#contact']) {
+    assert.throws(() => preparePrivacyNotice({...data, publicContact: 'https://' + contactDomain + path}), /direct request channel/)
+  }
+  assert.throws(() => preparePrivacyNotice({...data, en: {...data.en, retention: 'One day.\n\nRetention and deletion\nAnother day.'}}), /Duplicate document heading/)
+  const withStats = preparePrivacyNotice({...data, operationsAnalytics: true})
+  assert.notEqual(withStats.fingerprint, release.fingerprint)
   const updated = preparePrivacyNotice({...data, en: {...data.en, retention: 'Updated synthetic retention statement.'}})
   assert.notEqual(release.fingerprint, updated.fingerprint)
   await assert.rejects(() => publishPrivacyNotice(undefined, updated, release.fingerprint), /SHA-256/)

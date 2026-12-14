@@ -184,6 +184,12 @@ public class WebViewLocalServer {
     public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
         Uri loadingUrl = request.getUrl();
 
+        // Keep the configured HTTPS origin (including its cookies) while booting from the APK.
+        if (isAsset && Bridge.DEFAULT_WEB_ASSET_DIR.equals(basePath)) {
+            WebResourceResponse bundled = bundledWebResponse(request);
+            if (bundled != null) return bundled;
+        }
+
         if (null != loadingUrl.getPath() && loadingUrl.getPath().startsWith(Bridge.CAPACITOR_HTTP_INTERCEPTOR_START)) {
             // Only fetch/XHR should reach the proxy; a document would run remote content at the app origin.
             boolean httpEnabled = bridge.getConfig().getPluginConfiguration("CapacitorHttp").getBoolean("enabled", false);
@@ -213,6 +219,34 @@ public class WebViewLocalServer {
         } else {
             return handleProxyRequest(request, handler);
         }
+    }
+
+    private WebResourceResponse bundledWebResponse(WebResourceRequest request) {
+        Uri url = request.getUrl();
+        String origin = url.getScheme() + "://" + url.getEncodedAuthority();
+        String path = url.getEncodedPath();
+        String mime = BundledWebAssets.contentType(bridge.getServerUrl(), origin, request.getMethod(), request.isForMainFrame(), path);
+        if (mime == null) return null;
+
+        InputStream stream;
+        try {
+            stream = protocolHandler.openAsset(Bridge.DEFAULT_WEB_ASSET_DIR + (request.isForMainFrame() ? "/index.html" : path));
+            if (request.isForMainFrame() && jsInjector != null) {
+                // Older WebViews lack DOCUMENT_START_SCRIPT. Their bridge is injected into the HTML.
+                try (InputStream original = stream) {
+                    stream = getJavaScriptInjectedStream(original);
+                }
+            }
+        } catch (IOException missing) {
+            // A newer remote page can reference a hashed chunk absent from this APK.
+            return null;
+        }
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        headers.put("Referrer-Policy", "no-referrer");
+        headers.put("Content-Type", mime);
+        String encoding = mime.startsWith("text/") || mime.startsWith("application/") ? "UTF-8" : null;
+        return new WebResourceResponse(mime, encoding, 200, "OK", headers, stream);
     }
 
     /** isForMainFrame() is false for an iframe and a fetch alike; only navigations send this header. */

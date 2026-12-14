@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>图片审核 · 西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/reports.css">
+  <link rel="stylesheet" href="/image-reviews.css">
+  <script type="module" src="/image-reviews.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <img src="/logo.png" width="39" height="39" alt="西界">
+      <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+      <nav id="panels" aria-label="运营工作区" hidden></nav>
+      <span id="operator"></span>
+      <button id="exit" hidden>退出</button>
+    </div>
+  </header>
+  <div id="staffNotice" role="alert" hidden><p>暂时无法打开工作区，请刷新后重试。</p><a href="/">返回运营中心</a></div>
+  <main hidden>
+    <div class="heading"><h1>内容审核</h1><button id="reload">刷新队列</button></div>
+    <nav class="review-tabs" aria-label="内容审核分类">
+      <a href="/reports">举报审核</a><a href="/image-reviews" aria-current="page">图片审核</a><a href="/governance">违规治理</a>
+    </nav>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <div id="layout">
+      <section id="inbox" aria-label="图片队列">
+        <div id="filters" role="group" aria-label="审核状态">
+          <button data-state="pending" aria-pressed="true">待审核</button>
+          <button data-state="approved" aria-pressed="false">已通过</button>
+          <button data-state="rejected" aria-pressed="false">已拒绝</button>
+          <button data-state="invalidated" aria-pressed="false">已失效</button>
+        </div>
+        <div id="queue"></div>
+        <p id="empty"></p>
+        <div id="pager" hidden>
+          <button id="prev">上一页</button>
+          <span id="page"></span>
+          <button id="next">下一页</button>
+        </div>
+      </section>
+      <section id="desk" aria-labelledby="subject" tabindex="-1" hidden>
+        <div class="report-row"><h2 id="subject"></h2><span id="state"></span></div>
+        <p id="metadata"></p>
+        <p id="progress"></p>
+        <div id="cover" hidden>
+          <svg width="38" height="38" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="5" width="26" height="22" rx="5"/><circle cx="11" cy="12" r="2.3"/><path d="m4 23 6-5 4 3 7-8 8 8"/>
+          </svg>
+          <h3>图片已隐藏</h3>
+          <p>仅在审核本条图片时查看。每次查看都会留下记录。</p>
+          <button class="primary" id="reveal">查看图片</button>
+        </div>
+        <div id="evidence" hidden>
+          <div class="report-row"><h3>审核图片</h3><button id="conceal">收起图片</button></div>
+          <div class="photo"><img id="photo" alt="本次审核的图片" draggable="false"></div>
+        </div>
+        <form id="decision" autocomplete="off" hidden>
+          <div class="choices">
+            <label>审核决定<select id="action" required></select></label>
+            <label>判断依据<select id="reason" required></select></label>
+          </div>
+          <p id="impact"></p>
+          <button type="submit" id="submit" class="primary">核对处理决定</button>
+        </form>
+        <div id="outcome" hidden>
+          <h3 id="result"></h3>
+          <p id="explain"></p>
+          <a id="govern" hidden>发起账号处置 →</a>
+        </div>
+        <div id="uncertain" hidden>
+          <p>还没有收到处理结果。可按原决定重试，或刷新队列核对状态。</p>
+          <button class="primary" id="retry">重试原决定</button>
+        </div>
+        <p id="detailNotice" role="alert"></p>
+      </section>
+    </div>
+  </main>
+  <dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="consequence">
+    <h2 id="confirmTitle"></h2>
+    <p id="summary"></p><p id="consequence"></p>
+    <div class="actions"><button id="cancel" autofocus>返回修改</button><button id="approve" class="primary">确认提交</button></div>
+  </dialog>
+</body>
+</html>

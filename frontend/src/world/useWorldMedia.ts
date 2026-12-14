@@ -21,18 +21,19 @@ const INITIAL: MediaState = {
 }
 
 /** A visit owns its media; returning from a conversation starts with sound off. */
-export function useWorldMedia({ src, calm = false, suspended = false, ducked = false, covered = false }: {
+export function useWorldMedia({ src, calm = false, suspended = false, ducked = false, covered = false, autoVideo = false }: {
   src?: string
   calm?: boolean
   suspended?: boolean
   ducked?: boolean
   covered?: boolean
+  autoVideo?: boolean
 }) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const audioRef = useRef<HTMLAudioElement>(null)
   const controller = useRef<Controller | null>(null)
-  const options = useRef({ calm, suspended, ducked })
-  options.current = { calm, suspended, ducked }
+  const options = useRef({ calm, suspended, ducked, autoVideo })
+  options.current = { calm, suspended, ducked, autoVideo }
   const [state, setState] = useState<MediaState>(INITIAL)
 
   useEffect(() => {
@@ -44,7 +45,8 @@ export function useWorldMedia({ src, calm = false, suspended = false, ducked = f
     let alive = true
     let previousCalm = options.current.calm
     let previousReduced = motion.matches
-    const wanted = { video: !covered && !previousCalm && !previousReduced, audio: false }
+    const wanted = { video: false, audio: false }
+    let autoVideoHandled = false
     const failed = { video: false, audio: false }
     const pending = { video: false, audio: false }
     const sequence = { video: 0, audio: 0 }
@@ -128,6 +130,11 @@ export function useWorldMedia({ src, calm = false, suspended = false, ducked = f
 
     function sync() {
       if (!alive) return
+      // A late fallback must not undo a pause or override reduced motion.
+      if (options.current.autoVideo && !autoVideoHandled) {
+        autoVideoHandled = true
+        wanted.video = !options.current.calm && !motion.matches
+      }
       if ((options.current.calm && !previousCalm) || (motion.matches && !previousReduced)) wanted.video = false
       previousCalm = options.current.calm
       previousReduced = motion.matches
@@ -139,6 +146,7 @@ export function useWorldMedia({ src, calm = false, suspended = false, ducked = f
 
     function toggle(track: Track) {
       if (!alive || !element(track)) return
+      if (track === 'video') autoVideoHandled = true
       wanted[track] = !wanted[track]
       if (wanted[track]) {
         if (track === 'audio') update({ audioFailed: false })
@@ -206,7 +214,7 @@ export function useWorldMedia({ src, calm = false, suspended = false, ducked = f
     }
   }, [src])
 
-  useEffect(() => { controller.current?.sync() }, [calm, suspended, ducked])
+  useEffect(() => { controller.current?.sync() }, [calm, suspended, ducked, autoVideo])
   // Returning to the panorama stops even a manually started film in reduced
   // motion, without interrupting an independently selected ambient soundtrack.
   useEffect(() => { if (covered) controller.current?.pauseVideo() }, [covered])

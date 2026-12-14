@@ -13,7 +13,9 @@ bash mobile/ios/build.sh simulator https://app.example.com
 
 把示例域替换为已部署西界服务的 HTTPS 域名。构建脚本会准备服务模式前端、编译模拟器 App，并回读包内的域名、Bundle ID、前端资源及隐私清单。随后打开 `mobile/ios/App/App.xcodeproj`，选择 `App` 和 iPhone 模拟器运行。相机使用实体 iPhone 验证。
 
-也可以在 Windows 或 Mac 单独运行 `node mobile/ios/prepare.mjs https://app.example.com`。生成的资源位于 `App/Generated/`，每次换域或更新前端后重新生成。域名同时决定 WebView 起始页、原生服务请求、App-Bound Domains 和登录回跳。应用在设备上加载该域名已部署的页面，使用同源 `/v1` API 和 HttpOnly 会话，因此该域也要部署本版本的**服务模式**前端。连接失败时显示随包提供的离线提示。
+也可以在 Windows 或 Mac 单独运行 `node mobile/ios/prepare.mjs https://app.example.com`。生成的资源位于 `App/Generated/`，每次换域或更新前端后重新生成。域名同时决定 WebView 起始页、原生服务请求、App-Bound Domains 和登录回跳。
+
+应用从包内 `AppEntry.html` 启动。WebKit 仅对配置的 HTTPS 根地址提供本地页面响应，入口脚本、样式及登录背景随包加载。首屏更新需要重新构建应用。API、条款及其他线上内容继续使用原 HTTPS 源，仍需部署兼容的服务模式前端和后端。无网络时可正常打开登录页。若本机有未过期且与当前会话 Cookie 匹配的首页摘要，可先只读查看。系统清理缓存、退出登录或会话过期后，需要联网重新获取。快照保存在应用缓存目录，使用当前来源和 HttpOnly 会话派生的密钥加密，单份上限为 512 KiB。
 
 ## 登录与发行
 
@@ -27,6 +29,9 @@ bash mobile/ios/build.sh archive https://app.example.com YOURTEAMID 1.0.0 1
 ```
 
 ## 功能验收
+
+- 在已安装 Playwright Python 及 WebKit 的环境中，准备资源后从仓库根目录执行 `python -B mobile/ios/tests/verify_offline_entry.py`。该检查使用模拟的原生桥和网络响应。使用 Swift 工具链时可在 `mobile/ios` 下执行 `swiftc App/App/Capture/CaptureRecord.swift App/App/Platform/OfflineHomeIdentity.swift tests/OfflineHomeIdentityTests.swift -o /tmp/verify-offline-home && /tmp/verify-offline-home`，验证会话、过期和大小边界。
+- 在模拟器和设备验证首次安装断网冷启、登录后断网重启、网络恢复、退出和切换账号。检查已登录时的首页摘要、退出后的缓存清除、WebKit 进程终止后恢复，以及同源会话、原生授权回跳与拍摄。未验证会话时不能执行账号操作。
 
 - 先在 iPhone 和 Android 登录同一测试账号。在 iPhone 选择已有聊天对象，拍照、确认发送，在 Android 的同一对话回读消息和照片。另测取消、相机权限拒绝、拍摄完成后终止并重新启动应用、切换账号，以及断网后的手动重试。核对待发照片只对原会话开放，重试后服务端只出现一条消息。
 - 从资料导出入口选择“文件”中的目录，保存后打开 JSON 核对对应的导出请求。另测取消保存、原文件同名、保存过程中退出账号。测试机分别覆盖本机目录和 iCloud 文件提供方。

@@ -4,15 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>彼岸主题管理 · Elynear</title>
+  <link rel="icon" href="/logo.png">
   <link rel="stylesheet" href="/editor.css">
-  <script defer src="/editor.js"></script>
+  <script type="module" src="/editor.js"></script>
 </head>
 <body>
   <header>
-    <strong class="wordmark">Elynear</strong><span class="divider"></span><span>彼岸主题管理</span>
+    <img class="logo" src="/logo.png" width="40" height="40" alt="西界">
+    <strong class="wordmark">Elynear</strong><span class="divider"></span><span id="workspaceName">彼岸主题管理</span>
+    <nav id="panels" aria-label="运营工作区" hidden></nav>
+    <span id="operator"></span>
     <button id="exit" hidden>退出</button>
   </header>
-  <form id="login">
+  <div id="staffNotice" role="alert" hidden><p>暂时无法打开主题工作区，请刷新后重试。</p><a href="/">返回运营中心</a></div>
+  <form id="login" hidden>
     <span class="eyebrow">ELYNEAR &nbsp; / &nbsp; STUDIO</span>
     <h1>进入主题工作室</h1>
     <label>管理口令<input id="token" type="password" autocomplete="off" placeholder="输入服务终端中的口令" required></label>
@@ -25,6 +30,8 @@
       <p id="version"></p>
       <h2>场景</h2>
       <nav id="scenes" aria-label="场景"></nav>
+      <button id="addWorld">＋ 新建漫游世界</button>
+      <p id="worldCount"></p>
       <p class="live">当前生效<br><b id="active"></b></p>
     </aside>
     <section class="workspace">
@@ -40,25 +47,40 @@
       <div class="asset">
         <div><b id="filename"></b><p id="fileinfo"></p></div>
         <button id="undo" hidden>恢复原图</button>
-        <label class="button">替换图片<input id="upload" type="file" accept="image/webp,.webp"></label>
+        <label class="button"><span id="uploadLabel">替换图片</span><input id="upload" type="file" accept="image/webp,.webp"></label>
       </div>
       <p class="spec">静态 WebP · 宽高比 2:1 · 宽 1536–8192 像素 · 单张不超过 20 MiB</p>
+      <div class="asset music">
+        <div><b>背景音乐</b><p id="musicInfo"></p></div>
+        <button id="undoMusic" hidden>撤销更改</button>
+        <button id="clearMusic" hidden>移除</button>
+        <label class="button"><span id="musicLabel">上传音乐</span><input id="musicUpload" type="file" accept="audio/mpeg,.mp3"></label>
+        <audio id="musicPlayer" controls hidden preload="metadata" aria-label="试听背景音乐"></audio>
+      </div>
+      <p class="spec">MP3 · 每段不超过 12 MiB · 三个时段共用</p>
+      <button id="removeWorld" hidden>移除这个漫游世界</button>
     </section>
     <section class="inspector">
       <h2>主题设置</h2>
-      <label>主题名称<input id="name" maxlength="60" required></label>
+      <label>主题版本名称<input id="name" maxlength="60" required></label>
       <h2>场景设置</h2>
       <label>中文标题<input id="zh" maxlength="60" required></label>
       <label>英文标题<input id="en" maxlength="60" required></label>
+      <div id="worldNotes" hidden>
+        <label>热点手记 · 中文<textarea id="noteZh" maxlength="240" rows="3" required placeholder="轻触热点后读到的文字"></textarea></label>
+        <label>热点手记 · 英文<textarea id="noteEn" maxlength="240" rows="3" required></textarea></label>
+        <p>每种语言最多 240 个字符，不支持换行。</p>
+      </div>
       <div class="angles">
         <label>水平角 °<input id="yaw" type="number" min="-180" max="180" step="any" required></label>
         <label>俯仰角 °<input id="pitch" type="number" min="-85" max="85" step="any" required></label>
       </div>
       <p>水平向右为正，俯仰向上为正。</p>
       <div class="actions">
-        <button id="save">另存为新主题</button>
+        <p id="uploadSize"></p>
+        <button id="save">保存为新版本</button>
         <button id="publish" class="primary">发布此版本</button>
-        <p>发布后，下次进入世界时生效。</p>
+        <p>保存仅写入私有草稿。发布会更新共享主题源，用户下次进入世界时生效。旧客户端仍使用四个内置场景，忽略新增世界与音乐。</p>
       </div>
     </section>
     <div id="status" role="status" hidden></div>

@@ -16,7 +16,8 @@ import { GiftIcon } from './GiftIcon'
 import { giftPlacementLabel } from './PersonalGiftScene'
 import { getGiftDraft, useGiftDraft } from './giftDraft'
 import { useGiftState } from './GiftLedger'
-import { giftServiceMessage, useGiftService } from './giftServiceContext'
+import { giftPhotoMessage, giftServiceMessage, useGiftService } from './giftServiceContext'
+import { PurchaseEntry } from '../commerce/PurchaseEntry'
 import { useNativeBack } from '../mobile/back'
 import './gifts.css'
 import './gift-messages.css'
@@ -253,11 +254,11 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
       const messages: Record<string, [string, string]> = {
         'INSUFFICIENT_ASSET': source === 'inventory' ? ['背包里的这件礼物数量不够，请减少数量或改用邮资。', 'There are not enough of this gift in your bag. Reduce the quantity or use postage.'] : source === 'reward' ? ['可用赠礼券不足，可改用邮资或背包里的礼物。', 'You do not have enough vouchers. Use postage or a gift from your bag.'] : ['邮资不够，请减少数量或选择其他礼物。', 'Not enough postage. Reduce the quantity or choose another gift.'],
         'CATALOG_VERSION_CHANGED': ['礼物信息刚刚更新。请重新选一次礼物，再寄出。', 'The gift details have changed. Select the gift again before sending.'],
-        'GIFT_STORAGE_PERMISSION_REQUIRED': ['请到「我」里的「隐私与 AI 说明」同意说明，再回来寄出。你的选择会保留。', 'Agree to the statement in Me → Privacy & AI, then return to send. Your selection is kept.'],
+        'GIFT_STORAGE_PERMISSION_REQUIRED': ['请在「我 → 隐私与 AI 说明」查看「虚拟赠礼与资产记录」。你的选择会保留。', 'Check Virtual gifts and asset records in Me → Privacy & AI. Your selection is kept.'],
         'AUTHORIZATION_CHANGED': ['请到「我」里的「隐私与 AI 说明」查看更新的说明，再回来继续。你的选择会保留。', 'Review the updated statement in Me → Privacy & AI, then return to continue. Your selection is kept.'],
         'GIFT_UNAVAILABLE': ['这份礼物暂未开放，可以先挑另一件。', 'This gift is not available yet. Choose another for now.'],
         'VOUCHER_NOT_APPLICABLE': ['这件礼物不能用基础赠礼券，可选择其他礼物或改用邮资。', 'This gift does not accept a basic voucher. Choose another gift or use postage.'],
-        'GIFT_PERMISSION_REQUIRED': ['请到「我」里的「隐私与 AI 说明」同意说明，再回来寄出。你的选择会保留。', 'Agree to the statement in Me → Privacy & AI, then return to send. Your selection is kept.'],
+        'GIFT_PERMISSION_REQUIRED': ['请在「我 → 隐私与 AI 说明」查看「虚拟赠礼与资产记录」。你的选择会保留。', 'Check Virtual gifts and asset records in Me → Privacy & AI. Your selection is kept.'],
         'FORBIDDEN': ['当前账号暂时无法寄送这份礼物，请返回后重新打开。', 'This account cannot send this gift right now. Go back and open it again.'],
         'insufficient-credits': ['试用邮资不足，已保留这次选择。', 'Not enough trial postage. Your choices are saved.'],
         'insufficient-inventory': ['背包数量不够，请减少数量或换用试用邮资。', 'Not enough in your bag. Reduce the quantity or use trial postage.'],
@@ -330,6 +331,8 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
 
   let content
   if (confirmed) {
+    const photoStatus = service?.photos?.reviewStatus?.[confirmed.id]
+    const retryCapture = !!service?.photos?.pending(confirmed.id) && photoStatus !== 'MEDIA_REVIEW_PENDING'
     const arrived = hasArrived(confirmed, now)
     const failed = confirmed.status === 'delivery_failed'
     const first = confirmed.lines[0]
@@ -354,7 +357,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           : (arrived ? text('已收进礼物记录，随时可以回来重温。', 'Saved in your gift records, ready to revisit.') : text('抵达后，会收进礼物记录。', 'It will be saved in your gift records on arrival.'))}</p>
         {confirmed.note && <blockquote>{confirmed.note}</blockquote>}
         {!failed && <div className="gs-delivery-steps"><span className="done">{text('已收件', 'Accepted')}</span><i /><span className="done">{text('运送中', 'In transit')}</span><i /><span className={arrived ? 'done' : ''}>{text('已抵达', 'Delivered')}</span></div>}
-        <p className="gs-small">{service ? text('当前账号的虚拟试送。寄件已保存，稍后可以回来查看。', 'Virtual delivery in this account. Your parcel is saved for your next visit.') : text('本机虚拟试送。寄件已保存，稍后可以回来查看。', 'Local virtual delivery. Your parcel is saved for your next visit.')}</p>
+        <p className="gs-small" role="status">{photoStatus ? giftPhotoMessage(photoStatus, zh) : service ? text('当前账号的虚拟试送。寄件已保存，稍后可以回来查看。', 'Virtual delivery in this account. Your parcel is saved for your next visit.') : text('本机虚拟试送。寄件已保存，稍后可以回来查看。', 'Local virtual delivery. Your parcel is saved for your next visit.')}</p>
       </div>
       </div>
       <div className="gs-confirm-controls">
@@ -362,7 +365,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <div className="gs-confirm-actions">
           {onBackToChat && onVisitSpace && <button onClick={() => onVisitSpace(confirmed)}>{text('去 TA 的空间看看', 'Visit their space')}</button>}
           <button onClick={() => { setConfirmedId(null); setTab('catalog') }}>{text('继续挑选', 'Choose another')}</button>
-          {!failed && <button disabled={watchBusy} onClick={() => onWatch(confirmed)}><PaperPlaneTiltIcon />{text('观看这次旅途', 'Watch the journey')}</button>}
+          {!failed && <button disabled={watchBusy} onClick={() => onWatch(confirmed)}><PaperPlaneTiltIcon />{retryCapture ? text('继续保存留影', 'Resume saving photo') : text('观看这次旅途', 'Watch the journey')}</button>}
         </div>
         <small className="gs-bill">{confirmed.source === 'inventory' ? text('使用背包', 'From your bag') : confirmed.source === 'reward' ? text('使用基础赠礼券 ×1', '1 gift voucher used') : confirmed.cost === 0 ? text('免费心意', 'Free gift') : text(`使用 ${confirmed.cost} ${service?'邮资':'试用邮资'}`, `${confirmed.cost} ${service?'postage':'trial postage'} used`)}
           {service ? <>
@@ -419,7 +422,9 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           </button>
         </div>
         <div className="gs-form-status" role="status">{error || (!pendingIntent && gift.available && !goalGift && !affordable ? source === 'inventory' ? text(service?'背包数量不够，可减少数量或换用邮资。':'背包数量不够，可减少数量或换用试用邮资。', 'Not enough in your bag. Reduce the quantity or change source.') : text(service?'可用邮资不足，请减少数量。':'可用试用邮资不足，请减少数量。', service?'Not enough postage. Reduce the quantity.':'Not enough trial postage. Reduce the quantity.') : goalGift ? text('免费放入第一份，好友每人可添一份；不扣邮资或背包。', 'Your first contribution is free; friends can add one each. No postage or bag items used.') : '')}</div>
-        {onPurchase && gift.available && !goalGift && source === 'trial' && !affordable && !canUseReturn && stock < quantity && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={onPurchase}>{import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service ? text('购买邮资', 'Buy postage') : text('购买邮资（演示）', 'Buy postage (preview)')}<ArrowUpRightIcon aria-hidden /></button>}
+        {onPurchase && gift.available && !goalGift && source === 'trial' && !affordable && !canUseReturn && stock < quantity && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service
+          ? <PurchaseEntry className="gs-invite-inline" disabled={busy || !!pendingIntent} onOpen={onPurchase}>{text('购买邮资', 'Buy postage')}<ArrowUpRightIcon aria-hidden /></PurchaseEntry>
+          : <button type="button" className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={onPurchase}>{text('购买邮资（演示）', 'Buy postage (preview)')}<ArrowUpRightIcon aria-hidden /></button>)}
         {onInvite && !affordable && acceptsPostage(gift) && quantity === 1 && returnPostage === 0 && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={openInvite}><TicketIcon aria-hidden />{text('邀友领券', 'Invite for a voucher')}<ArrowUpRightIcon aria-hidden /></button>}
         </> : <div className="flex items-center gap-3"><p className="gs-outcome flex-1" role="status">{note ? text('附言已保留，选一件礼物后可继续。', 'Your note is saved. Choose a gift to continue.') : text('先选一件礼物。', 'Choose a gift to begin.')}</p>{(note || preferred) && <button className="min-h-11 shrink-0 px-1 text-[13px] text-ink-soft" onClick={discard}>{text('取消赠礼', 'Cancel gift')}</button>}</div>}
       </section>}

@@ -1,0 +1,272 @@
+"""Chromium integration test using isolated staff, campaign and theme stores."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+from subprocess import PIPE, Popen
+from playwright.sync_api import sync_playwright, expect
+
+root = Path(__file__).resolve().parents[2]
+out = root / '.tmp/operations-qa'
+out.mkdir(parents=True, exist_ok=True)
+setup = """
+import {startAdmin} from './deploy/operations/admin-server.mjs'
+import {openAdminStore} from './deploy/operations/admin-store.mjs'
+import {start} from './deploy/world-themes/server.mjs'
+import {start as startEditor} from './deploy/operations/server.mjs'
+import {join} from 'node:path'
+import {cp} from 'node:fs/promises'
+import {randomUUID} from 'node:crypto'
+const tmp=process.argv[1],file=join(tmp,'staff.sqlite'),operationsFile=join(tmp,'ops.sqlite'),dir=join(tmp,'public')
+for(const name of ['builtin','builtin.json'])await cp('frontend/public/world-themes/'+name,join(dir,name),{recursive:true})
+const publisher=await start({dir,privateDir:join(tmp,'archive'),port:0})
+const local=await startEditor({dir:join(tmp,'local'),adminPort:0,publicPort:0})
+const staff=openAdminStore(file), password=randomUUID()
+for(const role of ['owner','viewer'])await staff.provision(role,role,password)
+staff.close()
+const user={id:randomUUID(),status:'active',createdAt:'2026-04-20T03:00:00Z'}
+const order={id:randomUUID(),accountId:user.id,status:'paid',fulfillment:'fulfilled',
+  createdAt:user.createdAt,amountMinor:1200,currency:'CNY'}
+const app=await startAdmin({file,operationsFile,themePort:publisher.server.address().port,themeToken:publisher.token,
+  query:async(kind,id)=>({rows:[kind==='users'?user:order].filter(row=>!id||row.id===id)})})
+console.log(JSON.stringify({url:app.url,password,userId:user.id,orderId:order.id,
+  editor:local.adminUrl,token:local.token,studio:publisher.url,theme:publisher.token}))
+process.stdin.resume()
+process.stdin.on('end',async()=>{await app.close();await local.close();publisher.server.closeAllConnections();publisher.server.close()})
+"""
+
+def verify(data, tmp):
+    with sync_playwright() as w:
+        b = w.chromium.launch()
+        p = b.new_page(viewport={'width':1280,'height':920},locale='zh-CN')
+        p.set_default_timeout(8000)
+        errors=[]
+        p.on('pageerror',lambda e:errors.append(str(e)))
+        p.on('request',lambda r:errors.append('unexpected bearer') if r.url.startswith(data['url']+'/') and 'authorization' in r.headers else None)
+        def width(label):
+            for n in [1280,1121,1000,851,750,590,390,320]:
+                p.set_viewport_size({'width':n,'height':920})
+                assert p.evaluate('document.documentElement.scrollWidth<=innerWidth+1'),(label,n)
+                nav = p.locator('#panels')
+                if n > 960:
+                    expect(nav).to_be_visible()
+                    nav_box = nav.bounding_box()
+                    body_box = p.locator('main:visible').bounding_box()
+                    assert nav_box['x']+nav_box['width'] <= body_box['x']+1,(label,n,'sidebar overlaps content')
+                else:
+                    expect(nav).to_be_hidden()
+                    expect(p.locator('#opsMenuToggle')).to_be_visible()
+                if n in (1280,390):
+                    p.screenshot(path=str(out/f'workspace-{label}-{n}.png'),full_page=True)
+            p.set_viewport_size({'width':1280,'height':920})
+        documents = []
+        p.on('request',lambda r:documents.append(r.url) if r.resource_type == 'document' else None)
+        def remember_shell():
+            p.evaluate("window.testShell = [document, document.querySelector('header'), document.getElementById('panels')]")
+            documents.clear()
+        def same_shell():
+            assert not documents, ('unexpected document navigation', documents)
+            assert p.evaluate("""window.testShell?.every((el,i)=>
+                el === [document,document.querySelector('header'),document.getElementById('panels')][i])""")
+        def login(name):
+            p.fill('#username',name)
+            p.fill('#password',data['password'])
+            p.click('#connect')
+            expect(p.locator('#panels')).to_be_visible()
+        def campaign_action(action, revision):
+            p.click('#'+action)
+            p.click('#confirm')
+            expect(p.locator('#revision')).to_have_text(f'修订 {revision}')
+        def theme_publish():
+            p.click('#publish')
+            with p.expect_response('**/admin/themes/activate') as response:
+                p.click('#accept')
+            assert response.value.status==200
+            expect(p.locator('#publish')).to_be_disabled()
+        p.goto(data['url']+'/themes')
+        expect(p.locator('#username')).to_be_visible()
+        login('owner')
+        expect(p.locator('#studio')).to_be_visible()
+        expect(p).to_have_url(data['url']+'/themes')
+        p.reload()
+        expect(p.locator('#studio')).to_be_visible()
+        expect(p.locator('#tabThemes')).to_have_attribute('aria-current','page')
+        remember_shell()
+        p.click('#tabUsers')
+        expect(p.locator('#rows')).to_contain_text(data['userId'])
+        same_shell()
+        width('users')
+        p.fill('#recordId','incorrect')
+        p.click('#search')
+        expect(p.locator('#recordId')).to_have_attribute('aria-invalid','true')
+        expect(p.locator('#rows')).to_contain_text(data['userId'])
+        p.fill('#recordId','00000000-0000-4000-8000-000000000000')
+        p.click('#search')
+        expect(p.locator('#feedback')).to_contain_text('没有匹配')
+        p.click('#recent')
+        expect(p.locator('#rows')).to_contain_text(data['userId'])
+        p.set_viewport_size({'width':390,'height':844})
+        drawer = p.locator('#opsNavDrawer')
+        toggle = p.locator('#opsMenuToggle')
+        expect(p.locator('#tabOrders')).to_be_hidden()
+        toggle.click()
+        expect(drawer).to_be_visible()
+        expect(toggle).to_have_attribute('aria-expanded','true')
+        expect(drawer.locator('#tabOrders')).to_be_in_viewport(ratio=1)
+        p.screenshot(path=str(out/'workspace-menu-390.png'),animations='disabled')
+        p.keyboard.press('Escape')
+        expect(drawer).to_be_hidden()
+        expect(toggle).to_be_focused()
+        toggle.click()
+        p.click('#tabOrders')
+        expect(drawer).to_be_hidden()
+        expect(p.locator('#rows')).to_contain_text(data['orderId'])
+        p.fill('#recordId',data['orderId'])
+        p.click('#search')
+        expect(p.locator('#recent')).to_be_visible()
+        p.locator('#rows .userLink').click()
+        expect(p.locator('#recordId')).to_have_value(data['userId'])
+        expect(p.locator('#rows')).to_contain_text(data['userId'])
+        p.go_back()
+        expect(p.locator('#rows')).to_contain_text(data['orderId'])
+        expect(p.locator('#recordId')).to_have_value(data['orderId'])
+        p.go_forward()
+        expect(p.locator('#recordId')).to_have_value(data['userId'])
+        expect(p.locator('#rows')).to_contain_text(data['userId'])
+        p.go_back()
+        expect(p.locator('#recordId')).to_have_value(data['orderId'])
+        toggle.click()
+        expect(drawer.locator('[aria-current=page]')).to_have_count(1)
+        expect(p.locator('#tabOrders')).to_have_attribute('aria-current','page')
+        # A failed initial template request can be retried without replacing the document.
+        p.route(data['url']+'/analytics',lambda route:route.fulfill(status=503,body='unavailable'),times=1)
+        p.click('#tabStats')
+        expect(p.locator('#retryRoute')).to_be_visible()
+        same_shell()
+        p.click('#retryRoute')
+        expect(p.locator('#statsReport')).to_be_visible()
+        expect(p.locator('#opsNavDrawer')).to_be_hidden()
+        p.set_viewport_size({'width':1280,'height':920})
+        expect(p.locator('#tabStats')).to_have_attribute('aria-current','page')
+        same_shell()
+        p.go_back()
+        expect(p.locator('#recordId')).to_have_value(data['orderId'])
+        p.go_forward()
+        expect(p.locator('#statsReport')).to_be_visible()
+        same_shell()
+        p.select_option('#statsDays','30')
+        expect(p.locator('#statsDaily tr')).to_have_count(30)
+        width('analytics')
+        p.click('#tabEditor')
+        expect(p.locator('#revision')).to_have_text('修订 0')
+        p.fill('#title','听一段潮声')
+        p.fill('#message','看看灯下船舱，今晚的月色很美。')
+        p.check('input[value=android]')
+        p.check('input[value=ios]')
+        p.fill('#minAndroid','32')
+        p.fill('#minIos','3')
+        p.fill('#minAndroid','2147483648')
+        p.click('#save')
+        expect(p.locator('#status')).to_contain_text('2147483647')
+        p.fill('#minAndroid','32')
+        # Cancelling both a menu click and browser Back keeps the exact draft and history entry.
+        for leave in (lambda:p.click('#tabOrders'),lambda:p.evaluate('history.back()')):
+            with p.expect_event('dialog') as prompted:
+                p.once('dialog',lambda d:d.dismiss())
+                leave()
+            assert prompted.value.type=='confirm'
+            expect(p).to_have_url(data['url']+'/campaigns')
+            expect(p.locator('#title')).to_have_value('听一段潮声')
+            expect(p.locator('#tabEditor')).to_have_attribute('aria-current','page')
+            same_shell()
+        p.click('#exit')
+        expect(p.locator('#approval')).to_be_visible()
+        p.click('#cancel')
+        expect(p.locator('#title')).to_have_value('听一段潮声')
+        with p.expect_response('**/admin/save') as saved:
+            p.click('#save')
+        assert saved.value.json()['draft']['minBuilds']=={'android':32,'ios':3}
+        expect(p.locator('#revision')).to_have_text('修订 1')
+        campaign_action('publish',2)
+        expect(p.locator('#liveInfo')).to_contain_text('构建号 ≥ 32')
+        width('campaigns')
+        campaign_action('stop',3)
+        campaign_action('rollback',4)
+        p.click('#tabThemes')
+        expect(p.locator('#studio')).to_be_visible()
+        expect(p.locator('#loading')).to_be_hidden()
+        assert p.locator('#picture').evaluate('e=>e.naturalWidth>1000')
+        width('themes')
+        p.set_input_files('#upload',root/'frontend/public/world-themes/builtin/cabin-day.webp')
+        expect(p.locator('#undo')).to_be_visible()
+        p.fill('#zh','新日光庭院')
+        p.fill('#name','联调版本')
+        with p.expect_response('**/admin/themes/save') as saved:
+            p.click('#save')
+        assert saved.value.status==200, saved.value.status
+        rev=saved.value.json()['manifest']['revision']
+        expect(p.locator('#history')).to_have_value(rev)
+        theme_publish()
+        manifest=Path(tmp)/'public'/'current.json'
+        published=json.loads(manifest.read_text(encoding='utf8'))
+        assert published['revision']==rev
+        image=published['scenes']['courtyard']['images']['day']
+        assert image.startswith(rev+'/') and (manifest.parent/image).read_bytes()==(root/'frontend/public/world-themes/builtin/cabin-day.webp').read_bytes()
+        p.select_option('#history','builtin')
+        expect(p.locator('#history')).to_have_value('builtin')
+        theme_publish()
+        assert json.loads(manifest.read_text(encoding='utf8'))['revision']=='builtin'
+        p.click('#tabAudit')
+        expect(p.locator('#rows')).to_contain_text('发布推荐')
+        expect(p.locator('#rows')).to_contain_text('切换生效主题')
+        same_shell()
+        # Hold the first response until after a different menu item becomes active.
+        held = []
+        p.route(data['url']+'/reports',lambda route:held.append(route),times=1)
+        with p.expect_request(data['url']+'/reports'):
+            p.click('#tabReports')
+        p.click('#tabOrders')
+        expect(p.locator('#rows')).to_contain_text(data['orderId'])
+        assert len(held)==1
+        held[0].continue_()
+        expect(p.locator('#tabOrders')).to_have_attribute('aria-current','page')
+        expect(p.locator('#desk')).to_have_count(0)
+        same_shell()
+        p.click('#exit')
+        login('viewer')
+        p.click('#tabStats')
+        expect(p.locator('#statsReport')).to_be_visible()
+        for forbidden in ('#tabThemes','#tabAudit','#tabEditor'):
+            expect(p.locator(forbidden)).to_be_hidden()
+        for path in ('/admin/state','/admin/themes/state'):
+            status=p.evaluate('async path=>(await fetch(path)).status',path)
+            assert status==403,(path,status)
+        p.click('#exit')
+        expect(p.locator('#username')).to_be_visible()
+        login('owner')
+        p.click('#tabEditor')
+        expect(p.locator('#revision')).to_have_text('修订 4')
+        p.context.clear_cookies()
+        p.click('#refresh')
+        expect(p.locator('#username')).to_be_visible()
+        p.goto(data['editor'])
+        p.fill('#token',data['token'])
+        p.click('#connect')
+        expect(p.locator('#revision')).to_have_text('修订 0')
+        p.click('#tabStats')
+        expect(p.locator('#statsReport')).to_be_visible()
+        p.goto(data['studio'])
+        p.fill('#token',data['theme'])
+        p.click('#login button')
+        expect(p.locator('#studio')).to_be_visible()
+        expect(p.locator('#loading')).to_be_hidden()
+        assert not errors, errors
+        b.close()
+        print('PASS owner login, analytics, segmented recommendations, save/publish/revert theme, audit, viewer restrictions, logout and narrow layouts')
+
+with TemporaryDirectory() as tmp:
+    proc=Popen(['node','--input-type=module','-e',setup,tmp],cwd=root,stdin=PIPE,stdout=PIPE,text=True,encoding='utf8')
+    try:
+        verify(json.loads(proc.stdout.readline()),tmp)
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=15)

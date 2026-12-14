@@ -114,8 +114,34 @@ function storedIntent(accountId: string, personId: string): GiftIntent | undefin
 type Snapshot = Pick<GiftService, 'state' | 'catalog' | 'ledger' | 'status' | 'error' | 'receivedStatus' | 'receivedError' | 'notifications' | 'notificationsStatus' | 'notificationsError' | 'totalCount' | 'unreadCount'>
 const emptySnapshot = (): Snapshot => ({ state: emptyGiftState(), catalog: [], ledger: [], status: 'loading', receivedStatus: 'loading', notifications: [], notificationsStatus: 'loading', totalCount: 0, unreadCount: 0 })
 
-export function useServiceGifts(context: Context | undefined, people: Person[], activePersonId?: string): GiftService | undefined {
+// Server versions cover mutations. The local person id and visibility also
+// change when a person is loaded or access changes, without a new item version.
+function sameActivity(a: Snapshot, b: Snapshot) {
+  const previous = a.state.received ?? [], next = b.state.received ?? []
+  return a.status === b.status && a.error === b.error
+    && a.receivedStatus === b.receivedStatus && a.receivedError === b.receivedError
+    && a.notificationsStatus === b.notificationsStatus && a.notificationsError === b.notificationsError
+    && a.totalCount === b.totalCount && a.unreadCount === b.unreadCount
+    && a.notifications.length === b.notifications.length && a.notifications.every((v,i) => {
+      const n = b.notifications[i]
+      return v.id === n.id && v.version === n.version && v.readAt === n.readAt
+    })
+    && a.state.receipts.length === b.state.receipts.length && a.state.receipts.every((v,i) => {
+      const n = b.state.receipts[i]
+      return v.id === n.id && v.serverVersion === n.serverVersion && v.target.id === n.target.id && v.status === n.status
+    })
+    && previous.length === next.length && previous.every((v,i) => {
+      const n = next[i]
+      return v.id === n.id && v.serverVersion === n.serverVersion && v.from.id === n.from.id && v.displayable === n.displayable
+    })
+}
+
+export function useServiceGifts(context: Context | undefined, people: Person[], activePersonId?: string, watchAssets = true, watchRecords = true): GiftService | undefined {
   const target = useRef(activePersonId); target.current = activePersonId
+  const assetsVisible = watchAssets || !!activePersonId
+  const visible = useRef(assetsVisible); visible.current = assetsVisible
+  const recordsVisible = watchRecords || assetsVisible
+  const records = useRef(recordsVisible); records.current = recordsVisible
   const latest = useRef(context); latest.current = context
   const peopleRef = useRef(people); peopleRef.current = people
   const key = context ? JSON.stringify([context.accountId, context.sessionId]) : ''
@@ -198,39 +224,84 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
       }
       result.receipts = (await Promise.all(scope.deliveries.map(receipt))).sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)); return result
     }
-    async function refresh() {
+    let inFlight: { revision: number; withAssets: boolean; withRecords: boolean; personId?: string } | undefined
+    async function refresh(withAssets = true, withRecords = true) {
       const revision = ++scope.reading
+      inFlight = { revision, withAssets, withRecords, personId: target.current }
+      // The home inbox preview consumes notices, not the user's gift history.
+      // A full refresh always supersedes this read when a detail opens.
+      if (!withRecords) {
+        try {
+          const notices = await notificationList()
+          if (!live() || revision !== scope.reading) return
+          const next: Snapshot = { ...scope.snapshot, ...notices, notificationsStatus: 'ready', notificationsError: undefined }
+          if (!sameActivity(scope.snapshot, next)) emit(next)
+        } catch (error) {
+          if (!live() || revision !== scope.reading) return
+          const denied = error instanceof GiftServiceError && [401,403,404].includes(error.status)
+          if (denied) clearPrivateData()
+          const next: Snapshot = { ...(denied ? emptySnapshot() : scope.snapshot), notifications: [], totalCount: 0, unreadCount: 0,
+            notificationsStatus: 'error', notificationsError: errorCode(error) }
+          if (denied || !sameActivity(scope.snapshot, next)) emit(next)
+        } finally {
+          if (inFlight?.revision === revision) inFlight = undefined
+        }
+        return
+      }
       const additional = Promise.allSettled([list<ReceivedGiftDTO>('/v1/received-gifts').then(async rows => {
         rows.forEach(validateReceivedGift)
         if (new Set(rows.map(row => row.id)).size !== rows.length) throw invalid()
         return { rows, received: (await Promise.all(rows.map(receivedGift))).sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)) }
       }), notificationList()] as const)
       try {
-        const [catalog, wallet, deliveries, ledger] = await Promise.all([list<CatalogItem>('/v1/gift-catalog' + (target.current ? '?personId=' + encodeURIComponent(target.current) : '')), request<Wallet>('/v1/wallet').then(value => value.data), list<GiftDeliveryDTO>('/v1/gift-deliveries'), list<GiftLedgerTransaction>('/v1/wallet/ledger')])
+        // A chat needs the live gift records, but never the entire transaction
+        // history. Opening the wallet or a picker and explicit retries bypass this.
+        const [catalog, wallet, deliveries, ledger] = await Promise.all([
+          withAssets ? list<CatalogItem>('/v1/gift-catalog' + (target.current ? '?personId=' + encodeURIComponent(target.current) : '')) : scope.catalog,
+          withAssets ? request<Wallet>('/v1/wallet').then(value => value.data) : scope.wallet,
+          list<GiftDeliveryDTO>('/v1/gift-deliveries'),
+          withAssets ? list<GiftLedgerTransaction>('/v1/wallet/ledger') : scope.snapshot.ledger,
+        ])
         check(); if (revision !== scope.reading) return
-        if (catalog.some(item => !validGiftDefinition(item) || !count(item.unitPostage) || item.unitPostage !== item.cost || typeof item.acceptsVoucher !== 'boolean')
+        if (withAssets && (!wallet || catalog.some(item => !validGiftDefinition(item) || !count(item.unitPostage) || item.unitPostage !== item.cost || typeof item.acceptsVoucher !== 'boolean')
           || new Set(catalog.map(item => item.id)).size !== catalog.length || !count(wallet.version) || !instant(wallet.asOf) || !Array.isArray(wallet.balances)
-          || wallet.balances.some(balance => !['postage','inventory','voucher'].includes(balance.assetType) || !count(balance.availableUnits) || typeof balance.assetId !== 'string' || typeof balance.source !== 'string')) throw invalid()
+          || wallet.balances.some(balance => !['postage','inventory','voucher'].includes(balance.assetType) || !count(balance.availableUnits) || typeof balance.assetId !== 'string' || typeof balance.source !== 'string'))) throw invalid()
         deliveries.forEach(value => validateGiftDelivery(value))
-        if (ledger.some(value => !uuid.test(value.transactionId) || typeof value.reason !== 'string' || typeof value.sourceId !== 'string' || !instant(value.createdAt)
+        if (withAssets && (ledger.some(value => !uuid.test(value.transactionId) || typeof value.reason !== 'string' || typeof value.sourceId !== 'string' || !instant(value.createdAt)
           || typeof value.policyVersion !== 'string' || value.originalTransactionId !== null && !uuid.test(value.originalTransactionId) || !Array.isArray(value.entries)
           || value.entries.some(entry => !['postage','inventory','voucher'].includes(entry.assetType) || typeof entry.assetId !== 'string' || typeof entry.source !== 'string'
             || !['debit','credit'].includes(entry.direction) || !count(entry.units) || entry.units < 1 || !uuid.test(entry.lotId)))
-          || new Set(ledger.map(value => value.transactionId)).size !== ledger.length) throw invalid()
+          || new Set(ledger.map(value => value.transactionId)).size !== ledger.length)) throw invalid()
         scope.catalog = catalog; scope.wallet = wallet; scope.deliveries = deliveries
         const snapshot = await state(); check(); if (revision !== scope.reading) return
         const [received, notifications] = await additional; check(); if (revision !== scope.reading) return
         scope.received = received.status === 'fulfilled' ? received.value.rows : []
-        emit({ state: { ...snapshot, received: received.status === 'fulfilled' ? received.value.received : [] }, catalog, ledger, status: 'ready',
+        const next: Snapshot = { state: { ...snapshot, received: received.status === 'fulfilled' ? received.value.received : [] }, catalog, ledger, status: withAssets ? 'ready' : 'loading',
           receivedStatus: received.status === 'fulfilled' ? 'ready' : 'error', receivedError: received.status === 'rejected' ? errorCode(received.reason) : undefined,
           ...(notifications.status === 'fulfilled' ? notifications.value : { notifications: [], totalCount: 0, unreadCount: 0 }),
-          notificationsStatus: notifications.status === 'fulfilled' ? 'ready' : 'error', notificationsError: notifications.status === 'rejected' ? errorCode(notifications.reason) : undefined })
+          notificationsStatus: notifications.status === 'fulfilled' ? 'ready' : 'error', notificationsError: notifications.status === 'rejected' ? errorCode(notifications.reason) : undefined }
+        if (withAssets || !sameActivity(scope.snapshot, next)) emit(next)
       } catch (error) {
         if (!live() || revision !== scope.reading) return
         const denied = error instanceof GiftServiceError && [401,403,404].includes(error.status)
-        if (denied) scope.received = []
-        emit({ ...(denied ? emptySnapshot() : scope.snapshot), status: 'error', error: errorCode(error) })
+        const hadAssets = !!scope.wallet || scope.catalog.length > 0 || scope.snapshot.ledger.length > 0
+        if (denied) clearPrivateData()
+        const next: Snapshot = { ...(denied ? emptySnapshot() : scope.snapshot), status: 'error', error: errorCode(error) }
+        if (!sameActivity(scope.snapshot, next) || (denied && hadAssets)) emit(next)
+      } finally {
+        if (inFlight?.revision === revision) inFlight = undefined
       }
+    }
+    function clearPrivateData() {
+      scope.wallet = null; scope.catalog = []; scope.deliveries = []; scope.received = []
+    }
+    function poll() {
+      if (!live() || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+      // A slow read can cover several timer, focus or tab events. A picker
+      // opened for another person needs its own catalogue immediately.
+      if (inFlight?.revision === scope.reading && (!records.current || inFlight.withRecords)
+        && (!visible.current || (inFlight.withAssets && inFlight.personId === target.current))) return
+      void refresh(visible.current, records.current)
     }
     function errorCode(error: unknown) { return error instanceof GiftServiceError ? error.code : 'GIFT_REQUEST_FAILED' }
     function mutationStorage(resource: string) { return 'xijie.gift.mutation.' + context!.accountId + '.' + resource }
@@ -375,18 +446,31 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         throw error
       } finally { scope.sending.delete(personId) }
     }
-    return { scope, live, refresh, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
+    return { scope, live, refresh, poll, clearPrivateData, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
   }, [key])
   useEffect(() => {
     if (!owner) return
     owner.scope.alive = true
-    const refresh = () => { if (document.visibilityState !== 'hidden') void owner.refresh() }
-    const timer = window.setInterval(refresh, 5000)
-    const permissionChanged = () => { owner.scope.reading++; owner.scope.permissionRevision++; owner.scope.received = []; owner.scope.snapshot = emptySnapshot(); setView({ key, snapshot: owner.scope.snapshot }); refresh() }
-    window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', permissionChanged); document.addEventListener('visibilitychange', refresh)
-    return () => { owner.scope.alive = false; owner.scope.requests.forEach(controller => controller.abort()); window.clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', permissionChanged); document.removeEventListener('visibilitychange', refresh) }
+    let resumed = 0
+    const refresh = () => { if (Date.now() - resumed > 800) owner.poll() }
+    let timer = window.setInterval(owner.poll, 5000)
+    const visibilityChanged = () => {
+      window.clearInterval(timer)
+      if (document.visibilityState === 'hidden') { owner.scope.reading++; resumed = 0 }
+      else { resumed = Date.now(); owner.poll(); timer = window.setInterval(owner.poll, 5000) }
+    }
+    const permissionChanged = () => { owner.scope.reading++; owner.scope.permissionRevision++; owner.clearPrivateData(); owner.scope.snapshot = emptySnapshot(); setView({ key, snapshot: owner.scope.snapshot }); owner.poll() }
+    window.addEventListener('focus', refresh); window.addEventListener('online', owner.poll)
+    window.addEventListener('xijie:consents-changed', permissionChanged); document.addEventListener('visibilitychange', visibilityChanged)
+    return () => {
+      owner.scope.alive = false; owner.scope.reading++; owner.scope.requests.forEach(controller => controller.abort())
+      window.clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', owner.poll)
+      window.removeEventListener('xijie:consents-changed', permissionChanged); document.removeEventListener('visibilitychange', visibilityChanged)
+    }
   }, [owner])
-  useEffect(() => { if (owner) void owner.refresh() }, [owner, activePersonId])
+  useEffect(() => {
+    owner?.poll()
+  }, [owner, activePersonId, assetsVisible, recordsVisible])
   if (!owner || !context) return undefined
   const snapshot = view.key === key ? view.snapshot : emptySnapshot()
   return { ...snapshot, refresh: owner.refresh, send: owner.send, pending: owner.pending, readReceived: owner.readReceived, readDelivery: owner.readDelivery,

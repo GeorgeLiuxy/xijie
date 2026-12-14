@@ -39,6 +39,8 @@ const url = (name: string) => {
   return value
 }
 export function readRightsConfig(identity: IdentityConfig): RightsConfig {
+  if (!["true", "false"].includes(process.env.DATA_RIGHTS_ENABLED ?? "false"))
+    throw new Error("Invalid DATA_RIGHTS_ENABLED")
   const enabled = process.env.DATA_RIGHTS_ENABLED === "true",
     serviceToken = process.env.XIJIE_DATA_RIGHTS_SERVICE_TOKEN ?? "",
     key = process.env.DATA_EXPORT_ENCRYPTION_KEY ?? "",
@@ -46,12 +48,13 @@ export function readRightsConfig(identity: IdentityConfig): RightsConfig {
       process.env.DATA_RIGHTS_QUEUE_SCHEMA ?? "identity_rights_queue"
   if (
     enabled &&
-    (!/^[a-f0-9]{64}$/i.test(serviceToken) || !/^[a-f0-9]{64}$/i.test(key))
+    (!/^[a-f0-9]{64}$/i.test(serviceToken) || !/^[a-f0-9]{64}$/i.test(key) ||
+      serviceToken.toLowerCase() === key.toLowerCase())
   )
     throw new Error("Data rights needs independent service and encryption keys")
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(queueSchema))
     throw new Error("Invalid rights queue schema")
-  return {
+  const config: RightsConfig = {
     enabled,
     serviceToken,
     encryptionKey: Buffer.from(key, "hex"),
@@ -69,4 +72,22 @@ export function readRightsConfig(identity: IdentityConfig): RightsConfig {
       process.env.LOGTO_MANAGEMENT_RESOURCE ?? "https://default.logto.app/api",
     issuer: identity.issuer,
   }
+  if (enabled && process.env.NODE_ENV === 'production') {
+    // Older development fixtures may exercise a subset. In production a missing
+    // domain must never silently change what "account deleted" means.
+    const origins = new Set<string>()
+    for (const domain of ['people', 'conversations', 'memories', 'social', 'media', 'gifts'] as const) {
+      const base = config[`${domain}Url`]
+      if (!base || base.hostname === 'disabled.invalid' || origins.has(base.origin) ||
+          base.origin === identity.origin || base.origin === identity.issuer.origin)
+        throw new Error('Expected a dedicated internal data rights URL for ' + domain)
+      origins.add(base.origin)
+    }
+    for (const [name, value] of Object.entries(process.env)) {
+      if (name === 'XIJIE_DATA_RIGHTS_SERVICE_TOKEN' || name === 'DATA_EXPORT_ENCRYPTION_KEY') continue
+      if (value && [serviceToken.toLowerCase(), key.toLowerCase()].includes(value.toLowerCase()))
+        throw new Error('Data rights credentials must not be reused')
+    }
+  }
+  return config
 }

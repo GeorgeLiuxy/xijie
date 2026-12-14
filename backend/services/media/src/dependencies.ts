@@ -147,6 +147,10 @@ export class Dependencies implements ContextProvider {
     )
       throw unauthorized()
 
+    const enforcement = v.enforcement
+    if (enforcement !== undefined && (!enforcement || typeof enforcement.suspended !== 'boolean' ||
+      typeof enforcement.publishingRestricted !== 'boolean')) throw unavailable()
+    if (enforcement?.suspended) throw new MediaError(403, 'ACCOUNT_SUSPENDED')
     return v
   }
 

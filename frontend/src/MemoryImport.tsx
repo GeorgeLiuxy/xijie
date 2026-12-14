@@ -54,7 +54,7 @@ export function MemoryImport({personId,personName,personVersion,service,layer,on
    setError(stale?(zh?'TA 的资料刚有变化。请先刷新资料，再确认要添加的内容。':'Their profile has changed. Refresh it, then review these memories before adding them.')
     :code==='IMPORT_PENDING'?(zh?'还有一次添加需要确认。请关闭后重新打开「从文件添加记忆」，先完成上一次操作。':'A previous addition still needs confirmation. Close this preview and reopen “Add memories from a file” to finish it first.')
     :status===401?(zh?'请重新登录，再继续添加。已选择的内容会保留。':'Sign in again to continue. Your selected text is kept.')
-    :status===403?(zh?'请到「我」的「隐私与 AI 说明」同意说明后再试。已选择的内容仍保留。':'Open Privacy & AI in Me, agree to the statement, then try again. Your selected text is kept.')
+    :status===403?(zh?'请在「我 → 隐私与 AI 说明」核对珍藏授权。已选择的内容仍保留。':'Check permission to save treasures in Me → Privacy & AI. Your selected text is kept.')
     :status===404?(zh?'这位 TA 暂时无法打开。请返回人物列表，再试一次。':'This character is unavailable. Return to your people and try again.')
     :(zh?'还没能确认是否已保存，内容已保留。点击「重试添加」继续，不会重复添加。':'We could not confirm whether the memories were saved. Your text is kept. Select “Retry adding” to continue without adding duplicates.'))
   }}finally{if(live())work(false)}

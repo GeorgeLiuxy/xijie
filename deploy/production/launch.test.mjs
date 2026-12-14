@@ -63,6 +63,13 @@ test('production planning rejects ambient secrets, public bind, shared databases
  try{
   await writeFile(config,JSON.stringify(manifest),{mode:0o600});await writeFile(env,body,{mode:0o600})
   const items=await plan(config);assert.equal(items.length,1);assert.equal(items[0].env.MODEL_API_KEY,undefined)
+  assert.equal(items[0].entry,'main')
+  assert.equal(items[0].executable,join(items[0].cwd,'dist','main.js'))
+  await writeFile(env,body+'\nXIJIE_LOGIN_POLICY_TOKEN='+token)
+  await assert.rejects(plan(config),/identity login policy credential/)
+  await writeFile(env,body+'\nXIJIE_ACCOUNT_SECRET='+token)
+  await assert.rejects(plan(config),/belong to the identity service/)
+  await writeFile(env,body)
   const checked=spawnSync(process.execPath,['deploy/production/launch.mjs','check','--config',config],{cwd:resolve(base,'..'),encoding:'utf8'});assert.equal(checked.status,0,checked.stderr);assert.match(checked.stdout,/No network/)
   for(const [suffix,pattern]of [['\nPEOPLE_HOST=0.0.0.0',/loopback/],['\nNODE_TLS_REJECT_UNAUTHORIZED=0',/TLS/],['\nMODEL_API_KEY=secret',/MODEL_API_KEY_FILE/],['\nXIJIE_MEMORIES_SERVICE_TOKEN='+token,/independent/]]){await writeFile(env,body+suffix);await assert.rejects(plan(config),pattern)}
   await writeFile(env,body);await writeFile(config,JSON.stringify({...manifest,processes:[...manifest.processes,{id:'arbitrary',service:'identity',entry:'shell',envFile:env,enabled:true}]}));await assert.rejects(plan(config),/runtime process/)
@@ -76,7 +83,27 @@ test('static check covers deferred voice and report/operator configuration befor
   await writeFile(config,JSON.stringify(manifest('conversations')),{mode:0o600});const voice=common+'CONVERSATIONS_WEB_ORIGIN=https://app.example.test\nXIJIE_IDENTITY_URL=https://identity.example.test\nXIJIE_PEOPLE_URL=https://people.example.test\nXIJIE_CONVERSATIONS_SERVICE_TOKEN='+token;await writeFile(env,voice,{mode:0o600});assert.equal(check().status,0)
   for(const invalid of ['VOICE_CALL_MAX_SECONDS=121','VOICE_CALLS_ENABLED=maybe','VOICE_MODEL=unrelated-model','MODEL_BASE_URL=https://other.example.test/v1','MODEL_API_KEY_FILE=relative.key']){await writeFile(env,voice+'\n'+invalid);const result=check();assert.equal(result.status,1,invalid);assert.match(result.stderr,/Configuration validation failed/)}
   await writeFile(config,JSON.stringify(manifest('identity')),{mode:0o600});const identity=common+'OIDC_CALLBACK_URL=https://app.example.test/v1/auth/callback\nOIDC_ISSUER=https://login.example.test/oidc\nOIDC_CLIENT_ID=synthetic\nOIDC_CLIENT_SECRET=synthetic';await writeFile(env,identity);assert.equal(check().status,0)
-  for(const invalid of ['CONTENT_REPORTS_ENABLED=maybe','CONTENT_REPORTS_ENABLED=true']){await writeFile(env,identity+'\n'+invalid);assert.equal(check().status,1)}
+  for(const invalid of ['CONTENT_REPORTS_ENABLED=maybe','CONTENT_REPORTS_ENABLED=true','XIJIE_LOGIN_POLICY_TOKEN=short',
+    'XIJIE_ACCOUNT_SECRET=short','XIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_LOGIN_POLICY_TOKEN='+token,
+    'XIJIE_ACCOUNT_PASSWORDLESS_EMAIL_ENABLED=true',
+    'XIJIE_ACCOUNT_PASSWORDLESS_EMAIL_ENABLED=maybe',
+    'XIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_ACCOUNT_RESEND_API_KEY=re_'+other,
+    'XIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_ACCOUNT_EMAIL_FROM=accounts@mail.example.test',
+    'XIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_ACCOUNT_EMAIL_URL=https://mail.example.test',
+    'XIJIE_ACCOUNT_EMAIL_URL=https://mail.example.test\nXIJIE_ACCOUNT_EMAIL_TOKEN='+other,
+    'XIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_ACCOUNT_EMAIL_URL=http://mail.example.test\nXIJIE_ACCOUNT_EMAIL_TOKEN='+other,
+    'XIJIE_LOGIN_POLICY_TOKEN='+token+'\nXIJIE_PEOPLE_SERVICE_TOKEN='+token]){
+      await writeFile(env,identity+'\n'+invalid)
+      assert.equal(check().status,1,invalid.split('\n').map(line=>line.split('=')[0]).join(', '))
+  }
+  await writeFile(env,identity+'\nXIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_ACCOUNT_EMAIL_URL=https://mail.example.test\nXIJIE_ACCOUNT_EMAIL_TOKEN='+other)
+  assert.equal(check().status,0)
+  await writeFile(env,identity+'\nXIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_ACCOUNT_EMAIL_URL=https://mail.example.test\nXIJIE_ACCOUNT_EMAIL_TOKEN='+other+'\nXIJIE_ACCOUNT_PASSWORDLESS_EMAIL_ENABLED=true')
+  assert.equal(check().status,0)
+  await writeFile(env,identity+'\nXIJIE_ACCOUNT_SECRET='+token+'\nXIJIE_ACCOUNT_RESEND_API_KEY=re_'+other+'\nXIJIE_ACCOUNT_EMAIL_FROM=accounts@mail.example.test\nXIJIE_ACCOUNT_PASSWORDLESS_EMAIL_ENABLED=true')
+  assert.equal(check().status,0)
+  await writeFile(env,identity+'\nXIJIE_LOGIN_POLICY_TOKEN='+token)
+  assert.equal(check().status,0)
   await writeFile(operators,JSON.stringify([{id:'local-synthetic-reviewer',tokenHash:'a'.repeat(64),scopes:['reports:read','reports:resolve']}]),{mode:0o600});const valid=identity+'\nCONTENT_REPORTS_ENABLED=true\nXIJIE_CONTENT_REVIEW_SERVICE_TOKEN='+other+'\nCONTENT_REVIEW_OPERATORS_FILE='+operators+'\nXIJIE_CONVERSATIONS_URL=https://conversations.example.test\nXIJIE_SOCIAL_URL=https://social.example.test';await writeFile(env,valid);assert.equal(check().status,0)
   await writeFile(operators,JSON.stringify([{id:'local-synthetic-reviewer',tokenHash:'a'.repeat(64),scopes:['arbitrary:admin']}]),{mode:0o600});assert.equal(check().status,1)
  }finally{assert.equal(dirname(dir),base);assert.ok(dir.startsWith(join(base,'production-plan-')));await rm(dir,{recursive:true,force:true})}

@@ -1,14 +1,23 @@
 export type PanoramaScene = 'courtyard' | 'tide' | 'isles' | 'cabin'
+export type PanoramaKey = PanoramaScene | `w-${string}`
+export type Season = 'original' | 'spring' | 'summer' | 'autumn' | 'winter'
+
+// The original artwork has no seasonal light. A crossfade always starts at the
+// colour currently on screen, even if another season is chosen halfway through.
+export function seasonWeights(season: Season = 'original'): number[] {
+  return ['spring', 'summer', 'autumn', 'winter'].map(key => key === season ? 1 : 0)
+}
 export type Camera = { yaw: number; pitch: number; fov: number }
 export type ScreenPoint = { x: number; y: number }
 export const radians = Math.PI / 180
 export const clamp = (x: number, min: number, max: number) => Math.max(min, Math.min(max, x))
 export const nearestYaw = (from: number, to: number) => to + 360 * Math.round((from - to) / 360)
 
-export function entryView(scene: PanoramaScene, width: number, height: number, near: boolean, hotspot: [number, number]): Camera {
+export function entryView(scene: PanoramaKey, width: number, height: number, near: boolean, hotspot: [number, number]): Camera {
   const aspect = width / height
   const fov = clamp(116 / Math.sqrt(aspect), 67, 111)
   if (near) return { yaw: hotspot[0], pitch: hotspot[1], fov: fov * .67 }
+  if (scene.startsWith('w-')) return { yaw: hotspot[0], pitch: hotspot[1], fov }
   if (scene === 'cabin') {
     const pitch = height < 555 && aspect > 1 ? -36 : height < 700 ? -23 : aspect >= 1 ? -29 : -16
     return { yaw: -5, pitch, fov }

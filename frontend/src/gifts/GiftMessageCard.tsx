@@ -3,6 +3,7 @@ import type { Person } from '../model'
 import { I } from '../ui'
 import { GiftIcon } from './GiftIcon'
 import { useArrivalClock, useGiftState } from './GiftLedger'
+import { useGiftService } from './giftServiceContext'
 import { hasArrived, receiptMatchesPerson, targetMatchesPerson } from './store'
 import './gift-messages.css'
 
@@ -23,6 +24,7 @@ export function GiftMessageCard({ owner, person, direction, giftId, onOpen }: {
   const { lang } = useI18n()
   const zh = isZh(lang)
   const ledger = useGiftState(owner)
+  const service = useGiftService()
   const sent = direction === 'sent'
     ? ledger.receipts.find(receipt => receipt.id === giftId && receiptMatchesPerson(receipt, person))
     : undefined
@@ -32,6 +34,7 @@ export function GiftMessageCard({ owner, person, direction, giftId, onOpen }: {
   const now = useArrivalClock(sent ? [sent] : [])
   const item = sent ?? received
   const line = item?.lines[0]
+  if (!item && service?.receivedStatus === 'loading' && service.status !== 'error') return <p className="gm-unavailable" role="status">{zh ? '正在读取礼物…' : 'Loading gift…'}</p>
   if (!item || !line) return <p className="gm-unavailable" role="status">{zh ? '这份礼物的记录暂时无法读取。' : 'This gift record is unavailable.'}</p>
   const name = zh ? line.snapshot.name : line.snapshot.en
   const label = sent

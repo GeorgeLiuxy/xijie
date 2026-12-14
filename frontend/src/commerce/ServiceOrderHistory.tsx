@@ -1,4 +1,8 @@
-import { CaretRight, Check, Clock, Receipt, WarningCircle, X } from '@phosphor-icons/react'
+import { CaretRight, Receipt, X } from '@phosphor-icons/react'
+import { orderIndicator, OrderStatusIcon } from './OrderStatusIcon'
+import { usePurchaseEntry } from './PurchaseEntry'
+import { usePlayBilling } from './PlayBilling'
+import { playProgressMessage } from './PlayPostage'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { ContextSheet } from '../mobile/ContextSheet'
@@ -6,6 +10,8 @@ import { createOrdersClient, playOrderNote, OrderServiceError, type OrderService
 
 export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect }: { context: OrderServiceContext; onClose: () => void; onUnavailable: () => void; onSelect?: (order: OrderView) => void }) {
   const { lang } = useI18n(), zh = isZh(lang), copy = (cn: string, en: string) => zh ? cn : en
+  const { status, retry } = usePurchaseEntry()
+  const { client: billing, state: play } = usePlayBilling()
   const latest = useRef(context); latest.current = context
   const client = useMemo(() => createOrdersClient({ ...context, onUnauthorized: () => latest.current.onUnauthorized() }), [context.accountId, context.sessionId])
   const [orders, setOrders] = useState<OrderView[]>([]), [next, setNext] = useState<string | null>(null), [ready, setReady] = useState(false)
@@ -53,24 +59,35 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
     return ({ awaiting_payment: copy('待付款', 'Awaiting payment'), confirming: copy('待支付确认', 'Payment pending'), fulfilled: value.fulfillmentStatus === 'fulfilled' ? copy('邮资已到账', 'Postage added') : copy('付款已确认', 'Payment confirmed'), closed: copy('订单已关闭', 'Order closed'), refunded: copy('退款已确认', 'Refund confirmed') })[value.status]
   }
   const title = id ? copy('订单详情', 'Order details') : copy('订单记录', 'Order history')
-  return <ContextSheet label={title} className="checkout-preview" onClose={onClose} backPriority={50}>
+  return <ContextSheet label={title} className="checkout-preview" onClose={id ? () => setId(null) : onClose} backPriority={50}>
     <header className="checkout-header">
       <div><p className="checkout-kicker">{copy('当前账号', 'CURRENT ACCOUNT')}</p><h2 ref={heading} tabIndex={-1}>{title}</h2></div>
       <div className="checkout-header-actions">
-        <button className="checkout-text-action" onClick={() => id ? setId(null) : onUnavailable()}>{id ? copy('订单记录', 'Order history') : copy('购买', 'Purchase')}</button>
+        {id ? <button className="checkout-text-action" onClick={() => setId(null)}>{copy('订单记录', 'Order history')}</button>
+          : (status === 'open' || status === 'recover') && <button className="checkout-text-action" onClick={onUnavailable}>
+            {status === 'recover' ? copy('上次订单', 'Previous order') : copy('购买', 'Purchase')}
+          </button>}
         <button type="button" data-context-close className="checkout-close" aria-label={copy('关闭', 'Close')} onClick={onClose}><X size={21} aria-hidden /></button>
       </div>
     </header>
     <div ref={scroll} className="checkout-scroll scroll-quiet" aria-busy={busy} onScroll={loadMore}>
+      {!id && status === 'closed' && <p className="mt-3 text-sm text-ink-soft" role="status">{copy('购买暂未开放，已有订单仍可查询。', 'Purchases are unavailable. You can still check existing orders.')}</p>}
+      {!id && ready && !error && status === 'error' && <button className="checkout-text-action" onClick={retry}>{copy('重新查询邮资商品', 'Retry loading postage')}</button>}
+      {!id && billing && (status === 'closed' || status === 'error') && <>
+        <button className="checkout-text-action" disabled={play.busy} onClick={() => void billing.sync(true)}>
+          {play.busy ? copy('正在查询…', 'Checking…') : copy('查询未完成的购买', 'Check unfinished purchases')}
+        </button>
+        {play.phase !== 'idle' && <p className="text-sm text-ink-soft" role="status">{playProgressMessage(play.phase, zh)}</p>}
+      </>}
       {!id && !!orders.length && <ul className="checkout-order-list">{orders.map(item => <li key={item.orderId}><button type="button" onClick={() => onSelect ? onSelect(item) : setId(item.orderId)}>
         <div><strong>{item.productSnapshot.name}</strong><small>{copy(`${item.productSnapshot.units} 邮资`, `${item.productSnapshot.units} postage units`)} · {new Date(item.createdAt).toLocaleDateString(lang)}</small></div>
         <div className="checkout-order-end"><strong>{amount(item.price)}</strong><small>{label(item)}</small></div><CaretRight size={16} aria-hidden />
       </button></li>)}</ul>}
       {!id && ready && !busy && !error && !orders.length && <div className="checkout-empty"><span className="checkout-symbol"><Receipt weight="duotone" size={28} aria-hidden /></span>
-        <h3>{copy('还没有订单', 'No orders yet')}</h3><p>{copy('创建订单后可在这里查看进度。', 'After creating an order, return here to check its status.')}</p></div>}
+        <h3>{copy('还没有订单', 'No orders yet')}</h3>{status === 'open' && <p>{copy('创建订单后可在这里查看进度。', 'After creating an order, return here to check its status.')}</p>}</div>}
       {id && order && <>
-        <section className="checkout-status" data-status={order.status === 'closed' ? 'cancelled' : order.refund?.status === 'failed' ? 'failed' : order.status} role="status">
-          <span className="checkout-symbol">{order.status === 'fulfilled' || order.status === 'refunded' ? <Check size={28} weight="bold" aria-hidden /> : order.status === 'closed' ? <WarningCircle weight="duotone" size={28} aria-hidden /> : <Clock weight="duotone" size={28} aria-hidden />}</span>
+        <section className="checkout-status" data-status={orderIndicator(order)} role="status">
+          <OrderStatusIcon order={order} />
           <div><h3>{label(order)}</h3><p>{order.refund ? copy('这里显示订单当前的退款进度。', 'The current refund status is shown here.')
             : order.status === 'confirming' ? copy('付款结果待确认。离开后可在订单记录继续查询。', 'The payment result is pending. You can return from order history.')
             : order.status === 'fulfilled' ? order.fulfillmentStatus === 'fulfilled' ? copy(`${order.productSnapshot.units} 邮资已发放至当前账号。`, `${order.productSnapshot.units} postage was issued to your account.`) : copy('付款已确认，可继续查看到账结果。', 'Payment is confirmed. Check again for the postage result.')
@@ -86,7 +103,10 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
         </dl>
       </>}
       {busy && <p className="checkout-empty" role="status">{copy('正在查询…', 'Checking…')}</p>}
-      {error && <p className="checkout-error" role="alert">{copy('暂时无法查看订单，请稍后重试。', 'We couldn’t load your orders. Please try again.')} <button className="checkout-text-action" onClick={() => void read(id, !id && ready && next ? next : undefined)}>{copy('重试', 'Try again')}</button></p>}
+      {error && <p className="checkout-error" role="alert">{copy('暂时无法查看订单。', 'We couldn’t load your orders.')} <button className="checkout-text-action" onClick={() => {
+        if (!id && status === 'error') retry?.()
+        void read(id, !id && ready && next ? next : undefined)
+      }}>{copy('重试', 'Try again')}</button></p>}
     </div>
     {id && order && <footer className="checkout-footer"><button className="checkout-primary btn-dark" disabled={busy} onClick={() => void read(id)}>{busy ? copy('正在查询…', 'Checking…') : copy('查询订单进度', 'Check order status')}</button></footer>}
   </ContextSheet>

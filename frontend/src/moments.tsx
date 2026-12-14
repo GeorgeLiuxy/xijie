@@ -1,13 +1,17 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { FeedReadStatus, PostRetryJournal } from './serviceSocial'
+import type { FeedReadStatus, PostRetryJournal, PostReview } from './serviceSocial'
 import type { PreviewSaveFailure } from './previewAccountStorage'
 import { MaterialGuidance } from './auth/MaterialGuidance'
+import { PrivacyStatement } from './auth/PrivacyStatement'
 import { devicePostKey, DraftChanged, readDevicePost, writeDevicePost, type DevicePostRecord, type MissingPhoto } from './devicePostDraft'
 import {useContentReports} from './ContentReports'
+import { useCommentDraft } from './sessionDrafts'
 import { useI18n, isZh, type WorldId } from './i18n'
 import { accountOwner, loadUser, USER_STORE, type Author, type Person, type Post, type User } from './model'
 import { socialPhotoDataUrl } from './serviceMedia'
 import { PrivatePhoto, type ReadPrivatePhoto } from './PrivatePhoto'
+import { MemoryReader } from './MemoryReader'
+import type { MemoryService } from './serviceMemories'
 import { worldPreview, WORLDS, WorldScene } from './worlds'
 import { DeepField, Lens } from './fx'
 import { I, NightCtx, Sheet, Toast, haptic, useStatusTone } from './ui'
@@ -26,14 +30,17 @@ import './moments-theme.css'
  * 从资料卡进入时，只看这一位的空间。
  * ------------------------------------------------------------------ */
 
-type Commenting = { postId: number; to?: Author; toName?: string; replyToCommentId?: string }
+type Commenting = { postId: number; serverId?: string; to?: Author; toName?: string; replyToCommentId?: string; localReplyId?: number }
 const maxPostLength = 500
 const maxPostPhotos = 9
-const commentDraftKey = ({ postId, to, replyToCommentId }: Commenting) => JSON.stringify([postId, to ?? null, replyToCommentId ?? null])
+const commentDraftKey = ({ postId, serverId, to, replyToCommentId, localReplyId }: Commenting) =>
+  JSON.stringify([serverId ?? postId, replyToCommentId ?? localReplyId ?? to ?? null])
 
 type DeviceState = 'idle' | 'loading' | 'working' | 'conflict' | 'error' | 'uncertain' | 'cleanup'
-type PostDraft = { text: string; images: string[]; reading: boolean; posting: boolean; missingPhotos: MissingPhoto[]; publishFailure?: PreviewSaveFailure; overLimit: number; generation: number; device: DeviceState; saved?: DevicePostRecord; autoSave: boolean }
-const emptyPostDraft = (generation = 0): PostDraft => ({ text: '', images: [], reading: false, posting: false, missingPhotos: [], publishFailure: undefined, overLimit: 0, generation, device: 'idle', saved: undefined, autoSave: false })
+type PostDraft = { text: string; images: string[]; reading: boolean; posting: boolean; missingPhotos: MissingPhoto[]; publishFailure?: PreviewSaveFailure; rejectedPhoto?: number; review?: 'waiting' | 'submitting' | 'paused' | 'unknown'; overLimit: number; generation: number; device: DeviceState; saved?: DevicePostRecord; autoSave: boolean
+  transfer?: { index: number; state: 'processing' | 'paused' | 'interrupted' }
+}
+const emptyPostDraft = (generation = 0): PostDraft => ({ text: '', images: [], reading: false, posting: false, missingPhotos: [], publishFailure: undefined, rejectedPhoto: undefined, review: undefined, overLimit: 0, generation, device: 'idle', saved: undefined, autoSave: false })
 type PhotoSlot = { image: string } | { name: string }
 function selectedSlots(draft: PostDraft): PhotoSlot[] {
   let imageIndex = 0
@@ -73,7 +80,14 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
   let timer: number | undefined
   let firstEdit = 0
   const listeners = new Set<() => void>()
+  let reviewController: AbortController | undefined
+  const cancelReview = () => {
+    if (!reviewController) return false
+    reviewController.abort()
+    return true
+  }
   const update = (patch: Partial<PostDraft>) => {
+    if (patch.text !== undefined || patch.images !== undefined) value = { ...value, transfer: undefined }
     value = { ...value, ...patch }
     listeners.forEach(notify => notify())
   }
@@ -81,7 +95,7 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
     if (timer !== undefined) window.clearTimeout(timer)
     timer = undefined; firstEdit = 0
   }
-  const clear = () => { cancelAutoSave(); update(emptyPostDraft(value.generation + 1)) }
+  const clear = () => { cancelReview(); cancelAutoSave(); update(emptyPostDraft(value.generation + 1)) }
   const allowed = (generation: number) => {
     if (!active || value.generation !== generation) return false
     try {
@@ -193,7 +207,52 @@ function createPostDraft(owner: string, session?: string, accountId?: string) {
     },
     forget: () => { cancelAutoSave(); update({ autoSave: false }); return change({}) },
     releaseUnpublished: () => value.saved?.body && value.saved.sending ? change({ body: value.saved.body, autoSave: value.autoSave, retry: value.saved.retry }) : undefined,
-    beforePosting: () => value.saved?.body ? change({ body: value.autoSave ? draftBody(value) : value.saved.body, autoSave: value.autoSave, sending: true, retry: value.saved.retry }) : undefined,
+    // Reviewed photos cannot reach Social until retryJournal.remember marks this exact post as sending.
+    beforePosting: (deferSubmission = false) => value.saved?.body ? change({ body: value.autoSave ? draftBody(value) : value.saved.body, autoSave: value.autoSave, ...(!deferSubmission || value.saved.sending ? { sending: true } : {}), retry: value.saved.retry }) : undefined,
+    cancelReview,
+    beginReview(before: PostDraft, onWaiting: () => void) {
+      if (!accountId || !before.images.length) return
+      const controller = new AbortController()
+      reviewController = controller
+      let background = false, submitted = false
+      const review: PostReview = {
+        signal: controller.signal,
+        current: () => allowed(before.generation) && value.posting && value.device !== 'conflict'
+          && value.text === before.text && value.images === before.images && !value.missingPhotos.length,
+        processing: index => {
+          if (!background && !submitted && review.current() && !controller.signal.aborted) update({ transfer: { index, state: 'processing' } })
+        },
+        interrupted: () => {
+          if (background || submitted || !value.transfer || !review.current()) return false
+          update({ transfer: { index: value.transfer.index, state: 'interrupted' } })
+          return true
+        },
+        pending: () => {
+          if (background) return
+          background = true
+          update({ review: 'waiting', transfer: undefined })
+          onWaiting()
+        },
+        rejected: index => update({ rejectedPhoto: index }),
+        submitting: () => {
+          submitted = true
+          reviewController = undefined
+          update({ review: background ? 'submitting' : undefined, transfer: undefined })
+        },
+      }
+      return {
+        review,
+        get background() { return background },
+        get submitted() { return submitted },
+        finish() {
+          if (reviewController === controller) reviewController = undefined
+          if (value.generation === before.generation && value.transfer?.state === 'processing') {
+            update({ transfer: controller.signal.aborted ? { state: 'paused', index: value.transfer.index } : undefined })
+          }
+          if (background && value.generation === before.generation) update({ review: submitted ? 'unknown' : 'paused' })
+        },
+      }
+    },
     retryJournal(generation: number): PostRetryJournal | undefined {
       if (!value.saved?.body || !value.posting || !allowed(generation)) return
       return {
@@ -248,6 +307,9 @@ export function useMomentsPostDraft(owner: string, accountId?: string, session?:
     window.addEventListener('storage', switched)
     window.addEventListener('focus', draft.refresh)
     window.addEventListener('pagehide', draft.flushAutoSave)
+    window.addEventListener('pagehide', draft.cancelReview)
+    window.addEventListener('xijie:consents-changed', draft.cancelReview)
+    window.addEventListener('xijie:governance-change', draft.cancelReview)
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', flushOnHide)
     window.addEventListener('xijie:private-drafts-erased', erased)
     return () => {
@@ -255,6 +317,9 @@ export function useMomentsPostDraft(owner: string, accountId?: string, session?:
       retired?.close()
       window.removeEventListener('storage', switched); window.removeEventListener('focus', draft.refresh)
       window.removeEventListener('pagehide', draft.flushAutoSave)
+      window.removeEventListener('pagehide', draft.cancelReview)
+      window.removeEventListener('xijie:consents-changed', draft.cancelReview)
+      window.removeEventListener('xijie:governance-change', draft.cancelReview)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', flushOnHide)
       window.removeEventListener('xijie:private-drafts-erased', erased); draft.stop()
     }
@@ -262,10 +327,23 @@ export function useMomentsPostDraft(owner: string, accountId?: string, session?:
   return draft
 }
 
-export function Moments({ user, people, posts, postDraft, readStatus = 'ready', onRetryRead, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
+type EchoOpening = { service: MemoryService; postId: string; personId: string; memoryId: string; version: number; excerpt: string }
+
+function echoSource(post: Post, person?: Person) {
+  if (post.kind !== 'echo' || !post.serverId || !post.quote || !post.sourceMemoryId || !post.sourceMemoryVersion ||
+    !person?.serverId || person.id !== post.author || person.serverId !== post.personServerId ||
+    (person.memoryReadState && person.memoryReadState !== 'ready')) return
+  return person.memories.find(memory => memory.personServerId === person.serverId &&
+    memory.serverId === post.sourceMemoryId && memory.serverVersion === post.sourceMemoryVersion &&
+    memory.body.startsWith(post.quote!))
+}
+
+export function Moments({ user, people, posts, postDraft, photoPermission, memoryService, readStatus = 'ready', echoStatus = readStatus, onRetryRead, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
   user: User; people: Person[]; posts: Post[]; filter?: number | 'me'
-  postDraft: ReturnType<typeof createPostDraft>; readStatus?: FeedReadStatus; onRetryRead?: () => void
-  onBack?: () => void; onPost?: (text: string, images: string[], journal?: PostRetryJournal) => void | boolean | PreviewSaveFailure | Promise<boolean>; onLike: (postId: number) => void | boolean | Promise<boolean>
+  memoryService?: MemoryService
+  photoPermission?: { sessionId: string; onUnauthorized: () => void }
+  postDraft: ReturnType<typeof createPostDraft>; readStatus?: FeedReadStatus; echoStatus?: FeedReadStatus; onRetryRead?: () => void
+  onBack?: () => void; onPost?: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => void | boolean | PreviewSaveFailure | Promise<boolean>; onLike: (postId: number) => void | boolean | Promise<boolean>
   onRemove?: (postId: number, expectedVersion?: number) => Promise<boolean>; readPhoto?: ReadPrivatePhoto
   onComment: (postId: number, text: string, to?: Author, replyToCommentId?: string) => void | boolean | Promise<boolean>; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
   giftOwner?: string; focusGiftId?: string; onGift?: (personId: number, options?: GiftOpenOptions) => void
@@ -282,6 +360,7 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
   const [scrolled, setScrolled] = useState(false)
   useStatusTone(night ? 'light' : 'dark')
   const [compose, setCompose] = useState(false)
+  const [photoRequest, setPhotoRequest] = useState<PostDraft>()
   useBrowserBackStep(compose)
   const postState = useSyncExternalStore(postDraft.subscribe, postDraft.read)
   const { text: composeText, images: composeImgs, reading: readingPhotos, posting, missingPhotos } = postState
@@ -295,9 +374,9 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
   const [viewing, setViewing] = useState<{ postId: number; index: number } | null>(null)
   const viewed = viewing ? posts.find(post => post.id === viewing.postId) : undefined
   const photoCount = viewed?.media?.length || viewed?.images.length || 0
-  const [commentDrafts, setCommentDrafts] = useState<Record<string, string>>({})
   const draftKey = commenting ? commentDraftKey(commenting) : null
-  const draft = draftKey ? commentDrafts[draftKey] ?? '' : ''
+  const commentDraft = useCommentDraft(draftKey ?? '')
+  const draft = commentDraft.value?.text ?? ''
   const scRef = useRef<HTMLDivElement>(null)
   const nativeBackRoot = useRef<HTMLDivElement>(null)
   useNativeBack(() => {
@@ -310,9 +389,26 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
   const isFeed = filter == null
   const self = filter === 'me'
   const zh = isZh(lang)
-  const resumeLabel = composeText.trim() || composeImgs.length || missingPhotos.length || readingPhotos ? (zh ? '继续编辑动态' : 'Resume draft') : undefined
+  const resumeLabel = posting && postState.review ? (zh ? '查看进度' : 'View progress')
+    : composeText.trim() || composeImgs.length || missingPhotos.length || readingPhotos ? (zh ? '继续编辑动态' : 'Resume draft') : undefined
   const owner = typeof filter === 'number' ? people.find((p) => p.id === filter) : undefined
-  const list = posts.filter((p) => isFeed || p.author === filter || typeof filter === 'number' && p.relatedPersonId === filter).sort((a, b) => b.at - a.at)
+  const list = posts.filter(p => {
+    if (!(isFeed || p.author === filter || typeof filter === 'number' && p.relatedPersonId === filter)) return false
+    // The social cache reconciles in an effect. Never paint a withdrawn echo as a static quote in between.
+    // A failure to load another person's memories must not close this person's verified source.
+    if (p.kind === 'echo' && p.serverId) return !!memoryService && echoStatus === 'ready' &&
+      !!echoSource(p, people.find(person => person.id === p.author))
+    return true
+  }).sort((a, b) => b.at - a.at)
+  // Keep only the reference. The post, owner and exact edition must all remain visible.
+  const [reading, setReading] = useState<EchoOpening>()
+  const echo = reading && reading.service === memoryService && echoStatus === 'ready' ? list.find(post =>
+    post.serverId === reading.postId && post.personServerId === reading.personId && post.quote === reading.excerpt &&
+    post.sourceMemoryId === reading.memoryId && post.sourceMemoryVersion === reading.version) : undefined
+  const author = echo && people.find(person => person.id === echo.author)
+  const source = echo && echoSource(echo, author)
+  useBrowserBackStep(!!source)
+  useEffect(() => { if (reading && !source) setReading(undefined) }, [reading, source])
   /* 「赞 / 评论」菜单与按钮同高：若这一行贴近底部（全局空间有悬浮导航），先把它滚上来再展开 */
   const openMenu = (id: number | null, anchor?: HTMLElement) => {
     setMenu(id)
@@ -336,8 +432,9 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
     if (operation.current) return
     operation.current = 'comment'; setPending('comment')
     try {
-      if (await onComment(commenting.postId, tx, commenting.to, commenting.replyToCommentId) === false || !mounted.current) return
-      setCommentDrafts((current) => { const next = { ...current }; delete next[draftKey]; return next })
+      if (await onComment(commenting.postId, tx, commenting.to, commenting.replyToCommentId) === false) return
+      commentDraft.complete()
+      if (!mounted.current) return
       setCommenting(null); haptic(6)
     } catch { if (mounted.current) setUnavailableText(zh ? '还没能确认是否保存成功，内容已保留，请重试。' : 'We could not confirm whether it was saved. Your draft is kept; please retry.') }
     finally { operation.current = null; if (mounted.current) setPending(null) }
@@ -363,25 +460,39 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
     if (current.posting || current.reading) return
     const slots = selectedSlots(current)
     slots.splice(index, 1)
-    postDraft.update({ ...photoSelection(slots), overLimit: 0, publishFailure: undefined })
+    const rejected = current.rejectedPhoto
+    postDraft.update({ ...photoSelection(slots), overLimit: 0, publishFailure: undefined,
+      rejectedPhoto: rejected === undefined || rejected === index ? undefined : rejected > index ? rejected - 1 : rejected })
   }
   const publishPost = async () => {
     const before = postDraft.read()
     const text = before.text.trim()
-    if (operation.current || before.reading || before.posting || before.missingPhotos.length || ['working', 'loading', 'uncertain', 'conflict', 'cleanup'].includes(before.device) || [...text].length > maxPostLength || (!text && !before.images.length)) return
+    if (operation.current || before.reading || before.posting || before.rejectedPhoto !== undefined || before.missingPhotos.length || ['working', 'loading', 'uncertain', 'conflict', 'cleanup'].includes(before.device) || [...text].length > maxPostLength || (!text && !before.images.length)) return
     if (!onPost) {
       setUnavailableText(zh ? '暂时无法发表，内容已保留，请稍后再试。' : 'Posting is unavailable right now. Your draft is kept; please try again later.')
       return
     }
     operation.current = 'post'; setPending('post')
-    postDraft.update({ posting: true, publishFailure: undefined })
+    postDraft.update({ posting: true, publishFailure: undefined, review: undefined, transfer: undefined })
+    const attempt = postDraft.beginReview(before, () => {
+      operation.current = null
+      if (mounted.current) {
+        setPending(null); setCompose(false)
+        scRef.current?.scrollTo({ top: 0 })
+      }
+    })
+    if (attempt && photoPermission && !before.saved?.sending) {
+      attempt.review.permissionRequired = () => {
+        if (mounted.current && !attempt.submitted && attempt.review.current()) setPhotoRequest(before)
+      }
+    }
     try {
-      const protecting = postDraft.beforePosting()
+      const protecting = postDraft.beforePosting(!!attempt)
       if (protecting && !await protecting) return
       if (postDraft.read().generation !== before.generation) return
       const journal = postDraft.retryJournal(before.generation)
       if (before.saved?.body && !journal) return
-      const accepted = await onPost(text, before.images, journal)
+      const accepted = await onPost(text, before.images, journal, attempt?.review)
       if (postDraft.read().generation !== before.generation) return
       if (accepted === 'storage-full' || accepted === 'storage-unavailable') {
         postDraft.update({ publishFailure: accepted })
@@ -399,11 +510,19 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
       }
     }
     finally {
+      if (attempt) {
+        if (!attempt.submitted && !before.saved?.sending && postDraft.read().generation === before.generation && postDraft.read().device === 'idle') await postDraft.releaseUnpublished()
+        attempt.finish()
+      }
       if (postDraft.read().generation === before.generation) postDraft.update({ posting: false })
-      operation.current = null; if (mounted.current) setPending(null)
+      if (!attempt?.background) { operation.current = null; if (mounted.current) setPending(null) }
     }
   }
-  const openComposer = () => { setMenu(null); setCompose(true) }
+  const openComposer = () => {
+    if (postDraft.read().posting && postDraft.read().review) { scRef.current?.scrollTo({top: 0}); return }
+    if (postDraft.read().review === 'paused' && postDraft.read().rejectedPhoto === undefined) postDraft.update({ review: undefined })
+    setMenu(null); setCompose(true)
+  }
   const closeComposer = () => {
     if (operation.current) return
     const draft = postDraft.read()
@@ -417,7 +536,18 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
     catch { if (mounted.current) setUnavailableText(zh ? '还没能确认是否删除成功，请重试。' : 'We could not confirm whether it was deleted. Please retry.') }
     finally { operation.current = null; if (mounted.current) setPending(null) }
   }
-  const modal = compose || !!commenting || !!removing || !!viewed
+  const modal = compose || !!commenting || !!removing || !!viewed || !!source
+  const photoChoice = photoRequest && photoPermission && photoRequest.generation === postState.generation
+    && photoRequest.images === postState.images && photoRequest.text === postState.text && !posting
+  function resumePost(textOnly: boolean) {
+    const draft = postDraft.read()
+    if (!mounted.current || operation.current || !photoRequest || draft.posting || draft.reading
+      || draft.generation !== photoRequest.generation || draft.images !== photoRequest.images || draft.text !== photoRequest.text
+      || draft.saved?.sending || ['working', 'loading', 'uncertain', 'conflict', 'cleanup'].includes(draft.device)) return
+    setPhotoRequest(undefined)
+    if (textOnly) postDraft.update({ images: [], overLimit: 0 })
+    void publishPost()
+  }
 
   return (
     <div ref={nativeBackRoot} className="absolute inset-0 overflow-hidden bg-canvas">
@@ -449,21 +579,48 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
         </>}
 
         <div className={isFeed ? 'pb-[140px]' : 'mt-2 pb-[140px]'}>
+          {!owner && !compose && postState.review && <div className="mx-5 my-2 flex items-center gap-3 rounded-2xl bg-sky-tint px-4 py-2 text-sm text-ink">
+            <p className="min-w-0 flex-1" role="status">{postState.rejectedPhoto !== undefined
+              ? zh ? `第 ${postState.rejectedPhoto + 1} 张照片未通过审核，草稿已保留。` : `Photo ${postState.rejectedPhoto + 1} was not approved. Your draft is kept.`
+              : postState.review === 'waiting' ? zh ? '配图审核中，通过后会自动发表。' : 'Photos in review. Your post will publish once approved.'
+              : postState.review === 'submitting' ? zh ? '正在发表动态…' : 'Publishing your post…'
+              : postState.review === 'unknown' ? zh ? '发表结果待确认，请先查看动态。' : 'Check your posts before retrying.'
+              : zh ? '发表已暂停，草稿已保留。' : 'Posting paused. Your draft is kept.'}</p>
+            {postState.review === 'waiting'
+              ? <button className="min-h-11 text-sky-deep" onClick={() => { if (postDraft.cancelReview()) setCompose(true) }}>{zh ? '取消并编辑' : 'Cancel and edit'}</button>
+              : !posting && <button className="min-h-11 text-sky-deep" onClick={openComposer}>{zh ? '查看草稿' : 'View draft'}</button>}
+          </div>}
           {!owner && !compose && postState.device === 'error' && !composeText && !composeImgs.length && !missingPhotos.length && <div className="mx-5 py-3 text-[14px] text-ink-soft">
             <p role="status">{zh ? '暂时无法确认本机是否有已保存的草稿。' : 'Saved drafts on this device could not be checked.'}</p>
             <button className="min-h-11 text-sky-deep" onClick={() => { void postDraft.refresh() }}>{zh ? '重试读取本机草稿' : 'Retry loading device draft'}</button>
           </div>}
           {self && giftOwner && onReceivedGift && <ReceivedGiftsShelf owner={giftOwner} onOpen={onReceivedGift}/>}
-          {list.length === 0 && (readStatus === 'ready' ? <p className="px-10 py-12 text-center text-[13.5px] leading-relaxed text-muted">{self ? (isZh(lang) ? '这里会留下你发布的日常，也可以陈列收到的心意。' : 'A place for your own moments and the gifts you choose to display.') : owner ? t('moments.ofEmpty') : t('moments.empty')}</p> : <div className="px-10 py-12 text-center text-[14px] text-ink-soft">
+          {list.length === 0 && (readStatus === 'ready' ? <p className="px-10 py-12 text-center text-[13.5px] leading-relaxed text-muted">
+            {self ? (zh ? '这里会留下你发布的日常，也可以陈列收到的心意。' : 'A place for your own moments and the gifts you choose to display.')
+              : owner ? t('moments.ofEmpty')
+              : people.length ? (zh ? '空间还很安静。写下今天想记住的事吧。' : 'It’s quiet here. What would you like to remember about today?')
+              : t('moments.empty')}
+          </p> : <div className="px-10 py-12 text-center text-[14px] text-ink-soft">
             <p role="status">{readStatus === 'loading' ? (zh ? '正在读取动态…' : 'Loading posts…') : (zh ? '暂时无法读取动态。' : 'Your posts could not be loaded.')}</p>
             {readStatus === 'error' && onRetryRead && <button className="mt-2 min-h-11 rounded-full px-4 text-sky-deep" onClick={onRetryRead}>{zh ? '重新读取' : 'Try again'}</button>}
           </div>)}
           {list.map((p) => (
             <PostItem key={p.id} p={p} people={people} user={user} nameOf={nameOf} ago={ago} zh={zh} menuOpen={menu === p.id}
+              onReadEcho={memoryService && p.kind === 'echo' && p.serverId ? () => {
+                if (!p.serverId || !p.personServerId || !p.sourceMemoryId || !p.sourceMemoryVersion || !p.quote) return
+                setMenu(null)
+                setReading({ service: memoryService, postId: p.serverId, personId: p.personServerId,
+                  memoryId: p.sourceMemoryId, version: p.sourceMemoryVersion, excerpt: p.quote })
+              } : undefined}
               readPhoto={readPhoto} onPhoto={(index) => { setMenu(null); setViewing({ postId: p.id, index }) }} onRemove={onRemove && p.author === 'me' && p.kind === 'mine' ? () => { setMenu(null); setRemoving(p) } : undefined}
-              onMenu={openMenu} onLike={() => onLike(p.id)} onComment={(to, replyToCommentId, toName) => setCommenting({ postId: p.id, to, replyToCommentId, toName: toName ?? (to != null ? nameOf(to) : undefined) })}
+              onMenu={openMenu} onLike={() => onLike(p.id)} onComment={(to, replyToCommentId, toName, localReplyId) => setCommenting({ postId: p.id, serverId: p.serverId, to, replyToCommentId, localReplyId, toName: toName ?? (to != null ? nameOf(to) : undefined) })}
               onProfile={onProfile} onWorld={onWorld} />
           ))}
+          {list.length > 0 && readStatus === 'error' && echoStatus === 'ready' &&
+            <div className="flex flex-wrap items-center justify-center gap-x-2 px-5 py-3 text-[14px] text-ink-soft">
+              <p role="status">{zh ? '部分回响暂时无法读取。' : 'Some echoes could not be loaded.'}</p>
+              {onRetryRead && <button className="min-h-11 px-2 text-sky-deep" onClick={onRetryRead}>{zh ? '重新读取' : 'Try again'}</button>}
+            </div>}
         </div>
       </div>
 
@@ -492,7 +649,7 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
               <button disabled={!!pending} onClick={() => setCommenting(null)} aria-label={t('common.close')} className="h-11 w-11 shrink-0 grid place-items-center rounded-full bg-cloud text-ink active:bg-sky-tint"><I.X className="h-4 w-4" /></button>
               <input autoFocus disabled={!!pending} value={draft} onChange={(e) => {
                 const value = e.target.value.slice(0, 200)
-                if (draftKey) setCommentDrafts((current) => ({ ...current, [draftKey]: value }))
+                if (draftKey) commentDraft.change(value ? { text: value } : undefined)
               }} onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); void sendComment() }
               }}
@@ -504,7 +661,11 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
           </div>
         </div>
       )}
-      {compose && <Composer text={composeText} imgs={composeImgs} pending={posting} readingPhotos={readingPhotos} postDraft={postDraft} postState={postState}
+      {compose && photoChoice && photoPermission ? <Sheet title={zh ? '保存私人动态配图' : 'Save private post photos'} onClose={() => setPhotoRequest(undefined)}>
+        <PrivacyStatement key={photoPermission.sessionId} scope="postPhotos" {...photoPermission} onAgreed={() => resumePost(false)}
+          onTextOnly={composeText.trim() ? () => resumePost(true) : undefined} />
+        <button type="button" className="mt-1 min-h-11 w-full text-sm text-sky-deep" onClick={() => setPhotoRequest(undefined)}>{zh ? '返回编辑' : 'Back to editing'}</button>
+      </Sheet> : compose && <Composer text={composeText} imgs={composeImgs} pending={posting} readingPhotos={readingPhotos} postDraft={postDraft} postState={postState}
         onText={text => { if (!postDraft.read().posting) postDraft.update({ text }) }}
         onRemovePhoto={removePhoto}
         onAddPhotos={addPhotos} onClose={closeComposer} onCloseWithoutSaving={() => setCompose(false)} onPost={() => { void publishPost() }} />}
@@ -517,16 +678,19 @@ export function Moments({ user, people, posts, postDraft, readStatus = 'ready', 
           : viewed.images[viewing.index] && <img src={postPhotoSource(viewed, viewed.images[viewing.index], night)} alt={zh ? '发布的照片' : 'Posted photo'} className="h-[58vh] w-full rounded-xl object-contain" />}
         {photoCount > 1 && <div className="mt-4 flex items-center justify-between gap-3"><button disabled={viewing.index === 0} onClick={() => setViewing({ ...viewing, index: viewing.index - 1 })} className="min-h-11 rounded-full bg-paper px-5 text-[14px] text-ink ring-1 ring-line disabled:opacity-40">{zh ? '上一张' : 'Previous'}</button><button disabled={viewing.index === photoCount - 1} onClick={() => setViewing({ ...viewing, index: viewing.index + 1 })} className="min-h-11 rounded-full bg-paper px-5 text-[14px] text-ink ring-1 ring-line disabled:opacity-40">{zh ? '下一张' : 'Next'}</button></div>}
       </Sheet>}
+      {reading && echo && author && source && <MemoryReader memory={source} personName={echo.authorName ?? author.name}
+        personId={reading.personId} service={reading.service} echoExcerpt={reading.excerpt} onClose={() => setReading(undefined)} />}
       {unavailableText && <Toast text={unavailableText} dark={night} />}
     </div>
   )
 }
 
 /* ------------------------------- 一条动态 ------------------------------- */
-function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, onComment, onProfile, onWorld, readPhoto, onPhoto, onRemove }: {
+function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, onComment, onProfile, onWorld, readPhoto, onPhoto, onRemove, onReadEcho }: {
   p: Post; people: Person[]; user: User; nameOf: (a: Author) => string; ago: (ts: number) => string; zh: boolean; menuOpen: boolean
-  onMenu: (id: number | null, anchor?: HTMLElement) => void; onLike: () => void | boolean | Promise<boolean>; onComment: (to?: Author, replyToCommentId?: string, toName?: string) => void; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
+  onMenu: (id: number | null, anchor?: HTMLElement) => void; onLike: () => void | boolean | Promise<boolean>; onComment: (to?: Author, replyToCommentId?: string, toName?: string, localReplyId?: number) => void; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
   readPhoto?: ReadPrivatePhoto; onPhoto: (index: number) => void; onRemove?: () => void
+  onReadEcho?: () => void
 }) {
   const { t } = useI18n()
   const night = useContext(NightCtx)
@@ -564,7 +728,16 @@ function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, 
         {p.kind === 'status'
           ? <p className="mt-1 font-serif text-[18px] leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">“{p.text}”</p>
           : <p className="mt-1 text-[15.5px] leading-relaxed text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{p.text}</p>}
-        {p.quote && (
+        {p.quote && (onReadEcho ?
+          <button type="button" aria-haspopup="dialog"
+            onClick={event => { event.currentTarget.focus({ preventScroll: true }); onReadEcho() }}
+            className="moments-quote mt-2 block min-h-11 w-full px-3.5 py-2.5 text-left active:opacity-75 focus-visible:outline-2 focus-visible:outline-sky-deep">
+            <span className="flex flex-wrap items-center justify-between gap-x-2 text-[12px] text-ink-soft">
+              <span>{zh ? '珍藏摘录' : 'Saved excerpt'}</span>
+              <span className="inline-flex items-center gap-1 font-medium text-sky-deep">{zh ? '查看出处' : 'View source'}<I.Chevron className="h-3.5 w-3.5" /></span>
+            </span>
+            <span className="mt-1 line-clamp-2 whitespace-pre-wrap font-serif text-[15.5px] leading-relaxed text-ink [overflow-wrap:anywhere]">{p.quote}</span>
+          </button> :
           <div className="moments-quote mt-2 rounded-xl px-3.5 py-2.5">
             <div className="font-mono text-[9.5px] tracking-[0.18em]">{t('moments.memory')}</div>
             <p className="mt-1 font-serif text-[15.5px] leading-relaxed text-ink [overflow-wrap:anywhere]">{p.quote}</p>
@@ -587,7 +760,7 @@ function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, 
                 <span className="h-5 w-px bg-line" />
                 <button onClick={() => { onComment(); onMenu(null) }} className="min-h-11 flex items-center gap-1.5 whitespace-nowrap px-3 text-[13.5px] active:bg-cloud"><I.Comment className="h-[17px] w-[17px]" />{t('moments.comment')}</button>
                 {onRemove && <><span className="h-5 w-px bg-line" /><button onClick={onRemove} className="min-h-11 whitespace-nowrap px-3 text-[13.5px] text-coral active:bg-cloud">{t('talk.delete')}</button></>}
-                {reports&&p.serverId&&<><span className="h-5 w-px bg-line"/><button onClick={()=>{onMenu(null);reports.open({subjectType:'post',subjectId:p.serverId!})}} className="min-h-11 whitespace-nowrap px-3 text-[13.5px] text-ink active:bg-cloud">{zh?'举报':'Report'}</button></>}
+                {reports&&p.serverId&&<><span className="h-5 w-px bg-line"/><button onClick={()=>{onMenu(null);reports.open({subjectType:'post',subjectId:p.serverId!}, {at:p.at, text:p.text, photo:!!(p.images.length || p.media?.length)})}} className="min-h-11 whitespace-nowrap px-3 text-[13.5px] text-ink active:bg-cloud">{zh?'举报':'Report'}</button></>}
               </div>
             )}
             <button onClick={(e) => { e.stopPropagation(); onMenu(menuOpen ? null : p.id, e.currentTarget) }} aria-label={zh ? '动态操作' : 'Post actions'} aria-expanded={menuOpen} className="-my-1.5 h-11 w-11 rounded-lg text-sky-deep flex items-center justify-center active:scale-95 transition-transform"><span className="h-7 w-10 rounded-lg bg-cloud grid place-items-center"><I.More className="h-5 w-5" /></span></button>
@@ -603,7 +776,7 @@ function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, 
                 {p.comments.map((c) => {
                   const CommentLine = c.author === 'me' ? 'p' : 'button'
                   return <div key={c.id} className="flex items-start gap-1">
-                    <CommentLine onClick={c.author === 'me' ? undefined : () => onComment(c.author, c.serverId, c.authorName)} className="block min-w-0 flex-1 text-left leading-relaxed [overflow-wrap:anywhere]">
+                    <CommentLine onClick={c.author === 'me' ? undefined : () => onComment(c.author, c.serverId, c.authorName, c.id)} className="block min-w-0 flex-1 text-left leading-relaxed [overflow-wrap:anywhere]">
                       <span className="font-medium text-sky-deep">{c.authorName ?? nameOf(c.author)}</span>
                       {c.to != null && <><span className="text-ink-soft"> {t('moments.replyTo')} </span><span className="font-medium text-sky-deep">{c.toName ?? nameOf(c.to)}</span></>}
                       <span className="text-ink">{zh ? '：' : ': '}{c.text}</span>
@@ -611,7 +784,7 @@ function PostItem({ p, people, user, nameOf, ago, zh, menuOpen, onMenu, onLike, 
                     </CommentLine>
                     {reports && c.serverId && <button type="button" aria-label={zh ? '举报这条评论' : 'Report this comment'}
                       className="grid min-h-8 w-9 shrink-0 place-items-center rounded-full text-ink-soft hover:bg-cloud"
-                      onClick={() => reports.open({ subjectType: 'comment', subjectId: c.serverId! })}><I.More className="h-4 w-4" /></button>}
+                      onClick={() => reports.open({ subjectType: 'comment', subjectId: c.serverId! }, {at:c.at, text:c.text})}><I.More className="h-4 w-4" /></button>}
                   </div>
                 })}
               </div>
@@ -647,6 +820,11 @@ function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, on
   const busy = pending || readingPhotos || state === 'working' || state === 'loading'
   const needsReview = ['conflict', 'uncertain', 'cleanup'].includes(state)
   const automatic = postState.autoSave
+  const transfer = postState.transfer
+  const action = pending ? (zh ? '正在发布…' : 'Publishing…')
+    : transfer?.state === 'paused' ? (zh ? '继续发表' : 'Resume posting')
+    : transfer?.state === 'interrupted' ? (zh ? '重试发表' : 'Retry posting')
+    : zh ? '发表到私人空间' : 'Post to my private space'
   const localNote = state === 'working' ? (zh ? '正在更新本机副本…' : 'Updating the device copy…')
     : state === 'conflict' ? (zh ? '另一页已更改本机草稿。请选择保留哪一版。' : 'Another tab changed the saved draft. Choose which version to keep.')
     : state === 'uncertain' ? (zh ? '上次发表结果待确认，请先查看空间，再决定是否继续。' : 'Check your space to see whether the last post was published before continuing.')
@@ -665,7 +843,17 @@ function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, on
             ? zh ? '本机空间不足，动态未发表。文字和配图仍在这里，可减少配图或腾出空间后重试。' : 'Device storage is full. Your post was not published. Your draft is here. Remove photos or free up space and try again.'
             : zh ? '本机暂时无法保存，动态未发表。请保留此页，检查浏览器的存储设置后重试。' : 'This device could not save the post. Keep this page open, check browser storage settings, and try again.'}
         </p>}
-        <button onClick={onPost} disabled={busy || needsReview || postState.missingPhotos.length > 0 || excess > 0 || (!text.trim() && !imgs.length)} aria-busy={pending} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-60">{pending ? zh ? '正在发布…' : 'Publishing…' : zh ? '发表到私人空间' : 'Post to my private space'}</button></>}>
+        {postState.rejectedPhoto !== undefined && <p role="alert" className="mb-2 text-[14px] leading-snug text-ink">
+          {zh ? `第 ${postState.rejectedPhoto + 1} 张照片未通过审核。请移除或更换这张照片，其他内容已保留。` : `Photo ${postState.rejectedPhoto + 1} was not approved. Remove or replace it. The rest of your draft is kept.`}
+        </p>}
+        {transfer && <div className="flex items-center justify-between gap-3 mb-2 text-[14px] text-ink-soft">
+          <span role="status">{transfer.state === 'processing'
+            ? zh ? `正在处理照片 ${transfer.index + 1} / ${imgs.length}` : `Processing photo ${transfer.index + 1} of ${imgs.length}`
+            : transfer.state === 'paused' ? zh ? '已暂停，文字和照片都在这里。' : 'Paused. Your text and photos are here.'
+            : zh ? `第 ${transfer.index + 1} 张照片暂未处理完成，文字和照片已保留。` : `Photo ${transfer.index + 1} could not be confirmed. Your draft is here.`}</span>
+          {transfer.state === 'processing' && <button type="button" className="min-h-11 min-w-11 shrink-0 text-sky-deep" onClick={() => postDraft.cancelReview()}>{zh ? '暂停' : 'Pause'}</button>}
+        </div>}
+        <button onClick={onPost} disabled={busy || needsReview || postState.rejectedPhoto !== undefined || postState.missingPhotos.length > 0 || excess > 0 || (!text.trim() && !imgs.length)} aria-busy={pending} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-60">{action}</button></>}>
       {postDraft.serviceAccount && <MaterialGuidance field="post" zh={zh} id="post-material-scope" />}
       <textarea autoFocus disabled={pending} value={text} onChange={(e) => onText(e.target.value)} rows={5} placeholder={t('moments.post.ph')} aria-label={t('moments.post.ph')} aria-invalid={excess > 0} aria-describedby={[postDraft.serviceAccount && 'post-material-scope', excess > 0 && 'post-length-feedback'].filter(Boolean).join(' ') || undefined} className="w-full resize-none bg-transparent outline-none text-[17px] leading-relaxed text-ink placeholder:text-muted" />
       {excess > 0 && <p id="post-length-feedback" role="status" className="text-[13px] text-coral">{zh ? `请再精简 ${excess} 个字，就可以发表。` : `Shorten your post by ${excess} more character${excess === 1 ? '' : 's'}.`}</p>}

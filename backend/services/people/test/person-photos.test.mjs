@@ -11,6 +11,8 @@ import {PeopleStore} from '../dist/store.js'
 import {PeopleModule,PeopleErrors,peopleHeaders} from '../dist/http.js'
 import {draftFields,personFields} from '../dist/contracts.js'
 import {exportPeople,erasePeople} from '../dist/data-rights.js'
+import {processPhotoUpdates} from '../dist/photo-updates.js'
+import {bindPhotos} from '../dist/photos.js'
 
 const photo=()=>({id:randomUUID(),version:2,mimeType:'image/webp',byteSize:400,width:20,height:20})
 const binding=media=>({media,expiresAt:new Date(Date.now()+60000).toISOString()})
@@ -23,6 +25,78 @@ async function fixture(t){
  for(const file of(await readdir(new URL('../db/',import.meta.url))).filter(f=>/^\d+_.+\.sql$/.test(f)).sort())await pool.query(await readFile(new URL('../db/'+file,import.meta.url),'utf8'))
  return {pool,store:new PeopleStore(pool)}
 }
+
+test('a parked selection survives confirmation and worker restart without exposing unapproved bytes',async t=>{
+ const {pool,store}=await fixture(t), account=randomUUID(), item=photo(), serviceToken=randomBytes(32).toString('hex')
+ let decision='pending', version=1, calls=0
+ const server=createServer(async(req,res)=>{
+  assert.equal(req.headers.authorization,'Bearer '+serviceToken)
+  res.setHeader('Content-Type','application/json')
+  if(req.url.includes('/accounts/')){
+   res.end(JSON.stringify({data:{accountId:account,status:'active',accessVersion:1,storyStorage:{allowed:true,authorizationVersion:1},personPhotoStorage:{allowed:true,authorizationVersion:version}}}))
+   return
+  }
+  calls++
+  let body='';for await(const part of req)body+=part
+  assert.deepEqual(JSON.parse(body),{mediaIds:[item.id],allowPending:true})
+  const draftId=req.url.split('/')[5]
+  if(decision==='rejected'){res.statusCode=409;res.end(JSON.stringify({error:{code:'CONTENT_REJECTED'}}));return}
+  if(decision==='outage'){res.statusCode=503;res.end('{}');return}
+  res.end(JSON.stringify({data:{draftId,...(decision==='pending'?{pending:true,mediaIds:[item.id]}:binding([item]))}}))
+ })
+ server.listen(0,'127.0.0.1');await once(server,'listening')
+ t.after(async()=>{server.closeAllConnections();await new Promise(r=>server.close(r))})
+ const mediaOrigin='http://127.0.0.1:'+server.address().port
+ const config={identityContextUrl:mediaOrigin,mediaOrigin,serviceToken}
+ async function stage(){
+  decision='pending'
+  const draft=await store.create(account,1,randomUUID(),{displayName:'Synthetic',story:'Fiction'})
+  const fields=draftFields({mediaIds:[item.id],allowPending:true},true)
+  const staged=await bindPhotos(config,account,draft.id,fields.mediaIds,{storyVersion:1,photoVersion:1})
+  return store.update(account,draft.id,1,randomUUID(),draft.version,fields,staged)
+ }
+ const tick=async()=>{await pool.query("UPDATE person_photo_updates SET next_check=now()");await processPhotoUpdates(new PeopleStore(pool),config)}
+ const draft=await stage()
+ assert.equal(draft.photoUpdate,'pending');assert.deepEqual(draft.media,[])
+ const world=(await store.worlds(undefined,1))[0]
+ const preview=await store.createPreview(account,draft.id,1,randomUUID(),draft.version,{worldPreferenceId:world.id,previousPreviewId:null})
+ await tick()
+ const person=await store.confirm(account,draft.id,1,randomUUID(),draft.version,{previewId:preview.id,worldId:world.id,relationship:'friend'},randomUUID())
+ assert.equal(person.photoUpdate,'pending');assert.deepEqual(person.mediaIds,[])
+ const exported=await exportPeople(pool,account,'interaction_data')
+ assert.deepEqual(exported.data.photoRefs,[])
+ assert.deepEqual(exported.data.photoUpdates[0].mediaIds,[item.id])
+ assert.equal(exported.data.photoUpdates[0].state,'pending')
+ assert(!Object.hasOwn(await store.personContext(account,person.id),'photoUpdate'))
+ const refs=[{draftId:draft.id,mediaId:item.id,version:item.version}]
+ assert.deepEqual(await store.validPhotos(account,refs),[])
+ decision='outage';await assert.rejects(tick());assert.equal((await store.getPerson(account,person.id)).photoUpdate,'pending')
+ decision='ready';await tick();await tick()
+ const done=await store.getPerson(account,person.id)
+ assert.deepEqual(done.media,[item]);assert.equal(done.version,person.version+1);assert.equal(done.photoUpdate,undefined)
+ assert.deepEqual(await store.validPhotos(account,refs),refs)
+ await store.removePerson(account,done.id,randomUUID(),done.version,randomUUID())
+ const rejected=await stage();decision='rejected';await tick()
+ assert.equal((await store.get(account,rejected.id)).photoUpdate,'rejected')
+ assert.deepEqual((await exportPeople(pool,account,'interaction_data')).data.photoUpdates[0].mediaIds,[])
+ assert.deepEqual((await store.get(account,rejected.id)).media,[])
+ const withdrawn=await stage(),before=calls;version=3;await tick()
+ assert.equal(calls,before);assert.equal((await store.get(account,withdrawn.id)).photoUpdate,undefined)
+ assert.deepEqual((await store.get(account,withdrawn.id)).media,[])
+ version=1
+ const superseded=await stage()
+ const task=(await pool.query('SELECT change_id FROM person_photo_updates WHERE draft_id=$1',[superseded.id])).rows[0]
+ await store.update(account,superseded.id,1,randomUUID(),superseded.version,{mediaIds:[]},{media:[]})
+ await store.applyPhotoUpdate(account,superseded.id,task.change_id,binding([item]))
+ assert.deepEqual((await store.get(account,superseded.id)).media,[])
+ const removed=await stage()
+ const p=await store.createPreview(account,removed.id,1,randomUUID(),removed.version,{worldPreferenceId:world.id,previousPreviewId:null})
+ const target=await store.confirm(account,removed.id,1,randomUUID(),removed.version,{previewId:p.id,worldId:world.id,relationship:'friend'},randomUUID())
+ await store.removePerson(account,target.id,randomUUID(),target.version,randomUUID())
+ assert.equal((await pool.query('SELECT 1 FROM person_photo_updates WHERE draft_id=$1',[removed.id])).rowCount,0)
+ await stage();await erasePeople(pool,account,randomUUID())
+ assert.equal((await pool.query('SELECT 1 FROM person_photo_updates WHERE account_id=$1',[account])).rowCount,0)
+})
 
 test('ordered person photos survive reopening and confirmation, with authoritative replacement and rights',async t=>{
  const {pool,store}=await fixture(t),account=randomUUID(),other=randomUUID(),photos=Array.from({length:6},photo)

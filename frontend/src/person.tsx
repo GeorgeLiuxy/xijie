@@ -1,4 +1,5 @@
 import { MemorySheet, type MemoryConfirmation } from './MemorySheet'
+import { useMemoryDraft } from './sessionDrafts'
 import { mediaReviewMessage } from './serviceMedia'
 import {useContentReports} from './ContentReports'
 import {browserRecognition,startVoiceInput,VoiceInputError} from './voiceInput'
@@ -51,11 +52,12 @@ export function speak(text: string, lang: Lang, pitch = 1) {
   } catch { /* 原型环境可能不支持 */ }
 }
 
-export function PersonSpace({ returnKey, person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService, managed }: {
+export function PersonSpace({ returnKey, person, people, chat, draftOwner, origin, landed, startLetter, startCall, captureOperationId, captureRequestId, onCaptureConsumed, focusMessageId, memoryContext, backdrop, onDismissMemoryContext, readAloud, onBack, onUpdate, onPersistChat, onGather, onGift, onReceivedGift, onProfile, onEcho, serviceAccount = false, serviceConversation, memoryService, letterService, managed }: {
   returnKey?: object
   person: Person; people: Person[]; chat?: Msg[]; draftOwner: string; origin?: Rect; landed?: boolean; startLetter?: boolean; startCall?: 'voice' | 'video'; focusMessageId?: number; readAloud: boolean
   memoryContext?: Memory; onDismissMemoryContext?: () => void; serviceAccount?: boolean; serviceConversation?: ServiceConversation; memoryService?: MemoryService; letterService?: LetterService
   managed?: PersonManagement
+  backdrop?: string
   captureOperationId?: string; captureRequestId?: string; onCaptureConsumed?: (requestId: string) => void
   onBack: () => void; onUpdate: (p: Partial<Person>) => void; onPersistChat: (m: Msg[]) => void
   onGather: () => void; onGift: (options?: GiftOpenOptions) => void; onReceivedGift: (id: string) => void; onProfile: () => void; onEcho: (m: Memory) => void
@@ -66,6 +68,7 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
   const w = WORLDS[person.world]
   const [letter, setLetter] = useState<boolean | Memory>(!!startLetter)
   const [storyOpen, setStoryOpen] = useState(false)
+  const [failedBackdrop, setFailedBackdrop] = useState<string>()
   const self = useRef<HTMLDivElement>(null)
   const neighbors = people.filter((p) => p.world === person.world && p.id !== person.id)
 
@@ -86,7 +89,11 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
     <div ref={self} className={`person-space absolute inset-0 overflow-hidden wb-${person.world} ${landed ? 'animate-fade' : ''}`} style={{ background: 'var(--chat-surface)' }}>
       {/* 世界远景：只作为会话的氛围 */}
       <div className="chat-scene absolute inset-x-0 overflow-hidden" aria-hidden>
-        <div className="chat-scene-view absolute inset-0"><WorldScene world={person.world} /></div>
+        <div className="chat-scene-view absolute inset-0">
+          {backdrop && failedBackdrop !== backdrop
+            ? <img alt="" src={backdrop} className="h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => setFailedBackdrop(backdrop)} />
+            : <WorldScene world={person.world} />}
+        </div>
         <div className="chat-scene-shade absolute inset-x-0 bottom-0" />
       </div>
 
@@ -125,6 +132,8 @@ function MessageRow({ id, serverId, highlighted, children }: { id: number; serve
 
 // A route owns its reading position only while it remains in the back stack.
 // Store the message key and viewport offset, never the contents of a conversation.
+const retryLabel = (zh: boolean) => zh ? '重试' : 'Retry'
+const retryNotice = (zh: boolean) => zh ? '还没确认是否发出。重试会沿用这条消息。' : 'Send not confirmed. Retry uses the same message.'
 const chatPositions = new WeakMap<object, { owner: string; person: number; row: string; offset: number }>()
 
 function useProfileReturn(key: object | undefined, owner: string, person: number, listRef: React.RefObject<HTMLDivElement | null>, thread: Msg[]) {
@@ -167,10 +176,13 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   const nowT = () => fmtTime(lang)
   const [demoThread, setThread] = useConversationHistory(serviceAccount ? undefined : initial, serviceAccount ? () => {} : onPersist, () => [
     { id: nid(), kind: 'note', text: t('talk.note') },
-    ...(!serviceAccount ? [{ id: nid(), kind: 'him', time: nowT(), text: person.greeting } as Msg] : []),
+    ...(!serviceAccount && person.greeting?.trim() ? [{ id: nid(), kind: 'him', time: nowT(), text: person.greeting } as Msg] : []),
   ])
+  const [draft, storeDraft, dictatedDraft] = useConversationDraft(draftOwner, serviceConversation?.storyBranchId?'story:'+serviceConversation.storyBranchId:serviceAccount ? person.serverId ?? person.id : person.id, serviceAccount)
   const remote = useServiceConversation(serviceConversation, message => {
     if (readAloud && message.kind === 'him') speak(message.text, lang)
+  }, text => {
+    if (draft.trim() === text) storeDraft('')
   })
   const encounterChat = useEncounterChat(serviceConversation, person.serverId, person.world)
   const consumedCaptures = useRef(new Set<string>())
@@ -184,9 +196,9 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   const [note] = useState<Msg>(() => ({ id: nid(), kind: 'note', text: t('talk.note') }))
   const remoteEnabled = !!serviceConversation
   const thread = useMemo(() => remoteEnabled ? [note, ...[...remote.messages,...callRecords].sort((a,b)=>(a.at??0)-(b.at??0))] : demoThread, [remoteEnabled, note, remote.messages,callRecords, demoThread])
-  const [draft, storeDraft, dictatedDraft] = useConversationDraft(draftOwner, serviceConversation?.storyBranchId?'story:'+serviceConversation.storyBranchId:serviceAccount ? person.serverId ?? person.id : person.id, serviceAccount)
   const displayedDraft = serviceConversation ? remote.pendingText ?? draft : draft
-  useEffect(() => { if (serviceConversation && remote.pendingText !== undefined && remote.pendingInputMode!=='transcribed' && remote.pendingText !== draft) storeDraft(remote.pendingText) }, [remote.pendingText,remote.pendingInputMode, draftOwner, person.serverId])
+  const draftOnly = remote.replyNotice?.draftOnly(displayedDraft) &&
+    !(remote.pendingText === undefined && encounterChat.canAsk(displayedDraft.trim()))
   const draftRevision = useRef(0)
   const setDraft = (value: string, dictated = false) => {
     draftRevision.current++
@@ -221,6 +233,16 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
     expectedReplies.current = pendingIds
   }, [demoThread, serviceAccount, readAloud, lang])
   const typing = serviceConversation ? remote.typing : Number.isFinite(nextTyping) && demoTyping
+  const replyLabel = serviceConversation && remote.replyProgress === 'offline'
+    ? isZh(lang) ? '网络已断开，联网后自动查看回复' : 'Offline. Replies sync on reconnect.'
+    : serviceConversation && remote.replyProgress === 'syncing'
+      ? isZh(lang) ? '正在重新查看回复…' : 'Checking for a reply…'
+      : serviceConversation && remote.replyProgress === 'waiting'
+        ? isZh(lang) ? '等待回复…' : 'Waiting for a reply…'
+        : typing ? t('talk.typing') : undefined
+  const historyMask = replyLabel
+    ? 'linear-gradient(to bottom, transparent 40px, #000 56px)'
+    : 'linear-gradient(to bottom, transparent 0, #000 36px)'
   const [selected, setSelected] = useState<number | null>(null)
   const [panel, setPanel] = useState(false)
   const [voiceMode, setVoiceMode] = useState(false)
@@ -235,9 +257,18 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   const [overlayTarget, setOverlayTarget] = useState<HTMLDivElement | null>(null)
   useEffect(() => { setOverlayTarget(overlayRoot.current) }, [overlayRoot])
   const [memDraft, setMemDraft] = useState<Memory | null>(null)
+  const memoryBubble = useRef<HTMLButtonElement | null>(null)
+  useLayoutEffect(() => {
+    if (!memDraft || !overlayTarget) return
+    const header = overlayTarget.querySelector<HTMLElement>(':scope > .chat-header')
+    if (!header || header.hasAttribute('inert')) return
+    header.setAttribute('inert', '')
+    return () => header.removeAttribute('inert')
+  }, [memDraft, overlayTarget])
   const memorySource = useRef<MemorySource | undefined>(undefined)
   const memoryOpening = useRef(0)
   const [keep, setKeep] = useState(false)
+  const handwrittenDraft = useMemoryDraft(person.serverId ?? person.id, serviceConversation?.storyBranchId)
   const [savedMemoryId, setSavedMemoryId] = useState<number | null>(null)
   const [readingSaved, setReadingSaved] = useState(false)
   const savedMemory = person.memories.find(memory => memory.id === savedMemoryId)
@@ -246,7 +277,8 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   const [readingContext, setReadingContext] = useState(false)
   useEffect(() => setReadingContext(false), [memoryContext?.id])
   const [toast, setToast] = useState<string | null>(null)
-  const [composerStatus, setComposerStatus] = useState<string | null>(null)
+  const [composerFeedback, setComposerStatus] = useState<string | null>(null)
+  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : composerFeedback
   useEffect(()=>{if(callHistory.error)setToast(callHistory.error)},[callHistory.error])
   const [streaks, setStreaks] = useState<Fx[]>([])
   const [arrivals, setArrivals] = useState<Fx[]>([])
@@ -365,11 +397,12 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   }
   const send = (text: string) => {
     const tx = text.trim(); if (!tx) return
+    if (draftOnly) return
     if (serviceConversation) {
       if (remote.sending) return
       setComposerStatus(null)
       const inputMode = remote.pendingInputMode ?? (dictatedDraft ? 'transcribed' : 'typed')
-      const submittedFromDraft = text === draft
+      const submittedFromDraft = tx === draft.trim()
       const submittedRevision = draftRevision.current
       setPanel(false)
       if (remote.pendingText === undefined) {
@@ -383,7 +416,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
         }
       }
       encounterChat.close()
-      void remote.send(text,inputMode).then(accepted => {
+      void (remote.retryText ? remote.retryText() : remote.send(text,inputMode)).then(accepted => {
         if (!accepted) return
         if (submittedFromDraft && draftRevision.current === submittedRevision) setDraft('')
         beam(); haptic(6)
@@ -427,8 +460,9 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
     }
     const kept = { ...m, id: nid() }
     onUpdate({ memories: [kept, ...person.memories] }); onEcho(kept)
-    setMemDraft(null); setKeep(false); setSavedMemoryId(kept.id); haptic([8, 30, 8])
+    setSavedMemoryId(kept.id); haptic([8, 30, 8])
     requestAnimationFrame(() => savedMemoryOpener.current?.focus({ preventScroll: true }))
+    return true
   }
 
   async function keepOriginal(message: Msg) {
@@ -554,42 +588,56 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
   const actions = [
     { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void remote.sendPhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
     { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void remote.sendPhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
-    { key: 'voice', icon: I.Phone, run: () => openCall('voice') },
-    { key: 'video', icon: I.Video, run: () => openCall('video') },
     { key: 'letter', icon: I.Mail, run: () => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onLetter() } },
-    { key: 'gift', icon: Gift, run: () => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onGift() } },
     { key: 'keep', icon: I.Keep, run: () => { setPanel(false); memorySource.current = undefined; setKeep(true) } },
     ...(neighbors.length ? [{ key: 'gather', icon: I.Gather, run: () => { setPanel(false); onGather() } }] : []),
+    ...(serviceAccount ? (canOpenCall ? [{ key: 'reminders', icon: I.Phone, run: () => openCall('voice') }] : []) : [
+      { key: 'voice', icon: I.Phone, run: () => openCall('voice') },
+      { key: 'video', icon: I.Video, run: () => openCall('video') },
+    ]),
   ]
   const shortThread = thread.filter((m) => m.kind === 'me').length < 2
+  const showSend = Boolean(displayedDraft.trim() && !voiceMode && !draftOnly)
   const callOverlay = call && canOpenCall && (serviceAccount && serviceConversation
     ? previewCallPhoto && !!person.avatar
       ? <CallOverlay person={person} mode="video" serviceAccount onSwitchVoice={() => { setPreviewCallPhoto(false); setCall('voice') }} onClose={() => setPreviewCallPhoto(false)} onEnd={() => {}} />
-      : <CallInterestSheet kind={call} context={serviceConversation} onClose={() => setCall(null)}
+      : <CallInterestSheet kind={call} context={serviceConversation} onSelectKind={setCall} onClose={() => setCall(null)}
           onPhotoPreview={call === 'video' && !!person.avatar ? () => setPreviewCallPhoto(true) : undefined} />
     : <CallOverlay person={person} mode={call} onSwitchVoice={() => setCall('voice')} onClose={() => setCall(null)}
         onEnd={(secs) => { const mode = call; setCall(null); push({ kind: 'call', time: nowT(), mode, secs } as Msg); after(500, () => push({ kind: 'him', time: nowT(), text: callLines(lang).end } as Msg)) }} />)
   const writeFromMemory = serviceConversation && !serviceConversation.storyBranchId ? onLetter : undefined
+  const canQuote = !displayedDraft && !voiceMode && !remote.sending && remote.pendingText === undefined &&
+    (!serviceAccount || !!writeFromMemory)
   const memoryContextOverlay = readingContext && memoryContext && <MemoryReader memory={memoryContext} personName={person.name}
-    personId={person.serverId} service={memoryService} onClose={() => setReadingContext(false)} onWriteLetter={writeFromMemory} />
+    personId={person.serverId} service={memoryService} onClose={() => setReadingContext(false)} onWriteLetter={writeFromMemory}
+    onQuote={canQuote ? text => { setPanel(false); insertDraft(text) } : undefined} />
   const savedMemoryOverlay = readingSaved && savedMemory && <MemoryReader memory={savedMemory} personName={person.name} personId={person.serverId} service={memoryService} onClose={() => setReadingSaved(false)} onWriteLetter={writeFromMemory} />
+  const memoryConfirmation = memDraft && <MemorySheet key={memoryOpening.current} title={t('mem.title')} note={t('mem.note', { name: person.name })} draft={memDraft}
+    preparation={memoryService && person.serverId && memorySource.current ? { service: memoryService, personId: person.serverId, source: memorySource.current } : undefined}
+    onConfirm={confirmMemory} onClose={() => {
+      setMemDraft(null)
+      const bubble = memoryBubble.current
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body && bubble?.isConnected) bubble.focus({ preventScroll: true })
+      })
+    }} />
 
   return (
-    <div ref={nativeBackRoot} inert={!!savedMemoryOverlay && !!overlayTarget} className="absolute inset-0 flex flex-col">
+    <div ref={nativeBackRoot} inert={!!(savedMemoryOverlay || memoryConfirmation) && !!overlayTarget} className="absolute inset-0 flex flex-col">
       {serviceConversation&&person.serverId&&<StoryReview context={{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,onUnauthorized:serviceConversation.onUnauthorized}} branchId={serviceConversation.storyBranchId} branchName={serviceConversation.storyBranchName}/>}
       {memoryContext && <aside className="chat-memory-reference">
-        <button className="chat-memory-open" onClick={() => setReadingContext(true)} aria-label={isZh(lang) ? `查看这次聊起的回忆：${memoryContext.title}` : `Read the memory: ${memoryContext.title}`}>
-          <I.Keep className="h-4 w-4" /><span><small>{isZh(lang) ? '这次聊起的一页' : 'A memory with you'}</small><strong>{memoryContext.title}</strong></span><I.Chevron className="h-4 w-4" />
+        <button className="chat-memory-open" onClick={() => setReadingContext(true)}>
+          <I.Keep className="h-4 w-4" /><span><small>{canQuote ? (isZh(lang) ? '读原文 · 可引用到草稿' : 'Read or quote in a draft') : (isZh(lang) ? '查看这页回忆' : 'Read this memory')}</small><strong>{memoryContext.title}</strong></span><I.Chevron className="h-4 w-4" />
         </button>
         {onDismissMemoryContext && <button className="chat-memory-dismiss" onClick={onDismissMemoryContext} aria-label={isZh(lang) ? '收起回忆提示' : 'Dismiss memory context'}><I.X className="h-4 w-4" /></button>}
       </aside>}
       <div ref={area} className="chat-thread-area relative flex-1 min-h-0">
         <div className="absolute inset-x-0 top-0 h-12 z-10 flex items-center justify-center pointer-events-none">
-          {typing && <HorizonSignal world={person.world} label={t('talk.typing')} />}
+          {replyLabel && <HorizonSignal world={person.world} label={replyLabel} />}
           {arrivals.map((a) => <span key={a.id} className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2" style={{ left: a.x }}><Arrival world={person.world} /></span>)}
         </div>
         <div ref={scroller} aria-busy={!!serviceConversation && remote.loading} onClick={() => { setSelected(null); setSavedMemoryId(null) }} className="chat-history absolute inset-0 overflow-y-auto scroll-quiet px-4 pt-14 pb-4 space-y-3"
-          style={{ maskImage: 'linear-gradient(to bottom, transparent 0, #000 36px)', WebkitMaskImage: 'linear-gradient(to bottom, transparent 0, #000 36px)' }}>
+          style={{ maskImage: historyMask, WebkitMaskImage: historyMask }}>
           {thread.map((m) => (
             <MessageRow key={m.id} id={m.id} serverId={'serverId' in m ? m.serverId : undefined} highlighted={highlighted === m.id}>
               {m.kind === 'gift' ? <GiftMessageCard owner={draftOwner} person={person} direction={m.direction} giftId={m.giftId}
@@ -599,6 +647,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
                 onCopy={copy}
                 onKeepOriginal={serviceConversation?.storyBranchId ? undefined : keepOriginal}
                 onRemember={(mem) => {
+                  memoryBubble.current = scroller.current?.querySelector<HTMLButtonElement>(`[data-message-id="${m.id}"] .chat-message-bubble`) ?? null
                   memorySource.current = m.serverId && m.serverVersion ? { sourceMessageId: m.serverId, sourceMessageVersion: m.serverVersion } : undefined
                   memoryOpening.current++
                   setSelected(null); setMemDraft(mem)
@@ -650,9 +699,20 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
       )}
 
       <div className={`app-composer chat-composer relative z-10 px-3 pt-2.5 pb-[30px] rounded-t-[26px] ${enter}`} style={{ animationDuration: '.18s' }}>
-        {composerStatus && <p id="chat-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
-        <div className="chat-entry-row flex items-end gap-2">
-          <button onClick={toggleVoice} aria-label={voiceMode ? t('talk.keyboardMode') : t('talk.voiceMode')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 ring-line bg-paper/70 text-ink-soft active:scale-90 transition-transform">
+        {remote.replyNotice && !remote.retryText && <div id="chat-reply-availability" className="flex items-center gap-2 px-2 text-[13px] leading-relaxed text-ink-soft">
+          <span className="min-w-0 flex-1" role="status">{composerStatus || (remote.replyNotice.failed
+            ? isZh(lang) ? '暂时无法确认回复状态，请稍后再试。' : 'Unable to check replies. Try again later.'
+            : draftOnly && displayedDraft.trim()
+            ? isZh(lang) ? '暂时无法发送，草稿已保留。' : 'Sending is paused. Your draft is kept.'
+            : isZh(lang) ? 'AI 回复暂不可用，你可以先写下想说的话。' : 'AI replies are unavailable. You can still write a draft.')}</span>
+          <button type="button" className="min-h-11 shrink-0 px-1 font-medium text-sky-deep" disabled={remote.replyNotice.checking}
+            onClick={() => { setComposerStatus(null); void remote.replyNotice?.recheck() }}>
+            {remote.replyNotice.checking ? (isZh(lang) ? '检查中…' : 'Checking…') : (isZh(lang) ? '重新检查' : 'Check again')}
+          </button>
+        </div>}
+        {(!remote.replyNotice || remote.retryText) && composerStatus && <p id="chat-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
+        <div className="chat-entry-row flex items-end gap-2" data-writing={showSend || undefined}>
+          <button onClick={toggleVoice} disabled={!voiceMode && remote.pendingText !== undefined && !remote.editRejectedText} aria-label={voiceMode ? t('talk.keyboardMode') : t('talk.voiceMode')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 ring-line bg-paper/70 text-ink-soft active:scale-90 transition-transform disabled:opacity-50">
             {voiceMode ? <I.Keyboard className="h-[22px] w-[22px]" /> : <I.Mic className="h-[21px] w-[21px]" />}
           </button>
           <div className="chat-entry flex min-w-0 flex-1 items-end rounded-[22px] bg-paper/80 ring-1 ring-line focus-within:ring-sky/60">
@@ -681,7 +741,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
                 className="min-w-0 flex-1 min-h-11 border-l border-line text-sm text-sky-deep">{hold?.input === 'toggle' ? (isZh(lang) ? '结束' : 'Finish') : (isZh(lang) ? '点按说话' : 'Tap to speak')}</button>
             </>
           ) : (
-            <textarea ref={entryInput} value={displayedDraft} readOnly={!!serviceConversation && remote.pendingText !== undefined && !remote.editRejectedText} onChange={(e) => { remote.editRejectedText?.(); setComposerStatus(null); setDraft(e.target.value) }} rows={1} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'chat-composer-status' : undefined} onFocus={() => { setPanel(false); setSavedMemoryId(null) }}
+            <textarea ref={entryInput} value={displayedDraft} readOnly={!!serviceConversation && remote.pendingText !== undefined && !remote.editRejectedText} onChange={(e) => { remote.editRejectedText?.(); setComposerStatus(null); setDraft(e.target.value) }} rows={1} aria-label={t('talk.ph')} aria-describedby={remote.replyNotice && !remote.retryText ? 'chat-reply-availability' : composerStatus ? 'chat-composer-status' : undefined} onFocus={() => { setPanel(false); setSavedMemoryId(null) }}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send(displayedDraft) } }}
               placeholder={t('talk.ph')} className="chat-entry-input min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-transparent pl-3.5 pr-2 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted" />
           )}
@@ -690,28 +750,35 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
             <Gift className="h-[22px] w-[22px]" weight="duotone" aria-hidden />
           </button>
           </div>
-          {displayedDraft.trim() && !voiceMode
-            ? <button onClick={() => send(displayedDraft)} disabled={!!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={t('talk.send')} className="chat-send h-11 w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform pop-in"><I.Send className="h-5 w-5" /></button>
-            : <button onClick={() => { if (holdSession.current) cancelHold(); setPanel((v) => !v); haptic(6) }} aria-label={t('talk.more')} aria-expanded={panel} aria-controls={panel ? 'chat-actions' : undefined} className={`h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 transition-all duration-300 active:scale-90 ${panel ? 'btn-dark ring-ink rotate-45' : 'bg-paper/70 ring-line text-ink-soft'}`}><I.Plus className="h-6 w-6" /></button>}
+          {showSend && <button onClick={() => send(displayedDraft)} disabled={!!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform pop-in">{remote.retryText ? <span className="px-2 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>}
+          <button onClick={() => { if (holdSession.current) cancelHold(); setPanel(v => !v); haptic(6) }} aria-label={t('talk.more')} aria-expanded={panel} aria-controls={panel ? 'chat-actions' : undefined} className="chat-more h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft active:scale-90"><I.Plus className="h-6 w-6" /></button>
         </div>
         {panel && (
           <div id="chat-actions" className="chat-action-grid relative mt-4 mb-1 grid grid-cols-4 gap-x-1 gap-y-3 animate-rise">
             {actions.map((a, i) => (
-              <button key={a.key} onClick={a.run} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in" style={{ animationDelay: `${i * 0.024}s` }}>
+              <button key={a.key} onClick={a.run} disabled={['photo', 'camera'].includes(a.key) && (remote.sending || !!remote.photoReviewCode && remote.photoReviewCode !== 'MEDIA_REVIEW_UNAVAILABLE')} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in disabled:opacity-50" style={{ animationDelay: `${i * 0.024}s` }}>
                 <span className="w-full max-w-[60px] aspect-square flex items-center justify-center rounded-[20px] bg-paper/80 ring-1 ring-paper text-ink shadow-[0_10px_24px_-16px_rgba(52,66,122,0.6)]"><a.icon className="h-[25px] w-[25px]" /></span>
-                <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'gift' ? giftLabel
-                  : serviceAccount && a.key === 'video' ? t(person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder')
-                  : serviceAccount && a.key === 'voice' ? t('act.voiceReminder')
+                <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'reminders' ? (isZh(lang) ? '通话提醒' : 'Call reminders')
                   : t(`act.${a.key}`)}</span>
               </button>
             ))}
           </div>
         )}
         {serviceConversation && remote.pendingPhoto && (remote.photoReviewCode || remote.photoNeedsSelection || remote.photoCaptureMissing) && <div className="chat-photo-recovery" role="status">
-          <p className="mt-3 text-[12px] leading-relaxed text-muted">{remote.photoReviewCode ? mediaReviewMessage(remote.photoReviewCode, isZh(lang)) : remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
-          <div className="mt-2 flex flex-wrap gap-3 text-[13px] text-sky-deep">
+          <div className={remote.photoReviewCode ? 'flex items-center justify-between gap-3 px-2' : ''}>
+          <p className="mt-2 text-[12px] leading-relaxed text-muted">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING'
+            ? isZh(lang) ? '照片审核通过后会在这里自动发送。' : 'Your photo will send here once approved.'
+            : remote.photoReviewCode === 'AUTHORIZATION_CHANGED'
+            ? isZh(lang) ? '照片权限已变更，发送已暂停。请移除后重新选择。' : 'Photo access changed. Remove this photo and select it again.'
+            : remote.photoReviewCode === 'CONTENT_REJECTED'
+            ? isZh(lang) ? '这张照片未通过审核。移除后可以换一张。' : 'This photo was not approved. Remove it to choose another.'
+            : remote.photoReviewCode ? mediaReviewMessage(remote.photoReviewCode, isZh(lang)) : remote.photoCaptureMissing ? isZh(lang) ? '这张照片的本机原图已无法恢复。可以停止这次本机重试，再选择新照片；已发送的照片仍会留在聊天里。' : 'This original can no longer be restored on this device. Stop this retry before choosing another photo. Any photo already sent stays in the chat.' : isZh(lang) ? '这张照片需要重新选择原图才能继续。找不到原图时，可以停止本机重试；停止不会撤回可能已发送的照片，请先查看聊天记录。' : 'Choose the original photo to continue. If you cannot find it, you can stop retrying on this device. Stopping will not recall a photo that may already have been sent; check your chat first.'}</p>
+          <div className="mt-2 flex shrink-0 flex-wrap gap-3 text-[13px] text-sky-deep">
             {!remote.photoCaptureMissing && !remote.photoReviewCode && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
-            <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>
+            <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING' ? isZh(lang) ? '取消发送' : 'Cancel sending'
+              : remote.photoReviewCode === 'CONTENT_REJECTED' || remote.photoReviewCode === 'AUTHORIZATION_CHANGED' ? isZh(lang) ? '移除照片' : 'Remove photo'
+              : isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>
+          </div>
           </div>
         </div>}
         <input ref={photoInput} type="file" accept="image/*" className="hidden" onChange={(e) => { sendPhoto(e.target.files); e.target.value = '' }} />
@@ -719,7 +786,7 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
       </div>
 
       {speechNotice&&<Sheet title={isZh(lang)?'语音转文字':'Voice to text'} onClose={()=>setSpeechNotice(false)} footer={<button onClick={()=>{setSpeechAllowed(true);setSpeechNotice(false);setVoiceMode(true);setPanel(false)}} className="w-full rounded-full btn-dark py-3 text-paper">{isZh(lang)?'允许语音识别':'Allow speech recognition'}</button>}><p className="text-sm leading-relaxed text-ink-soft">{isZh(lang)?'浏览器可能把麦克风音频发送给其语音识别服务。结束录入后，请检查文字再点发送。按住说话时可以上滑取消。西界不保存这次录音。':'Your browser may send microphone audio to its speech recognition service. Finish dictating to review the text, then select Send. When holding to speak, slide up to cancel. Elynear does not save this recording.'}</p></Sheet>}
-      {remote.chatPermission && serviceConversation && <Sheet key={remote.chatPermission.id} tall
+      {remote.chatPermission && serviceConversation && <Sheet key={remote.chatPermission.id}
         title={isZh(lang) ? '开始文字对话' : 'Start a text conversation'} onClose={cancelChatPermission}
         footer={<button type="button" onClick={cancelChatPermission} className="min-h-11 w-full text-[14px] text-ink-soft">
           {isZh(lang) ? '暂不继续，返回编辑' : 'Not now, return to editing'}
@@ -738,10 +805,14 @@ function TalkTab({ returnKey, person, neighbors, initial, draftOwner, focusMessa
       {callOverlay && (overlayTarget ? createPortal(callOverlay, overlayTarget) : callOverlay)}
       {memoryContextOverlay && (overlayTarget ? createPortal(memoryContextOverlay, overlayTarget) : memoryContextOverlay)}
       {savedMemoryOverlay && (overlayTarget ? createPortal(savedMemoryOverlay, overlayTarget) : savedMemoryOverlay)}
-      {memDraft && <MemorySheet key={memoryOpening.current} title={t('mem.title')} note={t('mem.note', { name: person.name })} draft={memDraft}
-        preparation={memoryService && person.serverId && memorySource.current ? { service: memoryService, personId: person.serverId, source: memorySource.current } : undefined}
-        onConfirm={confirmMemory} onClose={() => setMemDraft(null)} />}
-      {keep && <MemorySheet title={t('keep.title')} draft={{ id: 0, title: '', body: '' }} editing onConfirm={confirmMemory} onClose={() => setKeep(false)} />}
+      {memoryConfirmation && (overlayTarget ? createPortal(memoryConfirmation, overlayTarget) : memoryConfirmation)}
+      {keep && <MemorySheet title={t('keep.title')} draft={handwrittenDraft.value ?? { id: 0, title: '', body: '' }} editing
+        onDraftChange={handwrittenDraft.change}
+        onConfirm={async memory => {
+          const saved = await confirmMemory(memory)
+          if (saved) handwrittenDraft.complete()
+          return saved
+        }} onClose={() => setKeep(false)} />}
       {toast && <Toast text={toast} />}
     </div>
   )
@@ -775,7 +846,7 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
         : m.photo ? <span className="rounded-2xl bg-cloud px-4 py-3 text-sm text-ink-soft">{isZh(lang) ? '照片暂时无法查看' : 'Photo unavailable'}</span>
         : <button onClick={(e) => { e.stopPropagation(); onSelect() }} className="rounded-[20px] rounded-br-md overflow-hidden ring-1 ring-white shadow-[0_12px_30px_-18px_rgba(52,66,122,0.6)] h-44 w-48 bg-cloud"><img src={m.src ?? STORY_IMG} alt={t('talk.photo')} className="h-full w-full object-cover" /></button>}
       <span className="mt-1 pr-1 text-[10.5px] text-muted">{m.time}</span>
-      {selected && !confirmingDelete && <div className="mt-1.5 flex gap-1.5 animate-rise">{deleteAction}{reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!})}/>}</div>}
+      {selected && !confirmingDelete && <div className="mt-1.5 flex gap-1.5 animate-rise">{deleteAction}{reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!}, {at:m.at, photo:true})}/>}</div>}
       {confirmation}
     </div>
   )
@@ -801,7 +872,7 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
             {mine && !m.sourceDomain && !m.generationKind && onKeepOriginal && <Act icon={I.Keep} label={isZh(lang) ? '珍藏原话' : 'Keep my words'} onClick={() => onKeepOriginal(m)} />}
             {!mine && m.kind === 'him' && m.generationKind !== 'photo_reply' && m.sourceDomain === undefined && onRemember && <Act icon={I.Keep} label={t('talk.remember')} onClick={() => onRemember(m.canRemember ?? { id: 0, title: t('talk.mentioned'), body: m.text })} />}
             {deleteAction}
-            {reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!})}/>}
+            {reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!}, {at:m.at, text:m.text})}/>}
           </div>
         )}
         <span className={`chat-message-time mt-1 text-[10.5px] text-muted ${mine ? 'pr-1' : 'pl-1'}`}>{m.time}{mine && m.voice ? ` · ${t('talk.voiceMsg')}` : ''}</span>
@@ -835,9 +906,14 @@ export function LetterCard({ l, person, onReadSource }: { l: Letter; person: Per
         </button>}
       </div>
       {l.reply ? (
-        <div className={`ml-6 rounded-2xl bg-sun-tint/70 ring-1 ring-sun/40 px-4 py-3.5 ${l.replyNew ? 'rise-in' : ''}`}>
-          <div className="flex items-center gap-2 mb-1.5"><Lens world={person.world} avatar={person.avatar} name={person.name} size={24} /><span className="font-mono text-[10px] tracking-[0.14em] text-sun-deep">{t('letter.replyFrom', { name: person.name })}</span></div>
-          <p className="font-serif text-[16px] leading-[1.9] text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{l.reply}</p>
+        <div data-letter-reply={l.serverId ?? l.id} tabIndex={-1} role="group" aria-label={t('letter.replyFrom', { name: person.name })}
+          className={`ml-6 scroll-mt-3 rounded-2xl bg-sun-tint/70 ring-1 ring-sun/40 px-4 py-3.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-deep ${l.replyNew ? 'rise-in' : ''}`}>
+          <div className="flex items-center gap-2 mb-1.5">
+            <Lens world={person.world} avatar={person.avatar} name={person.name} size={24} />
+            <span className="min-w-0 text-[13px] leading-relaxed text-sun-deep [overflow-wrap:anywhere]">{t('letter.replyFrom', { name: person.name })}</span>
+            {l.replyNew && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-sky-deep" role="img" aria-label={zh ? '未读' : 'Unread'} />}
+          </div>
+          <p data-reply-body className="font-serif text-[16px] leading-[1.9] text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{l.reply}</p>
         </div>
       ) : servicePending ? <p className="ml-6 font-mono text-[10.5px] tracking-[0.12em] text-ink-soft" role="status">{servicePending}</p> : l.wantReply && l.replyAt ? (
         <p className="ml-6 font-mono text-[10.5px] tracking-[0.12em] text-ink-soft">{t('letter.pending', { when: l.replyAt - Date.now() < 60000 ? t('letter.when.now') : t(isTomorrow(l.replyAt) ? 'letter.when.tomorrow' : 'letter.when.today') })}</p>
@@ -958,20 +1034,20 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
         </div>
       )}
 
-      <div inert={stage !== 'write'} className="absolute inset-0 flex flex-col" style={{ perspective: 1200 }}>
-        <div className={`pt-[calc(var(--app-status-height)+6px)] px-5 flex items-center justify-between transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0'}`}>
+      <div inert={stage !== 'write'} className="letter-layout absolute inset-0 flex flex-col overflow-y-auto overscroll-contain scroll-quiet" style={{ perspective: 1200 }}>
+        <div className={`sticky top-0 z-10 shrink-0 pt-[calc(var(--app-status-height)+6px)] px-5 flex items-center justify-between transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0'}`} style={{ background: 'var(--wb)' }}>
           <button onClick={close} disabled={stage !== 'write'} aria-label={t('common.close')} className="h-11 w-11 flex items-center justify-center rounded-full glass-light text-ink-soft"><I.X className="h-5 w-5" /></button>
           <span className="font-mono text-[10px] tracking-[0.2em] text-muted">{fmtDate(lang)}</span>
         </div>
-        <div className="relative flex-1 min-h-0 mx-5 mt-4 mb-4">
-          <div className="letter-paper absolute inset-0 rounded-[24px] paper-fringe shadow-[0_30px_60px_-36px_rgba(52,66,122,0.6)] origin-center"
+        <div className="relative flex flex-col flex-[1_0_auto] mx-5 my-4">
+          <div className="letter-paper relative flex flex-col flex-auto rounded-[24px] paper-fringe shadow-[0_30px_60px_-36px_rgba(52,66,122,0.6)] origin-center"
             style={{
               transition: 'transform .65s cubic-bezier(0.65,0,0.35,1), opacity .4s, border-radius .4s',
               transform: stage === 'write' ? 'none' : stage === 'fold' ? 'rotateX(58deg) scaleY(0.34) scaleX(0.82)' : 'translateY(-420px) scale(0.06)',
               opacity: stage === 'fly' || stage === 'done' ? 0 : 1,
               transitionDuration: stage === 'fly' ? '.8s, .8s, .4s' : undefined,
             }}>
-            <div className={`h-full flex flex-col px-6 pt-6 pb-4 transition-opacity duration-200 ${stage === 'write' ? '' : 'opacity-0'}`}>
+            <div className={`flex-auto flex flex-col px-6 pt-6 pb-4 transition-opacity duration-200 ${stage === 'write' ? '' : 'opacity-0'}`}>
               <h2 className="font-serif text-[24px] text-ink [overflow-wrap:anywhere]">{t('letter.to', { name: person.name })}</h2>
               {memory && excerpt && <div className="mt-3 flex shrink-0 flex-wrap items-center gap-x-3 rounded-xl border border-line px-3 py-1">
                 <div className="min-w-0 flex-1">
@@ -990,20 +1066,22 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
                   {isZh(lang) ? '取消关联' : 'Unlink'}
                 </button>
               </div>}
-              <textarea ref={letterBody} autoFocus value={text} readOnly={locked} onChange={(e) => updateDraft({ text: e.target.value })} aria-label={t('letter.ph')} placeholder={t('letter.ph')} className="mt-3 min-h-0 flex-1 resize-none bg-transparent outline-none font-serif text-[18px] leading-[34px] text-ink placeholder:text-ink-soft caret-sky-deep focus-visible:outline-2 focus-visible:outline-sky-deep" />
+              <textarea ref={letterBody} autoFocus value={text} readOnly={locked} onChange={(e) => updateDraft({ text: e.target.value })} aria-label={t('letter.ph')} placeholder={t('letter.ph')} className="mt-3 min-h-[112px] flex-1 resize-none bg-transparent outline-none font-serif text-[18px] leading-[34px] text-ink placeholder:text-ink-soft caret-sky-deep focus-visible:outline-2 focus-visible:outline-sky-deep" />
             </div>
             {stage === 'fold' && <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 h-10 w-10 rounded-full pop-in" style={{ background: 'radial-gradient(circle, #f6dcae, #c99b56)', boxShadow: '0 0 24px rgba(235,201,149,0.9)' }} />}
           </div>
           {stage === 'fly' && <span className="absolute left-1/2 top-1/2 h-3 w-3 -ml-1.5 rounded-full dot-fly" style={{ background: '#fff7e6', boxShadow: '0 0 18px 6px rgba(235,201,149,0.85)', ['--dx' as string]: '0px', ['--dy' as string]: '-360px' } as React.CSSProperties} />}
         </div>
-        <div className={`px-5 pb-9 transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0 pointer-events-none'}`}>
+        <div className={`shrink-0 px-5 pb-[max(36px,var(--app-safe-bottom))] transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0 pointer-events-none'}`}>
           <div inert={locked} className="rounded-2xl glass-light overflow-hidden"><Switch on={wantReply} onToggle={() => updateDraft({ wantReply: !currentDraft.current.value.wantReply })} label={t('letter.reply')} desc={t('letter.reply.ai')} /></div>
           {wantReply && (
             <div className="mt-2.5 flex gap-1 rounded-full bg-black/[0.04] p-1">
               {(['morning', 'now'] as const).map((k) => <button key={k} disabled={locked} onClick={() => updateDraft({ when: k })} aria-pressed={when === k} className={`flex-1 min-h-11 rounded-full px-1.5 py-1 text-[14px] transition-colors ${when === k ? 'bg-paper text-ink shadow-sm' : 'text-ink-soft'}`}>{t(k === 'morning' ? 'letter.when.morning' : 'letter.when.now')}</button>)}
             </div>
           )}
-          <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write'} aria-busy={busy} className="letter-seal mt-3 w-full h-14 rounded-full btn-dark text-[16.5px] font-semibold tracking-[0.12em] active:scale-[0.98] transition-all">{t('letter.seal')}</button>
+          <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write'} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
+            {wantReply ? (isZh(lang) ? '寄出并请 TA 回信' : 'Send and request a reply') : (isZh(lang) ? '只保存到信匣' : 'Save to letterbox only')}
+          </button>
         </div>
       </div>
       {stage === 'done' && <Toast text={t('letter.kept')} />}
@@ -1217,17 +1295,20 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
   useStatusTone(night ? 'light' : 'dark')
   const nowT = () => fmtTime(lang)
   const [demoThread, setThread] = useConversationHistory(serviceAccount ? undefined : chat, serviceAccount ? () => {} : onPersist, () => [{ id: nid(), kind: 'note', text: t('gather.note') }])
-  const remote = useServiceConversation(serviceConversation)
+  const [draft, storeDraft] = useConversationDraft(draftOwner, `g:${world}`, serviceAccount)
+  const remote = useServiceConversation(serviceConversation, undefined, text => {
+    if (draft.trim() === text) storeDraft('')
+  })
   const [note] = useState<Msg>(() => ({ id: nid(), kind: 'note', text: t('gather.note') }))
   const thread = useMemo(() => serviceConversation ? [note, ...remote.messages] : demoThread, [serviceConversation, note, remote.messages, demoThread])
-  const [draft, storeDraft] = useConversationDraft(draftOwner, `g:${world}`, serviceAccount)
   const draftRevision = useRef(0)
   const setDraft = (value: string) => { draftRevision.current++; storeDraft(value) }
   const displayedDraft = serviceConversation ? remote.pendingText ?? draft : draft
   const [demoTyping, setTyping] = useState(false)
   const typing = serviceConversation ? remote.typing : demoTyping
   const [notice, setNotice] = useState<string | null>(null)
-  const [composerStatus, setComposerStatus] = useState<string | null>(null)
+  const [composerFeedback, setComposerStatus] = useState<string | null>(null)
+  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : composerFeedback
   const unavailable = () => setNotice(isZh(lang) ? '暂时无法发送这段话，内容已保留，请稍后再试。' : 'Gathering messages cannot be sent right now. Your input is kept; please try again later.')
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2400); return () => clearTimeout(timer) }, [notice])
   useEffect(() => {
@@ -1266,7 +1347,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
       if (remote.sending) return
       setComposerStatus(null)
       const revision = draftRevision.current
-      void remote.send(tx).then(accepted => { if (accepted) { if (revision === draftRevision.current) setDraft(''); haptic(6) } })
+      void (remote.retryText ? remote.retryText() : remote.send(tx)).then(accepted => { if (accepted) { if (revision === draftRevision.current && draft.trim() === tx) setDraft(''); haptic(6) } })
       return
     }
     if (serviceAccount) { unavailable(); return }
@@ -1319,7 +1400,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
         {composerStatus && <p id="gather-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
         <div className="flex items-end gap-2">
           <textarea value={displayedDraft} readOnly={!!serviceConversation && (remote.sending || remote.pendingText !== undefined)} onChange={(e) => { setComposerStatus(null); setDraft(e.target.value) }} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send() } }} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'gather-composer-status' : undefined} placeholder={t('talk.ph')} className="min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-paper ring-1 ring-line px-4 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
-          <button onClick={send} disabled={!displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={t('talk.send')} className="chat-send h-11 w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform"><I.Send className="h-5 w-5" /></button>
+          <button onClick={send} disabled={!displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform">{remote.retryText ? <span className="px-3 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>
         </div>
       </div>
     </div>

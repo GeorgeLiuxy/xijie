@@ -30,7 +30,9 @@ if [[ $mode == simulator ]]; then
   xcodebuild "${args[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
   app="$ios_dir/DerivedData/Build/Products/Debug-iphonesimulator/App.app"
 else
-  archive="$ios_dir/App-$4-$5.xcarchive"
+  suffix=""
+  [[ ${XIJIE_MARKET:-global} != mainland ]] || suffix="-mainland"
+  archive="$ios_dir/App-$4-$5$suffix.xcarchive"
   [[ ! -e "$archive" ]] || { echo "Archive already exists: $archive" >&2; exit 1; }
   mkdir -p "$ios_dir/DerivedData"
   stage=$(mktemp -d "$ios_dir/DerivedData/archive.XXXXXXXX")
@@ -40,8 +42,8 @@ else
   codesign --verify --strict "$app"
 fi
 
-python3 - "$app" "$origin" "$mode" "${4:-}" "${5:-}" <<'PY'
-import json, plistlib, subprocess, sys
+python3 - "$app" "$origin" "$mode" "${4:-}" "${5:-}" "$ios_dir/App/Generated/AppEntry.html" <<'PY'
+import json, os, plistlib, subprocess, sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -53,9 +55,11 @@ config = json.loads((app / "capacitor.config.json").read_text())
 assert info["CFBundleIdentifier"] == config["appId"] == "app.elysium.xijie"
 assert info["XijieServiceOrigin"] == config["server"]["url"] == origin
 assert config["loggingBehavior"] == "none" and config["ios"]["limitsNavigationsToAppBoundDomains"]
-for relative in [info["CFBundleExecutable"], "public/index.html", "public/release-offline.html", "Assets.car", "PrivacyInfo.xcprivacy"]:
+assert config["ios"]["appendUserAgent"] == "ElynearMarket/" + os.environ.get("XIJIE_MARKET", "global")
+for relative in [info["CFBundleExecutable"], "public/index.html", "public/release-offline.html", "AppEntry.html", "Assets.car", "PrivacyInfo.xcprivacy"]:
     assert (app / relative).stat().st_size > 0, relative
 assert any((app / "public/assets").glob("*.js"))
+assert (app / "AppEntry.html").read_bytes() == Path(sys.argv[6]).read_bytes()
 if sys.argv[3] == "archive":
     assert info["CFBundleShortVersionString"] == sys.argv[4] and info["CFBundleVersion"] == sys.argv[5]
     signed = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(app)]))

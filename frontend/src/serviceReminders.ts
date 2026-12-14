@@ -33,7 +33,41 @@ export function useServiceReminders(context:Context|undefined){
  const client=useMemo(()=>context?createReminderClient(context):undefined,[context?.accountId,context?.sessionId])
  const scoped=useRef(client);if(scoped.current!==client){scoped.current?.dispose();scoped.current=client}
  const snapshot=useSyncExternalStore(client?.subscribe??emptySubscribe,client?.getSnapshot??(()=>empty))
- useEffect(()=>{if(!client)return;client.activate();void client.refresh();const focus=()=>void client.refresh(),timer=window.setInterval(focus,60_000);window.addEventListener('focus',focus);return()=>{window.clearInterval(timer);window.removeEventListener('focus',focus);client.dispose()}},[client])
+ useEffect(()=>{
+  if(!client)return
+  client.activate()
+  let lastRead = 0
+  const refresh = () => {
+   if (document.visibilityState === 'hidden' || navigator.onLine === false) { lastRead = 0; return }
+   if (Date.now() - lastRead < 800) return
+   lastRead = Date.now()
+   void client.refresh()
+  }
+  refresh()
+  const timer=window.setInterval(refresh,60_000)
+  window.addEventListener('focus',refresh)
+  window.addEventListener('online',refresh)
+  window.addEventListener('offline',refresh)
+  document.addEventListener('visibilitychange',refresh)
+  return()=>{
+   window.clearInterval(timer)
+   window.removeEventListener('focus',refresh)
+   window.removeEventListener('online',refresh)
+   window.removeEventListener('offline',refresh)
+   document.removeEventListener('visibilitychange',refresh)
+   client.dispose()
+  }
+ },[client])
  return {client,snapshot}
 }
-export function reminderText(item:ReminderNotice,zh:boolean){return item.kind==='birthday'?(zh?`今天是${item.personName}的生日`:`Today is ${item.personName}'s birthday`):(zh?`今天是与${item.personName}相见的纪念日`:`Today marks meeting ${item.personName}`)}
+export function reminderText(item: ReminderNotice, zh: boolean, now = new Date()) {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate())
+  if (item.localDate !== today) {
+    const occasion = item.kind === 'birthday' ? (zh ? '生日' : 'Birthday') : (zh ? '相见纪念日' : 'Anniversary')
+    return item.localDate + ' · ' + item.personName + ' · ' + occasion
+  }
+  return item.kind === 'birthday'
+    ? (zh ? `今天是${item.personName}的生日` : `Today is ${item.personName}'s birthday`)
+    : (zh ? `今天是与${item.personName}相见的纪念日` : `Today marks meeting ${item.personName}`)
+}

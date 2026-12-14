@@ -175,7 +175,11 @@ export class EmbeddedAuth {
     let providerFinished = false
     try {
       context = this.open<Context>(row.id, row.context_cipher!)
-      const result = await this.provider.verify(context.provider, input.code)
+      const result = await this.provider.verify(context.provider, input.code, async () => {
+        if (!row.attempt_id || !await this.store.canRegisterSms(input.browserHash, row.attempt_id)) {
+          throw new EmbeddedError(403, 'AUTH_REGISTRATION_CLOSED')
+        }
+      })
       providerFinished = true
       const state = result.callback.searchParams.get('state')
       if (state !== context.state) throw new Error('Unexpected provider state')

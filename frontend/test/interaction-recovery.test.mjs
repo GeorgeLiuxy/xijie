@@ -12,7 +12,7 @@ const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...(node.p
 const response = (data, meta) => new Response(JSON.stringify({ data, ...(meta ? { meta } : {}) }))
 const actor = () => ({ accountId: randomUUID(), sessionId: randomUUID(), personId: randomUUID(), onUnauthorized() {} })
 
-async function ui(file, name, { fetch, storage = new Map(), imports = {}, globals = {}, transform = code => code } = {}) {
+async function ui(file, name, { fetch, storage = new Map(), imports = {}, globals = {}, args = [], transform = code => code } = {}) {
   let si = 0, ri = 0, ei = 0, mi = 0, props, tree, rendering = false, changedDuringRender = false
   const states = [], refs = [], effects = [], memos = [], queued = []
   const context = vm.createContext({ React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
@@ -48,9 +48,15 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
   const module = await load(file)
   return {
     storage,
-    render(next) { if (next) props = next; let passes=0; do { assert(++passes<8);si = ri = ei = mi = 0; changedDuringRender=false;const queuedBefore=queued.length;rendering=true;tree = module.namespace[name](props);rendering=false;if(changedDuringRender)queued.splice(queuedBefore) }while(changedDuringRender); while (queued.length) queued.shift()(); return tree },
+    render(next) { if (next) props = next; let passes=0; do { assert(++passes<8);si = ri = ei = mi = 0; changedDuringRender=false;const queuedBefore=queued.length;rendering=true;tree = module.namespace[name](props, ...args);rendering=false;if(changedDuringRender)queued.splice(queuedBefore) }while(changedDuringRender); while (queued.length) queued.shift()(); return tree },
     get tree() { return tree },
-    find(label, type = 'button') { const found = nodes(this.render()).find(n => n.type === type && (text(n) === label || n.props['aria-label'] === label)); assert(found, 'Missing ' + label); return found },
+    find(label, type = 'button') {
+      const elements = nodes(this.render())
+      const wrappingLabel = elements.find(n => n.type === 'label' && text(n) === label)
+      const found = elements.find(n => n.type === type && (text(n) === label || n.props['aria-label'] === label || nodes(wrappingLabel).includes(n)))
+      assert(found, 'Missing ' + label)
+      return found
+    },
     unmount() { effects.forEach(effect => effect?.cleanup?.()) },
   }
 }
@@ -112,7 +118,10 @@ test('report pagination does not replace the separate refresh-progress action', 
   h.tree.props.value.history(); await settle(); h.render()
   h.find('刷新进度').props.onClick(); await settle(); assert(!urls.at(-1).includes('&cursor='))
   h.find('查看更多记录').props.onClick(); await settle(); assert(urls.at(-1).endsWith('&cursor=' + cursor))
-  assert.equal(nodes(h.render()).filter(n => n.type === 'p' && text(n) === '已收到').length, 2); h.unmount()
+  const records = nodes(h.render()).filter(n => n.type === 'article')
+  assert.equal(records.length, 2)
+  for (const row of records) assert(nodes(row).some(n => n.type === 'span' && text(n) === '已收到'))
+  h.unmount()
 })
 
 test('a rejected report can be edited while an unknown report retries the original body and key', async () => {
@@ -132,6 +141,47 @@ test('a rejected report can be edited while an unknown report retries the origin
     else assert.deepEqual(writes[0], writes[1])
     assert(h.find('查看处理进度')); h.unmount()
   }
+})
+
+test('call history idles, wakes when a call ends, and never revives records after access denial', async () => {
+  const user = { ...actor(), conversationId: randomUUID() }
+  const end = '2026-12-10T12:00:10Z', start = '2026-12-10T12:00:00Z'
+  const item = { id: randomUUID(), personId: user.personId, conversationId: user.conversationId, mode: 'voice',
+    state: 'connected', version: 1, createdAt: start, expiresAt: end, startedAt: start, endedAt: null, durationSeconds: null, voice: 'marin' }
+  const document = Object.assign(new EventTarget(), { visibilityState: 'visible' })
+  const navigator = { onLine: true }, timers = new Map()
+  const window = Object.assign(new EventTarget(), {
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn },
+    clearTimeout(fn) { timers.delete(fn) },
+  })
+  let reads = 0, rows = [], denied = false
+  const h = await ui('voiceCalls.ts', 'useVoiceCallRecords', {
+    args: [user.conversationId],
+    fetch: async () => {
+      reads++
+      return denied ? new Response('{}', { status: 403 }) : response(rows, { nextCursor: null })
+    }, globals: { window, navigator, document },
+  })
+  h.render(user); await settle()
+  assert.deepEqual([...timers.values()], [30000])
+  document.visibilityState = 'hidden'; document.dispatchEvent(new Event('visibilitychange'))
+  window.dispatchEvent(new Event('xijie:call-records-changed'))
+  assert.equal(reads, 1); assert.equal(timers.size, 0)
+  rows = [item]
+  document.visibilityState = 'visible'; document.dispatchEvent(new Event('visibilitychange')); await settle()
+  assert.deepEqual([...timers.values()], [3000])
+  rows = [{ ...item, version: 2, state: 'ended', endedAt: end, durationSeconds: 10 }]
+  window.dispatchEvent(new Event('xijie:call-records-changed')); await settle()
+  assert.equal(h.render().messages[0].secs, 10)
+  assert.deepEqual([...timers.values()], [30000])
+  denied = true; window.dispatchEvent(new Event('xijie:call-records-changed')); await settle()
+  assert.equal(h.render().messages.length, 0)
+  navigator.onLine = false; window.dispatchEvent(new Event('offline'))
+  assert.equal(timers.size, 0)
+  rows = []; denied = false; navigator.onLine = true; window.dispatchEvent(new Event('online')); await settle()
+  assert.equal(h.render().messages.length, 0); assert.equal(reads, 5)
+  h.unmount(); window.dispatchEvent(new Event('online'))
+  assert.equal(reads, 5); assert.equal(timers.size, 0)
 })
 
 test('microphone denial stops before a call is created; unavailable service releases the microphone', async () => {

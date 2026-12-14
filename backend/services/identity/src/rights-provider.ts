@@ -2,6 +2,21 @@ import type { RightsConfig, RightsDomain } from "./rights-config.js"
 
 import { RightsError, digest, type RightsRow, type Snapshot } from "./rights.js"
 
+export function requireProviderDeletion(
+  config: RightsConfig,
+  identity: { issuer: string; subject: string },
+) {
+  if (!config.deleteProviderUsers || !config.managementClientId?.trim() ||
+      !config.managementClientSecret?.trim())
+    throw new RightsError(503, "IDENTITY_PROVIDER_DELETE_NOT_CONFIGURED")
+  if (identity.issuer.replace(/\/$/, "") !== config.issuer.href.replace(/\/$/, ""))
+    throw new RightsError(503, "UNSUPPORTED_IDENTITY_PROVIDER")
+  // Reject ambiguous path segments before making any irreversible request.
+  const {subject} = identity
+  if (!subject || subject.length > 128 || /^(?:\.|\.\.)$|[/\\]|%[a-f\d]{2}|[\x00-\x20\x7f]/i.test(subject))
+    throw new RightsError(503, "IDENTITY_PROVIDER_DELETE_FAILED")
+}
+
 export class RightsDependencies {
   constructor(
     readonly config: RightsConfig,
@@ -30,8 +45,9 @@ export class RightsDependencies {
     let body:any;try{body=await response.json()}catch{throw new RightsError(503,'DEPENDENCY_UNAVAILABLE')}
     if(!response.ok){const code=body?.error?.code;if(['FINANCIAL_RECONCILIATION_REQUIRED','FINANCIAL_RETENTION_POLICY_REQUIRED'].includes(code))throw new RightsError(409,code);throw new RightsError(503,'DEPENDENCY_UNAVAILABLE')}
     const value=body?.data
-    if(!value||value.accountId!==row.account_id||value.requestId!==row.id||value.allowed!==true||!Number.isFinite(Date.parse(value.checkedAt))||!validFinancialRetention(value.financialRetention))throw new RightsError(503,'DEPENDENCY_UNAVAILABLE')
-    return{checkedAt:value.checkedAt,financialRetention:value.financialRetention}
+    if(!value||value.accountId!==row.account_id||value.requestId!==row.id||value.allowed!==true||
+      (value.domain!==undefined&&value.domain!=='gifts')||typeof value.checkedAt!=='string'||!Number.isFinite(Date.parse(value.checkedAt)))throw new RightsError(503,'DEPENDENCY_UNAVAILABLE')
+    return{checkedAt:value.checkedAt,financialRetention:financialRetention(value.financialRetention)}
   }
 
   async snapshot(
@@ -124,12 +140,13 @@ export class RightsDependencies {
       !value ||
       value.accountId !== row.account_id ||
       value.requestId !== row.id ||
+      (value.domain !== undefined && value.domain !== domain) ||
+      typeof value.erasedAt !== 'string' ||
       !Number.isFinite(Date.parse(value.erasedAt)) ||
       typeof value.alreadyErased !== "boolean"
     )
       throw new RightsError(503, "DEPENDENCY_UNAVAILABLE")
-    if(domain==='gifts'&&!validFinancialRetention(value.financialRetention))throw new RightsError(503,'DEPENDENCY_UNAVAILABLE')
-    return { erasedAt: value.erasedAt,...(domain==='gifts'?{financialRetention:value.financialRetention}:{}) }
+    return { erasedAt: value.erasedAt,...(domain==='gifts'?{financialRetention:financialRetention(value.financialRetention)}:{}) }
   }
 
   async deleteProviderIdentity(
@@ -137,14 +154,8 @@ export class RightsDependencies {
     signal?: AbortSignal,
   ) {
     const c = this.config
-    if (
-      !c.deleteProviderUsers ||
-      !c.managementClientId ||
-      !c.managementClientSecret
-    )
-      throw new RightsError(503, "IDENTITY_PROVIDER_DELETE_NOT_CONFIGURED")
-    if (identity.issuer.replace(/\/$/, "") !== c.issuer.href.replace(/\/$/, ""))
-      throw new RightsError(503, "UNSUPPORTED_IDENTITY_PROVIDER")
+    requireProviderDeletion(c, identity)
+    const { subject } = identity
     const response = await this.request(
       new URL(c.issuer.origin + "/oidc/token"),
       {
@@ -177,20 +188,39 @@ export class RightsDependencies {
       token.token_type?.toLowerCase() !== "bearer"
     )
       throw new RightsError(503, "IDENTITY_PROVIDER_DELETE_FAILED")
-    const deleted = await this.request(
-      new URL(
-        "/api/users/" + encodeURIComponent(identity.subject),
-        c.issuer.origin,
-      ),
-      {
-        method: "DELETE",
-        headers: { Authorization: "Bearer " + token.access_token },
-      },
-      signal,
-    )
-    if (deleted.status !== 204 && deleted.status !== 404)
-      throw new RightsError(503, "IDENTITY_PROVIDER_DELETE_FAILED")
+    const user = new URL("/api/users/" + encodeURIComponent(subject), c.issuer.origin)
+    const headers = { Authorization: "Bearer " + token.access_token }
+    const deleted = await this.request(user, { method: "DELETE", headers }, signal)
+    if (deleted.status === 204) return
+    // Logto 1.46 uses a generic entity.not_found code. Confirm the same subject
+    // is absent on retry before recording success, even if DELETE is misrouted.
+    if (await logtoEntityMissing(deleted)) {
+      const check = await this.request(user, { method: "GET", headers, cache: "no-store" }, signal)
+      if (await logtoEntityMissing(check)) return
+    }
+    throw new RightsError(503, "IDENTITY_PROVIDER_DELETE_FAILED")
   }
 }
 
-function validFinancialRetention(value:any){return value?.status==='none'||value?.status==='retained'&&/^[a-f0-9-]{36}$/i.test(value.archiveId)&&/^[-a-zA-Z0-9._]{1,80}$/.test(value.policyVersion)&&Number.isFinite(Date.parse(value.retainUntil))}
+async function logtoEntityMissing(response: Response) {
+  if (response.status !== 404 || !/^application\/json\s*(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    await response.body?.cancel().catch(() => {})
+    return false
+  }
+  const error: unknown = await response.json().catch(() => null)
+  return !!error && typeof error === "object" && "code" in error && error.code === "entity.not_found"
+}
+
+// Only allow the public retention summary into the deletion receipt.
+function financialRetention(input: unknown) {
+  const value = input as Record<string, unknown> | null
+  if (value?.status === 'none') return { status: 'none' }
+  if (value?.status === 'retained') {
+    const { archiveId, policyVersion, retainUntil } = value
+    if (typeof archiveId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(archiveId) &&
+        typeof policyVersion === 'string' && /^[-a-zA-Z0-9._]{1,80}$/.test(policyVersion) &&
+        typeof retainUntil === 'string' && Number.isFinite(Date.parse(retainUntil)))
+      return { status: 'retained', archiveId, policyVersion, retainUntil }
+  }
+  throw new RightsError(503, 'DEPENDENCY_UNAVAILABLE')
+}

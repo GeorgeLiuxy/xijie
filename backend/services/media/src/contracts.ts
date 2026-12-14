@@ -118,6 +118,7 @@ export type Account = {
 }
 
 export type Session = {
+  enforcement?: { suspended: boolean; publishingRestricted: boolean }
   accountId: string
 
   sessionId: string

@@ -6,6 +6,32 @@ def releaseCode = providers.gradleProperty('xijieVersionCode').orElse('0').get()
 def releaseName = providers.gradleProperty('xijieVersionName').orElse('').get()
 def releaseAssets = providers.gradleProperty('xijieReleaseAssetsDir').orElse('').get()
 def debugAssets = providers.gradleProperty('xijieDebugAssetsDir').orElse('').get()
+def internalAssets = providers.gradleProperty('xijieInternalAssetsDir').orElse('').get()
+def internalRequested = !internalAssets.isBlank()
+if (providers.gradleProperty('xijieGoogleTrial').orElse('false').get() == 'true') {
+    throw new GradleException('The standalone Google trial is retired. Use the main HTTPS internal build.')
+}
+def internalId = 'app.elysium.figma.dev'
+def internalHost = 'app.reunion.chat'
+def internalVersion
+def googleWebId = providers.gradleProperty('xijieGoogleWebClientId').orElse('').get()
+if (internalRequested) {
+    if (releaseRequested || playCatalog || !debugAssets.isBlank()) throw new GradleException('The internal HTTPS build must run separately.')
+    internalVersion = new groovy.json.JsonSlurper().parse(rootProject.file('internal-version.json'))
+    if (!(internalVersion.versionName ==~ /[1-9][0-9]*[.][0-9]+[.][0-9]+/) ||
+        !(internalVersion.versionCode instanceof Integer) || internalVersion.versionCode < 2) {
+        throw new GradleException('Invalid internal Android version.')
+    }
+    def cap = new groovy.json.JsonSlurper().parse(file(internalAssets + '/capacitor.config.json'))
+    if (cap.appId != internalId || cap.server.url != 'https://' + internalHost ||
+        !(cap.android.appendUserAgent in ['ElynearMarket/global', 'ElynearMarket/mainland']) ||
+        cap.android.webContentsDebuggingEnabled != false || cap.android.allowMixedContent != false) {
+        throw new GradleException('Internal identity, HTTPS origin or WebView configuration mismatch.')
+    }
+    // Only the public audience is packaged. The main site's login policy enables each channel.
+    googleWebId = cap.android.appendUserAgent == 'ElynearMarket/global' ? internalVersion.googleWebClientId : ''
+}
+if (googleWebId && !(googleWebId ==~ /[0-9]+-[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com/)) throw new GradleException('Invalid Google Web OAuth client ID.')
 // Public WeChat mobile AppID only. The connector secret belongs to Logto, never the APK.
 def wechatAppId = providers.gradleProperty('xijieWechatAppId').orElse('').get()
 if (!wechatAppId.isEmpty() && !(wechatAppId ==~ /wx[0-9a-fA-F]{16}/)) throw new GradleException('xijieWechatAppId must be the approved WeChat mobile AppID or empty.')
@@ -29,13 +55,14 @@ android {
     compileSdk = rootProject.ext.compileSdkVersion
     buildFeatures { buildConfig true }
     defaultConfig {
+        buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', '"' + googleWebId + '"'
         buildConfigField 'String', 'WECHAT_APP_ID', '"' + wechatAppId + '"'
         manifestPlaceholders = [xijieAppLinkHost: releaseRequested ? new groovy.json.JsonSlurper().parse(file(releaseAssets + '/capacitor.config.json')).server.url.toURI().host : 'disabled.invalid']
-        applicationId releaseRequested ? 'app.elysium.xijie' : 'app.elysium.figma.dev'
+        applicationId releaseRequested ? 'app.elysium.xijie' : internalId
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode releaseRequested ? releaseCode.toInteger() : 1
-        versionName releaseRequested ? releaseName : '0.1-usb-debug'
+        versionCode releaseRequested ? releaseCode.toInteger() : (internalRequested ? internalVersion.versionCode : 1)
+        versionName releaseRequested ? releaseName : (internalRequested ? internalVersion.versionName : '0.1-usb-debug')
         aaptOptions { ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~' }
     }
     signingConfigs {
@@ -50,6 +77,16 @@ android {
     }
     buildTypes {
         debug { debuggable true }
+        if (internalRequested) {
+            internal {
+                // Update the USB test app in place without exposing remote web debugging.
+                debuggable false
+                signingConfig signingConfigs.debug
+                matchingFallbacks = ['release']
+                manifestPlaceholders = [xijieAppLinkHost: internalHost]
+                versionNameSuffix "-internal.${internalVersion.versionCode}"
+            }
+        }
         release {
             debuggable false
             minifyEnabled false
@@ -61,6 +98,11 @@ android {
     if (releaseRequested) sourceSets.release.assets.srcDirs = [releaseAssets]
     sourceSets.release.java.srcDir(playCatalog ? 'src/play/java' : 'src/noPlay/java')
     sourceSets.debug.java.srcDir('src/noPlay/java')
+    if (internalRequested) {
+        sourceSets.internal.assets.srcDirs = [internalAssets]
+        sourceSets.internal.java.srcDir('src/noPlay/java')
+        sourceSets.internal.res.srcDir('src/release/res')
+    }
     if (!debugAssets.isBlank()) sourceSets.debug.assets.srcDirs = [debugAssets]
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
@@ -70,8 +112,13 @@ android {
 // Release remains closed unless the dedicated staging script supplies explicit inputs.
 androidComponents {
     beforeVariants(selector().withBuildType('release')) { variant -> variant.enable = releaseRequested }
+    if (internalRequested) beforeVariants(selector().withBuildType('debug')) { variant -> variant.enable = false }
 }
 dependencies {
+    implementation 'com.google.android.gms:play-services-basement:18.9.0'
+    implementation 'androidx.credentials:credentials:1.6.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.6.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.2.1'
     if (playCatalog) releaseImplementation 'com.android.billingclient:billing:9.1.0'
     implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"

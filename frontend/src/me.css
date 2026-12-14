@@ -1,17 +1,23 @@
 .me-page {
   position: absolute;
   inset: 0;
+  container: account / inline-size;
   overflow: hidden;
   color: var(--color-ink);
   background: var(--ely-wash, var(--color-canvas));
 }
 .me-scroll {
   position: absolute;
-  inset: 0;
+  /* Keep scrolled settings and keyboard focus above the floating navigation. */
+  inset: 0 0 84px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: calc(var(--app-status-height) + 16px) 20px calc(100px + var(--app-safe-bottom));
+  padding: calc(var(--app-status-height) + 9px) 20px 18px;
+  scroll-padding-block: calc(var(--app-status-height) + 8px) 18px;
+  -webkit-mask-image: linear-gradient(black calc(100% - 15px), transparent);
+  mask-image: linear-gradient(black calc(100% - 15px), transparent);
 }
+.native-app .me-scroll { bottom: calc(70px + var(--app-safe-bottom)); }
 .me-status-cover {
   position: absolute;
   inset: 0 0 auto;
@@ -23,7 +29,7 @@
   pointer-events: none;
 }
 .me-page button:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: -3px; }
-.me-account { display: flex; align-items: center; gap: 14px; margin: 8px 0 24px; }
+.me-account { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
 .me-initial {
   display: grid;
   flex: none;
@@ -47,11 +53,34 @@
   flex: none;
   min-width: 44px;
   min-height: 44px;
-  padding-inline: 9px;
+  padding-inline: 4px;
   color: var(--color-sky-deep);
   font-size: 14px;
+  line-height: 1.35;
+  text-align: end;
 }
 .me-edit svg { width: 14px; height: 14px; flex: none; }
+/* At larger text sizes let the action wrap at its space, leaving the
+   account name and masked phone room to read across the page. */
+@container account (max-width: 350px) {
+  .me-scroll { padding-inline: 16px; }
+  .me-account { gap: 10px; margin-bottom: 14px; }
+  .me-initial { width: 52px; height: 52px; }
+  .me-edit { max-width: 79px; padding-inline: 0; }
+}
+@supports not (container-type: inline-size) {
+  .me-account { gap: 10px; }
+  .me-edit { max-width: max(79px, calc(100% - 190px)); padding-inline: 0; }
+}
+.me-days {
+  display:flex; align-items:center; gap:10px; min-height:54px; padding:8px 15px;
+  width:100%; text-align:start; border:1px solid var(--ely-stroke,var(--color-line));
+  background:var(--ely-glass,var(--color-paper)); border-radius:18px; margin-bottom:14px;
+  color:var(--color-ink); font-size:15px; font-weight:500;
+}
+.me-days svg { color:var(--color-sky-deep); width:19px; height:19px; flex:none; }
+.me-days svg:last-child { margin-inline-start:auto; color:var(--color-ink-soft); width:14px; height:14px; }
+.me-days:active { background:var(--color-sky-tint); }
 .me-assets, .me-setting-list {
   overflow: hidden;
   border: 1px solid var(--ely-stroke, var(--color-line));
@@ -194,6 +223,8 @@
 .me-rights-progress { padding-block: 10px; border-block: 1px solid var(--color-line); }
 .me-rights-progress small { display: block; margin-bottom: 12px; }
 .me-destructive { border: 1px solid var(--color-line); color: var(--color-ink); }
+.me-destructive:disabled { opacity: .56; }
+.me-destructive:enabled { background: #ae354a; border-color: transparent; color: white; }
 .me-privacy-statement { display: grid; gap: 12px; min-width: 0; }
 .me-reading .me-privacy-intro { margin: 0; }
 .me-privacy-document {
@@ -212,6 +243,22 @@
   -webkit-overflow-scrolling: touch;
 }
 .me-privacy-document:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: 2px; }
+.me-privacy-statement[data-compact] .me-privacy-document {
+  height: auto;
+  max-height: 46svh;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  scrollbar-gutter: auto;
+  line-height: 1.65;
+}
+.me-privacy-statement[data-compact] .me-privacy-document > p + p { margin-top: 10px; }
+@media (max-height: 620px) {
+  .me-privacy-statement[data-compact] .me-privacy-document { line-height: 1.45; font-size: 13px; max-height: 39svh; }
+  .me-privacy-statement[data-compact] .me-privacy-document > p + p { margin-top: 6px; }
+  .me-privacy-statement[data-compact] { gap: 6px; }
+}
+.me-privacy-statement[data-compact] .me-privacy-document > h3 { color: var(--color-ink); font-weight: 600; margin-bottom: 6px; }
 .me-reading .me-privacy-document h3 { margin: 0 0 13px; color: var(--color-ink); font-size: 17px; line-height: 1.5; }
 .me-privacy-document h4 { margin: 21px 0 8px; color: var(--color-ink); font-weight: 600; line-height: 1.6; }
 .me-reading .me-privacy-document p { margin: 0 0 14px; white-space: pre-wrap; }

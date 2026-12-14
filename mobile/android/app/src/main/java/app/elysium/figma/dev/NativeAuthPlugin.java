@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.os.Looper;
 import android.util.Base64;
 import android.webkit.CookieManager;
@@ -46,6 +47,7 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "NativeAuth")
 public class NativeAuthPlugin extends Plugin {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private CancellationSignal googlePicker; // guarded by NativeAuthState.LOCK
     private static final long LIFETIME = 300000;
     private static class Failure extends Exception {
         final String code; final int status; final boolean terminal;
@@ -134,16 +136,14 @@ public class NativeAuthPlugin extends Plugin {
     private boolean configured() { return BuildConfig.WECHAT_APP_ID.matches("wx[0-9a-fA-F]{16}"); }
     @PluginMethod public void getCapabilities(PluginCall call) {
         run(call, () -> { page(); call.resolve(new JSObject().put("version", 1).put("browserProviders", new JSONArray(new String[]{"apple", "google", "wechat"}))
-            .put("wechatNative", new JSObject().put("configured", configured()).put("installed", installed()))); });
+            .put("googleNative", GooglePicker.available(getContext())).put("googleLink", true).put("wechatNative", new JSObject().put("configured", configured()).put("installed", installed()))); });
     }
     @PluginMethod public void prepare(PluginCall call) {
         run(call, () -> {
             fields(call.getData(), "provider,purpose,transport,expectedSessionId,previousAccountId"); page();
             String provider = call.getString("provider"), purpose = call.getString("purpose"), transport = optionalString(call.getData(), "transport", "browser");
             String expected = optionalId(call.getData(), "expectedSessionId"), previous = optionalId(call.getData(), "previousAccountId");
-            if (!("apple".equals(provider) || "google".equals(provider) || "wechat".equals(provider)) || !("sign_in".equals(purpose) || "switch".equals(purpose) || "reauthenticate".equals(purpose))
-                || !("browser".equals(transport) || "wechat_sdk".equals(transport)) || "wechat_sdk".equals(transport) && !"wechat".equals(provider)
-                || "reauthenticate".equals(purpose) && (expected == null || previous == null) || (expected == null) != (previous == null)) throw new Failure("INVALID_ARGUMENT", 400);
+            if (!NativeAuthState.validRequest(provider, purpose, transport, expected != null, previous != null)) throw new Failure("INVALID_ARGUMENT", 400);
             if ("wechat_sdk".equals(transport) && !configured()) throw new Failure("AUTH_WECHAT_NOT_CONFIGURED", 503);
             if ("wechat_sdk".equals(transport) && !installed()) throw new Failure("AUTH_WECHAT_NOT_INSTALLED", 409);
             synchronized (NativeAuthState.LOCK) {
@@ -173,6 +173,11 @@ public class NativeAuthPlugin extends Plugin {
                 URI uri = new URI(url); Uri androidUri = Uri.parse(url);
                 if (!firstParty(uri) || !("/v1/auth/native-launch/" + id).equals(uri.getRawPath()) || androidUri.getQueryParameterNames().size() != 1
                     || !value.getString("launchProof").equals(androidUri.getQueryParameter("proof")) || uri.getRawQuery() == null || uri.getRawQuery().indexOf('&') >= 0) throw new Failure("INVALID_ARGUMENT", 400);
+            } else if ("google_sdk".equals(transport)) {
+                if (url != null || !GooglePicker.available(getContext()) ||
+                        !BuildConfig.GOOGLE_WEB_CLIENT_ID.equals(call.getString("serverClientId")) ||
+                        !call.getData().optString("nonce").matches(NativeAuthState.PROOF_PATTERN))
+                    throw new Failure("AUTH_PROVIDER_UNAVAILABLE", 503);
             } else if (url != null) {
                 URI uri = new URI(url);
                 if (!firstParty(uri) || !("/v1/auth/native-wechat/" + id + "/launch").equals(uri.getRawPath()) || uri.getRawQuery() != null) throw new Failure("INVALID_ARGUMENT", 400);
@@ -182,7 +187,10 @@ public class NativeAuthPlugin extends Plugin {
     }
     @PluginMethod public void launch(PluginCall call) {
         run(call, () -> {
-            fields(call.getData(), "attemptId,startKey,transport,expiresAt,launchUrl"); page(); JSONObject value = bind(call);
+            fields(call.getData(), "attemptId,startKey,transport,expiresAt,launchUrl,serverClientId,nonce"); page(); JSONObject value = bind(call);
+            if ("google_sdk".equals(value.optString("transport"))) {
+                googleLaunch(value, call.getString("nonce")); call.resolve(); return;
+            }
             if ("wechat_sdk".equals(value.optString("transport"))) { sdkLaunch(value); call.resolve(); return; }
             Uri androidUri = Uri.parse(call.getString("launchUrl"));
             main(() -> { synchronized (NativeAuthState.LOCK) {
@@ -191,9 +199,48 @@ public class NativeAuthPlugin extends Plugin {
             } return null; }); call.resolve();
         });
     }
+    private void googleLaunch(JSONObject value, String nonce) throws Exception {
+        main(() -> {
+            CancellationSignal signal = new CancellationSignal();
+            synchronized (NativeAuthState.LOCK) {
+                JSONObject live = current(value);
+                if (!"prepared".equals(live.optString("stage"))) throw new Failure("AUTH_RESTART_REQUIRED", 409);
+                live.put("stage", "waiting_provider");
+                NativeAuthState.save(getContext(), live);
+                googlePicker = signal;
+            }
+            try {
+                GooglePicker.show(getActivity(), nonce, signal, worker,
+                    (token, code) -> googleResult(value, signal, token, code));
+            } catch (RuntimeException unavailable) {
+                googleResult(value, signal, null, "AUTH_PROVIDER_UNAVAILABLE");
+            }
+            return null;
+        });
+    }
+    private void googleResult(JSONObject value, CancellationSignal signal, String token, String code) {
+        synchronized (NativeAuthState.LOCK) {
+            if (signal != googlePicker) return;
+            googlePicker = null;
+            try {
+                JSONObject live = current(value);
+                if (!"waiting_provider".equals(live.optString("stage"))) return;
+                if (code != null) NativeAuthState.fail(live, code);
+                else live.put("googleToken", token).put("stage", "callback_received");
+                NativeAuthState.save(getContext(), live);
+            } catch (Exception ignored) { return; } // expired, cleared or superseded
+        }
+        if (token != null) {
+            try { complete(valueForCompletion(value)); } catch (Exception ignored) { /* the journal drives safe retry */ }
+        }
+    }
+    private JSONObject valueForCompletion(JSONObject value) throws Exception {
+        synchronized (NativeAuthState.LOCK) { return current(value); }
+    }
     private JSONObject request(String path, JSONObject value, String cookies, JSONObject body, String key, boolean anonymousAllowed) throws Exception {
         HttpURLConnection request = (HttpURLConnection) new URL(origin() + path).openConnection();
         request.setInstanceFollowRedirects(false); request.setConnectTimeout(15000); request.setReadTimeout(20000); request.setUseCaches(false);
+        request.setRequestProperty("X-Xijie-Platform", "android");
         request.setRequestProperty("Cookie", cookies); request.setRequestProperty("Origin", origin()); request.setRequestProperty("Accept", "application/json"); request.setRequestProperty("Accept-Encoding", "identity");
         String expected = value.optString("expectedSessionId", ""); if (!expected.isEmpty()) request.setRequestProperty("X-Xijie-Expected-Session", expected);
         try {
@@ -262,18 +309,22 @@ public class NativeAuthPlugin extends Plugin {
         } catch (Failure error) { terminal(value, error); throw error; }
     }
     private JSONObject complete(JSONObject value) throws Exception {
-        if (!"wechat_sdk".equals(value.optString("transport")) || !("callback_received".equals(value.optString("stage")) || "completing".equals(value.optString("stage")))) return value;
+        boolean google = "google_sdk".equals(value.optString("transport"));
+        if ((!google && !"wechat_sdk".equals(value.optString("transport"))) || !("callback_received".equals(value.optString("stage")) || "completing".equals(value.optString("stage")))) return value;
         try {
             // An upgrade/configuration change must not resume an authorization for another AppID.
-            if (!configured() || !BuildConfig.WECHAT_APP_ID.equals(value.optString("appId"))) throw new Failure("AUTH_RESTART_REQUIRED", 409, true);
-            String path = "/v1/auth/native-wechat/" + value.getString("attemptId") + "/complete"; String cookies = checkedCookie(value, path);
+            if (!google && (!configured() || !BuildConfig.WECHAT_APP_ID.equals(value.optString("appId")))) throw new Failure("AUTH_RESTART_REQUIRED", 409, true);
+            String path = (google ? "/v1/auth/native-google/" : "/v1/auth/native-wechat/") + value.getString("attemptId") + "/complete"; String cookies = checkedCookie(value, path);
             synchronized (NativeAuthState.LOCK) { value = current(value); value.put("stage", "completing"); value.remove("failureCode"); NativeAuthState.save(getContext(), value); }
-            JSONObject data = request(path, value, cookies, new JSONObject().put("code", value.getString("authCode")).put("state", value.getString("authState")).put("verifier", value.getString("verifier")), value.getString("completeKey"), false);
+            JSONObject body = new JSONObject().put("verifier", value.getString("verifier"));
+            if (google) body.put("idToken", value.getString("googleToken"));
+            else body.put("code", value.getString("authCode")).put("state", value.getString("authState"));
+            JSONObject data = request(path, value, cookies, body, value.getString("completeKey"), false);
             if (!data.optString("ticket").matches(NativeAuthState.PROOF_PATTERN)) throw new Failure("AUTH_SERVICE_UNAVAILABLE", 503);
             long expires = expiry(data.opt("expiresAt")); if (!cookies.equals(cookie(path))) throw new Failure("IDENTITY_SCOPE_CHANGED", 409, true);
             synchronized (NativeAuthState.LOCK) {
                 JSONObject live = current(value); live.put("ticket", data.getString("ticket")).put("expiresAt", Math.min(live.getLong("expiresAt"), expires)).put("stage", "verified");
-                live.remove("authCode"); live.remove("authState"); live.remove("appId"); live.remove("failureCode"); NativeAuthState.save(getContext(), live); return live;
+                live.remove("googleToken"); live.remove("authCode"); live.remove("authState"); live.remove("appId"); live.remove("failureCode"); NativeAuthState.save(getContext(), live); return live;
             }
         } catch (Failure error) {
             terminal(value, error);
@@ -289,6 +340,17 @@ public class NativeAuthPlugin extends Plugin {
             value = NativeAuthState.pending(getContext()); String id = optionalId(call.getData(), "attemptId"), start = optionalId(call.getData(), "startKey");
             if (value != null && (id != null && !id.equals(value.optString("attemptId")) || start != null && !start.equals(value.optString("startKey")))) throw new Failure("IDENTITY_SCOPE_CHANGED", 409);
         }
+        if (value != null && "google_sdk".equals(value.optString("transport")) && "waiting_provider".equals(value.optString("stage"))) {
+            synchronized (NativeAuthState.LOCK) {
+                if (googlePicker == null) {
+                    value = current(value);
+                    if ("waiting_provider".equals(value.optString("stage"))) {
+                        NativeAuthState.fail(value, "AUTH_CANCELLED");
+                        NativeAuthState.save(getContext(), value);
+                    }
+                }
+            }
+        }
         if (value != null) value = complete(value);
         synchronized (NativeAuthState.LOCK) { if (value != null) value = current(value); call.resolve(publicPending(value)); }
     }
@@ -300,7 +362,9 @@ public class NativeAuthPlugin extends Plugin {
             synchronized (NativeAuthState.LOCK) {
                 JSONObject value = NativeAuthState.pending(getContext());
                 if (value != null && (id != null && !id.equals(value.optString("attemptId")) || start != null && !start.equals(value.optString("startKey")))) { call.resolve(); return; }
-                NativeAuthState.clear(getContext()); call.resolve();
+                NativeAuthState.clear(getContext());
+                if (googlePicker != null) { googlePicker.cancel(); googlePicker = null; }
+                call.resolve();
             }
         } catch (Exception error) { reject(call, error); }
     }

@@ -39,7 +39,7 @@ async function readHelp(zh: boolean, signal: AbortSignal): Promise<Help> {
   return { kind: 'policy', body }
 }
 
-export function VerificationHelp({ zh, mode }: { zh: boolean; mode: 'export' | 'delete' }) {
+export function VerificationHelp({ zh, mode }: { zh: boolean; mode: 'export' | 'delete' | 'devices' | 'sign-in' }) {
   const [open, setOpen] = useState(false), [attempt, setAttempt] = useState(0)
   const [help, setHelp] = useState<Help>()
   useEffect(() => {
@@ -54,12 +54,13 @@ export function VerificationHelp({ zh, mode }: { zh: boolean; mode: 'export' | '
   }, [open, attempt, zh])
   return <div>
     <button type="button" aria-expanded={open} className="me-secondary btn-ghost" onClick={() => { setHelp(undefined); setOpen(!open) }}>
-      {zh ? '无法使用这些验证方式？' : 'Can’t use these verification methods?'}
+      {mode==='sign-in' ? zh?'联系支持':'Contact support' : zh ? '无法使用这些验证方式？' : 'Can’t use these verification methods?'}
     </button>
     {open && <div className="mt-2 space-y-2" aria-live="polite">
       {!help && <p role="status">{zh ? '正在查找运营者公布的联系方式…' : 'Looking up the operator’s published contact…'}</p>}
       {help?.kind === 'contact' && <>
-        <p>{mode === 'export'
+        <p>{mode==='sign-in' ? zh?'你可以通过以下方式获取登录帮助。':'Contact support for help with sign-in.'
+          : mode === 'devices' ? zh ? '请联系运营者，询问无法使用原登录方式时如何验证身份和管理登录设备。' : 'Contact the operator for help verifying your identity to manage devices.' : mode === 'export'
           ? zh ? '联系运营者，说明你想导出资料、原验证方式已无法使用，并询问如何核验身份。' : 'Contact the operator to ask how to verify your identity for a data export when your linked sign-in methods are unavailable.'
           : zh ? '联系运营者，说明你想注销账号、原验证方式已无法使用，并询问如何核验身份。' : 'Contact the operator to ask how to verify your identity for account deletion when your linked sign-in methods are unavailable.'}</p>
         <a className="inline-flex min-h-11 max-w-full items-center break-all underline underline-offset-2" href={help.href} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{help.label}</a>

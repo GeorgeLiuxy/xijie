@@ -28,7 +28,7 @@ function albumIssue(error: unknown, zh: boolean, fallback: string) {
   if (error.code === 'ALBUM_CLOSED') return zh ? '这张邀请已关闭，不能再投稿或领取新的赠礼券。' : 'This invitation is closed. New contributions and vouchers are no longer available.'
   if (error.code === 'CONTRIBUTION_NOT_APPROVED') return zh ? '这份投稿尚未通过审核，暂时不能领取赠礼券。' : 'This contribution has not been approved, so its voucher cannot be collected yet.'
   if (error.code === 'SELF_REWARD_NOT_ALLOWED') return zh ? '发起人不能领取自己心愿的参与回礼。' : 'You cannot collect a participation reward from your own wish.'
-  if (['GIFT_STORAGE_PERMISSION_REQUIRED', 'GIFT_PERMISSION_REQUIRED', 'STORY_STORAGE_PERMISSION_REQUIRED'].includes(error.code)) return zh ? '请到「我」里的「隐私与 AI 说明」同意说明，再回来继续。' : 'Agree to the statement in Me → Privacy & AI, then return to continue.'
+  if (['GIFT_STORAGE_PERMISSION_REQUIRED', 'GIFT_PERMISSION_REQUIRED', 'STORY_STORAGE_PERMISSION_REQUIRED'].includes(error.code)) return zh ? '请在「我 → 隐私与 AI 说明」核对赠礼和文字保存授权。' : 'Check gift and text storage permissions in Me → Privacy & AI.'
   return fallback
 }
 
@@ -172,7 +172,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
   rewardCallback.current = onReward
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => {
-    let live = true, reading = false
+    let live = true, reading = false, refreshVisibility = false
     const controller=new AbortController();lifetime.current=controller
     mutationEpoch.current++;lock.current=false;setBusy(false);setLoading(true); setGoal(null); setText(''); setNotice(''); setRewardStored(false); setManualShare(false)
     async function read() {
@@ -182,13 +182,26 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
         const next = service?await readAlbum(id,serviceContext,controller.signal):await getGiftGoal(id)
         if (live&&!lock.current&&epoch===mutationEpoch.current) { setGoal(old => !service&&old && old.current > next.current ? old : next); setFailed(false) }
       } catch { if (live&&!lock.current&&epoch===mutationEpoch.current) {setFailed(true);if(service)setGoal(null)} }
-      finally { reading = false; if (live) setLoading(false) }
+      finally {
+        reading = false
+        if (live && refreshVisibility) { refreshVisibility = false; void read() }
+        else if (live) setLoading(false)
+      }
     }
     void read()
     const timer = window.setInterval(() => { if (!document.hidden) void read() }, 1500)
     const focus = () => { if (!document.hidden) void read() }
+    const restricted = () => {
+      if (!service || !serviceContext || lock.current) return
+      mutationEpoch.current++
+      setGoal(null)
+      setLoading(true)
+      if (reading) refreshVisibility = true
+      else void read()
+    }
     document.addEventListener('visibilitychange', focus)
-    return () => { live = false;controller.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', focus) }
+    window.addEventListener('xijie:reported-contribution-hidden', restricted)
+    return () => { live = false;controller.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', focus); window.removeEventListener('xijie:reported-contribution-hidden', restricted) }
   }, [id, retry,serviceContext?.sessionId,serviceContext?.accountId])
 
   useEffect(() => {
@@ -320,7 +333,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
       <section className="gg-contributions"><h2>{service&&!goal.isOwner?(zh?'你留下的那一份':'Your contribution'):(zh ? '每个人留下的那一份' : 'What everyone added')}</h2>{goal.contributions.map(entry => <article key={entry.contributionId??entry.seat}>
         <span>{entry.seat<0?'…':String(entry.seat + 1).padStart(2, '0')}</span><div><strong>{entry.seat<0?(zh?'投稿者':'Contributor'):entry.seat === 0 ? (zh ? '发起人' : 'Sender') : (zh ? `同行者 ${entry.seat + 1}` : `Traveller ${entry.seat + 1}`)}<em>{entry.part ? (zh ? entry.part : homePartsEn[homeParts.indexOf(entry.part)]) : `+${entry.value} ${unit}`}</em></strong><p>{entry.text}</p>
           {service&&entry.status&&<small>{entry.status==='pending'?(zh?'等待审核':'Awaiting review'):entry.status==='rejected'?(zh?'本次投稿未通过审核':'This contribution was not approved'):(zh?'审核通过':'Approved')}</small>}
-          {reports&&serviceContext&&entry.contributionId&&<button className="gg-secondary" onClick={()=>reports.open({subjectType:'contribution',subjectId:entry.contributionId!})}>{zh?'举报':'Report'}</button>}
+          {reports&&serviceContext&&entry.contributionId&&<button className="gg-secondary" onClick={()=>reports.open({subjectType:'contribution',subjectId:entry.contributionId!}, {text:entry.text})}>{zh?'举报':'Report'}</button>}
           {serviceContext&&entry.status==='pending'&&entry.contributionId&&entry.version&&!pendingReviews.some(p=>p.contributionId===entry.contributionId)&&<div className="flex gap-2"><button className="gg-secondary" disabled={busy||goal.completed||goal.album?.status==='closed'} onClick={()=>void review({id:entry.contributionId!,text:entry.text,status:'pending',version:entry.version!},'approve')}>{zh?'接受这份心意':'Accept this contribution'}</button><button className="gg-secondary" disabled={busy||goal.album?.status==='closed'} onClick={()=>void review({id:entry.contributionId!,text:entry.text,status:'pending',version:entry.version!},'reject')}>{zh?'不接受这份投稿':'Reject this contribution'}</button></div>}
           {serviceContext&&entry.status==='approved'&&entry.contributionId&&<button className="gg-secondary" disabled={busy||entry.adoption?.status==='fulfilled'||entry.adoption?.status==='pending'} onClick={()=>void adopt(entry.contributionId!)}>{entry.adoption?.status==='fulfilled'?(zh?'已收进记忆':'Saved to memories'):entry.adoption?.status==='pending'?(zh?'正在收好…':'Saving…'):(zh?'收进 TA 的记忆':'Save to their memories')}</button>}
           {!service&&goal.kind === 'album' && goal.isOwner && owner && onAdopt && <button className="gg-secondary" disabled={adopted.includes(goal.id + ':' + entry.seat)}

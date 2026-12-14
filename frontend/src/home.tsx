@@ -8,12 +8,15 @@ import { AtlasSearch } from './atlas/AtlasSearch'
 import type { MemoryService } from './serviceMemories'
 import { AtlasCarousel, atlasPlanets, type AtlasSlot } from './atlas/AtlasCarousel'
 import { transitionAtlasWorld } from './atlas/worldTransition'
+import { ScenicWorlds } from './world/ScenicWorlds'
+import type { useWorldVisits } from './world/worldTheme'
 import './atlas/atlas-theme.css'
 
 export type Rect = { x: number; y: number; r: number }
 
 export type AtlasView = { world?: AtlasSlot; searchOpen?: boolean; query?: string; list?: boolean }
-export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscoverSearch, onCloseSearch, memoryService }: {
+export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscoverSearch, onCloseSearch, memoryService, startVisit }: {
+  startVisit: ReturnType<typeof useWorldVisits>
   people: Person[]; view: AtlasView; onView: (next: AtlasView) => void; memoryService?: MemoryService
   onWorld: (w: WorldId) => void; onSeek: (clue?: string) => void; onOpen: (id: number) => void
   onCloseSearch?: () => void
@@ -63,6 +66,7 @@ export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscove
           <h1 className="font-serif text-[28px] leading-none tracking-[0.08em]">{t('atlas.title')}</h1>
           <p className="atlas-world-count">{zh ? `${WORLD_IDS.length} 个世界 · ${people.length} 位联系人` : `${WORLD_IDS.length} worlds · ${people.length} ${people.length === 1 ? 'contact' : 'contacts'}`}</p>
         </div>
+        <ScenicWorlds startVisit={startVisit} />
         <button ref={searchButton} className="atlas-directory-trigger" aria-expanded={directoryOpen} aria-haspopup="dialog"
           data-search-new={searchMarkedNew || undefined}
           aria-label={searchMarkedNew ? (zh ? '全部世界，可搜索世界、人物和记忆' : 'All worlds, now with people and memory search') : undefined}

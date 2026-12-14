@@ -5,10 +5,94 @@ import {randomUUID} from 'node:crypto'
 import {NestFactory} from '@nestjs/core'
 import {fixture,input} from './fixture.mjs'
 import {MemoryImports,memoryImportInput} from '../dist/imports.js'
+import {backgroundExcerpt} from '../dist/background-excerpt.js'
 import {ReferralQualification} from '../dist/referrals.js'
 import {MemoryDataRights} from '../dist/data-rights.js'
 import {MemoriesModule,MemoryErrors,memoryHeaders} from '../dist/http.js'
 const batch=()=>({batchId:randomUUID(),sourceSha256:'a'.repeat(64),items:[{itemId:randomUUID(),title:'合成导入A',body:'文件里的原文。'},{itemId:randomUUID(),title:'合成导入B',body:'另一段原文。'}]})
+test('private conversation context immediately resolves a relevant passage of confirmed background text',async t=>{
+ const f=await fixture(t),a=f.account(),b=f.account(),imports=new MemoryImports(f.store)
+ const secondPerson={...a.person,id:randomUUID()};f.people.set(secondPerson.id,secondPerson)
+ const padding='窗边有一排安静的椅子。🪴'.repeat(180)
+ const intro='开场安排在蓝色大厅。'
+ const middle='The observatory passphrase is Alpine Finch. '+'夜间巡查照明。'.repeat(140)+'本段到此为止。'
+ const ending='归还望远镜的地点是银杏渡口。'
+ const long=[intro,padding,middle,padding,ending].join('\n')
+ const save=(user,person,texts)=>imports.create(user,person,randomUUID(),1,{...batch(),
+    items:texts.map(body=>({itemId:randomUUID(),title:'活动记录',body}))})
+ await save(a.id,a.person.id,['更早的文件内容'])
+ const {items:[first,second]}=await save(a.id,a.person.id,['本次导入的第一篇。',long])
+ await save(a.id,secondPerson.id,['第二位人物的独立文件。'])
+ await save(b.id,b.person.id,['另一个账号的私人文件。'])
+ const context=async query=>(await f.store.context(a.id,a.person.id,query)).memories
+ for (const [query,sentence] of [['开场安排',intro],['What is the observatory passphrase?','The observatory passphrase is Alpine Finch.'],['归还望远镜的地点是哪里？',ending]]) {
+   const result=(await context(query)).find(r=>r.id===second.memoryId)
+   assert.equal(result?.body,sentence,query)
+   assert.ok(long.includes(result.body) && [...result.body].length<=1200 && !/\p{Surrogate}/u.test(result.body))
+ }
+ // An explicit reference follows the current person's actual latest import
+ // receipt and its original item order, regardless of newer manual memories.
+ const manual=await f.store.create(a.id,a.person.id,randomUUID(),input(padding+'\nThe coordinator is Arwen Birch.'))
+ assert.ok((await context('who is the coordinator')).find(r=>r.id===manual.id).body.includes('Arwen Birch'))
+ const firstQuestion='刚刚导入的资料开头写了什么？',lastQuestion='What is the last paragraph of the document I just imported?'
+ assert.deepEqual((await context(firstQuestion)).map(r=>[r.id,r.body]),[[first.memoryId,'本次导入的第一篇。']])
+ assert.deepEqual((await context(lastQuestion)).map(r=>r.id),[second.memoryId])
+ assert.ok((await context(lastQuestion))[0].body.endsWith(ending))
+ assert.deepEqual(await context('最后一段说了什么？'),[])
+ assert.deepEqual(await context('他刚导入的资料结尾写了什么？'),[])
+ await assert.rejects(f.store.context(b.id,a.person.id,lastQuestion),{status:404})
+ assert.deepEqual((await f.store.context(a.id,secondPerson.id,lastQuestion)).memories.map(r=>r.body),['第二位人物的独立文件。'])
+ f.accounts.get(a.id).aiTextProcessing.allowed=false
+ await assert.rejects(context(lastQuestion),{code:'AI_PERMISSION_REQUIRED'})
+ f.accounts.get(a.id).aiTextProcessing.allowed=true
+ const newEnd='归还望远镜的地点改为桃树码头。'
+ const updated=await f.store.patch(a.id,a.person.id,second.memoryId,randomUUID(),1,{body:long.replace(ending,newEnd)})
+ const current=(await context(lastQuestion))[0]
+ assert.equal(current.version,updated.version);assert.ok(current.body.endsWith(newEnd)&&!current.body.includes(ending))
+ await f.store.remove(a.id,a.person.id,second.memoryId,randomUUID(),updated.version)
+ assert.deepEqual(await context(lastQuestion),[])
+ assert.ok(!(await context('归还望远镜')).some(r=>r.id===second.memoryId))
+ f.accounts.get(a.id).storyStorage.allowed=false
+ await assert.rejects(context(firstQuestion),{status:403})
+})
+test('chat supplies only the records relevant to the actual questions, including distinct topics and older details',async t=>{
+ const f=await fixture(t),a=f.account()
+ const save=async(title,body)=>(await f.store.create(a.id,a.person.id,randomUUID(),{...input(body),title})).id
+ const pass=await save('排练手记','南侧排练室的开门暗号是银杏七号。')
+ const meeting=await save('约定','我把这周碰头的地方叫作松针邮局。')
+ const key=await save('画室备用钥匙','画室的备用钥匙平时放在蓝瓷糖罐里。钥匙上挂着一枚云雀形状的铜牌。')
+ const cover=await save('值班记录','画室值班本封面的图案名叫杉影格。')
+ await save('你好','你好是那封信的开头。后来海边的房子改建了。')
+ const ids=async(q)=>(await f.store.context(a.id,a.person.id,q)).memories.map(row=>row.id).sort()
+ for(const q of ['给刚烤好的柠檬蛋糕写一句菜单介绍。','那后来呢？','你好！','我今天有点累。'])
+   assert.deepEqual(await ids(q),[],q)
+ assert.deepEqual(await ids('说回南侧排练室，开门暗号到底是什么？'),[pass])
+ assert.deepEqual(await ids('我把这周碰头的地方叫作松针邮局。画室的备用钥匙放哪里了？'),[key])
+ assert.deepEqual(await ids('我把这周碰头的地方叫作松针邮局。画室的备用钥匙放哪里了'),[key])
+ assert.deepEqual(await ids('那上面挂着的铜牌是什么形状的？'),[key])
+ assert.deepEqual(await ids('那上面挂着的铜牌是什么形状的'),[key])
+ const excerpt=async(q)=>(await f.store.context(a.id,a.person.id,q)).memories.find(row=>row.id===key)?.body
+ assert.equal(await excerpt('我给集合点起了名字。画室的备用钥匙放哪里了？'),'画室的备用钥匙平时放在蓝瓷糖罐里。')
+ assert.equal(await excerpt('那上面挂着的铜牌是什么形状的'),'钥匙上挂着一枚云雀形状的铜牌。')
+ assert.deepEqual(await ids('回到这周的安排，我给碰头的地方取了什么名，画室的备用钥匙又放在哪里？'),[key,meeting].sort())
+ assert.deepEqual(await ids('画室值班本封面的图案叫什么名字？'),[cover])
+ await f.store.remove(a.id,a.person.id,cover,randomUUID(),1)
+ assert.deepEqual(await ids('画室值班本封面的图案叫什么名字？'),[])
+ assert.ok((await ids('')).length>0)
+})
+test('single and compound questions quote the requested attributes, retaining antecedents, qualifications and explicit full text',()=>{
+ const where='The spare studio key is kept in a blue jar.',tag='The brass tag is shaped like a lark.'
+ const noise='The workshop lights are green.'
+ const body=[where,noise,tag].join(' ')
+ assert.equal(backgroundExcerpt(body,'Where is the spare studio key?'),where)
+ assert.equal(backgroundExcerpt(body,'What shape is the brass tag?'),tag)
+ assert.equal(backgroundExcerpt(body,'Where is the spare studio key and what shape is the brass tag?'),where+'\n'+tag)
+ assert.equal(backgroundExcerpt(body,'Please read the entire document about the spare studio key.'),body)
+ const context='画室有一把备用钥匙。它平时放在蓝瓷糖罐里。隔壁周三不营业。'
+ assert.equal(backgroundExcerpt(context,'画室的备用钥匙放哪里了'),'画室有一把备用钥匙。\n它平时放在蓝瓷糖罐里。')
+ const negative='画室的备用钥匙不在前台。更正，钥匙已经放回前台了。灯罩是蓝色。'
+ assert.equal(backgroundExcerpt(negative,'画室的备用钥匙在哪儿？'),'画室的备用钥匙不在前台。\n更正，钥匙已经放回前台了。')
+})
 test('memory imports commit one atomic, permanently idempotent batch, retain provenance and never award referral qualification',async t=>{
  const f=await fixture(t),a=f.account(),b=f.account(),imports=new MemoryImports(f.store),value=memoryImportInput(batch()),key=randomUUID()
  const result=await imports.create(a.id,a.person.id,key,1,value);assert.equal(result.itemCount,2);assert(result.items.every(v=>v.status==='active'))

@@ -11,6 +11,17 @@ K05 数据权利新增 `004_data_rights.sql`，保持已应用的 001–003 不�
 
 ## 自动长期文字记忆
 
+### 本次升级与兼容性
+
+先用 Memories 的迁移命令应用 `011_automatic_memory_dedup.sql`，再更新 API、自动提炼进程、会话进程与前端。两个后端服务同时需要 `backend/runtime/companion-cues.mjs`。不启用语义检索时，普通 PostgreSQL 16 可直接执行常规迁移。可选向量索引的安装、验证和降级见[部署说明](../../../deploy/memories-dev/README.md#本机语义检索)。
+
+- 在同一账号、人物、授权版本和来源类型内，提炼结果按归一化正文和时间描述判重。用户更正和停用时保留相应摘要，避免旧表述再次生成。明确替代关系仍校验引用和日期。不同说法的同一事实可能需要人工更正。不会依据向量距离合并或删除事实。
+- `GET /v1/persons/:personId/memories/automatic?view=stopped` 单独分页返回本人明确停用、可核验且尚未清除的条目。它们带有 `stopped: true`。默认视图不含停用记录，两种游标不可互用。
+- 原 `DELETE /v1/persons/:personId/memories/automatic/:id` 停用该条目。增加 `?erase=1` 可在确认后清除在用或已停用条目的派生正文、标题、时间描述、证据摘录和更正。回执包含 `state: withdrawn` 和 `erased: true`。同样要求来源、授权、会话、版本及幂等校验。保留版本、引用、判重摘要和操作回执。原始聊天、人物资料、独立珍藏仍可按各自授权使用。账号注销会级联清除相应索引。
+- 会话内部接口仅为独立手写且明确由本人表述的珍藏附加可选 `userPreference`（`listen`、`ask`、`brief`）。调用方还要核对原文。没有该字段时不从引用中的第一人称推断用户偏好。自动提炼条目另核对原话或用户亲自更正的版本。来源和权限信息不写入模型提示。
+
+### 原始权限与来源
+
 `005_automatic_memories.sql` 新建独立的 `automatic_memory_sources/jobs/entries/receipts`，保留 001–004。画像和当前用途许可下的用户文字消息可以异步形成有来源的私人线索，无需点击珍藏；AI 前文仅解释语境，不能充当本人经历的依据。每个条目保留来源 ID／版本、说话者、来源时间、消息整数序号、证据片段、用途版本与状态；证据不足允许零条结果。自动结果不进入 `memories`，不分配珍藏确认序号、不发布 `MemoryConfirmed.v1`、不发邀请奖励，也不改写用户确认的原文。
 
 启用须同时满足本机 `AUTOMATIC_MEMORY_ENABLED=true`、模型测试账号 allowlist、当前存储许可，以及 Identity 返回的当前 AI 授权与 `aiTextProcessing.automaticMemoryAllowed === true`。缺省开关为 `false`；缺失或为 false 的用途标记都不能靠 `allowed:true` 补足。Identity 新迁移 `006_automatic_memory_permission.sql` 发布隐私告知 v3、AI 文字政策 v2，必须由用户在原浮层明确确认并重新授予，旧授权不能被升级。消息还须匹配其受理时的 AI 版本；旧版或此前已撤回授权下的聊天不自动回扫，旧任务也不会因重新授予而复活。

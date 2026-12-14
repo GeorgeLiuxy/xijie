@@ -30,7 +30,7 @@ async function harness(fetcher, options = {}) {
     fetch: async (path, init) => { calls.push({ path, ...init, method: init?.method ?? 'GET' }); return fetcher(path, init) },
     Headers, URL, URLSearchParams, AbortController, DOMException, crypto: globalThis.crypto,
     location: { origin: 'http://localhost' }, document: { visibilityState: 'hidden', addEventListener() {}, removeEventListener() {} },
-    window: { setTimeout, clearTimeout }, clearTimeout, console, React: { createElement },
+    window: { setTimeout: options.setTimeout ?? setTimeout, clearTimeout }, clearTimeout, console, React: { createElement },
   })
   const synthetic = values => new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context })
   class MediaError extends Error { constructor(status) { super('Controlled media failure'); this.status = status } }
@@ -46,15 +46,15 @@ async function harness(fetcher, options = {}) {
     '../i18n': synthetic({ useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true, WORLD_IDS: ['courtyard'] }),
     '../ui': synthetic({ Sheet }), './PrivacyStatement': synthetic({ PrivacyStatement }),
     '../serviceMedia': synthetic({ MediaError, mediaReviewMessage: () => undefined, preparePhotos: async photos => photos, socialPhotoDataUrl: async () => 'data:image/png;base64,cGhvdG8=' }),
-    '../servicePersonPhotos': synthetic({ usePersonPhotoMedia: () => ({ urls: {}, client: options.photoDenied ? { upload: async () => { throw new MediaError(403) } } : undefined }), personPhotos: value => value.media ?? [] }),
+    '../servicePersonPhotos': synthetic({ usePersonPhotoMedia: () => ({ urls: {}, client: options.client ?? (options.photoDenied ? { upload: async () => { throw Object.assign(new MediaError(403), { code: 'PERSON_PHOTO_STORAGE_PERMISSION_REQUIRED' }) } } : undefined) }), personPhotos: value => value.media ?? [] }),
     '../guestJournal': synthetic(Object.fromEntries(['prepareGuestPersonDraft','readGuestJournal','recordGuestPersonDraft'].map(key => [key, () => assert.fail('A normal draft must not touch guest storage')]))),
   }
   const module = new vm.SourceTextModule(code, { context })
   await module.link(spec => imports[spec] ?? Promise.reject(new Error('Unexpected import ' + spec))); await module.evaluate()
-  const scope = { accountId: randomUUID(), sessionId: randomUUID(), onUnauthorized: () => { unauthorized++ } }
+  const scope = { accountId: randomUUID(), sessionId: randomUUID(), ...options.scope, onUnauthorized: () => { unauthorized++ } }
   const h = {
     scope, calls, previews, PrivacyStatement, Sheet,
-    render(service = scope, flush = true) { stateIndex = refIndex = effectIndex = 0; const value = module.namespace.usePeopleDraft(service, () => {}, '', value => previews.push(value)); if (flush) h.flush(); return value },
+    render(service = scope, flush = true) { stateIndex = refIndex = effectIndex = 0; const value = module.namespace.usePeopleDraft(service, options.onClose ?? (() => {}), '', value => previews.push(value), '', options.shelf); if (flush) h.flush(); return value },
     flush() { while (pending.length) pending.shift()() },
     sheets(api) { return module.namespace.PeopleDraftSheets({ draft: api, night: false }) },
     unmount() { effects.forEach(value => value?.cleanup?.()) },
@@ -66,13 +66,128 @@ const descendants = value => !value || typeof value !== 'object' ? [] : Array.is
 function fill(h) { let api = h.render(); api.setField('displayName', '合成人物'); api.setField('story', '保留的原始故事'); return h.render() }
 function statement(h, api) {
   const sheet = h.sheets(api), all = descendants(sheet), statements = all.filter(node => node.type === h.PrivacyStatement)
-  assert.equal(sheet.type, h.Sheet); assert.equal(sheet.props.title, api.photoPermission ? '人物照片保存授权' : '私人文字保存授权')
+  assert.equal(sheet.type, h.Sheet); assert.equal(sheet.props.title, api.photoPermission ? '保存人物照片' : '保存人物资料')
   assert.equal(sheet.props.footer, undefined); assert.equal(statements.length, 1)
   assert.equal(all.filter(node => node.type === 'input' && node.props.type === 'checkbox').length, 0)
   assert.equal(statements[0].props.sessionId, h.scope.sessionId)
   assert.equal(statements[0].props.key, h.scope.sessionId)
   return statements[0]
 }
+
+test('the picker retries the failed save rather than listing drafts again', async () => {
+  let saves = 0, lists = 0
+  const h = await harness(async (path, init) => {
+    if (path.startsWith('/v1/person-drafts?')) { lists++; return json([], { nextCursor: null }) }
+    if (path === '/v1/accounts/me/consents') return json([], consent())
+    if (path === '/v1/person-drafts' && ++saves === 1) throw new TypeError('Receipt lost')
+    return json(savedDraft(JSON.parse(init.body)))
+  })
+  fill(h).openPicker()
+  await new Promise(resolve => setImmediate(resolve))
+  await h.render().saveDraft()
+  const retry = descendants(h.sheets(h.render())).find(node => node.type === 'button' && node.props.children === '重试')
+  assert.ok(retry)
+  await retry.props.onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(lists, 1)
+  assert.equal(saves, 2)
+  assert.equal(h.render().dirty, false)
+  assert.equal(h.calls.filter(c => c.method === 'POST')[0].headers.get('Idempotency-Key'), h.calls.filter(c => c.method === 'POST')[1].headers.get('Idempotency-Key'))
+  h.unmount()
+})
+
+test('editing after an uncertain create recovers its identity and never creates a second draft', async () => {
+  let created
+  const h = await harness(async (path, init) => {
+    if (path === '/v1/accounts/me/consents') return json([], consent())
+    if (!created) { created = savedDraft(JSON.parse(init.body)); throw new TypeError('Receipt lost') }
+    if (init.method === 'PATCH') return json({ ...created, ...JSON.parse(init.body), version: 2 })
+    return json(created)
+  })
+  await fill(h).saveDraft()
+  h.render().setField('story', '新增的内容')
+  await h.render().saveDraft()
+  assert.equal(h.calls.filter(c => c.method !== 'GET').length, 1, 'never silently transmit text the user has edited')
+  const recovery = h.render().feedback.recover
+  assert.equal(recovery.label, '重试上次保存')
+  await recovery.run()
+  await recovery.run()
+  const writes = h.calls.filter(c => c.method !== 'GET')
+  assert.equal(writes.length, 2)
+  assert.equal(writes[0].body, writes[1].body)
+  assert.equal(writes[0].headers.get('Idempotency-Key'), writes[1].headers.get('Idempotency-Key'))
+  assert.equal(h.render().fields.story, '新增的内容')
+  if (h.render().dirty) await h.render().saveDraft()
+  assert.equal(h.calls.at(-1).path, '/v1/person-drafts/' + created.id)
+  assert.equal(h.calls.at(-1).method, 'PATCH')
+  assert.equal(h.calls.at(-1).headers.get('If-Match'), '"v1"')
+  assert.equal(h.render().dirty, false)
+  h.unmount()
+})
+
+test('a stalled request releases the form, keeps input and does not resubmit on its own', async () => {
+  const entered = defer()
+  let timeout, failure = true, submissions = 0
+  const h = await harness(async (path, init) => {
+    if (path === '/v1/accounts/me/consents') return json([], consent())
+    submissions++
+    if (!failure) return json(savedDraft(JSON.parse(init.body)))
+    entered.resolve()
+    return new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)))
+  }, { setTimeout: (fn, ms) => { assert.equal(ms, 12000); timeout = fn; return 1 } })
+  const pending = fill(h).saveDraft()
+  await entered.promise
+  assert.equal(h.render().busy, true)
+  timeout(); await pending
+  assert.equal(h.render().busy, false)
+  assert.equal(h.render().fields.story, '保留的原始故事')
+  assert.equal(h.render().feedback.kind, 'error')
+  assert.equal(submissions, 1)
+  failure = false
+  await h.render().saveDraft()
+  assert.equal(submissions, 2)
+  assert.equal(h.render().dirty, false)
+  h.unmount()
+})
+
+test('pausing retains original retry identity in one session, never saves on mount and respects discard', async () => {
+  let closed = 0, failed = true
+  const shelf = { value: undefined, change(value) { this.value = value }, complete() { this.value = undefined } }
+  const keys = []
+  const fetcher = async (path, init) => {
+    if (path === '/v1/accounts/me/consents') return json([], consent())
+    keys.push(init.headers.get('Idempotency-Key'))
+    if (failed) throw new TypeError('Lost receipt')
+    return json(savedDraft(JSON.parse(init.body)))
+  }
+  const first = await harness(fetcher, { shelf, onClose: () => closed++ })
+  await fill(first).saveDraft()
+  first.render().close()
+  first.render().pauseSearch()
+  assert.equal(closed, 1)
+  assert.ok(shelf.value)
+  first.unmount()
+  for (const scope of [{ ...first.scope, sessionId: randomUUID() }, { ...first.scope, accountId: randomUUID() }]) {
+    const other = await harness(fetcher, { shelf, scope })
+    assert.equal(other.render().fields.story, '')
+    assert.ok(shelf.value)
+    other.unmount()
+  }
+  const next = await harness(fetcher, { shelf, scope: first.scope, onClose: () => closed++ })
+  assert.equal(next.render().fields.story, '保留的原始故事')
+  assert.equal(next.calls.length, 0)
+  assert.equal(shelf.value, undefined)
+  failed = false
+  await next.render().saveDraft()
+  assert.equal(keys.length, 2)
+  assert.equal(keys[0], keys[1])
+  next.render().setField('story', '放弃新编辑')
+  next.render().close()
+  next.render().discardEdits()
+  assert.equal(closed, 2)
+  assert.equal(shelf.value, undefined)
+  next.unmount()
+})
 
 test('a photo alone cannot start a service preview and a story can start without photos', async () => {
   const h = await harness(async route => { throw Error('Unexpected route ' + route) })
@@ -213,19 +328,79 @@ test('advanced management still withdraws with the original version and returns 
   api.dismissPermission(); api = h.render(); assert.equal(api.picker, true); assert.equal(api.fields.story, '保留的原始故事'); h.unmount()
 })
 
-test('photo agreement uses the same statement, rechecks its purpose, and returns without retransmitting or discarding photos', async () => {
-  let photoAllowed = false
+test('a pending photo is queued without making a second upload or blocking a text preview', async () => {
+  const mediaId = randomUUID(), world = randomUUID(), preview = randomUUID()
+  let draft, uploads = 0, selection
+  const h = await harness(async (route, init) => {
+    if (route === '/v1/accounts/me/consents') return json([], consent())
+    if (route === '/v1/person-drafts') { draft = savedDraft(JSON.parse(init.body)); return json(draft) }
+    if (route === '/v1/person-drafts/' + draft.id) {
+      selection = JSON.parse(init.body)
+      return json({ ...draft, version: 2, photoUpdate: 'pending', mediaIds: [] })
+    }
+    if (route === '/v1/worlds') return json([{ id: world, code: 'courtyard', enabled: true }])
+    if (route.endsWith('/previews')) return json({ id: preview })
+    if (route.endsWith('/' + preview)) return json({ id: preview, status: 'succeeded', renderMode: 'user_input', draftVersion: 2, suggestedWorldId: world })
+    throw Error(route)
+  }, { client: { upload: async (_, id, key, pending) => { uploads++; assert.equal(id, draft.id); pending(mediaId); return [] } } })
+  let api = fill(h); await api.addPhotos([{}]); api = h.render()
+  await api.saveDraft('preview'); api = h.render()
+  assert.equal(uploads, 1)
+  assert.deepEqual(selection, { mediaIds: [mediaId], allowPending: true })
+  assert.deepEqual(h.previews, ['courtyard'])
+  assert.equal(api.photos.length, 0)
+  h.unmount()
+})
+
+test('photo agreement checks consent before any upload and resumes the original selection only after confirmation', async () => {
+  let photoAllowed = false, uploads = 0
+  const mediaId = randomUUID()
   const h = await harness(async (route, init) => {
     if (route === '/v1/accounts/me/consents') return json([], { ...consent(), personPhotoStorage: { allowed: photoAllowed, authorizationVersion: 1 } })
     if (route === '/v1/person-drafts') return json(savedDraft(JSON.parse(init.body)))
+    if (route.startsWith('/v1/person-drafts/') && init.method === 'PATCH') return json({ ...savedDraft({displayName:'TA',story:'保留的原始故事'}), id:route.split('/').pop(), version:2, media:[{id:mediaId}], mediaIds:[mediaId] })
     throw Error(route)
-  }, { photoDenied: true })
+  }, { client: { upload: async () => { uploads++; return [mediaId] } } })
   let api = fill(h); await api.addPhotos([{}]); api = h.render(); await api.saveDraft(); api = h.render()
-  assert(api.photoPermission); statement(h, api); const savedPhotos = [...api.photos]
+  assert(api.photoPermission); statement(h, api); assert.equal(uploads,0); assert.equal(h.calls.filter(c=>c.method==='POST').length,0)
   await api.confirmPhotoAgreement(); api = h.render(); assert(api.photoPermission); assert.equal(api.feedback.kind, 'error')
   photoAllowed = true; const before = h.calls.length; await api.confirmPhotoAgreement(); api = h.render()
-  assert.equal(h.calls[before].path, '/v1/accounts/me/consents'); assert.equal(api.photoPermission, undefined); assert.deepEqual(Array.from(api.photos), savedPhotos); assert.equal(api.fields.story, '保留的原始故事')
+  assert.equal(h.calls[before].path, '/v1/accounts/me/consents'); assert.equal(api.photoPermission, undefined); assert.equal(uploads,1); assert.equal(api.photos[0].id,mediaId); assert.equal(api.fields.story, '保留的原始故事')
   assert.equal(h.calls.filter(call => call.method === 'POST').length, 1); h.unmount()
+})
+
+test('a lost draft receipt after agreeing to photos can be retried from the same picker with the original key', async () => {
+  let allowed = false, saves = 0, uploads = 0
+  const mediaId = randomUUID()
+  const h = await harness(async (route, init) => {
+    if (route.startsWith('/v1/person-drafts?')) return json([], { nextCursor: null })
+    if (route === '/v1/accounts/me/consents') return json([], { ...consent(), personPhotoStorage: { allowed, authorizationVersion: 1 } })
+    if (route === '/v1/person-drafts') {
+      if (++saves === 1) throw new TypeError('Receipt lost')
+      return json(savedDraft(JSON.parse(init.body)))
+    }
+    if (init.method === 'PATCH') return json({ ...savedDraft({displayName:'TA',story:'保留的原始故事'}), id:route.split('/').pop(), version:2, media:[{id:mediaId}], mediaIds:[mediaId] })
+    throw Error(route)
+  }, { client: { upload: async () => { uploads++; return [mediaId] } } })
+  await fill(h).addPhotos([{}])
+  h.render().openPicker()
+  await new Promise(resolve => setImmediate(resolve))
+  await h.render().saveDraft()
+  const agree = statement(h, h.render()).props.onAgreed
+  allowed = true
+  await agree()
+  const failed = h.render()
+  assert.equal(failed.photos.length, 1)
+  assert.equal(failed.fields.story, '保留的原始故事')
+  const retry = descendants(h.sheets(failed)).find(node => node.type === 'button' && node.props.children === '重试')
+  assert.ok(retry)
+  await retry.props.onClick()
+  const writes = h.calls.filter(call => call.method === 'POST')
+  assert.equal(writes.length, 2)
+  assert.equal(writes[0].headers.get('Idempotency-Key'), writes[1].headers.get('Idempotency-Key'))
+  assert.equal(h.render().photos[0].id, mediaId)
+  assert.equal(uploads, 1)
+  h.unmount()
 })
 
 test('closing the photo statement aborts its continuation and keeps the selected photo and original draft', async () => {

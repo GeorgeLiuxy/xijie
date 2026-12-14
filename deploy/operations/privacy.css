@@ -1,0 +1,37 @@
+body.privacy-help{margin:0;min-height:100vh;color:#19233f;background:radial-gradient(ellipse 70% 440px at 100% 0,#e0efff,transparent),radial-gradient(ellipse 60% 380px at 0 0,#ffeedc,transparent),#fffdfb;font:16px/1.65 system-ui,sans-serif}
+.privacy-help .casework{max-width:36rem;margin:auto;padding:1.4rem max(1.25rem,env(safe-area-inset-left)) 4rem}
+.casework [hidden]{display:none!important}
+.privacy-help header,.privacy-help footer,.privacy-help strong,.casework .tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.privacy-help header,.privacy-help footer,.staff-cases>.tools{justify-content:space-between}
+.privacy-help header{margin-bottom:2.2rem}
+.privacy-help strong{font:600 1.55rem Georgia,serif;letter-spacing:-.045em}
+.privacy-help a{color:#384dba;text-underline-offset:.22em}
+.casework h1,.casework h2{line-height:1.23;letter-spacing:-.025em;margin:.75rem 0}
+.privacy-help h1{font-size:2rem}
+.casework p{color:#525d79;margin:.75rem 0;line-height:1.6}
+.privacy-help nav{display:flex;margin:1.55rem 0 1rem;border-bottom:1px solid #d1d8e9;gap:1.3rem}
+.casework button,.casework textarea,.casework input,.casework select{font:inherit;color:inherit;box-sizing:border-box;padding:.65rem .95rem;min-height:44px;border-radius:.8rem;border:1px solid #ced4e5;background:#fff}
+.casework label{font-weight:600;display:block;margin:1.1rem 0 .45rem}
+.casework textarea,.casework input,.casework select{width:100%;font-size:1rem;resize:vertical}
+.casework button{cursor:pointer;font-weight:550}
+.privacy-help nav button{background:none;color:#59637d;border:0;border-radius:0;border-bottom:3px solid transparent;padding:.62rem 0}
+.privacy-help nav [aria-pressed=true]{color:#3f4fbe;border-color:#5156ce}
+.casework button:disabled{opacity:.5;cursor:default}
+.casework button.primary{background:linear-gradient(108deg,#305ed9,#6551cf);color:white;border:0}
+.privacy-help button.primary{margin-top:.6rem;width:100%;min-height:50px}
+.casework :focus-visible{outline:3px solid #6683f1;outline-offset:2px}
+.casework .danger,.casework #notice{color:#a13449}
+.casework #notice.success{color:#14654e}
+.privacy-help footer,.casework article{padding-top:1rem;border-top:1px solid #dee2ef;margin-top:1.3rem}
+.casework article p{white-space:pre-wrap;overflow-wrap:anywhere}
+.casework .tools{margin:.9rem 0}
+.privacy-help #details{margin-top:1.5rem}
+.privacy-help #secret{font:14px/1.5 monospace}
+.staff-cases{display:block;max-width:1120px;margin:auto;padding:1rem 1.35rem}
+.case-columns{display:grid;grid-template-columns:minmax(16rem,32%) minmax(0,1fr);gap:1.6rem;align-items:start;margin-top:1.5rem}
+.case-columns>section{min-width:0;background:#fff;border:1px solid #e2e5f0;border-radius:18px;padding:1.2rem}
+.staff-cases #cases{display:grid;gap:.35rem;max-height:62vh;overflow:auto}
+.staff-cases #cases button{white-space:pre-line;text-align:left;line-height:1.7;border-color:transparent}
+.staff-cases #cases [aria-pressed=true]{background:#f0edff;color:#413d9c}
+.staff-cases #messages{max-height:43vh;overflow:auto}
+@media(max-width:740px){.case-columns{grid-template-columns:1fr}.staff-cases #cases{max-height:12rem}}

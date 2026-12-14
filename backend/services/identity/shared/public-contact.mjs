@@ -16,6 +16,9 @@ export function contactText(value) {
   if (value.startsWith('https://')) {
     const url = new URL(value)
     if (url.username || url.password || !validPublicDomain(url.hostname)) throw Error('Supply a public HTTPS contact page.')
+    // Our public policy pages explain the process, but cannot receive a request.
+    const path = decodeURIComponent(url.pathname).replace(/\/{2,}/g, '/')
+    if (/^\/v1\/policies\/(?:privacy|delete-account)\/?$/i.test(path)) throw Error('Supply a direct request channel, not a policy page.')
   } else {
     const email = /^([a-z0-9.!#$%&'*+/=?^_{}|~-]+)@([^@/]+)$/i.exec(value)
     if (!email || value.length > 254 || email[1].length > 64 || email[1].startsWith('.') || email[1].endsWith('.') || email[1].includes('..') || /[#?:%]/.test(email[2]) || !validPublicDomain(email[2])) throw Error('Supply a public contact email address.')

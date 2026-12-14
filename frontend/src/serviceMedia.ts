@@ -2,6 +2,13 @@ import type { PostPhoto } from './model'
 
 export type MediaContext = { accountId: string; sessionId: string; live: () => boolean; onUnauthorized: () => void }
 export type PreparedPhoto = { blob: Blob; mimeType: string; byteSize: number; sha256: string }
+export type PostPhotoReview = {
+  signal: AbortSignal
+  current: () => boolean
+  processing?: (index: number) => void
+  pending: (index: number) => void
+  rejected: (index: number) => void
+}
 export type PhotoUploadMetadata = Omit<PreparedPhoto, 'blob'>
 export type MediaPurpose = 'post_attachment' | 'person_photo' | 'gift_delivery_photo' | 'conversation_attachment'
 export type MediaDTO = { id: string; purpose: MediaPurpose; status: 'awaiting_upload' | 'verifying' | 'ready' | 'rejected' | 'revoked' | 'deleted'; mimeType: string; byteSize: number; version: number; authorizationVersion: number; width?: number; height?: number; createdAt: string; updatedAt: string; failureCode?: string }
@@ -13,8 +20,9 @@ const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(
 const instant = (v: unknown): v is string => typeof v === 'string' && v.length <= 40 && Number.isFinite(Date.parse(v))
 const inputTypes = ['image/jpeg', 'image/png', 'image/webp']
 const MAX_INPUT = 10 * 1024 * 1024, MAX_OUTPUT = 1024 * 1024
-export class MediaError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
+export class MediaError extends Error { constructor(readonly status: number, readonly code: string, readonly reviewMediaId?: string) { super(code) } }
 export function mediaReviewMessage(code: string | undefined, zh: boolean, writing = true): string | undefined {
+  if (code === 'PUBLISHING_RESTRICTED' || code === 'ACCOUNT_SUSPENDED') return zh ? '这项操作已受限。请到「我 → 账号状态与申诉」查看原因。' : 'This action is restricted. See Me → Account status and appeals.'
   if (code === 'MEDIA_REVIEW_PENDING') return zh ? '照片正在安全审核，暂时无法使用。' + (writing ? '填写内容已保留，请稍后重试。' : '请稍后重新读取。') : 'The photo is under safety review and cannot be used yet. ' + (writing ? 'Your input is kept; please retry later.' : 'Please check again later.')
   if (code === 'MEDIA_REVIEW_UNAVAILABLE') return zh ? '照片安全审核暂时不可用。' + (writing ? '这次操作尚未完成，填写内容已保留，请稍后重试。' : '请稍后重新读取。') : 'Photo safety review is unavailable. ' + (writing ? 'This action is not complete. Your input is kept; please retry later.' : 'Please check again later.')
   if (code === 'CONTENT_REJECTED') return zh ? '有照片未通过安全审核，无法使用。' + (writing ? '填写内容已保留，请更换照片后重试。' : '') : 'A photo did not pass safety review and cannot be used.' + (writing ? ' Your input is kept; choose another photo and retry.' : '')
@@ -94,18 +102,25 @@ export class MediaClient {
   private current() { if (!this.context.live()) throw canceled() }
   private async call<T>(path: string, init: RequestInit, consume: (response: Response) => Promise<T>, signal?: AbortSignal, timeout = 15000) {
     this.current()
+    signal?.throwIfAborted()
     const controller = new AbortController(); this.requests.add(controller)
-    const timer = setTimeout(() => controller.abort(), timeout)
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeout)
+    const check = () => { this.current(); signal?.throwIfAborted(); controller.signal.throwIfAborted() }
     try {
       const headers = new Headers(init.headers); headers.set('X-Xijie-Expected-Session', this.context.sessionId)
       const response = await fetch(path, { ...init, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal })
-      this.current()
+      check()
       if (!response.ok) {
-        const value = await response.json().catch(() => null); this.current()
+        const value = await response.json().catch(() => null); check()
         if (response.status === 401) this.context.onUnauthorized()
+        if (response.status === 403 && ['PUBLISHING_RESTRICTED', 'ACCOUNT_SUSPENDED'].includes(value?.error?.code)) window.dispatchEvent(new CustomEvent('xijie:governance-change', {detail:this.context.sessionId}))
         throw new MediaError(response.status, value?.error?.code ?? 'MEDIA_REQUEST_FAILED')
       }
-      const result = await consume(response); this.current(); return result
+      const result = await consume(response); check(); return result
+    } catch (error) {
+      if (timedOut && !signal?.aborted && this.context.live()) throw new MediaError(408, 'MEDIA_REQUEST_TIMEOUT')
+      throw error
     } finally { clearTimeout(timer); this.requests.delete(controller) }
   }
   private json<T>(path: string, init: RequestInit = {}, signal?: AbortSignal) {
@@ -154,7 +169,15 @@ export class MediaClient {
     let previous: string | null
     try { previous = sessionStorage.getItem(key) } catch { throw unavailable() }
     const cached = this.intents.get(key)
+    let mediaId = this.capture?.read()?.mediaId ?? cached?.mediaId
+    if (!mediaId && previous) {
+      try {
+        const stored = JSON.parse(previous) as UploadIntent
+        if (stored.mediaId && [stored.mediaId, stored.allocateKey, stored.uploadKey, stored.completeKey].every(id => uuid.test(id))) mediaId = stored.mediaId
+      } catch { /* A corrupt upload journal cannot resume a photo. */ }
+    }
     return {
+      mediaId,
       remove: () => {
         this.current()
         try {
@@ -188,58 +211,131 @@ export class MediaClient {
   private checkReview(value: MediaDTO) {
     const code = value.failureCode
     if (code === 'MEDIA_REVIEW_PENDING' || code === 'MEDIA_REVIEW_UNAVAILABLE' || code === 'CONTENT_REJECTED') {
-      throw new MediaError(code === 'MEDIA_REVIEW_UNAVAILABLE' ? 503 : code === 'MEDIA_REVIEW_PENDING' ? 423 : 409, code)
+      throw new MediaError(code === 'MEDIA_REVIEW_UNAVAILABLE' ? 503 : code === 'MEDIA_REVIEW_PENDING' ? 423 : 409, code,
+        code === 'MEDIA_REVIEW_PENDING' && value.status === 'verifying' ? value.id : undefined)
     }
   }
-  private async ready(id: string, initial?: MediaDTO) {
+  private async ready(id: string, initial?: MediaDTO, signal?: AbortSignal) {
     const deadline = Date.now() + 90000
-    let value = initial ?? media(await this.json<MediaDTO>('/v1/media/' + id), id, this.purpose)
+    let value = initial ?? media(await this.json<MediaDTO>('/v1/media/' + id, {}, signal), id, this.purpose)
     this.checkReview(value)
     while (value.status === 'verifying') {
       if (Date.now() >= deadline) throw new MediaError(408, 'MEDIA_PROCESSING_TIMEOUT')
-      await new Promise(resolve => setTimeout(resolve, 750)); this.current()
-      value = media(await this.json<MediaDTO>('/v1/media/' + id), id, this.purpose)
+      await new Promise(resolve => setTimeout(resolve, 750)); this.current(); signal?.throwIfAborted()
+      value = media(await this.json<MediaDTO>('/v1/media/' + id, {}, signal), id, this.purpose)
       this.checkReview(value)
     }
     if (value.status !== 'ready') throw new MediaError(409, this.purpose === 'gift_delivery_photo' && ['rejected','revoked','deleted'].includes(value.status) ? 'PHOTO_NOT_READY' : value.failureCode ?? 'PHOTO_NOT_READY')
     return value.id
   }
-  async upload(photos: PreparedPhoto[], clientPostId: string, operationKey?: string) { return this.uploadOrResume(photos, clientPostId, operationKey) }
+  async upload(photos: PreparedPhoto[], clientPostId: string, operationKey?: string, onPersonReview?: (id:string)=>void) {
+    try { return await this.uploadOrResume(photos, clientPostId, operationKey) }
+    catch (error) {
+      if (this.purpose !== 'person_photo' || photos.length !== 1 || !onPersonReview
+        || !(error instanceof MediaError) || error.code !== 'MEDIA_REVIEW_PENDING' || !error.reviewMediaId) throw error
+      onPersonReview(error.reviewMediaId)
+      return []
+    }
+  }
+  async uploadPost(photos: PreparedPhoto[], clientPostId: string, review: PostPhotoReview) {
+    if (this.purpose !== 'post_attachment') throw new MediaError(400, 'INVALID_PHOTO_INPUT')
+    return this.uploadOrResume(photos, clientPostId, undefined, review)
+  }
+  private async awaitPostReview(id: string, index: number, review: PostPhotoReview) {
+    const { signal } = review
+    const check = () => { this.current(); if (signal.aborted || !review.current()) throw canceled() }
+    check()
+    review.pending(index)
+    for (let delay = 1000; ; delay = Math.min(delay * 2, 15000)) {
+      check()
+      await new Promise<void>((resolve, reject) => {
+        const stop = () => { clearTimeout(timer); reject(canceled()) }
+        const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve() }, delay)
+        signal.addEventListener('abort', stop, { once: true })
+      })
+      check()
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') continue
+      try {
+        await this.describe(id, signal)
+        check()
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') return
+      } catch (error) {
+        check()
+        if (error instanceof MediaError && ['MEDIA_REVIEW_PENDING', 'MEDIA_PROCESSING'].includes(error.code)) continue
+        if (error instanceof MediaError && error.code === 'CONTENT_REJECTED') review.rejected(index)
+        throw error
+      }
+    }
+  }
   // A refreshed gift journey can finish an upload/complete whose response was
   // lost without persisting the captured bytes or allocating another object.
   async resumeUpload(photos: PhotoUploadMetadata[], targetId: string, operationKey: string) {
     if (!['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose)) throw new MediaError(400, 'INVALID_PHOTO_INPUT')
     return this.uploadOrResume(photos, targetId, operationKey)
   }
-  private async uploadOrResume(photos: (PhotoUploadMetadata & { blob?: Blob })[], clientPostId: string, operationKey?: string) {
+  private async complete(id: string, uploadSlotId: string, key: string, signal?: AbortSignal) {
+    return media(await this.json<MediaDTO>('/v1/media/' + id + '/complete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify({ uploadSlotId }),
+    }, signal), id, this.purpose)
+  }
+  private async expireSlot(storageKey: string, intent: UploadIntent, version: number, hasBytes: boolean) {
+    if (this.purpose !== 'conversation_attachment') {
+      if (hasBytes) await this.save(storageKey, { allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() })
+      return
+    }
+    const key = (label: string) => this.capture ? this.capture.key(label + ':' + version) : crypto.randomUUID()
+    await this.save(storageKey, { ...intent, renewal: {
+      key: await key('renewal'), version, uploadKey: await key('renewal-upload'), completeKey: await key('renewal-complete'),
+    } })
+  }
+  private async uploadOrResume(photos: (PhotoUploadMetadata & { blob?: Blob })[], clientPostId: string, operationKey?: string, review?: PostPhotoReview) {
     if (!uuid.test(clientPostId) || photos.length < 1 || photos.length > (['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose) ? 1 : this.purpose === 'person_photo' ? 6 : 9)
       || operationKey !== undefined && !uuid.test(operationKey)
       || photos.some(photo => !inputTypes.includes(photo.mimeType) || !positive(photo.byteSize) || photo.byteSize > MAX_INPUT || !/^[a-f0-9]{64}$/.test(photo.sha256))) throw new MediaError(400, 'INVALID_PHOTO_INPUT')
     const ids: string[] = []
+    let continuingReview = false
+    const checkDraft = () => { if (review && (review.signal.aborted || !review.current())) throw canceled() }
     for (const [index, photo] of photos.entries()) {
-      this.current()
+      this.current(); checkDraft()
+      review?.processing?.(index)
       const identity = await this.identity(clientPostId, index, photo, operationKey)
+      checkDraft()
       try {
       let intent = identity.value
       if (intent.mediaId) {
         let current: MediaDTO | undefined
-        try { current = media(await this.json<MediaDTO>('/v1/media/' + intent.mediaId), intent.mediaId, this.purpose) }
+        try { current = media(await this.json<MediaDTO>('/v1/media/' + intent.mediaId, {}, review?.signal), intent.mediaId, this.purpose) }
         catch (error) { if (!(this.purpose === 'person_photo' && error instanceof MediaError && error.status === 404)) throw error }
         // A retry checks the same review decision. A content rejection must not
         // turn into an automatic allocation of the same photo under a new ID.
         if (current) this.checkReview(current)
-        if (current && (current.status === 'ready' || current.status === 'verifying')) { ids.push(await this.ready(current.id, current)); continue }
-        if (['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose) && current && ['rejected', 'revoked', 'deleted'].includes(current.status)) throw new MediaError(409, 'PHOTO_NOT_READY')
+        if (current && (current.status === 'ready' || current.status === 'verifying')) { ids.push(await this.ready(current.id, current, review?.signal)); continue }
+        // A successful PUT leaves Media in awaiting_upload until /complete. Verify
+        // that exact slot first, even when the original PUT acknowledgement was lost.
+        if (current?.status === 'awaiting_upload' && intent.uploadSlotId && !intent.renewal) {
+          checkDraft()
+          let accepted: MediaDTO | undefined
+          try { accepted = await this.complete(current.id, intent.uploadSlotId, intent.completeKey, review?.signal) }
+          catch (error) {
+            checkDraft()
+            if (error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.expireSlot(identity.storageKey, intent, current.version, !!photo.blob)
+            if (!photo.blob || !(error instanceof MediaError) || error.code !== 'MEDIA_UPLOAD_NOT_COMPLETE') throw error
+          }
+          if (accepted) { ids.push(await this.ready(current.id, accepted, review?.signal)); continue }
+        }
+        if ((continuingReview || ['gift_delivery_photo', 'conversation_attachment'].includes(this.purpose)) && current && ['rejected', 'revoked', 'deleted'].includes(current.status)) throw new MediaError(409, 'PHOTO_NOT_READY')
         if (!current || ['rejected', 'revoked', 'deleted'].includes(current.status)) {
           if (this.capture) throw new MediaError(409, 'PHOTO_NOT_READY')
           intent = { allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() }; await this.save(identity.storageKey, intent)
         }
       }
+      checkDraft()
       const renewal = this.purpose === 'conversation_attachment' ? intent.renewal : undefined
       const created = renewal ? await this.json<{ media: MediaDTO; upload: Upload }>('/v1/media/' + intent.mediaId + '/upload-slots', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': renewal.key, 'If-Match': '"v' + renewal.version + '"' }, body: '{}',
-      }) : await this.json<{ media: MediaDTO; upload: Upload }>('/v1/media', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': intent.allocateKey }, body: JSON.stringify({ mimeType: photo.mimeType, byteSize: photo.byteSize, sha256: photo.sha256, purpose: this.purpose, target: this.target(clientPostId) }) })
-      const resource = media(created?.media, undefined, this.purpose), slot = created?.upload
+      }) : await this.json<{ media: MediaDTO; upload: Upload }>('/v1/media', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': intent.allocateKey }, body: JSON.stringify({ mimeType: photo.mimeType, byteSize: photo.byteSize, sha256: photo.sha256, purpose: this.purpose, target: this.target(clientPostId) }) }, review?.signal)
+      const resource = media(created?.media, intent.mediaId, this.purpose), slot = created?.upload
       if (renewal) {
         if (resource.id !== intent.mediaId) throw invalid()
         if (this.capture && (!slot || !uuid.test(slot.id))) throw invalid()
@@ -249,27 +345,36 @@ export class MediaClient {
         intent = { ...intent, mediaId: resource.id }; await this.save(identity.storageKey, intent)
         this.checkReview(resource)
       }
-      if (resource.status === 'ready' || resource.status === 'verifying') { intent = { ...intent, mediaId: resource.id }; await this.save(identity.storageKey, intent); ids.push(await this.ready(resource.id, resource)); continue }
+      if (resource.status === 'ready' || resource.status === 'verifying') { intent = { ...intent, mediaId: resource.id }; await this.save(identity.storageKey, intent); ids.push(await this.ready(resource.id, resource, review?.signal)); continue }
       if (resource.status !== 'awaiting_upload' || resource.mimeType !== photo.mimeType || resource.byteSize !== photo.byteSize || !slot || !uuid.test(slot.id)
         || slot.method !== 'PUT' || slot.url !== '/v1/media/' + resource.id + '/uploads/' + slot.id || !instant(slot.expiresAt)
         || !slot.requiredHeaders || Object.keys(slot.requiredHeaders).length !== 1 || slot.requiredHeaders['Content-Type'] !== photo.mimeType) throw invalid()
       intent = { ...intent, mediaId: resource.id, uploadSlotId: slot.id }; await this.save(identity.storageKey, intent)
       try {
+        checkDraft()
         if (Date.parse(slot.expiresAt) <= Date.now()) throw new MediaError(409, 'UPLOAD_SLOT_EXPIRED')
-        if (photo.blob) await this.call(slot.url, { method: 'PUT', headers: { ...slot.requiredHeaders, 'Idempotency-Key': intent.uploadKey }, body: photo.blob }, async () => undefined, undefined, 30000)
-        const accepted = media(await this.json<MediaDTO>('/v1/media/' + resource.id + '/complete', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': intent.completeKey }, body: JSON.stringify({ uploadSlotId: slot.id }) }), resource.id, this.purpose)
-        ids.push(await this.ready(resource.id, accepted))
+        if (photo.blob) await this.call(slot.url, { method: 'PUT', headers: { ...slot.requiredHeaders, 'Idempotency-Key': intent.uploadKey }, body: photo.blob }, async () => undefined, review?.signal, 30000)
+        checkDraft()
+        const accepted = await this.complete(resource.id, slot.id, intent.completeKey, review?.signal)
+        ids.push(await this.ready(resource.id, accepted, review?.signal))
       } catch (error) {
         // A confirmed expired slot cannot accept this operation. Its next manual
         // attempt uses a fresh allocation, unlike an unknown transport result.
-        if (this.purpose !== 'conversation_attachment' && photo.blob && error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.save(identity.storageKey, { allocateKey: crypto.randomUUID(), uploadKey: crypto.randomUUID(), completeKey: crypto.randomUUID() })
-        if (this.purpose === 'conversation_attachment' && error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.save(identity.storageKey, {
-          ...intent, renewal: { key: this.capture ? await this.capture.key('renewal:' + resource.version) : crypto.randomUUID(), version: resource.version,
-            uploadKey: this.capture ? await this.capture.key('renewal-upload:' + resource.version) : crypto.randomUUID(), completeKey: this.capture ? await this.capture.key('renewal-complete:' + resource.version) : crypto.randomUUID() },
-        })
+        if (error instanceof MediaError && error.code === 'UPLOAD_SLOT_EXPIRED') await this.expireSlot(identity.storageKey, intent, resource.version, !!photo.blob)
         throw error
       }
       } catch (error) {
+        checkDraft()
+        if (review && error instanceof MediaError) {
+          if (error.code === 'CONTENT_REJECTED') review.rejected(index)
+          if (error.code === 'MEDIA_REVIEW_PENDING' && error.reviewMediaId) {
+            // Resume inside this batch only. Earlier photos and their upload slots are never retried.
+            await this.awaitPostReview(error.reviewMediaId, index, review)
+            continuingReview = true
+            ids.push(error.reviewMediaId)
+            continue
+          }
+        }
         // This method is used only before Social submission. A confirmed
         // changed upload authorization retires this allocation, while keeping
         // its parent post identity. Submitted posts replay their fixed IDs.
@@ -279,9 +384,10 @@ export class MediaClient {
     }
     this.current(); return ids
   }
-  async describe(id: string) {
-    const value = media(await this.json<MediaDTO>('/v1/media/' + id), id, this.purpose)
+  async describe(id: string, signal?: AbortSignal) {
+    const value = media(await this.json<MediaDTO>('/v1/media/' + id, {}, signal), id, this.purpose)
     this.checkReview(value)
+    if (value.status === 'verifying' && !value.failureCode) throw new MediaError(423, 'MEDIA_PROCESSING')
     if (value.status !== 'ready') throw new MediaError(409, value.failureCode ?? 'PHOTO_NOT_READY')
     return validatePostPhoto(value as PostPhoto)
   }

@@ -46,10 +46,21 @@ export class Dependencies implements ContextProvider {
     async acknowledgeReferral(receipt:ReferralReceipt):Promise<ReferralAcknowledgement>{
         return referralAcknowledgement(await this.request(this.config.identityOrigin,'/internal/v1/referrals/'+identifier(receipt.referralId)+'/rewarded',{receiptId:identifier(receipt.receiptId),qualifiedAt:receipt.qualifiedAt}),receipt);
     }
-    async session(cookie: string, expected?: string): Promise<Session> { const token = parse(cookie)[this.config.sessionCookie]; if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token))
-        throw new GiftsError(401, 'UNAUTHORIZED'); const v = await this.request(this.config.identityOrigin, '/internal/v1/session-context', undefined, undefined, { Cookie: serialize(this.config.sessionCookie, token) }); if (!uuid.test(v?.accountId) || !uuid.test(v?.sessionId) || !Number.isFinite(Date.parse(v.expiresAt)))
-        throw unavailable(); if (expected !== undefined && expected !== v.sessionId || Date.parse(v.expiresAt) <= Date.now())
-        throw new GiftsError(401, 'UNAUTHORIZED'); return v; }
+    async session(cookie: string, expected?: string): Promise<Session> {
+        const token = parse(cookie)[this.config.sessionCookie]
+        if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new GiftsError(401, 'UNAUTHORIZED')
+        const v = await this.request(this.config.identityOrigin, '/internal/v1/session-context',
+            undefined, undefined, { Cookie: serialize(this.config.sessionCookie, token) })
+        if (!uuid.test(v?.accountId) || !uuid.test(v?.sessionId) || !Number.isFinite(Date.parse(v.expiresAt)))
+            throw unavailable()
+        if ((expected !== undefined && expected !== v.sessionId) || Date.parse(v.expiresAt) <= Date.now())
+            throw new GiftsError(401, 'UNAUTHORIZED')
+        const enforcement = v.enforcement
+        if (enforcement !== undefined && (!enforcement || typeof enforcement.suspended !== 'boolean' ||
+            typeof enforcement.publishingRestricted !== 'boolean')) throw unavailable()
+        if (enforcement?.suspended) throw new GiftsError(403, 'ACCOUNT_SUSPENDED')
+        return v
+    }
     async account(id: string): Promise<Account> { const v = await this.request(this.config.identityOrigin, '/internal/v1/accounts/' + identifier(id) + '/context'); if (v?.accountId !== id || v.status !== 'active' || !Number.isSafeInteger(v.accessVersion) || v.accessVersion < 1)
         throw missing(); return v; }
     async person(accountId: string, id: string): Promise<PersonSnapshot> { const v = await this.request(this.config.peopleOrigin, '/internal/v1/gifts/persons/' + identifier(id) + '?accountId=' + identifier(accountId)); if (v?.id !== id || v.accountId !== accountId || v.status !== 'active' || v.audience !== 'person' || typeof v.displayName !== 'string' || !uuid.test(v.worldId) || ['version', 'worldVersion', 'accessVersion'].some(k => !Number.isSafeInteger(v[k]) || v[k] < 1))

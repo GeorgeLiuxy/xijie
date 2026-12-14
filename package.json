@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "world:themes": "node deploy/world-themes/server.mjs",
+    "operations:local": "node deploy/operations/server.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "format": "oxfmt"

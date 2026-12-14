@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>首页推荐 · 西界运营中心</title>
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/editor.css">
+  <script type="module" src="/editor.js"></script>
+</head>
+<body>
+  <header>
+    <div class="bar">
+      <img src="/logo.png" width="39" height="39" alt="西界">
+      <span class="brand">Elynear</span><span class="brand-label">运营中心</span>
+      <nav id="panels" aria-label="运营工作区" hidden>
+        <button id="tabEditor" aria-controls="editorPanel" aria-pressed="true">首页推荐</button>
+        <button id="tabStats" aria-controls="statsPanel" aria-pressed="false">客户端分析</button>
+      </nav>
+      <span class="environment" id="localBadge" hidden>本机联调</span>
+      <span id="operator"></span>
+      <button id="exit" hidden>退出</button>
+    </div>
+  </header>
+  <div id="staffNotice" role="alert" hidden><p>暂时无法打开工作区，请刷新后重试。</p><a href="/">返回运营中心</a></div>
+  <form id="login" autocomplete="off" hidden>
+    <h1>西界运营中心</h1>
+    <p>使用本机服务启动时生成的口令进入工作区。</p>
+    <label>管理口令<input id="token" type="password" required autocomplete="off" spellcheck="false" autofocus></label>
+    <button class="primary" id="connect">进入工作区</button>
+    <p id="loginError" role="alert"></p>
+  </form>
+  <main hidden>
+    <div id="editorPanel">
+    <div class="heading">
+      <h1>首页推荐</h1>
+      <span id="revision"></span>
+      <button id="refresh">刷新数据</button>
+    </div>
+    <p id="status" role="status"></p>
+    <section class="live">
+      <div class="grow">
+        <h2 id="liveTitle"></h2>
+        <p id="liveInfo"></p>
+        <p id="previous"></p>
+      </div>
+      <div class="actions">
+        <button id="rollback">回退上一版</button>
+        <button id="stop" class="danger">停止投放</button>
+      </div>
+    </section>
+    <div class="workspace">
+      <form id="editor" autocomplete="off">
+        <div class="heading"><h2>编辑推荐</h2><span id="draftStatus"></span></div>
+        <fieldset id="fields">
+          <label>标题<input id="title" maxlength="30" required placeholder="最多 30 个字符"></label>
+          <label>推荐语<textarea id="message" rows="3" maxlength="120" required placeholder="最多 120 个字符"></textarea></label>
+          <div class="pair">
+            <label>场景配图<select id="image">
+              <option value="tide-sunset">潮汐回廊 · 黄昏</option>
+              <option value="courtyard-day">雨后的旧院 · 白昼</option>
+              <option value="isles-night">云上浮岛 · 夜晚</option>
+              <option value="cabin-sunset">灯下船舱 · 黄昏</option>
+            </select></label>
+            <label>受众语言<select id="locale">
+              <option value="zh">中文</option><option value="en">English</option>
+            </select></label>
+          </div>
+          <fieldset class="targets">
+            <legend>投放客户端</legend>
+            <label><input type="checkbox" name="targets" value="android">Android</label>
+            <label><input type="checkbox" name="targets" value="ios">iOS</label>
+            <label><input type="checkbox" name="targets" value="web" checked>Web</label>
+          </fieldset>
+          <div id="buildLimits" hidden>
+            <div class="pair">
+              <label hidden>Android 最低构建号<input id="minAndroid" inputmode="numeric" pattern="[1-9][0-9]{0,9}" maxlength="10" placeholder="不限"></label>
+              <label hidden>iOS 最低构建号<input id="minIos" inputmode="numeric" pattern="[1-9][0-9]{0,9}" maxlength="10" placeholder="不限"></label>
+            </div>
+            <p>可选，填写后仅向已知构建号达标的版本展示。iOS 多段构建号按第一段比较。</p>
+          </div>
+          <label>结束时间 <span id="zone"></span><input id="endsAt" type="datetime-local" required></label>
+        </fieldset>
+        <div class="actions">
+          <button type="button" id="discard">重置编辑</button>
+          <button id="save">保存草稿</button>
+          <button type="button" id="publish" class="primary">发布推荐</button>
+        </div>
+      </form>
+      <aside>
+        <section>
+          <div class="heading"><h2>内容预览</h2><span id="previewLocale"></span></div>
+          <div class="preview">
+            <img id="picture" alt="">
+            <div><strong id="previewTitle"></strong><p id="previewMessage"></p></div>
+          </div>
+          <p id="scope"></p>
+          <p>未选中的客户端和没有该展示位的旧版会隐藏推荐。</p>
+        </section>
+        <section>
+          <h2>本次投放</h2>
+          <table>
+            <thead><tr><th>客户端</th><th>下发次数</th><th>展示次数</th></tr></thead>
+            <tbody id="metrics"></tbody>
+          </table>
+          <p>按事件计数，同一设备可能多次请求。刷新数据可查看最新结果。</p>
+        </section>
+      </aside>
+    </div>
+    <section>
+      <h2>操作记录</h2>
+      <ol id="history"></ol>
+    </section>
+    </div>
+    <div id="statsPanel" hidden>
+      <div class="heading">
+        <h1>客户端分析</h1>
+        <span id="statsTime"></span>
+        <button id="statsRefresh">刷新数据</button>
+      </div>
+      <p id="statsStatus" role="status"></p>
+      <div id="statsReport" hidden>
+        <section>
+          <div class="heading"><h2>今日概览</h2><span>选择指标查看趋势</span></div>
+          <div id="statsCards" role="group" aria-label="选择趋势指标"></div>
+          <p id="statsIdentity" hidden>尚未配置账号核验，活跃用户和登录会话暂不可用。</p>
+          <div class="heading">
+            <h2 id="trendTitle"></h2>
+            <select id="statsDays" aria-label="趋势时段">
+              <option value="7">近 7 天</option>
+              <option value="30">近 30 天</option>
+            </select>
+          </div>
+          <div id="statsTrend"></div>
+          <p id="metricInfo"></p>
+          <details id="dailyDetails">
+            <summary>每日明细</summary>
+            <div class="tableScroll"><table aria-label="每日明细">
+              <thead><tr><th>日期</th><th>活跃实例</th><th>活跃用户</th><th>登录会话</th><th>异常次数</th><th>推荐下发</th><th>推荐展示</th></tr></thead>
+              <tbody id="statsDaily"></tbody>
+            </table></div>
+          </details>
+        </section>
+        <section>
+          <h2>今日平台分布</h2>
+          <div class="tableScroll"><table aria-label="今日平台分布">
+            <thead><tr><th>客户端</th><th>活跃实例</th><th>活跃用户</th><th>登录会话</th><th>异常次数</th><th>推荐下发</th><th>推荐展示</th><th>最近上报</th></tr></thead>
+            <tbody id="statsPlatforms"></tbody>
+          </table></div>
+          <p id="statsDedup">同一账号可能使用多个平台，今日活跃用户已跨平台去重。</p>
+        </section>
+        <div class="statsBreakdown">
+          <section>
+            <h2>今日版本分布</h2>
+            <div class="tableScroll"><table aria-label="今日版本分布">
+              <thead><tr><th>客户端</th><th>渠道</th><th>应用版本</th><th>构建号</th><th>前端版本</th><th>活跃实例</th></tr></thead>
+              <tbody id="statsVersions"></tbody>
+            </table></div>
+            <p>每个实例只计入今天最后上报的版本。</p>
+          </section>
+          <section>
+            <h2>今日异常</h2>
+            <div class="tableScroll"><table aria-label="今日异常">
+              <thead><tr><th>客户端</th><th>异常类型</th><th>次数</th></tr></thead>
+              <tbody id="statsIssues"></tbody>
+            </table></div>
+            <p>按事件计数，仅统计异常类型。</p>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+  <dialog id="approval" aria-labelledby="promptTitle" aria-describedby="promptText">
+    <h2 id="promptTitle"></h2><p id="promptText"></p>
+    <div class="actions"><button id="cancel" autofocus>取消</button><button id="confirm" class="primary">确定</button></div>
+  </dialog>
+</body>
+</html>

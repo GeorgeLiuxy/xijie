@@ -38,7 +38,8 @@ test('direct replies keep the actor, latest turn and conversation breaks distinc
       assert.equal(context.story,c.story)
       assert.equal(context.userResponsePreferences.conversationTone,c.tone)
       assert.equal(context.earlierTurnCount,c.expected)
-      assert.ok(instruction.includes(personPerspective.trim()))
+      assert.ok(!instruction.includes(personPerspective.trim()))
+      assert.match(instruction,/不自动写成文案、比喻或作品赏析/u)
       assert.match(instruction,/已经做完的事.+事后沟通、更正或补救/u)
       assert.match(instruction,/作假设或更正先前叙述时，照最新原话/u)
       assert.match(instruction,/只在原话确有既有约定.+仍可能未经对方同意/u)
@@ -48,7 +49,7 @@ test('direct replies keep the actor, latest turn and conversation breaks distinc
       assert.match(instruction,/一次往事可以作为例子/u)
       assert.match(instruction,/不要凭空认人或断言从没见过/u)
       assert.match(instruction,/按已知习惯选第一反应/u)
-      assert.match(instruction,/平常倾听的人可以只接一句/u)
+      assert.match(instruction,/用户转而明确求助时直接帮忙/u)
       assert.match(instruction,/不用查询系统、资料或记录的口吻/u)
       assert.deepEqual(wire.slice(1).map(({role,content})=>[role,content]),[
         ['user',c.text],['assistant',messages[1].text],['user',c.followUp],

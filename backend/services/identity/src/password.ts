@@ -1,3 +1,4 @@
+import { GOOGLE_ISSUER } from './google-proof.js'
 import {createCipheriv,createDecipheriv,createHash,createHmac,randomBytes,randomUUID} from 'node:crypto'
 import type {Pool,PoolClient} from 'pg'
 import type {IdentityConfig} from './config.js'
@@ -5,13 +6,14 @@ import {ExperienceProvider,ExperienceError,type ExperienceState} from './experie
 import type {OidcProvider} from './oidc.js'
 import {IdentityStore,StoreError} from './store.js'
 import {PasswordError,PasswordMetadata} from './password-provider.js'
+import {currentLoginPlatform, type LoginPolicyStore} from './login-policy.js'
 
 const hash=(v:string)=>createHash('sha256').update(v).digest('hex')
 const token=()=>randomBytes(32).toString('base64url')
 type Scope={browserHash:string;sessionHash:string|null;expectedSessionId?:string}
 type Purpose='manage'|'reset'
 type Row={id:string;browser_hash:string;scope_generation:number;purpose:Purpose;phone_hash:string;phase:string;initiating_session_id:string|null;initiating_account_id:string|null;account_id:string|null;auth_identity_id:string|null;context_cipher:string|null;operation_key:string|null;password_hash:string|null;verify_key:string|null;code_hash:string|null;last_result:'incorrect'|'expired'|null;mutation_claim:string|null;lease_until:Date|null;created_at:Date;expires_at:Date;resend_at:Date}
-type Context={provider:ExperienceState;subject?:string}
+type Context={provider:ExperienceState;subject?:string;platform?:ReturnType<typeof currentLoginPlatform>}
 const expired=()=>new PasswordError(410,'AUTH_CHALLENGE_EXPIRED')
 const conflict=()=>new PasswordError(409,'CONFLICT')
 const scopeChanged=()=>new PasswordError(409,'IDENTITY_SCOPE_CHANGED')
@@ -21,6 +23,8 @@ export class PasswordAuth {
   private readonly key:Buffer
   private readonly provider:ExperienceProvider
   private readonly metadata:PasswordMetadata
+  private loginPolicy?: LoginPolicyStore
+  useLoginPolicy(policy: LoginPolicyStore) { this.loginPolicy = policy }
   constructor(private readonly pool:Pool,private readonly config:IdentityConfig,private readonly store:IdentityStore,private readonly oidc:OidcProvider){
     this.key=createHash('sha256').update('xijie/password-operation/v1:').update(config.clientSecret).digest()
     this.provider=new ExperienceProvider({...config,firstPartyClientId:config.firstPartyExperience?config.clientId:undefined})
@@ -40,16 +44,21 @@ export class PasswordAuth {
     return new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE')
   }
   policy(){return this.metadata.policy()}
+  capabilities(){return this.metadata.capabilities()}
   close(){return this.metadata.close()}
   private async identityForSession(sessionHash:string,expected?:string){
     const current=await this.store.current(sessionHash)
     if(!current||!expected||current.id!==expected)throw new PasswordError(401,'UNAUTHENTICATED')
-    const identity=(await this.pool.query<{id:string;issuer:string;subject:string}>(`SELECT i.id,i.issuer,i.subject FROM app_sessions s JOIN auth_identities i ON i.id=s.auth_identity_id WHERE s.id=$1 AND i.status='active'`,[current.id])).rows[0]
-    if(!identity||identity.issuer!==this.config.issuer.href.replace(/\/$/,''))throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE')
+    const identity=(await this.pool.query<{id:string;issuer:string;subject:string;google_bound:boolean}>(`SELECT i.id,i.issuer,i.subject,
+      (to_jsonb(i)->>'linked_google_subject_hash') IS NOT NULL AS google_bound FROM app_sessions s JOIN auth_identities i ON i.id=s.auth_identity_id
+      WHERE s.id=$1 AND i.status='active'`,[current.id])).rows[0]
+    if(!identity||identity.issuer!==this.config.issuer.href.replace(/\/$/,'') && !(identity.issuer===GOOGLE_ISSUER && identity.google_bound))throw new PasswordError(503,'AUTH_PROVIDER_UNAVAILABLE')
     return{current,identity}
   }
   async authentication(sessionHash:string,expected?:string){
-    const{identity}=await this.identityForSession(sessionHash,expected),[phone,policy]=await Promise.all([this.metadata.boundPhone(identity.subject),this.policy()])
+    const{identity}=await this.identityForSession(sessionHash,expected)
+    if(identity.google_bound)return{password:{canManage:false,phoneBound:false,maskedPhone:null},reauthenticationMethods:{sms:false,social:this.config.socialProviders.google?['google']:[]}}
+    const [phone,policy]=await Promise.all([this.metadata.boundPhone(identity.subject),this.policy()])
     const providers=(await this.pool.query<{social_provider:string}>(`SELECT DISTINCT a.social_provider FROM app_sessions s JOIN auth_attempts a ON a.id=s.auth_attempt_id WHERE s.account_id=(SELECT account_id FROM auth_identities WHERE id=$1) AND a.social_provider IS NOT NULL`,[identity.id])).rows.map(r=>r.social_provider)
     const legacySocial=!phone&&providers.length===0
     return{password:{canManage:!!phone&&policy.enabled&&policy.resetEnabled,phoneBound:!!phone,maskedPhone:phone?'+'+'*'.repeat(phone.length-4)+phone.slice(-4):null},reauthenticationMethods:{sms:!!phone&&policy.smsEnabled,social:(['apple','google','wechat'] as const).filter(p=>this.config.socialProviders?.[p]===true&&(legacySocial||providers.includes(p)))}}
@@ -100,7 +109,9 @@ export class PasswordAuth {
     let phone:string|null|undefined=input.phone,initiator:{id:string;accountId:string}|null=null,expectedIdentityId:string|null=null
     if(input.purpose==='manage'){
       if(!input.sessionHash)throw new PasswordError(401,'UNAUTHENTICATED')
-      const own=await this.identityForSession(input.sessionHash,input.expectedSessionId);phone=await this.metadata.boundPhone(own.identity.subject);initiator=own.current;expectedIdentityId=own.identity.id
+      const own=await this.identityForSession(input.sessionHash,input.expectedSessionId)
+      if(own.identity.google_bound)throw new PasswordError(409,'AUTH_PHONE_NOT_BOUND')
+      phone=await this.metadata.boundPhone(own.identity.subject);initiator=own.current;expectedIdentityId=own.identity.id
       if(!phone)throw new PasswordError(409,'AUTH_PHONE_NOT_BOUND')
     }else if(input.expectedSessionId!==undefined){if(!input.sessionHash)throw scopeChanged();const active=await this.store.current(input.sessionHash);if(!active||active.id!==input.expectedSessionId)throw scopeChanged();initiator=active}
     else if(input.sessionHash&&await this.store.current(input.sessionHash))throw scopeChanged()
@@ -120,7 +131,7 @@ export class PasswordAuth {
     try{
       await this.tx(async db=>{await this.row(db,row.id,input)})
       const authorizationUrl=await this.oidc.authorize({state:token(),nonce:token(),verifier:token(),fresh:true}),provider=await this.provider.startPasswordReset(authorizationUrl,normalized)
-      await this.tx(async db=>{const live=await this.row(db,row.id,input);if(live.phase!=='preparing'||live.expires_at<=new Date())throw expired();await db.query("UPDATE auth_password_challenges SET phase='awaiting_code',context_cipher=$2,updated_at=clock_timestamp()WHERE id=$1",[row.id,this.seal(row.id,{provider} satisfies Context)])})
+      await this.tx(async db=>{const live=await this.row(db,row.id,input);if(live.phase!=='preparing'||live.expires_at<=new Date())throw expired();await db.query("UPDATE auth_password_challenges SET phase='awaiting_code',context_cipher=$2,updated_at=clock_timestamp()WHERE id=$1",[row.id,this.seal(row.id,{provider,platform:currentLoginPlatform()} satisfies Context)])})
       return this.dto(row)
     }catch(error){await this.pool.query("UPDATE auth_password_challenges SET phase='expired',context_cipher=NULL WHERE id=$1",[row.id]);throw this.map(error)}
   }
@@ -160,6 +171,16 @@ export class PasswordAuth {
       if(!['verified','unknown','saving','staging'].includes(row.phase))throw conflict()
       if(['saving','staging'].includes(row.phase)&&row.lease_until&&row.lease_until>new Date())throw conflict()
       if(row.phase==='staging'){row.phase='verified'}
+      // Recheck a new reset against its original platform. Never interrupt
+      // recovery of a write that may already have reached the provider.
+      if (row.phase === 'verified' && this.loginPolicy) {
+        const policy = await this.loginPolicy.current(db)
+        const {platform} = this.open<Context>(row.id, row.context_cipher!)
+        if (policy && (!platform || policy.maintenance || (row.purpose === 'reset' && !policy.resetEnabled) ||
+            !policy.channels.some(c => c.id === 'password' && c.enabled && c.platforms.includes(platform)))) {
+          throw new PasswordError(503, 'AUTH_PROVIDER_UNAVAILABLE')
+        }
+      }
       await db.query("UPDATE auth_password_challenges SET phase=$2,operation_key=$3,password_hash=$4,mutation_claim=$5,lease_until=clock_timestamp()+interval '30 seconds',updated_at=clock_timestamp() WHERE id=$1",[row.id,row.phase==='verified'?'staging':'saving',input.key,fingerprint,mutationClaim]);row.mutation_claim=mutationClaim;return row
     })
     if(row.phase==='completed')return{status:'completed' as const,requiresSignIn:true as const}

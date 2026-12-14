@@ -1,0 +1,201 @@
+/* The platform splash and the login screen share one glass butterfly.
+   Its two light trails follow the warm and cool sides of the original mark. */
+.app-launch.native-launch {
+  --launch-surface: #fcf2e9;
+  --launch-art: url('../brand/light.jpg');
+  --launch-warm: #f75c29;
+  --launch-cool: #3574eb;
+  --launch-system: #fcf2e9;
+  --trace-time: .46s;
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  overflow: hidden;
+  pointer-events: none;
+  background: transparent;
+  isolation: isolate;
+}
+@media (prefers-color-scheme: dark) {
+  .app-launch.native-launch { --launch-system: #10162b; }
+}
+.native-launch.night {
+  --launch-surface: #10162b;
+  --launch-art: url('../brand/night.jpg');
+  --launch-warm: #ffa27d;
+  --launch-cool: #75ceff;
+}
+.native-app .app-launch > span,
+.native-launch + #root > .app-launch,
+.native-launch + #root .auth-checking { display: none; }
+.app-launch.native-launch::before,
+.app-launch.native-launch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: auto;
+  aspect-ratio: auto;
+  border-radius: 0;
+  background: linear-gradient(transparent, var(--launch-surface) min(114vw, 79%)),
+              var(--launch-art) center top / 100% auto no-repeat var(--launch-surface);
+}
+.app-launch.native-launch::after {
+  background: var(--launch-system);
+  opacity: 0;
+}
+.native-app #root > .app-launch::before,
+.launch-emblem {
+  position: relative;
+  width: min(172px, 46vw, 40vh);
+  aspect-ratio: 1;
+  z-index: 1;
+}
+.launch-emblem::before {
+  content: '';
+  position: absolute;
+  inset: -68%;
+  background: radial-gradient(ellipse 36% 34% at 34% 57%, #ff937b61, transparent),
+              radial-gradient(ellipse 35% 36% at 68% 41%, #699fff69, transparent);
+}
+.launch-glass { position: absolute; inset: 0; }
+.native-app #root > .app-launch::before, .launch-glass, .brand-wing {
+  /* The tiny inline silhouette paints even before the local WebP decodes. */
+  background: url('../brand/glass.webp') center / contain no-repeat,
+              linear-gradient(105deg, #ff9756 22%, #ff5b82 49%, #77caff 50%, #7560ff 82%);
+  border-radius: 0;
+  -webkit-mask: url('../auth/auth-launch-mask.svg') center / contain no-repeat;
+  mask: url('../auth/auth-launch-mask.svg') center / contain no-repeat;
+}
+.launch-trails, .launch-flare, .brand-wing { display: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Both halves use the same glass and silhouette as the resting mark.
+     Their hinge follows the diagonal between the two hands in the artwork. */
+  .native-launch:not(.calm) .launch-glass,
+  .auth-root[data-playing=true] .auth-butterfly {
+    background: none;
+    -webkit-mask: none;
+    mask: none;
+    perspective: 390px;
+    perspective-origin: 53% 54%;
+  }
+  .native-launch:not(.calm) .brand-wing,
+  .auth-root[data-playing=true] .brand-wing { display: block; }
+  .brand-wing {
+    position: absolute;
+    inset: 0;
+    transform-origin: 53% 53.5%;
+    --fold: 62deg;
+    clip-path: polygon(0 0, 52.3% 0, 52.3% 50.5%, 53.9% 56.6%, 58% 100%, 0 100%);
+  }
+  .brand-wing:last-child {
+    --fold: -62deg;
+    clip-path: polygon(52.2% 0, 100% 0, 100% 100%, 58% 100%, 53.7% 56.6%, 52.2% 50.5%);
+  }
+  .native-launch:not(.calm):not([data-into]) .brand-wing {
+    animation: launchHover 1.14s ease-in-out infinite;
+  }
+  .native-launch[data-into] .brand-wing {
+    animation: launchBeat var(--trace-time) ease-in-out both;
+  }
+  .auth-root[data-playing=true] .brand-wing {
+    animation: launchBeat .74s .39s ease-in-out both;
+  }
+  .native-launch:not(.calm) .launch-emblem { will-change: transform; }
+  .native-launch:not(.calm)::before { will-change: opacity; }
+  .native-launch:not(.calm)::after { animation: launchReveal .38s ease-in-out both; }
+  .native-launch:not(.calm) .launch-emblem::before { animation: launchGlow .65s ease-out both; }
+  .native-launch:not(.calm) .launch-trails {
+    display: block;
+    position: absolute;
+    top: -55%;
+    left: -90%;
+    width: 280%;
+    height: 210%;
+    animation: launchGlow .44s ease-out both;
+  }
+  .launch-warm { color: var(--launch-warm); }
+  .launch-cool { color: var(--launch-cool); }
+  .launch-comet, .launch-spark {
+    stroke-width: 2;
+    stroke-dasharray: 17 120;
+    stroke-dashoffset: 17;
+  }
+  .launch-spark { stroke-dasharray: .25 120; stroke-width: 5; --lead: 0; --end: -117; }
+  /* Start the final sweep when the surface is ready. An expensive cold
+     bundle render must not use up the motion behind the platform splash. */
+  .native-launch[data-into] :is(.launch-comet, .launch-spark) {
+    animation: launchTrace var(--trace-time) cubic-bezier(.25,.45,.52,.94) both;
+  }
+  .native-launch[data-into]:not(.calm) .launch-trails {
+    animation: launchTrails var(--trace-time) ease-out both;
+  }
+  .native-launch[data-into] .brand-wing::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(114deg, transparent 31%, #fff9 48%, #fff2 54%, transparent 67%);
+    transform: translateX(-80%);
+    animation: launchGleam var(--trace-time) .06s ease-in-out both;
+  }
+  .native-launch[data-into] .launch-flare {
+    display: block;
+    position: absolute;
+    left: 53%;
+    top: 52%;
+    width: 44%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: radial-gradient(white 1%, #fff5dbbc 8%, #ffe6ca44 30%, transparent 68%);
+    animation: launchTouch .32s .23s ease-out both;
+  }
+  .native-launch[data-into]::before { animation: launchReveal .24s ease-in-out both; }
+  .native-launch[data-into]:not(.calm) .launch-emblem::before { animation: launchReveal .47s ease-in both; }
+  .native-launch[data-into="login"] .launch-emblem {
+    animation: launchLand .56s cubic-bezier(.27,.54,.28,1) both;
+  }
+  .native-launch[data-into="login"] .launch-glass {
+    animation: launchArc .56s ease-in-out both;
+  }
+  .native-launch[data-into="login"] + #root .auth-root .auth-butterfly { visibility: hidden; }
+  .native-launch[data-into="login"] + #root .auth-root .auth-wordmark {
+    animation: launchName .25s .27s ease-out both;
+  }
+  .native-launch[data-into="home"] { --trace-time: .23s; }
+  .native-launch[data-into="home"] .launch-emblem { animation: launchOpen .29s ease-in-out both; }
+}
+@keyframes launchHover {
+  0%, 57%, 100% { transform: rotate3d(.24, 1, 0, 0deg); }
+  27% { transform: rotate3d(.24, 1, 0, var(--fold)); }
+  76% { transform: rotate3d(.24, 1, 0, calc(.6 * var(--fold))); }
+}
+@keyframes launchBeat {
+  from { transform: var(--takeoff, none); }
+  29% { transform: rotate3d(.24, 1, 0, var(--fold)); }
+  66% { transform: rotate3d(.24, 1, 0, calc(-.1 * var(--fold))); }
+  82% { transform: rotate3d(.24, 1, 0, calc(.35 * var(--fold))); }
+  to { transform: none; }
+}
+@keyframes launchArc {
+  36% { transform: translate(-9%, -4%) rotate(-9deg); }
+  73% { transform: translate(2%, -3%) rotate(3deg); }
+}
+@keyframes launchGlow { from { opacity: .1; transform: scale(.85); } }
+@keyframes launchTrails {
+  0%, 65% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes launchTrace {
+  from { stroke-dashoffset: var(--lead, 17); }
+  to { stroke-dashoffset: var(--end, -100); }
+}
+@keyframes launchGleam { from { transform: translateX(-80%); } to { transform: translateX(80%); } }
+@keyframes launchTouch {
+  0%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(.2); }
+  52% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+@keyframes launchReveal { from { opacity: 1; } to { opacity: 0; } }
+@keyframes launchLand {
+  to { transform: translate(var(--land-x), var(--land-y)) scale(var(--land-scale)); }
+}
+@keyframes launchName { from { opacity: 0; transform: translateY(7px); } }
+@keyframes launchOpen { to { opacity: 0; transform: translateY(-14px) scale(1.13); } }

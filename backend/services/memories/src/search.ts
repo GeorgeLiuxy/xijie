@@ -15,7 +15,60 @@ export const evidenceTerms=(text:string)=>[...terms(normalize(text))].slice(0,64
 function phrase(line:string,q:string){return han.test(q)?line.includes(q):(' '+line+' ').includes(' '+q+' ')}
 function overlap(line:string,q:string,queryTerms:Set<string>){const value=normalize(line);if(value===q||queryTerms.size&&phrase(value,q))return 85;if(!queryTerms.size)return 0;const words=terms(value);let hits=0;for(const word of queryTerms)if(words.has(word))hits++;const coverage=hits/queryTerms.size;return coverage>=0.6?40+30*coverage:0}
 function negativeTail(text:string){const cue=negation.exec(text);return cue?normalize(text.slice(cue.index+cue[0].length).replace(/的人[？?。!！]?$/u,'')):null}
-export function evidenceScore(line:string,query:string){const q=normalize(query),queryTerms=terms(q),predicate=negativeTail(query.trim());if(predicate===null&&!negation.test(line))return overlap(line,q,queryTerms);let score=0;for(const clause of line.split(clauseBreak)){const tail=negativeTail(clause);if(predicate===null&&tail===null)score=Math.max(score,overlap(clause,q,queryTerms));if(predicate&&tail!==null&&(han.test(predicate)?tail.startsWith(predicate):(tail+' ').startsWith(predicate+' ')))score=85}return score}
+export function evidenceMatcher(query:string){
+ const q=normalize(query),queryTerms=terms(q),predicate=negativeTail(query.trim())
+ return (line:string)=>{
+  if(predicate===null&&!negation.test(line))return overlap(line,q,queryTerms)
+  let score=0
+  for(const clause of line.split(clauseBreak)){
+   const tail=negativeTail(clause)
+   if(predicate===null&&tail===null)score=Math.max(score,overlap(clause,q,queryTerms))
+   if(predicate&&tail!==null&&(han.test(predicate)?tail.startsWith(predicate):(tail+' ').startsWith(predicate+' ')))score=85
+  }
+  return score
+ }
+}
+export function evidenceScore(line:string,query:string){return evidenceMatcher(query)(line)}
+
+// A chat turn can introduce a different subject before posing its question,
+// or ask for two things in the same sentence. Score the actual request parts
+// independently with the same polarity and coverage rules as evidence search.
+const wordSegments=new Intl.Segmenter('zh-CN',{granularity:'word'})
+const questionWords=new Set('那 这 那个 这个 上面 你 我 我们 的 是 又 呢 了 吗 给 什么 哪儿 哪里 哪个 到底 到底是 各 分别 来着 放在 关于 where when which what who was were is are did does the of my that it called again please'.split(' '))
+const questionCue=/[?？]|什么|哪[里儿个些位天]|怎么|怎样|多少|是谁|[吗么呢][!！。\s]*$|^\s*(?:what|where|when|which|who|whose|how|did you|do you remember|can you tell)\b/iu
+const excludedTopic=/别再?提|不要再?提|不想谈|\b(?:don't mention|do not mention)\b/iu
+const continuationOnly=/^(?:(?:那|然后|后来|接着|接下来|之后|结果|怎么样|怎么了|还有吗|继续|呢|呀|啊)+|(?:and )?(?:then|what happened next|go on|tell me more))$/iu
+// The same subject drives lexical, vector and shortlist ranking. People often
+// type a question without punctuation after a separate piece of news.
+export function chatEvidenceQuery(query:string) {
+ const sentences=query.match(/[^。！？.!?\n]+[。！？.!?]*/gu)??[]
+ const asks=sentences.filter(sentence=>questionCue.test(sentence))
+ const focus=(asks.length?asks:sentences)
+   .flatMap(sentence=>sentence.split(/[,，;；、]/u).filter(clause=>!excludedTopic.test(clause)))
+   .join('，')
+ return continuationOnly.test(normalize(focus))?'':focus
+}
+export function chatEvidenceMatcher(query:string) {
+ const focus=chatEvidenceQuery(query)
+ const question=questionCue.test(focus)
+ const matchers:((line:string)=>number)[]=[]
+ for (const clause of focus.split('，')) {
+     if(evidenceTerms(clause).length)matchers.push(evidenceMatcher(clause))
+     // Keep conjunctions within names such as 和平大道. Interrogative wording
+     // describes the answer requested; it needn't appear verbatim in a fact.
+     if (!question || negation.test(clause)) continue
+     let topic=''
+     const addTopic=()=>{if(evidenceTerms(topic).length)matchers.push(evidenceMatcher(topic));topic=''}
+     const subject=clause.replace(/(?:取|起|叫)(?:了|过)?(?:一?个)?什么名(?:字)?/gu,' ')
+     for (const {segment} of wordSegments.segment(subject)) {
+       const word=segment.toLowerCase()
+       if (word==='和'||word==='以及'||word==='and') addTopic()
+       else topic+=questionWords.has(word)?' ':segment
+     }
+     addTopic()
+ }
+ return (line:string)=>matchers.reduce((best,match)=>Math.max(best,match(line)),0)
+}
 function lines(text:string){return text.match(/[^。！？!?\n]+[。！？!?]?/gu)?.map(value=>value.trim()).filter(Boolean)??[]}
 const englishWorlds:Record<string,string>={courtyard:'Sunlit Courtyard',tide:'Tidal Arcade',isles:'Prism Isles'}
 export function searchHits(people:PersonContext[],worlds:WorldContext[],memories:SearchMemory[],query:string,locale='zh-CN'):SearchHit[]{

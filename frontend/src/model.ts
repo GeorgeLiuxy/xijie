@@ -1,5 +1,7 @@
 import { resonate, worldWeather, translate, echoLine, isZh, WORLD_IDS, type Age, type Lang, type WorldId } from './i18n'
 import { WORLDS } from './worlds'
+import { STORE, type Theme } from './appearance'
+export { STORE, isNight, type Theme } from './appearance'
 
 /* ------------------------------------------------------------------ *
  * 数据模型 · 持久化 · 迁移
@@ -20,6 +22,7 @@ export type Letter = { id: number; date: string; text: string; wantReply?: boole
   serverId?: string; serverVersion?: number; timeZone?: string; replyState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'canceled'; replyFailure?: { code: string; retryable: boolean } }
 
 export type Person = {
+  memoryReadState?: 'loading' | 'ready' | 'error'
   id: number
   serverId?: string
   serverVersion?: number
@@ -31,6 +34,7 @@ export type Person = {
   age: Age
   photoTarget?: { kind: 'person_draft'; id: string }
   photoMedia?: PostPhoto[]
+  photoUpdate?: 'pending' | 'rejected' | 'unavailable'
   avatar: string
   photos?: string[]
   accent: 'sky' | 'sun'
@@ -87,7 +91,6 @@ export function withLocalIdentity(user: User): User {
   if (user.phone || user.localLoginId) return user
   return { ...user, localLoginId: crypto.randomUUID() }
 }
-export type Theme = 'auto' | 'system' | 'day' | 'night'
 
 /* --------------------- 空间：朋友圈式的诸世界动态 --------------------- */
 /* 作者：联系人 id / 我 / 某个世界（世界时令） */
@@ -119,7 +122,6 @@ let uid = 100
 export const nid = () => ++uid
 
 /* ------------------------------ persistence ---------------------------- */
-export const STORE = 'elysium.v1'
 export const USER_STORE = 'elysium.user.v1'
 const LEGACY_OWNER_STORE = 'elysium.legacy-owner.v1'
 export const accountStateKey = (owner: string) => `elysium.account.v1.${owner}`
@@ -172,13 +174,6 @@ function migrate(p: Person, lang: Lang): Person {
   }
   if (!fixed.photos && fixed.avatar) fixed.photos = [fixed.avatar]
   return fixed
-}
-
-export const isNight = (theme: Theme) => {
-  if (theme === 'system') return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-color-scheme: dark)').matches
-  if (theme === 'night') return true
-  if (theme === 'day') return false
-  const h = new Date().getHours(); return h < 6 || h >= 19
 }
 
 /* ------------------------------- helpers ------------------------------- */
