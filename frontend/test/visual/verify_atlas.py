@@ -32,7 +32,22 @@ def check(browser, origin, night, large, names):
                          + ")) localStorage.setItem(k,JSON.stringify(v))")
     page.goto(origin)
     get = page.locator
-    get(".app-bottom-nav button").nth(2).tap()
+    labels = ["Chats", "Moments", "Discover", "Me"] if night else ["相见", "空间", "星图", "我"]
+    nav = get(".app-bottom-nav")
+    expect(nav.locator("button")).to_have_text(labels)
+    for index in (0, 1, 3, 2):
+        name = labels[index]
+        nav.get_by_role("button", name=name, exact=True).tap()
+        expect(nav.locator('[aria-current="page"]')).to_have_text(name)
+        if index == 3:
+            expect(get(".me-page")).to_have_attribute("aria-label", name)
+        else:
+            expect(get([".meet-title h1", ".moments-feed-header h1", ".atlas-head h1"][index])).to_have_text(name)
+        assert nav.evaluate("""nav => Array.from(nav.querySelectorAll('button')).every(button => {
+          const text = button.querySelector('span').getBoundingClientRect()
+          const slot = button.getBoundingClientRect()
+          return text.left >= slot.left && text.right <= slot.right && slot.height >= 44
+        })""")
     expect(get(".atlas-root")).to_have_attribute("data-tone", tone)
     expect(get(".atlas-root")).to_have_attribute("data-world", "tide")
     expect(get(".atlas-resident-link")).to_have_count(3 if len(names) == 3 else 2)

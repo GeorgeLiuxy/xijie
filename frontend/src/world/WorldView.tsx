@@ -423,7 +423,7 @@ export function WorldView({ world, people, calm = false, visit, view, onView, on
             {world === id ? <I.Check className="h-4 w-4" /> : <I.Chevron className="h-4 w-4" />}
           </button>
         </div>)}
-        <button className="visit-gather" onClick={onAtlas ?? onBack}><Globe size={19}/>{zh ? '返回星图' : 'Back to atlas'}<ArrowUpRight size={18}/></button>
+        <button className="visit-gather" onClick={onAtlas ?? onBack}><Globe size={19}/>{zh ? '返回星图' : `Back to ${t(guest ? 'atlas.title' : 'nav.atlas')}`}<ArrowUpRight size={18}/></button>
       </div>}
       {sheet==='story'&&serviceContext&&active?.serverId&&<StoryControls key={active.serverId} context={{...serviceContext,personId:active.serverId}} name={active.name} onOpen={branch=>{closeSheet();onStory?.(active.id,branch)}}/>}
       {sheet === 'about' && <div className="visit-about">

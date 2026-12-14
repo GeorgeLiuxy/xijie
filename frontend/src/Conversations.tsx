@@ -24,7 +24,7 @@ const recommendations = {
   atlas: {
     Icon: Planet,
     zh: { category: '新功能', title: '星图可以搜记忆了', action: '去体验' },
-    en: { category: 'New feature', title: 'Search memories in the Atlas', action: 'Try it' },
+    en: { category: 'New feature', title: 'Search memories in Discover', action: 'Try it' },
   },
   invite: {
     Icon: Ticket,

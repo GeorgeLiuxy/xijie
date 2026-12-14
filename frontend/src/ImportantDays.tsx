@@ -105,7 +105,7 @@ export function ImportantDays({ owner, people, state, status, onBack, onRetry, o
         {!items.length && <p className="dates-caption">{zh ? '还没有日期。添加一个你想记住的日子吧。' : 'Add a day you want to remember.'}</p>}
         {settings && <div className="dates-preference">
           <Switch on={settings.showToday} onToggle={() => setError(!save({ ...settings, showToday: !settings.showToday }))}
-            label={zh ? '当天在相见页提示' : 'Show on Meet that day'}
+            label={zh ? '当天在相见页提示' : `Show in ${t('nav.meet')} that day`}
             desc={zh ? '仅在这台设备显示，不发送通知。' : 'On this device only. No notifications.'} />
         </div>}
         {(!settings || error) && <p className="dates-caption" role="alert">{zh ? '暂时无法保存到这台设备，请检查存储设置。' : 'Cannot save on this device. Check your storage settings.'}</p>}

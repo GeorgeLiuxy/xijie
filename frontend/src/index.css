@@ -177,6 +177,8 @@ body {
 .night .app-bottom-nav__indicator::before { background: linear-gradient(115deg, #253b65, #383861); }
 .app-bottom-nav button { position: relative; color: var(--color-muted); transition-duration: 120ms; }
 .app-bottom-nav button > span { font-size: 12px; letter-spacing: .025em; }
+.app-bottom-nav:lang(en) .app-bottom-nav__indicator::before { width: min(calc(100% - 4px), 72px); }
+.app-bottom-nav:lang(en) button > span { letter-spacing: normal; }
 .app-bottom-nav [aria-current="page"] { color: var(--color-sky-deep); }
 .app-bottom-nav [aria-current="page"] span { font-weight: 600; }
 .calm .app-bottom-nav__indicator { transition: none; }

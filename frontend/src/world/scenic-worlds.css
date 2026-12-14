@@ -30,6 +30,21 @@
   .scenic-guest-links .atlas-directory-trigger { padding-inline: 9px; }
   .scenic-guest-links { gap: 3px; }
 }
+/* Keep Discover clear of both controls when a scenic collection is available. */
+@container atlas (max-width: 460px) {
+  .atlas-head:lang(en) h1 { letter-spacing: normal; }
+  .atlas-head:lang(en) .scenic-trigger { padding: 0; }
+  .atlas-head:lang(en) .scenic-trigger span { display: none; }
+}
+@container atlas (max-width: 389px) {
+  .atlas-head:lang(en) h1 { font-size: 26px; }
+  .atlas-head:lang(en) .scenic-trigger + .atlas-directory-trigger { padding-inline: 7px; font-size: 13px; }
+  .atlas-head:lang(en) .scenic-trigger + .atlas-directory-trigger svg { display: none; }
+}
+@supports not (container-type: size) {
+  .atlas-head:lang(en) { flex-wrap: wrap; }
+  .atlas-head:lang(en) > :first-child { min-width: min-content; }
+}
 .scenic-dialog {
   position: fixed;
   margin: 0;

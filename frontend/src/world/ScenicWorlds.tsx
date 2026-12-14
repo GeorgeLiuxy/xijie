@@ -12,8 +12,8 @@ import './scenic-worlds.css'
 
 // Scenic visits have no resident, conversation or purchase identity. A visit
 // keeps the same published manifest until the user leaves this atlas.
-export function ScenicWorlds({ startVisit }: { startVisit: ReturnType<typeof useWorldVisits> }) {
-  const { lang } = useI18n()
+export function ScenicWorlds({ startVisit, guest = false }: { startVisit: ReturnType<typeof useWorldVisits>; guest?: boolean }) {
+  const { lang, t } = useI18n()
   const zh = isZh(lang)
   const session = useRef<WorldVisit>({}).current
   const { theme } = useWorldTheme(session)
@@ -80,7 +80,7 @@ export function ScenicWorlds({ startVisit }: { startVisit: ReturnType<typeof use
       }}>
       <div className="scenic-directory scroll-quiet" hidden={!!world}>
         <header>
-          <button className="scenic-back" onClick={back} aria-label={zh ? '返回星图' : 'Back to atlas'}><I.Back /></button>
+          <button className="scenic-back" onClick={back} aria-label={zh ? '返回星图' : `Back to ${t(guest ? 'atlas.title' : 'nav.atlas')}`}><I.Back /></button>
           <h2>{title}</h2>
         </header>
         {theme.worlds.map(item => <button className="scenic-card" data-scenic-id={item.id} key={item.id}

@@ -70,7 +70,7 @@ export function GuestWorlds({ onBack, onSignIn, sunsetInvitation = false }: { on
               <button className="atlas-step" onClick={onBack} aria-label={t('common.back')}><I.Back /></button>
               <h1 className="font-serif">{t('atlas.title')}</h1>
               <div className="scenic-guest-links">
-                <ScenicWorlds startVisit={startVisit} />
+                <ScenicWorlds startVisit={startVisit} guest />
                 <button className="atlas-directory-trigger" onClick={onSignIn}>{sunsetInvitation ? (zh ? '回到邀请' : 'Invitation') : zh ? '登录' : 'Sign in'}</button>
               </div>
             </header>

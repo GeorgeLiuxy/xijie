@@ -63,7 +63,7 @@ export function Atlas({ people, view, onView, onWorld, onSeek, onOpen, onDiscove
     <div className="atlas-layout absolute inset-0 flex flex-col overflow-y-auto overflow-x-hidden scroll-quiet" inert={directoryOpen || showResidents}>
       <header className="atlas-head relative z-20 shrink-0 pt-[calc(var(--app-status-height)+8px)] px-5 flex items-start justify-between">
         <div>
-          <h1 className="font-serif text-[28px] leading-none tracking-[0.08em]">{t('atlas.title')}</h1>
+          <h1 className="font-serif text-[28px] leading-none tracking-[0.08em]">{t('nav.atlas')}</h1>
           <p className="atlas-world-count">{zh ? `${WORLD_IDS.length} 个世界 · ${people.length} 位联系人` : `${WORLD_IDS.length} worlds · ${people.length} ${people.length === 1 ? 'contact' : 'contacts'}`}</p>
         </div>
         <ScenicWorlds startVisit={startVisit} />

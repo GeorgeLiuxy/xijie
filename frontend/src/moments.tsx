@@ -832,7 +832,7 @@ function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, on
     : zh ? '发表到私人空间' : 'Post to my private space'
   const localNote = state === 'working' ? (zh ? '正在更新本机副本…' : 'Updating the device copy…')
     : state === 'conflict' ? (zh ? '另一页已更改本机草稿。请选择保留哪一版。' : 'Another tab changed the saved draft. Choose which version to keep.')
-    : state === 'uncertain' ? (zh ? '上次发表结果待确认，请先查看空间，再决定是否继续。' : 'Check your space to see whether the last post was published before continuing.')
+    : state === 'uncertain' ? (zh ? '上次发表结果待确认，请先查看空间，再决定是否继续。' : 'Check Moments to see if your post was published before trying again.')
     : state === 'cleanup' ? (zh ? '动态已发表，本机副本暂未移除。请重试移除。' : 'The post was published. Retry removing its device copy.')
     : state === 'error' ? (zh ? '本机草稿暂未确认，请保留此页并重试。' : 'The device copy could not be confirmed. Keep this page open and retry.')
     : automatic && postState.saved?.sending ? (zh ? '发表结果待核对，自动保存已暂停。' : 'Autosave is paused while the publication result is unconfirmed.')
