@@ -1,5 +1,5 @@
 import {ConversationError,dependencyUnavailable} from './contracts.js'
-import {GenerationError} from './provider.js'
+import {checkedCompanionReply,GenerationError} from './provider.js'
 import {GatherStore,type GatherMemoryUse} from './gather.js'
 import type {GatherGenerationProvider} from './gather-provider.js'
 export class GatherEngine{
@@ -29,7 +29,7 @@ export class GatherEngine{
    const output=await this.provider.generate({accountId:c.account_id,jobId,attemptId:c.attempt_id!,authorizationVersion:c.job.gather_authorization_version,gatherReplies:dispatch.account.gatherReplies!,person:dispatch.person,virtualWorld:dispatch.world,messages:history.messages,aiTextProcessing:dispatch.account.aiTextProcessing,...(c.job.memory_ai_authorization_version===null?{}:{memoryAiAuthorizationVersion:c.job.memory_ai_authorization_version}),memories:memories.map(m=>({...m,personId:c.person_id})),automaticMemories:automatic.map(m=>({...m,personId:c.person_id})),signal:controller.signal})
    if(controller.signal.aborted)throw new GenerationError('MODEL_TIMEOUT',true)
    const after=await this.store.authority(c);this.store.sameAuthority(dispatch,after)
-   if(!await this.store.complete(c,output.text,output.provenance,dispatch,history.messageRefs,refs))await this.store.fail(c,'MODEL_TIMEOUT',true)
+   if(!await this.store.complete(c,checkedCompanionReply(output.text),output.provenance,dispatch,history.messageRefs,refs))await this.store.fail(c,'MODEL_TIMEOUT',true)
   }catch(error){
    const current=await this.store.find(jobId,personId)
    if(!current||current.state!=='running'||current.attempt_id!==c.attempt_id)return

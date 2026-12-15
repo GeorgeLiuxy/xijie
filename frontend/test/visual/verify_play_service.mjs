@@ -22,7 +22,7 @@ async function frontend(fetch, bridge, storage) {
     TextEncoder, fetch, window: { Capacitor: bridge }, localStorage: storage,
   })
   const modules = {}
-  for (const name of ['serviceOrders', 'playCatalog', 'playPayments', 'serviceCheckout']) {
+  for (const name of ['freePlay', 'serviceOrders', 'playCatalog', 'playPayments', 'serviceCheckout']) {
     const source = await readFile(new URL('../../src/commerce/' + name + '.ts', import.meta.url), 'utf8')
     const file = ts.transpileModule(source, { compilerOptions: {
       target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,

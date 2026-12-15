@@ -7,6 +7,7 @@ import { ServiceOrderHistory } from './ServiceOrderHistory'
 import { PlayPostage } from './PlayPostage'
 import { usePlayBilling } from './PlayBilling'
 import { useRefreshAfterCheckout } from './PurchaseEntry'
+import { isFreePlayRelease } from './freePlay'
 import { createCheckoutClient, type CheckoutProduct } from './serviceCheckout'
 import { playOrderNote, OrderServiceError, validateCheckoutLaunch, type OrderServiceContext, type OrderView } from './serviceOrders'
 
@@ -17,7 +18,8 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
   const { state: play } = usePlayBilling()
   useRefreshAfterCheckout()
   const client = useMemo(() => createCheckoutClient({ ...context, onUnauthorized: () => latest.current.context.onUnauthorized() }), [context.accountId, context.sessionId])
-  const [view, setView] = useState<View>({ kind: initialView }), [products, setProducts] = useState<CheckoutProduct[]>([]), [productId, setProductId] = useState('')
+  const freePlay = isFreePlayRelease()
+  const [view, setView] = useState<View>({ kind: freePlay ? 'orders' : initialView }), [products, setProducts] = useState<CheckoutProduct[]>([]), [productId, setProductId] = useState('')
   const [enabled, setEnabled] = useState(false), [ready, setReady] = useState(false), [order, setOrder] = useState<OrderView | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [recoveryProduct, setRecoveryProduct] = useState<CheckoutProduct | undefined>(), [pending, setPending] = useState<string | undefined>()
   const [pendingId, setPendingId] = useState<string | undefined>()
@@ -114,6 +116,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
     if (value.paymentState === 'paid') return copy('可在资产与记录中查看实际到账。', 'Check Assets and records for posted credits.')
     if (value.paymentState === 'closed') return copy('这笔订单已关闭。', 'This order is closed.')
     if (pendingElsewhere) return copy('请先查看上次操作的结果。', 'Check your previous transaction first.')
+    if (freePlay) return copy('你可以查看或取消这笔订单。', 'You can review or cancel this order.')
     if (!client.hostedCheckoutAvailable) return copy('当前设备购买暂未开放。仍可查看或取消这笔订单。', 'Purchases are unavailable on this device. You can still review or cancel this order.')
     if (resume === 'attempt') return copy('请继续核对上次付款，避免重复支付。', 'Check the previous payment before trying again.')
     return copy('请查看订单金额，再前往收银台选择付款方式。', 'Review the total, then choose a payment method at checkout.')
@@ -199,7 +202,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       </>}
       {view.kind === 'detail' && pendingElsewhere && <div className="checkout-error" role="status">
         {copy('另有一笔操作的结果还没有确认。', 'Another transaction still needs to be checked.')}
-        <button className="checkout-text-action" disabled={busy} onClick={() => setView(pendingId ? { kind: 'detail', id: pendingId } : { kind: 'purchase' })}>
+        <button className="checkout-text-action" disabled={busy} onClick={() => setView(pendingId ? { kind: 'detail', id: pendingId } : { kind: freePlay ? 'orders' : 'purchase' })}>
           {copy('查看上次操作', 'Review previous transaction')}
         </button>
       </div>}

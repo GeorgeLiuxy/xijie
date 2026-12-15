@@ -88,6 +88,16 @@ if (releaseRequested) {
     if (!(releaseCode ==~ /[1-9][0-9]{0,8}/) || releaseName.isBlank() || releaseName.length() > 80) throw new GradleException('Explicit release versionCode and versionName are required.')
     if (releaseAssets.isBlank() || !file(releaseAssets + '/capacitor.config.json').isFile()) throw new GradleException('Run mobile/build-release.ps1 to stage the actual service frontend.')
     def cap = new groovy.json.JsonSlurper().parse(file(releaseAssets + '/capacitor.config.json'))
+    def globalAgent = playCatalog ? 'ElynearMarket/global' : 'ElynearMarket/global ElynearRelease/free-v1'
+    if (cap.appId != 'app.elysium.xijie' || !(cap.android.appendUserAgent in [globalAgent, 'ElynearMarket/mainland'])) {
+        throw new GradleException('Release app ID, market or billing distribution mismatch.')
+    }
+    if (cap.android.appendUserAgent == globalAgent) {
+        def audience = new groovy.json.JsonSlurper().parse(rootProject.file('internal-version.json')).googleWebClientId
+        if (!googleWebId || googleWebId != audience) throw new GradleException('A global release requires the main site Google Web Client ID.')
+    } else if (googleWebId) {
+        throw new GradleException('Google sign-in must not be configured in a mainland release.')
+    }
     def origin = new URI(cap.server.url)
     if (origin.scheme != 'https' || origin.host == null || origin.userInfo != null || origin.query != null || origin.fragment != null || !(origin.path in ['', '/']) || cap.android.webContentsDebuggingEnabled != false || cap.android.allowMixedContent != false) throw new GradleException('Release requires an HTTPS first-party origin and disabled WebView debugging/mixed content.')
     if (signingValues.any { it } && !signingValues.every { it }) throw new GradleException('All four release signing environment settings are required together.')

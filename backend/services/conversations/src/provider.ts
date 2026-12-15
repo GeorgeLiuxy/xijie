@@ -9,6 +9,7 @@ import {decodeVirtualWorldContext,type VirtualWorldContext} from './virtual-worl
 import {createWorldActionGenerationProvider,type WorldActionGenerationInput} from './world-action-provider.js'
 import {earlierTurnCount,textTurnGuidance} from './person-reply-style.js'
 import {practicalReply} from './practical-reply.js'
+import { crossesCompanionBoundary } from './companion-boundaries.js'
 import {companionGuidance,memoryForReply} from './companion-guidance.js'
 import type {WorldActionResult,WorldEventMemory} from './world-action-contracts.js'
 export class GenerationError extends Error {
@@ -19,6 +20,12 @@ export class GenerationError extends Error {
   ) {
     super(code)
   }
+}
+// Reject the complete turn. Never invent replacement dialogue, return a
+// partial turn or send the text to another model for classification.
+export function checkedCompanionReply(text: string): string {
+  if (crossesCompanionBoundary(text)) throw new GenerationError('MODEL_INVALID_OUTPUT', true)
+  return text
 }
 export type GenerationInput = {
   sourceMessageId?:string
@@ -225,7 +232,7 @@ export function createGenerationProvider(
           throw new GenerationError("MODEL_EMPTY_OUTPUT", true)
         if ([...result.text.trim()].length > 4000 || /[\0\p{Surrogate}]/u.test(result.text))
           throw new GenerationError("MODEL_INVALID_OUTPUT", true)
-        return { text: practicalReply(result.text,input) }
+        return { text: checkedCompanionReply(practicalReply(result.text,input)) }
       } catch (error) {if(error instanceof ModelExecutionError)throw new GenerationError(error.code,error.code==='MODEL_EXECUTION_UNAVAILABLE'||error.code==='MODEL_BUDGET_EXCEEDED',error.code==='AI_PERMISSION_REQUIRED');
         if (error instanceof GenerationError) throw error
         if (input.signal.aborted)

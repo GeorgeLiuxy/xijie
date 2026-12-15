@@ -3,7 +3,7 @@ import { generateText } from 'ai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { uuid } from './contracts.js'
 import type { WorldActionPermission } from './dependencies.js'
-import { GenerationError, type GenerationInput } from './provider.js'
+import { checkedCompanionReply, GenerationError, type GenerationInput } from './provider.js'
 import { decodeVirtualWorldContext, decodeWorldStages, type VirtualWorldContext } from './virtual-world.js'
 import type { WorldActionDecision, WorldActionResult, WorldEventMemory } from './world-action-contracts.js'
 import {projectLifeContinuity} from './story-continuity.js'
@@ -31,7 +31,7 @@ const invalidSource = () => new GenerationError('WORLD_ACTION_CONTEXT_CHANGED', 
 export function worldActionOutput(value: unknown, sourceText: string): WorldActionDecision {
   if (!object(value) || Object.keys(value).some(key => !['text', 'decision', 'action'].includes(key))
     || !validText(value.text, 4000) || typeof value.decision !== 'string' || !['chat', 'clarify', 'execute'].includes(value.decision)) throw invalidOutput()
-  const text = value.text.trim()
+  const text = checkedCompanionReply(value.text.trim())
   if (value.decision !== 'execute') {
     if (Object.hasOwn(value, 'action')) throw invalidOutput()
     return { text, decision: value.decision as 'chat' | 'clarify' }
@@ -41,7 +41,8 @@ export function worldActionOutput(value: unknown, sourceText: string): WorldActi
     || Object.keys(action).some(key => !['requestQuote', 'summary', 'memory'].includes(key))
     || !validText(action.requestQuote, 4000) || !validText(action.summary, 600) || !validText(action.memory, 600)
     || !validText(sourceText, 4000) || !sourceText.includes(action.requestQuote)) throw invalidOutput()
-  return { text, decision: 'execute', action: { requestQuote: action.requestQuote, summary: action.summary.trim(), memory: action.memory.trim() } }
+  return { text, decision: 'execute', action: { requestQuote: action.requestQuote,
+    summary: checkedCompanionReply(action.summary.trim()), memory: checkedCompanionReply(action.memory.trim()) } }
 }
 
 function source(input: WorldActionGenerationInput) {

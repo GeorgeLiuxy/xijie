@@ -1,6 +1,6 @@
 import { ConversationError } from "./contracts.js"
 import type { ConversationStore } from "./store.js"
-import { GenerationError, type GenerationProvider } from "./provider.js"
+import { checkedCompanionReply, GenerationError, type GenerationProvider } from "./provider.js"
 import {directTextPermission, MemoryLookupTransportError, type AutomaticMemoryContext, type MemoryContext, type MemoryUse} from './dependencies.js'
 import {sameVirtualWorldUse,virtualWorldUse} from './virtual-world.js'
 import type {WorldActionResult,WorldEventRef} from './world-action-contracts.js'
@@ -212,7 +212,7 @@ export class GenerationEngine {
       if (
         !(await this.store.complete(
           current,
-          output.text,
+          checkedCompanionReply(output.text),
           after.person.displayName,
           inputs,
           memoryUses,

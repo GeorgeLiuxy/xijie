@@ -1,0 +1,10 @@
+{
+  "noticeVersion": 9,
+  "photoReviewMode": "manual",
+  "purposes": {
+    "private_story_storage": 2,
+    "private_person_photo_storage": 2,
+    "private_photo_storage": 2,
+    "virtual_gift_storage": 1
+  }
+}

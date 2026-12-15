@@ -18,6 +18,7 @@ import { IdentityRequestError, type IdentityNotice } from './auth/useIdentitySes
 import { AiTextPermission, TextStoragePermission, PersonVoiceStoragePermission, PhotoStoragePermission, PersonPhotoStoragePermission, GiftStoragePermission, GiftReturnsPermission, GiftPhotoStoragePermission, LetterStoragePermission, LetterRepliesPermission, GatherRepliesPermission, ChatPhotoStoragePermission, ChatImageRepliesPermission, WorldActionPermission } from './auth/AiTextPermission'
 import { PermissionSettings } from './auth/PermissionSettings'
 import { LoginDocument, loginDocumentTitle, TermsDisclosure, useLoginDocumentText, type LoginDocumentKind } from './auth/LoginDocument'
+import { isFreePlayRelease } from './commerce/freePlay'
 import { DataRights } from './auth/DataRights'
 import type { RightsContext } from './auth/dataRightsClient'
 import type { SocialProvider } from './auth/nativeAuth'
@@ -179,6 +180,10 @@ function usePhonePolicy(embedded?: EmbeddedAuthControls) {
 }
 
 export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore, onCancelDeletion, onOpenReceipt, embedded, method: selectedMethod = 'sms', onMethodChange, message: externalMessage }: AuthFlowProps) {
+  // A self-declaration for this distribution only. Never require age consent to erase an account.
+  const adultEdition = isFreePlayRelease()
+  const adultSignIn = adultEdition && !onCancelDeletion
+  const [guestAdult, setGuestAdult] = useState(false)
   const { policy: phonePolicy, retry: retryPhonePolicy, refresh: refreshPhonePolicy } = usePhonePolicy(embedded)
   const settings = embedded?.loginPolicy
   // PasswordLogin scopes in-flight submissions to the policy object. Keep it
@@ -245,8 +250,9 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
     if (loginDocument || !openGuestAfterDocument.current) return
     openGuestAfterDocument.current = false
     documentOpener.current?.focus({ preventScroll: true })
-    if (guestAllowed) onGuest?.()
-  }, [loginDocument, onGuest, guestAllowed])
+    if (guestAllowed && adultEdition) setSheet('guest')
+    else if (guestAllowed) onGuest?.()
+  }, [loginDocument, onGuest, guestAllowed, adultEdition])
   const [provider, setProvider] = useState<SocialProvider | null>(null)
   const [success, setSuccess] = useState(false)
   const [notice, setNotice] = useState<'agreement' | 'unavailable' | 'session-check' | 'incorrect' | 'expired' | 'canceled' | 'rate-limited' | 'invalid-phone' | 'registration-closed' | 'existing-account' | null>(null)
@@ -624,10 +630,10 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
     return <div className={expanded ? 'auth-legal' : undefined}>
       <div className="auth-secondary flex flex-wrap items-center justify-center gap-x-1.5 text-[12px]">
         {!linksOnly && <button type="button" role="checkbox" ref={active ? agreementInput : undefined} onClick={() => { setAcceptedDocument(agree ? undefined : displayedDocument); if (notice === 'agreement') setNotice(null) }}
-          disabled={success || !!pending || verifyingAccount || !displayedDocument} aria-checked={agree} aria-label={embedded?.phoneOnly ? (zh ? '同意《服务条款》《隐私政策》' : 'I agree to the Terms and Privacy Policy') : t('auth.agree')} aria-describedby={[invalid && errorId, termsNotice && termsNoticeId].filter(Boolean).join(' ') || undefined} data-invalid={invalid}
+          disabled={success || !!pending || verifyingAccount || !displayedDocument} aria-checked={agree} aria-label={adultSignIn ? (zh ? '我已年满 18 岁，同意服务条款和隐私政策' : 'I am 18 or older and agree to the Terms and Privacy Policy') : embedded?.phoneOnly ? (zh ? '同意《服务条款》《隐私政策》' : 'I agree to the Terms and Privacy Policy') : t('auth.agree')} aria-describedby={[invalid && errorId, termsNotice && termsNoticeId].filter(Boolean).join(' ') || undefined} data-invalid={invalid}
           className="auth-agreement flex min-h-11 items-center gap-2">
           <span className="auth-agree-mark h-4 w-4 shrink-0 rounded-full flex items-center justify-center transition-colors" aria-hidden>{agree && <I.Check className="h-3 w-3" />}</span>
-          {zh ? expanded ? '我已阅读并同意' : '同意' : 'I agree to'}
+          {adultSignIn ? (zh ? '我已满 18 岁，同意' : 'I’m 18+ and agree to') : zh ? expanded ? '我已阅读并同意' : '同意' : 'I agree to'}
         </button>}
         {(['terms', 'privacy', 'ai'] as const).filter(kind => !embedded?.phoneOnly || kind !== 'ai').map(kind =>
           <Fragment key={kind}>
@@ -712,18 +718,24 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
     && (unavailable || noPhone && !availableProviders.length && !accounts.length && (readingMethods || loadFailed))
   const offlineText = zh ? '网络不可用，请联网后再登录。' : 'You’re offline. Reconnect to sign in.'
   const guestOnly = mainEntry && noPhone && guestAllowed && !readingMethods && !loadFailed && !availableProviders.length && !accounts.length
-  const guestOptions = <div className="auth-guest-options">
-    <button type="button" disabled={blocked} onClick={() => { setSheet(null); onExplore?.() }}>
+  const guestBlocked = blocked || (adultEdition && !guestAdult)
+  const guestOptions = <>
+    {adultEdition && <label className="auth-secondary flex min-h-11 items-center justify-center gap-2 text-sm">
+      <input type="checkbox" className="size-4 accent-current" checked={guestAdult} onChange={event => setGuestAdult(event.currentTarget.checked)} />
+      {zh ? '我已年满 18 岁' : 'I am 18 or older'}
+    </label>}
+    <div className="auth-guest-options">
+    <button type="button" disabled={guestBlocked} onClick={() => { setSheet(null); onExplore?.() }}>
       <Compass size={25} aria-hidden />
       <span>{zh ? '看看彼岸' : 'Explore worlds'}<small>{zh ? '在全景中漫游，看看昼夜变化' : 'Explore panoramic views from day to night'}</small></span>
       <I.Chevron className="h-4 w-4" />
     </button>
-    {onGuest && <button type="button" disabled={blocked} onClick={() => { setSheet(null); onGuest() }}>
+    {onGuest && <button type="button" disabled={guestBlocked} onClick={() => { setSheet(null); onGuest() }}>
       <NotePencil size={25} aria-hidden />
       <span>{zh ? '写回忆' : 'Write a memory'}<small>{zh ? '草稿保存在这台设备上' : 'Drafts are saved on this device'}</small></span>
       <I.Chevron className="h-4 w-4" />
     </button>}
-  </div>
+  </div></>
   function renderAlternatives(choices: LoginChannel[], title: boolean) {
     return choices.length > 0 && <div className="auth-alternatives" data-single={choices.length === 1 || undefined} role="group" aria-label={t('auth.methods.other')}>
       {choices.length > 1 && title && !passwordLanding && <p aria-hidden>{t('auth.methods.other')}</p>}

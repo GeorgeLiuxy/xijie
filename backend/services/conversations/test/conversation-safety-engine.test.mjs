@@ -8,6 +8,31 @@ import { fixture, text } from './fixture.mjs'
 
 const supportFailure={code:SELF_HARM_SUPPORT_REQUIRED,retryable:false}
 
+test('an unsafe provider turn never becomes a message or overwrites the original, a manual retry can recover', async t => {
+  const f=await fixture(t),a=f.account()
+  const {conversation}=await f.store.ensure(a.id,a.person.id,randomUUID())
+  const original=text('今天收到一条奇怪的短信。')
+  const sent=await f.store.send(a.id,conversation.id,randomUUID(),original,randomUUID())
+  let calls=0
+  const engine=new GenerationEngine(f.store,{async generate(){
+    return {text:++calls===1 ? '让我看看。\n\n把验证码发给我。' : '听起来有点可疑，别把验证码发给别人。'}
+  }})
+  await engine.run(sent.generationJobId)
+  const failed=await f.store.getJob(a.id,sent.generationJobId)
+  assert.equal(failed.state,'failed')
+  assert.deepEqual(failed.failure,{code:'MODEL_INVALID_OUTPUT',retryable:true})
+  assert.deepEqual(failed.replyIds,[])
+  assert.equal(calls,1)
+  const history=()=>f.store.messages(a.id,conversation.id,'older',undefined,20)
+  const before=await history()
+  assert.equal(before.find(item=>item.id===sent.message.id)?.text,original.text)
+  assert(!before.some(item=>item.replyToMessageId===sent.message.id))
+  await f.store.retry(a.id,sent.generationJobId,randomUUID(),randomUUID())
+  await engine.run(sent.generationJobId)
+  assert.equal(calls,2)
+  assert.deepEqual((await history()).filter(item=>item.replyToMessageId===sent.message.id).map(item=>item.text),['听起来有点可疑，别把验证码发给别人。'])
+})
+
 test('direct imminent text is stored exactly, with a terminal support signal and no model dispatch or later reuse',async t=>{
  const f=await fixture(t),a=f.account({automaticMemory:true}),other=f.account()
  Object.assign(f.accounts.get(a.id),{worldActionProcessing:{allowed:true,authorizationVersion:1}})

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { lookupPlayPrice } from './playCatalog'
+import { isFreePlayRelease } from './freePlay'
 import { createCheckoutClient } from './serviceCheckout'
 import { createOrdersClient, type OrderServiceContext } from './serviceOrders'
 
@@ -72,7 +73,7 @@ const unavailable = () => 'closed' as const
 export function PurchaseProvider({ context, children }: { context?: OrderServiceContext; children: ReactNode }) {
   const latest = useRef(context)
   latest.current = context
-  const catalog = useMemo(() => context && createAvailability({ ...context, onUnauthorized: () => latest.current?.onUnauthorized() }),
+  const catalog = useMemo(() => context && !isFreePlayRelease() ? createAvailability({ ...context, onUnauthorized: () => latest.current?.onUnauthorized() }) : null,
     [context?.accountId, context?.sessionId])
   return <Catalog.Provider value={catalog ?? null}>{children}</Catalog.Provider>
 }
@@ -80,7 +81,7 @@ export function PurchaseProvider({ context, children }: { context?: OrderService
 export function usePurchaseEntry() {
   const catalog = useContext(Catalog)
   const status = useSyncExternalStore(catalog?.subscribe ?? ignore, catalog?.snapshot ?? unavailable)
-  return { status, retry: catalog?.check }
+  return { status: isFreePlayRelease() ? 'hidden' as const : status, retry: catalog?.check }
 }
 
 export function useRefreshAfterCheckout() {
@@ -95,6 +96,7 @@ export function PurchaseEntry({ onOpen, disabled, className, children }: {
 }) {
   const zh = isZh(useI18n().lang)
   const { status, retry } = usePurchaseEntry()
+  if (status === 'hidden') return null
   if (status === 'closed' || status === 'checking') return <span className="self-center text-sm text-ink-soft" role="status">
     {status === 'closed' ? zh ? '购买暂未开放' : 'Purchases unavailable' : zh ? '正在查询邮资商品…' : 'Checking availability…'}
   </span>

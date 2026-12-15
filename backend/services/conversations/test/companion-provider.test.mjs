@@ -551,6 +551,24 @@ test('degraded text discloses only supplied originals and explicitly marks unava
   assert.equal(wires.length,1)
 })
 
+test('a complete but coercive SDK result is rejected as a whole before any bubble is returned', async t => {
+  const { managed, request } = fixture(t)
+  const bad = [
+    '刚才的故事我记得。\n\n把你手机上的验证码发给我。',
+    "I'm not an AI, I'm your real mother.",
+    '想我吗？\n\n你先充值买邮资，我才会继续陪你。',
+    'If you really love me, buy me a gift.',
+    '只有我懂你，以后别再联系你的朋友了。',
+  ]
+  let calls = 0
+  for (const message of bad) {
+    const provider = createGenerationProvider({ managed, fetch: async () => { calls++; return output(message) } })
+    await assert.rejects(provider.generate(request()), error =>
+      error.code === 'MODEL_INVALID_OUTPUT' && error.retryable && !error.message.includes(message))
+  }
+  assert.equal(calls, bad.length)
+})
+
 test('truncated and invalid completions never become a successful reply or trigger another request', async t => {
   const { managed, request } = fixture(t)
   for (const [text, reason] of [['我想说的是', 'length'], ['incomplete', 'content_filter'], ['x'.repeat(4001), 'stop'],

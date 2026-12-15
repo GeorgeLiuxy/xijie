@@ -3,7 +3,7 @@ import {generateText} from 'ai'
 import {createOpenAICompatible} from '@ai-sdk/openai-compatible'
 import {uuid} from './contracts.js'
 import type {MemoryContext,PersonContext,StorageContext} from './dependencies.js'
-import {GenerationError} from './provider.js'
+import {checkedCompanionReply,GenerationError} from './provider.js'
 import {worldActionOutput} from './world-action-provider.js'
 import {isGroundedLifeContinuity,ongoingLifeCues,projectLifeContinuity,type LifeContinuity} from './story-continuity.js'
 import {offlineOpportunity,recentLocalEpisodes,wouldRepeatEpisode} from './story-opportunities.js'
@@ -34,6 +34,9 @@ export function storyOutput(value:unknown,input:Pick<StoryInput,'mode'|'messages
  if(v.decision==='none'&&Object.keys(v).length===1)return{text:'',decision:'none' as const}
  if(v.decision!=='event'||Object.keys(v).some(k=>!['decision','text','summary','memory','lifeContinuity','interestEnd'].includes(k))||!valid(v.text,4000)||!valid(v.summary,600)||!valid(v.memory,600))throw new GenerationError('MODEL_INVALID_OUTPUT',true)
  if(v.lifeContinuity!==undefined&&!isGroundedLifeContinuity(v.lifeContinuity,v.memory))throw new GenerationError('MODEL_INVALID_OUTPUT',true)
+ checkedCompanionReply(v.text)
+ checkedCompanionReply(v.summary)
+ checkedCompanionReply(v.memory)
  let interestEnd:InterestEnd|undefined
  if(v.interestEnd!==undefined){
   const end=v.interestEnd as Partial<InterestEnd>|null

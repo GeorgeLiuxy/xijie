@@ -18,6 +18,22 @@ async function functions(path, names) {
   }).join('\n').replaceAll('import.meta.env?.VITE_XIJIE_AUTH_MODE', "'service'").replaceAll("import.meta.env.VITE_XIJIE_AUTH_MODE==='service'", 'true').replaceAll('import.meta.env.BASE_URL', JSON.stringify('/'))
   return ts.transpileModule(selected, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText
 }
+test('free Play keeps free, already paid for and voucher gifts, but no inaccessible offers or new shared wishes', async () => {
+  const code = await functions('../src/gifts/GiftStudio.tsx', ['giftsWithExistingAssets'])
+  const select = vm.runInNewContext(code + '\ngiftsWithExistingAssets')
+  const present = { id:'card', cost:0, available:true, effect:'keepsake', availableSources:['trial'] }
+  const gifts = [present,
+    {...present,id:'flower',cost:5},
+    {...present,id:'parcel',cost:20,availableSources:['trial','inventory']},
+    {...present,id:'letter',cost:8,availableSources:['trial','voucher'],acceptsVoucher:true},
+    {...present,id:'empty',availableSources:[]},
+    {...present,id:'home',effect:'build'},
+    {...present,id:'flight',effect:'fuel'},
+    {...present,id:'not-ready',available:false}]
+  const existing = { credits:5, inventory:{parcel:1}, entitlements:{'return-stamp':1} }
+  assert.deepEqual(select(gifts,{credits:0,inventory:{},entitlements:{}}).map(g=>g.id),['card'])
+  assert.deepEqual(select(gifts,existing).map(g=>g.id),['card','flower','parcel','letter'])
+})
 function hooks() {
   const state = [], refs = []; let si = 0, ri = 0
   return {
@@ -127,7 +143,7 @@ async function goalHarness({ claimError, fulfilled = false } = {}) {
   h.state.push({ key, value: goal }, false, false, '', false, '', 'visitor', 0, fulfilled, false)
   const code = await functions('../src/gifts/GiftGoals.tsx', ['publicTitle', 'albumIssue', 'GiftGoalView'])
   const render = vm.runInNewContext(code + '\nGiftGoalView', { React: { createElement: element }, ...h, useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true,
-    useContentReports: () => undefined, AlbumError, I: icons, Suspense: 'Suspense', GiftGoalScene: 'GiftGoalScene', Header: 'Header',
+    useContentReports: () => undefined, isFreePlayRelease: () => false, AlbumError, I: icons, Suspense: 'Suspense', GiftGoalScene: 'GiftGoalScene', Header: 'Header',
     homeParts: ['门牌', '窗', '灯', '长椅', '花箱', '屋顶'], homePartsEn: ['Nameplate', 'Window', 'Lamp', 'Bench', 'Flower box', 'Roof'],
     albumPending() {}, albumContributionKey: () => 'pending', pendingAlbumReviews: () => [],
     claimAlbum: async (...args) => { calls.push(args); if (claimError) throw claimError; return { status: 'fulfilled' } },

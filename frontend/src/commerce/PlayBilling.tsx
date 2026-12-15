@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { playStore } from './playCatalog'
+import { isFreePlayRelease } from './freePlay'
 import { PurchaseProvider } from './PurchaseEntry'
 import { createPlayPayments, type PlayPayments, type PlayState } from './playPayments'
 import type { OrderServiceContext } from './serviceOrders'
@@ -16,7 +17,7 @@ export function PlayBilling({ context, onChanged, children }: {
   const latest = useRef({ context, onChanged })
   latest.current = { context, onChanged }
   const client = useMemo(() => {
-    const store = context && playStore()
+    const store = context && !isFreePlayRelease() && playStore()
     if (!context || !store) return null
     return createPlayPayments({ ...context, onUnauthorized: () => latest.current.context?.onUnauthorized() },
       store, () => latest.current.onChanged())

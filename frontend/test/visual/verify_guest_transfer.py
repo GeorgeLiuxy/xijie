@@ -60,7 +60,7 @@ def verify(browser, origin):
         elif path == "/v1/sessions/current":
             if not login:
                 return route.fulfill(status=401, json={"error": {"code": "UNAUTHENTICATED"}})
-            data = {"accountId": account, "id": session}
+            data = {"accountId": account, "id": session, "expiresAt": "2099-12-10T12:00:00Z"}
         elif path == "/v1/accounts/me":
             data = {"id": account, "displayName": "Ari", "capabilities": {"privateStoryDrafts": available}}
         elif path in ("/v1/persons", "/v1/worlds"):

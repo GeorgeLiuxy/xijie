@@ -176,7 +176,25 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 2026-11-17 用户重新连接 Pixel 8／Android 16 后，已覆盖更新同一新调试包，并用全新合成账号完成核心新增路径的快速实测：原 UI 一次综合同意后 18 项用途均有效并创建人物；正常系统拍照立即保存一条照片；相机在前台时真实终止宿主，新 PID 恢复同一操作，首次继续遇真实 202 受理回包截断后仍保留原图与进度。返回桌面再次终止宿主并冷启动后，进度逐字段一致，明确重试使用同一操作、消息键、逐字节相同正文、媒体及任务，只有一次重放、零新媒体分配，最终两条照片／两个媒体。原界面实际加载 34776／36284 字节图片，确认发送后待发记录与管理文件为空。[物理手机完整路径](../.tmp/phone-native-quick-20261117/complete-app-capture-proof.json) · [完成后的同意回读](../.tmp/phone-native-quick-20261117/completed-agreement-private.json)。该账号已从原 UI 注销，七域 121 张私有表、两个照片对象、身份／会话／队列及导出授权均清理，手机回到正常登录页；只移除本轮一个精确测试 XML 和本机私有 OTP，手机与调试服务保持连接。[账号清理](../.tmp/phone-native-quick-20261117/lifecycle-erase-proof.json) · [手机收尾](../.tmp/phone-native-quick-20261117/device-cleanup-proof.json)。本次快速实测没有重测“丢弃”或“带未发原图注销”，这两条仍只引用前述 AVD 证据；真实看图 AI 和支付没有开启。
 
-## 独立正式构建
+## Google Play 主站发行
+
+全球正式包使用 `app.elysium.xijie` 与 `https://app.reunion.chat`，以后沿用同一个 Play 应用的测试轨道和正式轨道。默认不包含 Billing。WebView 在 `ElynearMarket/global` 后追加 `ElynearRelease/free-v1`，让共享网页收起购买入口。这个标记只控制客户端显示，不能用于授予服务权限。收费版本显式传 `-Play`，仍沿用同一个包名。仅当提供与正式包名匹配的 `XIJIE_FIREBASE_CONFIG` 时打包 FCM。
+
+全球发行和内测共用 `android/internal-version.json` 中的 Google Web Client ID。正式版本号从命令行单独传入。Gradle 和验包器分别检查 Web ID、分发标记、包名和授权桥。正式 Android OAuth 客户端需要 Play 应用签名证书 SHA-1，域名关联需要它的 SHA-256。还要核对主站返回的 Google `nativeSdkEnabled`，从 Play 安装实测账号选择和回跳。
+
+已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。从仓库根目录运行以下两步，示例构建号首次上传前须与 Console 核对。构建依赖已缓存时可加 `-Offline`。
+
+```powershell
+$release = @{ VersionCode = 20261215; VersionName = '1.0.0'; Jdk = $env:JAVA_HOME }
+./mobile/build-release.ps1 @release -Origin https://app.reunion.chat -Unsigned
+./mobile/play-upload.ps1 @release
+```
+
+第一步生成和检验未签名 APK、AAB。第二步仅接受主站全球版，再次核对实际产物及暂存网页，随后单独签名并验证两包使用相同的预期上传证书。免费版产物是 `mobile/artifacts/xijie-20261215-signed.aab` 和同名 APK，报告是 `mobile/artifacts/release-verification.json`。两个脚本均不上传、不安装。后续启用 Billing 时两步都传 `-Play`。单独为推送包签名时保持构建时的环境变量或传 `-Push`。
+
+上传密钥存放在 `%LOCALAPPDATA%\Elynear\AndroidUpload`，仅限创建它的 Windows 用户。随机口令由当前用户的 DPAPI 保护，只进入独立的 JDK 签名子进程。该目录下只有公钥证书 `upload.pem` 可对外提供。仅在确认是首次初始化并取得授权后，才使用 `play-upload.ps1 -Initialize`。已有目录会拒绝覆盖。更换机器或 Windows 账号前先核对密钥恢复安排，单独复制密文无法在另一账号上解锁。上传证书和 Google Play 分发证书用途不同，正式安装与升级请从 Play 测试轨道验证。
+
+### 其他本地构建验证
 
 发行签名构建与 Play 部署共用公开域名检查。执行 `verify-release.py` 时追加 `--web-root <准备发布的前端目录>`，与包内入口和静态资源逐一比对。报告的 `webIndexSha256` 可与已部署站点的未压缩入口文件对照。联调用的未签名包只能用于本地检查。
 
@@ -189,7 +207,7 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 python verify-release.py artifacts/xijie-10001-unsigned.apk --aab artifacts/xijie-10001-unsigned.aab --origin https://release-validation.xijie.invalid --version-code 10001 --version-name 1.0.0-local-unsigned
 ```
 
-真正发行时指定实际 HTTPS 源、递增且未使用过的 `VersionCode` 及版本名；私下设置 `XIJIE_ANDROID_KEYSTORE` 绝对路径、`XIJIE_ANDROID_KEY_ALIAS`、`XIJIE_ANDROID_STORE_PASSWORD`、`XIJIE_ANDROID_KEY_PASSWORD`，去掉 `-Unsigned` 后构建，再执行 `verify-release.py ... --signed`。四项必须同时提供，不会使用 debug 签名代替。长期保管同一发行签名；安装更新必须沿用该签名和包名且递增版本号。 keystore、密码、APK/AAB 和日志不提交。
+另有既有独立签名环境可用的 Gradle 路径，需同时配置 `XIJIE_ANDROID_KEYSTORE` 绝对路径、`XIJIE_ANDROID_KEY_ALIAS`、`XIJIE_ANDROID_STORE_PASSWORD`、`XIJIE_ANDROID_KEY_PASSWORD`，去掉 `-Unsigned` 后构建。可用 `XIJIE_ANDROID_UPLOAD_CERT_SHA256` 指定预期证书。当前主站上传密钥只使用上面的隔离签名流程。keystore、口令、APK/AAB 和日志均不提交到 Git。
 
 `verify-release.py` 会从实际产物读取版本、SDK、权限、调试标记和登录回跳域名，并检查 APK 的启动图标、网络策略及断网重试链接。传入 `--aab` 后会一并比较两份产物的版本信息、前端文件清单和内容哈希。传入 `--signed` 后还会校验 APK 签名，并使用 JDK 21 检查所提供 AAB 的每个内容条目及其与同次构建 APK 的签名证书是否相同。签名构建不能使用 `.invalid` 验证域名。
 

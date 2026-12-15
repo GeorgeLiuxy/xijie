@@ -2,12 +2,14 @@
 from pathlib import Path
 import argparse,hashlib,json,os,re,subprocess,zipfile
 from urllib.parse import urlsplit
-from native_auth_package_checks import aapt_manifest, protobuf_manifest, verify_auth_manifest, verify_auth_dex
+from native_auth_package_checks import aapt_manifest, protobuf_manifest, release_google_audience, verify_auth_manifest, verify_auth_dex
 
 parser=argparse.ArgumentParser()
 parser.add_argument('apk',type=Path)
 parser.add_argument('--origin',required=True)
 parser.add_argument('--signed',action='store_true')
+parser.add_argument('--upload-cert-sha256',help='Compare the local signer to the expected upload certificate, not the Play distribution certificate.')
+parser.add_argument('--market',choices=['global','mainland'],default='global')
 parser.add_argument('--play',action='store_true',help='Expect the Play billing release variant.')
 parser.add_argument('--push',action='store_true',help='Require Firebase Messaging (also selected by XIJIE_FIREBASE_CONFIG).')
 parser.add_argument('--version-code',type=int)
@@ -23,6 +25,9 @@ if (origin.scheme!='https' or not origin.hostname or origin.username is not None
     or origin.path not in ('','/') or origin.query or origin.fragment):
  parser.error('Expected a first-party HTTPS origin without a path or credentials.')
 base=Path(__file__).resolve().parent
+expected_signer=args.upload_cert_sha256.replace(':','').lower() if args.upload_cert_sha256 is not None else None
+if expected_signer is not None and (not args.signed or not re.fullmatch(r'[0-9a-f]{64}',expected_signer)):
+ parser.error('An expected upload certificate requires --signed and a SHA-256 fingerprint.')
 if args.signed:
  check=subprocess.run(['node',str(base.parent/'deploy/production/android-links.mjs'),'origin',args.origin],capture_output=True,text=True)
  if check.returncode or check.stdout.strip()!=args.origin.rstrip('/'):
@@ -97,6 +102,7 @@ def camera_query_declared(xmltree):
   elif 'android.media.action.IMAGE_CAPTURE' in line:
    if [name for _,name in elements][-3:]==['queries','intent','action']:return True
  return False
+run(aapt.with_name('zipalign.exe'),'-c','-P','16','4',args.apk)
 badging=run(aapt,'dump','badging',args.apk)
 assert "package: name='app.elysium.xijie'" in badging
 assert 'application-debuggable' not in badging
@@ -120,6 +126,7 @@ assert '127.0.0.1' not in network and 'cleartextTrafficPermitted' in network and
 with zipfile.ZipFile(args.apk) as apk:
  config=json.loads(apk.read('assets/capacitor.config.json').decode('utf-8-sig'))
  assert config['appId']=='app.elysium.xijie' and config['server']['url']==args.origin.rstrip('/')
+ audience=release_google_audience(config,args.market,args.play,json.loads((base/'android/internal-version.json').read_text(encoding='utf-8-sig'))['googleWebClientId'])
  assert config['android']['webContentsDebuggingEnabled'] is False and config['android']['allowMixedContent'] is False
  assert config['server']['errorPath']=='release-offline.html'
  assert 'assets/public/release-offline.html' in apk.namelist()
@@ -136,9 +143,17 @@ with zipfile.ZipFile(args.apk) as apk:
     assert path.is_file() and hashlib.sha256(path.read_bytes()).digest()==digest, 'Stale or missing web asset: '+relative
  assert len([name for name in apk.namelist() if name.startswith('assets/public/assets/') and name.endswith('.js')])>0
  assert b'USB' not in apk.read('assets/public/index.html')
- assert 'META-INF/CERT.RSA' not in apk.namelist() or args.signed
+ if not args.signed:
+  assert not any(re.fullmatch(r'META-INF/[^/]+\.(?:RSA|DSA|EC)',name,re.I) for name in apk.namelist()), 'Unexpected APK JAR signature.'
+  # APK v2+ signers are stored immediately before the ZIP central directory.
+  apk.fp.seek(apk.start_dir-16)
+  assert apk.fp.read(16)!=b'APK Sig Block 42', 'Unexpected APK signing block.'
  bundled=b''.join(apk.read(name) for name in apk.namelist() if name.startswith('assets/public/assets/') and name.endswith('.js'))
  assert b'BEGIN PRIVATE KEY' not in bundled and b'BEGIN RSA PRIVATE KEY' not in bundled, 'Private key material in web assets.'
+ if args.market=='global' and not args.play:
+  assert b'ElynearRelease/free-v1' in bundled.replace(b'\\/',b'/'), 'The release frontend does not recognize the free client.'
+ if audience:
+  assert all(marker in bundled for marker in (b'google_sdk',b'nativeSdkEnabled',b'googleNative')), 'Missing native Google sign-in client.'
  if push:
   assert b'ChatPush' in bundled and b'/v1/conversations/push' in bundled, 'Missing push client.'
  for marker in ('elysium.auth.preview.', '登录演示', '使用本机账号', '演示验证码', '购买演示', '购买邮资（演示）', '示例人物与礼物', 'local demo login'):
@@ -151,19 +166,26 @@ with zipfile.ZipFile(args.apk) as apk:
  native_capture=b''.join(apk.read(name) for name in apk.namelist() if name.endswith('.dex'))
  assert all(value in native_capture for value in [b'Lapp/elysium/figma/dev/ChatCapturePlugin;',b'reconcileOwner',b'CAPTURE_VERSION_CONFLICT',b'xijie-chat-capture']), 'APK is missing native camera recovery.'
  assert b'xijie.chat-capture.v1' in bundled and b'ChatCapture' in bundled, 'APK is missing the camera recovery client.'
- auth_dex=verify_auth_dex(apk,sdk,application_id='app.elysium.xijie',play=args.play,push=push)
+ auth_dex=verify_auth_dex(apk,sdk,application_id='app.elysium.xijie',play=args.play,push=push,google_audience=audience)
 gradle=(Path(__file__).resolve().parent/'android/app/build.gradle').read_text(encoding='utf-8')
 assert "implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'" in gradle,'The official SDK dependency must remain pinned.'
 if args.signed:
  signature=run(sdk/'build-tools/36.0.0/apksigner.bat','verify','--verbose','--print-certs',args.apk)
  assert 'Verifies' in signature
+ assert not re.search(r'^Signer #\d+ certificate DN: .*CN=Android Debug\b',signature,re.M|re.I), 'Debug certificates cannot sign an upload.'
  certs=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([\da-fA-F]{64})\s*$',signature,re.M)
  assert len(certs)==1, 'Expected a single APK signing identity.'
+ if expected_signer is not None:assert certs[0].lower()==expected_signer, 'Unexpected upload signer.'
 report={'result':'PASS','apk':str(args.apk.resolve()),'sha256':hashlib.sha256(args.apk.read_bytes()).hexdigest(),'package':'app.elysium.xijie','debuggable':False,'origin':args.origin,'bundledFrontend':'service build','nativeAuthBridgeCompiled':True,'nativeAppLinkDeclared':True,'nativeAppLinkVerified':False,'microphonePermissionDeclared':True,'audioSettingsPermissionDeclared':True,'cameraCaptureQueryDeclared':True,'directCameraPermissionDeclared':False,'realtimeWebAudioClientBundled':True,'sharedGoalReviewClientBundled':True,'microphoneDeviceVerified':False,'signatureVerified':args.signed,'deviceUserPaths':'NOT_RUN','realServiceReachability':'NOT_RUN','paymentAndSms':'NOT_RUN'}
 report['nativeChatCaptureBridgeCompiled']=True
 report['nativeChatCaptureClientBundled']=True
 report.update(auth_manifest);report.update(auth_dex)
 report.update(release_info)
+report.update({'market':args.market,'userAgentSuffix':config['android']['appendUserAgent'],
+               'googleWebClientIdConfigured':bool(audience),'googleAudienceChecked':True,
+               'apkZipAlignmentChecked':True,'native16KbDeviceTest':'NOT_RUN',
+               'billingEnabled':args.play,
+               'expectedUploadCertificateMatched':True if expected_signer is not None else 'NOT_RUN'})
 report.update({'playVariant':args.play,'offlineRetryDeclared':True,'adaptiveAndMonochromeIcons':True})
 if args.signed:report['signingCertificateSha256']=certs[0]
 report['wechatSdkDeclaredVersion']='6.8.40'
@@ -185,7 +207,7 @@ if args.aab:
   bundle_tree=protobuf_manifest(manifest)
   bundle_auth_manifest=verify_auth_manifest(bundle_tree,'app.elysium.xijie',play=args.play,push=push)
   assert verify_release_manifest(bundle_tree)==release_info, 'APK/AAB release identities differ.'
-  bundle_auth_dex=verify_auth_dex(bundle,sdk,prefix='base/dex/',application_id='app.elysium.xijie',play=args.play,push=push)
+  bundle_auth_dex=verify_auth_dex(bundle,sdk,prefix='base/dex/',application_id='app.elysium.xijie',play=args.play,push=push,google_audience=audience)
   assert bundle_auth_manifest==auth_manifest,'APK and AAB authentication manifest policy must agree.'
   assert b'android.permission.MODIFY_AUDIO_SETTINGS' in manifest, 'AAB must also declare Capacitor audio settings permission.'
   assert b'android.permission.ACCESS_NETWORK_STATE' in manifest, 'AAB must support WebView offline recovery.'
@@ -195,7 +217,8 @@ if args.aab:
   signing_certificates=any(name.upper().startswith('META-INF/') and name.lower().endswith(('.rsa','.dsa','.ec')) for name in names)
   assert args.signed==signing_certificates, 'AAB signing state does not match the requested build.'
  if args.signed:
-  run('java',base/'android/VerifyBundleSignature.java',args.aab,certs[0])
+  java=Path(os.environ['JAVA_HOME'])/'bin/java.exe' if os.environ.get('JAVA_HOME') else 'java'
+  run(java,base/'android/VerifyBundleSignature.java',args.aab,certs[0])
  report.update({'aabSignatureVerified':args.signed,'apkAabWebAssetsMatched':True})
  report.update({'aab':str(args.aab.resolve()),'aabSha256':hashlib.sha256(args.aab.read_bytes()).hexdigest(),'aabBundledFrontend':'service build with voice and shared goal reviews','aabJarSigningCertificatesPresent':signing_certificates})
  report['aabNativeAuth']=dict(bundle_auth_manifest,**bundle_auth_dex)

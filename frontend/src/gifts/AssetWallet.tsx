@@ -56,7 +56,10 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
       <div><dt>{zh ? service ? '邮资' : '试用邮资' : service ? 'Postage' : 'Trial postage'}</dt><dd>{service && service.status !== 'ready' ? '—' : state.credits}</dd></div>
       <div><dt>{zh ? '基础赠礼券' : 'Gift vouchers'}</dt><dd>{service && service.status !== 'ready' ? '—' : state.entitlements['return-stamp'] ?? 0}<small>{zh ? '张' : ''}</small></dd></div>
     </dl>
-    <p className="asset-help">{service ? zh ? '邮资用于寄送虚拟礼物。每张基础赠礼券可寄一件不超过 8 邮资的基础礼物；购买记录可在「订单记录」中查看。' : 'Use postage to send virtual gifts. Each basic voucher covers one eligible gift worth up to 8 postage. See your purchases in Order history.' : zh ? '本机虚拟试用。邮资和赠礼券用于寄送虚拟礼物，无需真实付款。' : 'Postage and vouchers are saved on this device for virtual gifts. No real payment is involved.'}</p>
+    <p className="asset-help">{service
+      ? zh ? '邮资用于寄送虚拟礼物。每张基础赠礼券可寄一件不超过 8 邮资的基础礼物' + (onPurchase ? '；购买记录可在「订单记录」中查看。' : '。')
+        : 'Use postage to send virtual gifts. Each basic voucher covers one eligible gift worth up to 8 postage.' + (onPurchase ? ' See your purchases in Order history.' : '')
+      : zh ? '本机虚拟试用。邮资和赠礼券用于寄送虚拟礼物，无需真实付款。' : 'Postage and vouchers are saved on this device for virtual gifts. No real payment is involved.'}</p>
     {service && service.status !== 'ready' && <p className="asset-help" role="status">{service.status === 'loading' ? zh ? '正在读取资产…' : 'Loading assets…' : giftServiceMessage(service.error, zh)}{service.status === 'error' && <button onClick={() => void service.refresh()}>{zh ? '重试' : 'Retry'}</button>}</p>}
     {(onPurchase || onOrders) && <div className="asset-order-actions">
       {onPurchase && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service

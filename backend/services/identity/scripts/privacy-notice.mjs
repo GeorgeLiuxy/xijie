@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { contactText, placeholder } from '../shared/public-contact.mjs'
-import { photoReviewNotice } from './photo-review-notice.mjs'
+import { reviewText } from './photo-review-notice.mjs'
 
 const locales = ['zh-CN', 'en']
 const noticeId = '014ab349-a7c7-4764-98ec-c00cbec15e15'
@@ -30,6 +30,7 @@ function content(value, key) {
 export function preparePrivacyNotice(config) {
   if (!Number.isSafeInteger(config?.previousVersion) || config.previousVersion < 4 || config.previousVersion >= 2_147_483_647) throw Error('previousVersion must identify the last published privacy notice (v4 or later).')
   const version = config.previousVersion + 1
+  const photoReviewNotice = reviewText(config.photoReviewMode)
   const contact = contactText(config.publicContact)
   if (config.operationsAnalytics !== undefined && typeof config.operationsAnalytics !== 'boolean') throw Error('operationsAnalytics must be a boolean.')
   const bodies = {}

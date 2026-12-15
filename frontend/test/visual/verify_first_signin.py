@@ -76,7 +76,7 @@ def verify(browser, origin, choice, shots, fault=None):
         elif path == "/v1/sessions/current":
             if not logged_in:
                 return route.fulfill(status=401, json={"error": {"code": "UNAUTHENTICATED"}})
-            data = {"accountId": account, "id": session}
+            data = {"accountId": account, "id": session, "expiresAt": "2099-12-10T12:00:00Z"}
         elif path == "/v1/accounts/me":
             assert req.headers.get("x-xijie-expected-session") == session
             account_reads.append(req.url)

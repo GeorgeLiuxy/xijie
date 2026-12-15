@@ -8,7 +8,8 @@ import { rememberGiftGoal, saveGiftPhoto } from './store'
 import type { GiftTarget, GiftReceipt, GiftOpenOptions, GoalKind } from './types'
 import { giftPhotoMessage, useGiftService } from './giftServiceContext'
 import { MediaError } from '../serviceMedia'
-import {listAlbums} from '../serviceAlbums'
+import { AlbumError, listAlbums } from '../serviceAlbums'
+import { isFreePlayRelease } from '../commerce/freePlay'
 import type {ReferralContext} from '../serviceReferrals'
 import type {GiftGoalLink} from './types'
 import { useNativeBack } from '../mobile/back'
@@ -49,7 +50,6 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const [composer, setComposer] = useState<GoalKind | null>(null)
   const [goal, setGoal] = useState(initialGoal ?? '')
   const [serviceGoals,setServiceGoals]=useState<GiftGoalLink[]>([])
-  useEffect(()=>{if(!serviceContext)return;const controller=new AbortController();void listAlbums(serviceContext,controller.signal).then(items=>{if(!controller.signal.aborted)setServiceGoals(items.filter(item=>item.personId===target.identity).map(item=>({id:item.id,target,kind:item.kind??'album',createdAt:Date.parse(item.createdAt)})))}).catch(()=>{if(!controller.signal.aborted)setNotice(zh?'共同心愿暂时无法读取，请稍后重开。':'Shared wishes could not be loaded. Please reopen shortly.')});return()=>controller.abort()},[serviceContext?.accountId,serviceContext?.sessionId,target.identity,goal])
   const [watch, setWatch] = useState<GiftReceipt | null>(null)
   const [notice, setNotice] = useState('')
   const [photoBusy, setPhotoBusy] = useState(false)
@@ -109,6 +109,24 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   // not run again and overwrite the in-progress quantity, note or payment source.
   const [contextSession] = useState(initialPresentation === 'compact')
   const [compact, setCompact] = useState(initialPresentation === 'compact')
+  // The quick gift sheet has no wish history. Defer this read until it is visible.
+  const skipHistory = isFreePlayRelease() && compact && !goal
+  useEffect(() => {
+    if (!serviceContext || skipHistory) return
+    const controller = new AbortController()
+    void listAlbums(serviceContext, controller.signal).then(items => {
+      if (!controller.signal.aborted) setServiceGoals(items.filter(item => item.personId === target.identity)
+        .map(item => ({ id: item.id, target, kind: item.kind ?? 'album', createdAt: Date.parse(item.createdAt) })))
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      if (isFreePlayRelease() && error instanceof AlbumError && error.code === 'FEATURE_DISABLED') {
+        setServiceGoals([])
+        return
+      }
+      setNotice(zh ? '共同心愿暂时无法读取，请稍后重开。' : 'Shared wishes could not be loaded. Please reopen shortly.')
+    })
+    return () => controller.abort()
+  }, [serviceContext?.accountId, serviceContext?.sessionId, target.identity, goal, skipHistory])
   const [busy, setBusy] = useState(false)
   const closeLayer = () => {
     if (busy) return

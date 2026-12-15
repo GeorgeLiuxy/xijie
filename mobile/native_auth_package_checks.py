@@ -205,7 +205,29 @@ def reject_preview_models(names, defined):
         raise ValueError('Offline preview asset or native library found in this build.')
 
 
-def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False, push=False):
+def release_google_audience(config, market, play, audience):
+    """A release loads the shared site, so its actual UA must identify the free experience."""
+    assert market in ('global', 'mainland'), 'Unknown release market.'
+    expected = 'ElynearMarket/' + market
+    if market == 'global' and not play:
+        expected += ' ElynearRelease/free-v1'
+    assert config['android'].get('appendUserAgent') == expected, 'Wrong release market or free distribution marker.'
+    if market == 'mainland':
+        return ''
+    assert isinstance(audience, str) and re.fullmatch(r'[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com', audience), 'Invalid main site Google Web Client ID.'
+    return audience
+
+
+def verify_google_picker(plugin, picker, audience):
+    """Inspect the actual caller and account picker, not an unrelated string in a dependency."""
+    assert 'GooglePicker;->available(' in plugin and 'GooglePicker;->show(' in plugin, 'Missing Google picker dispatch.'
+    assert 'GetSignInWithGoogleOption$Builder;-><init>' in picker and '->setNonce(' in picker, 'Missing credential request.'
+    pattern = r'const-string(?:/jumbo)?\s+[^\n]*"([0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com)"'
+    for code in (plugin, picker):
+        assert set(re.findall(pattern, code)) == ({audience} if audience else set()), 'Wrong native Google OAuth audience.'
+
+
+def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False, push=False, google_audience=None):
     assert not (push and offline_preview), 'Offline previews cannot register for push.'
     assert not any(name.lower().endswith('google-services.json') or 'firebase-adminsdk-' in name.lower()
                    for name in package.namelist()), 'Do not package source Firebase configuration or Admin credentials.'
@@ -256,6 +278,10 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
         result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.NativeAuthPlugin', str(target)], capture_output=True)
         assert result.returncode == 0, 'Official apkanalyzer could not read NativeAuthPlugin code.'
         code = result.stdout.decode('utf-8', errors='strict')
+        if google_audience is not None:
+            result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.GooglePicker', str(target)], capture_output=True)
+            assert result.returncode == 0, 'Cannot inspect Google account picker.'
+            verify_google_picker(code, result.stdout.decode('utf-8', errors='strict'), google_audience)
         if push:
             result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.ChatPushPlugin', str(target)], capture_output=True)
             assert result.returncode == 0, 'Cannot inspect push bridge.'

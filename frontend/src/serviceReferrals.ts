@@ -1,4 +1,5 @@
 import type {InviteStatus} from './gifts/client'
+import { isFreePlayRelease } from './commerce/freePlay'
 
 export type ReferralContext={accountId:string;sessionId:string;onUnauthorized:()=>void}
 type Link={id:string;publicName:string;url:string|null;status:'active'|'revoked';version:number;createdAt:string}
@@ -43,6 +44,7 @@ export function createReferralClient(context:ReferralContext){
   get pendingName(){return pending?.publicName},
   async status(){return referralStatus(await request('/v1/referrals'))},
   async create(publicName:string){
+   if(isFreePlayRelease())throw new ReferralError(403,'FEATURE_DISABLED')
    if(busy)throw new ReferralError(409,'IN_PROGRESS');busy=true
    pending??={key:crypto.randomUUID(),publicName:publicName.trim()}
    try{remember();const link=validLink(await request('/v1/referrals/links',{publicName:pending.publicName},pending.key),true);if(link.publicName!==pending.publicName)throw new ReferralError(502,'INVALID_RESPONSE');pending=undefined;remember();return referralStatus(await request('/v1/referrals'))}

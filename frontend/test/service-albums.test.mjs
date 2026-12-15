@@ -6,12 +6,24 @@ import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
 const code=ts.transpileModule(await readFile(new URL('../src/serviceAlbums.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
 const response=data=>new Response(JSON.stringify({data,meta:{nextCursor:null}}))
-async function harness(fetch,storage=new Map()){
+async function harness(fetch,storage=new Map(),free=false){
  const context=vm.createContext({fetch,crypto:globalThis.crypto,URL,Headers,URLSearchParams,DOMException,AbortSignal,location:{origin:'http://localhost',assign(){}},sessionStorage:{get length(){return storage.size},key:i=>[...storage.keys()][i]??null,getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
- const module=new vm.SourceTextModule(code,{context});await module.link(()=>{throw Error('Unexpected import')});await module.evaluate();return{api:module.namespace,storage}
+ const module=new vm.SourceTextModule(code,{context});await module.link(name=>{
+   assert.equal(name,'./commerce/freePlay')
+   return new vm.SyntheticModule(['isFreePlayRelease'],function(){this.setExport('isFreePlayRelease',()=>free)},{context})
+ });await module.evaluate();return{api:module.namespace,storage}
 }
 const contribution=()=>({id:randomUUID(),text:'投稿人主动写下的正文',status:'pending',version:1,seat:null,reward:null})
 const album=()=>({id:randomUUID(),personId:randomUUID(),title:'公开标题',message:'公开附言',url:'http://localhost/gifts/'+'b'.repeat(43),status:'active',version:1,createdAt:new Date().toISOString(),current:1,target:6,contributions:[]})
+test('free Play prevents new shared wishes and contributions before networking and preserves earlier wishes',async()=>{
+ const calls=[],v=album(),ctx={accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized:assert.fail}
+ const h=await harness(async path=>{calls.push(path);return response(v)},new Map(),true)
+ await assert.rejects(h.api.createAlbum(ctx,{identity:v.personId},'标题','附言'),{code:'FEATURE_DISABLED'})
+ await assert.rejects(h.api.contributeAlbum('b'.repeat(43),'新投稿'),{code:'FEATURE_DISABLED'})
+ assert.equal(h.storage.size,0)
+ assert.equal((await h.api.readAlbum(v.id,ctx)).id,v.id)
+ assert.deepEqual(calls,['/v1/shared-albums/'+v.id])
+})
 test('public album renders only its explicit public fields and the current visitor contribution',async()=>{
  const h=await harness(()=>{}),c=contribution(),v=h.api.publicAlbum({title:'公开标题',message:'公开附言',status:'active',current:1,target:6,contribution:c,contributions:[{text:'不应出现的他人正文'}],personId:randomUUID(),world:'tide'},'b'.repeat(43))
  assert.equal(v.contributions.length,1);assert.equal(v.contributions[0].text,c.text);assert.equal(v.helped,false);assert.equal(v.canHelp,false);assert.equal(v.world,'courtyard');assert.ok(!JSON.stringify(v).includes('不应出现'))

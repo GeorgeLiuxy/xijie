@@ -6,6 +6,7 @@ import { ContextSheet } from '../mobile/ContextSheet'
 import { deferredPage } from '../deferredPage'
 import { getPublicInvite, inviteStatus, inviteUrl, syncInviteRewards, type InviteStatus } from './client'
 import {createReferralClient,publicReferral,joinReferral,type ReferralContext} from '../serviceReferrals'
+import { isFreePlayRelease } from '../commerce/freePlay'
 import './goals.css'
 import './invite.css'
 
@@ -24,6 +25,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
 }) {
   const { lang } = useI18n(), zh = isZh(lang)
   useStatusTone(useContext(NightCtx) ? 'light' : 'dark')
+  const historyOnly = isFreePlayRelease()
   const [status, setStatus] = useState<InviteStatus | null>(null)
   const [retryingMemory, setRetryingMemory] = useState(false)
   const [name, setName] = useState((nickname || (zh ? '一位朋友' : 'A friend')).slice(0, 32))
@@ -53,18 +55,18 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
       finally { reading = false }
     }
     void read()
-    const timer = window.setInterval(read, 3500)
+    const timer = historyOnly ? undefined : window.setInterval(read, 3500)
     document.addEventListener('visibilitychange', read)
     return () => { live = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', read) }
-  }, [owner, refresh, service, onPreviewProgressSynced])
+  }, [owner, refresh, service, onPreviewProgressSynced, historyOnly])
   async function create() {
-    if (busy || !name.trim()) return
+    if (historyOnly || busy || !name.trim()) return
     setBusy(true)
     try { setStatus(service?await service.create(name.trim()):await inviteStatus(owner, name.trim())); setFailed(false); setRefresh(n => n + 1) }
     catch { setFailed(true) } finally { setBusy(false) }
   }
   async function share(message?: string) {
-    if (!status?.inviteId) return
+    if (historyOnly || !status?.inviteId) return
     const url = status.shareUrl??inviteUrl(status.inviteId)
     const title = zh ? status.publicName + '邀请你加入西界' : status.publicName + ' invites you to Elynear'
     const text = message === undefined ? undefined : [title, message.trim()].filter(Boolean).join('\n')
@@ -80,17 +82,19 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
   async function revoke(){if(!service||!status?.inviteId||!status.linkVersion||busy)return;setBusy(true);try{setStatus(await service.revoke(status.inviteId,status.linkVersion));setShareNote('');setManual(false);setTicketOpen(false);setTicketMessage('');setFailed(false)}catch{setFailed(true)}finally{setBusy(false)}}
   const friends = status?.friends ?? []
   const sheet = presentation === 'sheet'
-  const title = zh ? '邀请朋友' : 'Invite friends'
+  const title = historyOnly ? (zh ? '邀请与奖励' : 'Invitations & rewards') : (zh ? '邀请朋友' : 'Invite friends')
   const close = () => { if (!busy) onClose() }
   const content = <section className={sheet ? 'gi-page gi-sheet-layout' : 'gg-overlay gi-page'} role={sheet ? undefined : 'dialog'} aria-modal={sheet ? undefined : true} aria-label={sheet ? undefined : title} onKeyDown={sheet ? undefined : event => {
     if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); close() }
   }}>
     <header className="gg-header"><button ref={back} data-context-close disabled={busy} onClick={close} aria-label={zh ? '返回' : 'Back'}><I.Back /></button><span>{title}</span></header>
     <main className="gg-scroll gi-content">
+      {!historyOnly && <>
       <h1>{zh ? '邀请朋友，得赠礼券' : 'Invite a friend. Share a gift.'}</h1>
       <p className="gi-benefit"><strong>{zh ? '你和朋友各得 1 张基础赠礼券。' : 'You each receive 1 basic gift voucher.'}</strong><span>{zh ? '可寄一件不超过 8 邮资的基础礼物。' : 'Each voucher sends one basic gift worth up to 8 postage.'}</span></p>
       <h2 className="gi-conditions-title">{zh ? '朋友完成这两步后到账' : 'Awarded after your friend completes both steps'}</h2>
       <RewardRules />
+      </>}
       {retryMemoryReward && <div className="gg-error" role="status">
         {zh ? '首段记忆的邀请进度暂未更新。' : 'Your invitation progress for the first memory is awaiting an update.'}
         <button type="button" className="gg-secondary" disabled={retryingMemory} onClick={async () => {
@@ -99,7 +103,8 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
           finally { setRetryingMemory(false) }
         }}>{retryingMemory ? (zh ? '正在重试…' : 'Retrying…') : (zh ? '重试更新进度' : 'Retry progress update')}</button>
       </div>}
-      {status && <div className="gi-share">
+      {status && (!historyOnly || !!status.shareUrl) && <div className="gi-share">
+        {!historyOnly && <>
         {!status.inviteId && <label className="gg-label">{zh ? '邀请中展示的称呼' : 'Your name on the invitation'}
           <input maxLength={32} value={service?.pendingName??name} disabled={busy||!!service?.pendingName} onChange={event => setName(event.target.value)} /></label>}
         <div className="gi-preview"><I.Mail /><div><b>{(status.publicName || name.trim() || '…') + (zh ? '邀请你加入西界' : ' invites you to Elynear')}</b>
@@ -128,23 +133,24 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
           <small className="gg-caption">{zh ? '朋友可以先看风景。留言随分享文字发出，请别写入私人故事。' : 'Your friend can explore first. Your note travels with the link. Leave out private details.'}</small>
           <button type="button" className="gg-secondary" onClick={() => void share(ticketMessage)}>{zh ? '分享这张船票' : 'Share this ticket'}</button>
         </section>}
+        </>}
         {service&&status.inviteId&&<button className="gg-secondary" disabled={busy} onClick={revoke}>{zh?'停止使用此邀请链接':'Stop using this invitation link'}</button>}
         {manual && status.inviteId && <label className="gg-label">{zh ? '复制此链接' : 'Copy this link'}<input readOnly value={status.shareUrl??inviteUrl(status.inviteId)} onFocus={e => e.currentTarget.select()} /></label>}
         {shareNote && <p role="status">{shareNote}</p>}
       </div>}
-      {status ? <details className="gi-records">
+      {status ? <details className="gi-records" open={historyOnly || undefined}>
         <summary><span>{zh ? '邀请记录' : 'Your invitations'}</span><span className="gi-record-count">{friends.length}</span><I.Chevron aria-hidden /></summary>
         <div className="gi-record-content">
-        {!friends.length && <p>{zh ? '朋友从邀请首次加入后，进度会出现在这里。' : 'Progress appears here when a new friend joins.'}</p>}
+        {!friends.length && <p>{historyOnly ? (zh ? '还没有邀请记录。' : 'No invitations yet.') : (zh ? '朋友从邀请首次加入后，进度会出现在这里。' : 'Progress appears here when a new friend joins.')}</p>}
         {friends.map((friend, index) => <div className="gi-entry" key={friend.joinedAt + '-' + index}>
           {friend.memoryAt ? <I.Check /> : <I.Time />}<span><b>{friend.memoryAt ? (zh ? '已保存第一段记忆' : 'First memory saved') : (zh ? '已加入 · 等待第一段记忆' : 'Joined · awaiting a first memory')}</b>
             <small>{new Date(friend.joinedAt).toLocaleDateString(lang)}</small></span></div>)}
         </div>
       </details> : !failed && <p role="status">{zh ? '正在读取邀请…' : 'Loading invitations…'}</p>}
       {stored && !!(status?.rewardedCount??status?.rewards.length) && <button className="gg-secondary gi-reward-action" onClick={onUseReward}>{rewardActionLabel ?? (zh ? '查看我的赠礼券' : 'View my gift vouchers')}</button>}
-      {failed && <div className="gg-error" role="status">{service?.pendingName ? (zh ? '邀请链接暂时还没生成完成，称呼已保留。请点「继续生成邀请」。' : 'The invitation is not finished. Your name is kept; select Continue creating invitation.') : (zh ? '邀请和赠礼券暂时更新不了，进度会保留。请刷新再试。' : 'Invitation and voucher updates are unavailable. Your progress is kept; refresh to try again.')}
+      {failed && <div className="gg-error" role="status">{!historyOnly && service?.pendingName ? (zh ? '邀请链接暂时还没生成完成，称呼已保留。请点「继续生成邀请」。' : 'The invitation is not finished. Your name is kept; select Continue creating invitation.') : (zh ? '邀请和赠礼券暂时更新不了，进度会保留。请刷新再试。' : 'Invitation and voucher updates are unavailable. Your progress is kept; refresh to try again.')}
         <button className="gg-secondary" onClick={() => setRefresh(n => n + 1)}>{zh ? '刷新' : 'Refresh'}</button></div>}
-      <p className="gg-caption">{import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service ? (zh?'生成邀请后，只记录朋友是否首次加入、保存首段记忆和奖励到账进度。双方的故事不会公开。':'Creating an invitation records joining, first-memory and reward progress. Your stories stay private.'):(zh ? '本地体验：以首次使用的浏览器和演示登录身份记录邀请。' : 'Local preview: invitations use a new browser and its local demo login.')}</p>
+      {!historyOnly && <p className="gg-caption">{import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service ? (zh?'生成邀请后，只记录朋友是否首次加入、保存首段记忆和奖励到账进度。双方的故事不会公开。':'Creating an invitation records joining, first-memory and reward progress. Your stories stay private.'):(zh ? '本地体验：以首次使用的浏览器和演示登录身份记录邀请。' : 'Local preview: invitations use a new browser and its local demo login.')}</p>}
     </main>
   </section>
   return sheet ? <ContextSheet label={title} onClose={onClose} closeDisabled={busy} className="gi-context-sheet">{content}</ContextSheet> : content

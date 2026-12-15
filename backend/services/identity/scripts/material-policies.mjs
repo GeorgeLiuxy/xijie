@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { photoReviewNotice } from './photo-review-notice.mjs'
+import { reviewText } from './photo-review-notice.mjs'
 
 // Published as independent permissions. Each text describes only its own data flow.
 const texts = {
@@ -26,6 +26,7 @@ const texts = {
 
 export function prepareMaterialPolicies(config) {
   const { noticeVersion, purposes } = config ?? {}
+  const photoReviewNotice = reviewText(config?.photoReviewMode)
   if (!Number.isSafeInteger(noticeVersion) || noticeVersion < 5 || !purposes || typeof purposes !== 'object' || Array.isArray(purposes) || !Object.keys(purposes).length)
     throw Error('Supply the reviewed privacy notice version and at least one purpose with its current version.')
   const policies = Object.keys(purposes).sort().map(kind => {

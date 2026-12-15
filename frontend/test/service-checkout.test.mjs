@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
-const sources=Object.fromEntries(await Promise.all(['serviceOrders','serviceCheckout'].map(async name=>[name,ts.transpileModule(await readFile(new URL('../src/commerce/'+name+'.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText])))
+const sources=Object.fromEntries(await Promise.all(['serviceOrders','serviceCheckout','freePlay'].map(async name=>[name,ts.transpileModule(await readFile(new URL('../src/commerce/'+name+'.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText])))
 const envelope=(data,meta)=>new Response(JSON.stringify({data,...(meta?{meta}:{})}),{headers:{'Content-Type':'application/json'}})
 const deny=(status,code)=>new Response(JSON.stringify({error:{code}}),{status})
 const context=()=>({accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}})
@@ -17,9 +17,30 @@ async function harness(fetch,store=storage(),production=false,navigator,platform
  const sandbox=vm.createContext({...timers,fetch,crypto:globalThis.crypto,structuredClone,URL,URLSearchParams,AbortController,DOMException,localStorage:store,navigator,
    window: platform ? { Capacitor: { getPlatform: () => platform } } : undefined }),modules={}
  for(const [name,code]of Object.entries(sources))modules[name]=new vm.SourceTextModule(code,{context:sandbox,initializeImportMeta(meta){meta.env={PROD:production}}})
- await modules.serviceCheckout.link(name=>{assert.equal(name,'./serviceOrders');return modules.serviceOrders});await modules.serviceCheckout.evaluate()
+ await modules.serviceCheckout.link(name=>{assert.ok(['./serviceOrders','./freePlay'].includes(name));return modules[name.slice(2)]});await modules.serviceCheckout.evaluate()
  return{api:modules.serviceCheckout.namespace,orders:modules.serviceOrders.namespace,store}
 }
+test('the free Play client cannot fall through to hosted checkout when the native bridge is missing', async () => {
+  const ctx = context(), p = product(), previous = order(p)
+  for (const platform of [undefined, 'web', 'android']) {
+    const reads = []
+    const h = await harness(async (path, init) => {
+      reads.push([path, init.method])
+      return envelope(previous)
+    }, storage(), true, { userAgent: 'Mozilla/5.0 ElynearMarket/global ElynearRelease/free-v1' }, platform)
+    const client = h.api.createCheckoutClient(ctx)
+    assert.equal(client.hostedCheckoutAvailable, false)
+    assert.equal((await client.products()).purchasingEnabled, false)
+    await assert.rejects(client.buy(p), { code: 'PURCHASE_UNAVAILABLE' })
+    await assert.rejects(client.startPayment(previous.orderId), { code: 'PURCHASE_UNAVAILABLE' })
+    assert.equal((await client.read(previous.orderId)).orderId, previous.orderId)
+    assert.deepEqual(reads, [['/v1/orders/' + previous.orderId, 'GET']])
+  }
+  for (const userAgent of ['ElynearMarket/global', 'ElynearRelease/free-v10', 'otherElynearRelease/free-v1']) {
+    const web = await harness(assert.fail, storage(), true, { userAgent })
+    assert.equal(web.api.createCheckoutClient(ctx).hostedCheckoutAvailable, true)
+  }
+})
 test('catalogue uses only configured server items and handles disabled purchasing without demo values',async()=>{
  const ctx=context(),calls=[],p=product('paypal'),h=await harness(async(path,init)=>{calls.push({path,init});return envelope([p],{purchasingEnabled:true})}),client=h.api.createCheckoutClient(ctx)
  assert.equal((await client.products()).data[0].channel,'paypal');assert.equal(calls[0].path,'/v1/products');assert.equal(calls[0].init.method,'GET');assert.equal(calls[0].init.headers['X-Xijie-Expected-Session'],ctx.sessionId)
@@ -152,10 +173,14 @@ test('the original purchase layout distinguishes unavailable/loading and opens o
  let state=[],index=0,hostedCheckoutAvailable=true;const opened=[],h=await harness(async()=>envelope(order())),scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[index<state.length?state[index++]:((index++),v),()=>{}],createCheckoutClient:()=>({hostedCheckoutAvailable}),playOrderNote:h.orders.playOrderNote,OrderServiceError:h.orders.OrderServiceError,validateCheckoutLaunch:h.orders.validateCheckoutLaunch,ContextSheet:'ContextSheet',ServiceOrderHistory:'ServiceOrderHistory',PlayPostage:'PlayPostage',Check:'Check',Clock:'Clock',Stamp:'Stamp',Wallet:'Wallet',WarningCircle:'WarningCircle',X:'X',window:{open:(...args)=>opened.push(args)}}
  scope.usePlayBilling=()=>({client:null,state:{phase:'idle',busy:false}})
  scope.useRefreshAfterCheckout=()=>{}
+ scope.isFreePlayRelease=()=>false
  scope.orderIndicator=value=>value.status
  scope.OrderStatusIcon='OrderStatusIcon'
  const render=vm.runInNewContext(compiled+'\nServiceCheckout',scope),props={context:context(),initialView:'purchase',onClose(){}}
  const tree=values=>{index=0;state=values;return render(props)}
+ scope.isFreePlayRelease=()=>true
+ assert.equal(tree([]).type,'ServiceOrderHistory')
+ scope.isFreePlayRelease=()=>false
  const loading=tree([{kind:'purchase'},[],'',false,false,null,true,'']);assert.match(plain(loading),/正在查询/);assert.doesNotMatch(plain(loading),/购买暂未开放|120|模拟付款/)
  const unavailable=tree([{kind:'purchase'},[],'',false,true,null,false,'']);assert.match(plain(unavailable),/购买暂未开放/);assert.equal(nodes(unavailable).filter(n=>n.type==='button'&&plain(n)==='创建订单').length,0)
  const p=product('paypal'),purchase=tree([{kind:'purchase'},[p],p.id,true,true,null,false,'']);assert.match(plain(purchase),/服务端配置邮资/);assert.match(plain(purchase),/创建订单/);assert.doesNotMatch(plain(purchase),/演示|模拟|Apple 内购/)

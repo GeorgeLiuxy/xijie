@@ -4,12 +4,12 @@ import {createOpenAICompatible} from '@ai-sdk/openai-compatible'
 import {generateText} from 'ai'
 import {uuid} from './contracts.js'
 import type {PersonContext,StorageContext} from './dependencies.js'
-import {GenerationError} from './provider.js'
+import {checkedCompanionReply,GenerationError} from './provider.js'
 import {decodeVirtualWorldContext,type VirtualWorldContext} from './virtual-world.js'
 export type PhotoProvenance={provider:'openai';model:string;responseId:string|null;promptVersion:'person-chat-image-replies-v1'}
 export type PhotoGenerationInput={accountId:string;jobId:string;attemptId:string;authorizationVersion:number;chatImageReplies:StorageContext;photoAuthorizationVersion:number;chatPhotoStorage:StorageContext;storyAuthorizationVersion:number;storyStorage:StorageContext;image:Uint8Array;person:PersonContext;virtualWorld:VirtualWorldContext;signal:AbortSignal}
 export interface PhotoGenerationProvider{generate(input:PhotoGenerationInput):Promise<{text:string;provenance:PhotoProvenance}>}
-export function photoOutput(value:unknown){if(typeof value!=='string')throw new GenerationError('MODEL_INVALID_OUTPUT',true);const text=value.trim();if(!text||[...text].length>4000||text.includes('\0')||/\p{Surrogate}/u.test(text))throw new GenerationError('MODEL_INVALID_OUTPUT',true);return text}
+export function photoOutput(value:unknown){if(typeof value!=='string')throw new GenerationError('MODEL_INVALID_OUTPUT',true);const text=value.trim();if(!text||[...text].length>4000||text.includes('\0')||/\p{Surrogate}/u.test(text))throw new GenerationError('MODEL_INVALID_OUTPUT',true);return checkedCompanionReply(text)}
 export function createPhotoGenerationProvider(options:{fetch?:Parameters<typeof createOpenAICompatible>[0]['fetch']}={}):PhotoGenerationProvider{
  const baseURL=process.env.MODEL_BASE_URL?.trim(),model=configuredTextModel('photo_reply'),apiKey=modelApiKey(),allowed=modelAccountIds()
  

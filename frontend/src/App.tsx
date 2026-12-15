@@ -69,6 +69,7 @@ import { conversationEvents } from './conversationEvents'
 import { finishNativeLaunch } from './mobile/launch'
 import { ContextSheet } from './mobile/ContextSheet'
 import { clearCheckoutReturnParameters } from './commerce/checkoutReturn'
+import { isFreePlayRelease } from './commerce/freePlay'
 import {createAccountProfileClient} from './auth/serviceAccountProfile'
 import {useServiceReminders,reminderText} from './serviceReminders'
 import {useMemoryImports} from './serviceMemoryImports'
@@ -80,6 +81,7 @@ import { GuestJourney, GuestTransfer, GuestTransferOffer, useGuestTransferAvaila
 import { completeGuestPerson } from './guestJournal'
 
 clearCheckoutReturnParameters()
+const freePlay = isFreePlayRelease()
 
 const loadPersonPage = () => import('./person')
 const PersonSpace = deferredPage(() => loadPersonPage().then(module => module.PersonSpace))
@@ -882,6 +884,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setGiftHub(true)
   }
   function openCheckout(view: 'purchase' | 'orders') {
+    if (freePlay && view === 'purchase') return
     checkoutTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     setCheckout(view)
   }
@@ -1476,7 +1479,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 peopleLoad={peopleLoad} onRetryPeople={retryPeople}
                 connection={offline ? 'offline' : peopleLoad === 'ready' && summaryStatus !== 'ready' ? summaryStatus : undefined}
                 onRetrySummaries={() => { setSummaryStatus('retrying'); setSummaryAttempt(n => n + 1) }}
-                giftOwner={draftOwner} onGifts={openGiftHub} onInvite={openInvites}
+                giftOwner={draftOwner} onGifts={openGiftHub} onInvite={freePlay ? undefined : openInvites}
                 onSystem={openSystemInbox} systemCount={giftService ? giftService.totalCount+personReminders.snapshot.notices.length : giftLedger.usedRewards.length}
                 systemPreview={giftService ? personReminders.snapshot.notices[0]&&(!giftService.notifications[0]||Date.parse(personReminders.snapshot.notices[0].createdAt)>Date.parse(giftService.notifications[0].createdAt))?reminderText(personReminders.snapshot.notices[0],isZh(lang)):giftService.notifications[0] ? giftNoticeText(giftService.notifications[0].type, isZh(lang)) : isZh(lang) ? '查看通知' : 'View notices' : undefined}
                 invitePromotion={initialRecommendation === 'invite' ? { unread: canShowRecommendation && recommendation === 'invite', onRead: dismissRecommendation } : undefined}
@@ -1650,10 +1653,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {user && !switchingAccount && deliveryError && !checkout && <button className="absolute bottom-[96px] left-5 right-5 z-[115] rounded-2xl bg-paper px-4 py-3 text-sm text-ink shadow-lg" onClick={() => { setDeliveryError(false); setDeliveryRetry(value => value + 1) }}>{isZh(lang) ? '回礼暂未保存，点这里重试' : 'The return gift was not saved. Tap to retry.'}</button>}
             <Suspense fallback={<div className="absolute inset-0 z-[100] flex items-center justify-center bg-canvas text-ink-soft">正在打开…</div>}>
               <div hidden={hasGiftReturn(route)} inert={!!checkout}>
-                {user && giftHub && <AssetWallet owner={draftOwner} onClose={closeWallet} onPurchase={() => openCheckout('purchase')} onOrders={() => openCheckout('orders')} />}
+                {user && giftHub && <AssetWallet owner={draftOwner} onClose={closeWallet} onPurchase={freePlay ? undefined : () => openCheckout('purchase')} onOrders={() => openCheckout('orders')} />}
               </div>
               {user && systemInbox && <SystemInbox owner={draftOwner} onClose={() => setSystemInbox(false)} onAssets={() => { openGiftHub(); setWalletReturnSystem(true) }} onNavigate={giftService ? navigateGiftNotification : undefined} reminders={personReminders} onReminder={notice=>{const person=people.find(p=>p.serverId===notice.personId);if(person){setSystemInbox(false);openProfile(person.id)}}}/>}
-              {user && invites && <Suspense fallback={<ContextLoading label={isZh(lang) ? '邀请朋友' : 'Invite friends'} onClose={closeInvites} />}><InviteFriends owner={draftOwner} onPreviewProgressSynced={clearSyncedMemoryReward} retryMemoryReward={!serviceMode && pendingMemoryRewardOwner === draftOwner ? registerMemoryReward : undefined} nickname={user.nick} onClose={closeInvites} presentation="sheet" serviceContext={giftContext}
+              {user && invites && <Suspense fallback={<ContextLoading label={freePlay ? isZh(lang) ? '邀请与奖励' : 'Invitations & rewards' : isZh(lang) ? '邀请朋友' : 'Invite friends'} onClose={closeInvites} />}><InviteFriends owner={draftOwner} onPreviewProgressSynced={clearSyncedMemoryReward} retryMemoryReward={!serviceMode && pendingMemoryRewardOwner === draftOwner ? registerMemoryReward : undefined} nickname={user.nick} onClose={closeInvites} presentation="sheet" serviceContext={giftContext}
                 onUseReward={gift ? closeInvites : openGiftHub}
                 rewardActionLabel={gift ? (isZh(lang) ? '返回继续赠礼' : 'Continue choosing a gift') : undefined} /></Suspense>}
               <div hidden={mySpaceOpen || invites || !!incomingGiftId} inert={!!incomingGiftId || invites || !!checkout}>
@@ -1666,7 +1669,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                   giftReturnReceived.current = null
                   if (giftService) setGiftWish({ owner: draftOwner, receipt })
                 }}
-                large={large} onClose={closeGift} onInvite={openInvites} onPurchase={() => openCheckout('purchase')} onVisitSpace={visitGiftSpace} onBackToChat={backToGiftChat} onReceived={showReceivedGift}
+                large={large} onClose={closeGift} onInvite={freePlay ? undefined : openInvites} onPurchase={freePlay ? undefined : () => openCheckout('purchase')} onVisitSpace={visitGiftSpace} onBackToChat={backToGiftChat} onReceived={showReceivedGift}
                 onAdopt={adoptSharedMemory} adopted={giftPerson.memories.flatMap(memory => memory.source?.kind === 'shared' ? [`${memory.source.goalId}:${memory.source.seat}`] : [])} /></Suspense>}
               </div>
               {user && mySpaceOpen && <div className="absolute inset-0 z-[106] bg-canvas" role="dialog" aria-modal="true" inert={!!incomingGiftId} aria-label={isZh(lang) ? '我的空间' : 'My space'}>
@@ -1676,7 +1679,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
               {user && incomingGiftId && <Suspense fallback={<ContextLoading label={isZh(lang) ? '收到的礼物' : 'Received gift'} onClose={closeReceivedGift} />}><ReceivedGiftDetail key={incomingGiftId} owner={draftOwner} id={incomingGiftId}
                 onClose={closeReceivedGift} onVisitSpace={visitMyGiftSpace}
                 onReturnGift={incomingPerson ? () => { const returnId = incomingGiftId; setIncomingGiftId(null); setMySpaceOpen(false); setMySpaceReturnGiftId(null); openGift(incomingPerson.id, { presentation: 'compact' }, returnId) } : undefined}/></Suspense>}
-              {user && checkout && <Suspense fallback={<ContextLoading label={isZh(lang) ? serviceMode ? '购买邮资' : '购买演示' : serviceMode ? 'Buy postage' : 'Purchase preview'} onClose={closeCheckout} />}>
+              {user && checkout && <Suspense fallback={<ContextLoading label={checkout === 'orders' ? isZh(lang) ? '订单记录' : 'Order history' : isZh(lang) ? serviceMode ? '购买邮资' : '购买演示' : serviceMode ? 'Buy postage' : 'Purchase preview'} onClose={closeCheckout} />}>
                 {serviceMode && !giftContext ? <ContextLoading label={isZh(lang) ? '订单记录' : 'Order history'} onClose={closeCheckout} /> : <CheckoutPreview owner={draftOwner} initialView={checkout} onClose={closeCheckout} serviceContext={giftContext} onChanged={() => void giftService?.refresh()} onUnavailable={() => unavailable('购买')} />}
               </Suspense>}
             </Suspense>

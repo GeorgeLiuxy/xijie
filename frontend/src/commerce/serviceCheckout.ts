@@ -1,4 +1,5 @@
 import { checkoutDeadline, createOrdersClient, OrderServiceError, validateOrder, type OrderServiceContext, type OrderView } from './serviceOrders'
+import { isFreePlayRelease } from './freePlay'
 
 export type CheckoutProduct = OrderView['productSnapshot']
 export type CheckoutQuote = { quoteId: string; productSnapshot: CheckoutProduct; quantity: 1; channel: string; pricingSource: 'server_quote'; price: CheckoutProduct['price']; createdAt: string; expiresAt: string }
@@ -24,6 +25,8 @@ function quote(v: CheckoutQuote, product: CheckoutProduct) { validQuote(v); if (
 // Only a normal browser can enter hosted checkout. A partial or failing native
 // bridge must never turn a store build into a browser checkout.
 function checkoutPlatform() {
+  // An unavailable WebView bridge must not turn a free release into a web checkout.
+  if (isFreePlayRelease()) return 'native'
   if (typeof window === 'undefined') return 'web'
   try {
     const bridge = (window as Window & { Capacitor?: { getPlatform?: () => string; isNativePlatform?: () => boolean } }).Capacitor

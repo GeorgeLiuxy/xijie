@@ -27,7 +27,7 @@ def verify(browser, origin):
             return route.continue_()
         calls.append(path)
         if path == "/v1/sessions/current":
-            data = {"id": session, "accountId": account}
+            data = {"id": session, "accountId": account, "expiresAt": "2099-12-10T12:00:00Z"}
         elif path == "/v1/accounts/me":
             data = {"id": account, "displayName": "Ari", "capabilities": {"privateStoryDrafts": available}}
         elif path in ("/v1/worlds", "/v1/persons"):

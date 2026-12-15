@@ -16,6 +16,18 @@ $appOrigin = [Uri]$Origin
 if (-not $appOrigin.IsAbsoluteUri -or $appOrigin.Scheme -ne 'https' -or $appOrigin.UserInfo -or $appOrigin.Query -or $appOrigin.Fragment -or $appOrigin.AbsolutePath -ne '/' -or $appOrigin.IsLoopback) { throw 'Origin must be the public first-party HTTPS app origin, without a path or credentials.' }
 $mobileRoot = $PSScriptRoot
 $repoRoot = Split-Path -Parent $mobileRoot
+$Market = $Market.ToLowerInvariant()
+$userAgent = "ElynearMarket/$Market"
+$googleWebClientId = ''
+if ($Market -eq 'global') {
+    # Android clients have separate signing identities but use the same public
+    # OAuth audience as the main site. This JSON contains no signing material.
+    $googleWebClientId = (Get-Content -LiteralPath (Join-Path $mobileRoot 'android/internal-version.json') -Raw -Encoding utf8 | ConvertFrom-Json).googleWebClientId
+    if ($googleWebClientId -isnot [string] -or $googleWebClientId -cnotmatch '\A[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com\z') {
+        throw 'A valid Google Web Client ID is required for a global release.'
+    }
+    if (-not $Play) { $userAgent += ' ElynearRelease/free-v1' }
+}
 if (-not $Unsigned) {
     # Use the same origin policy as the Play deployment and App Links checks.
     $canonical = & node (Join-Path $repoRoot 'deploy/production/android-links.mjs') origin $Origin
@@ -47,7 +59,6 @@ try {
     $env:ANDROID_USER_HOME=Join-Path $mobileRoot '.android-user-home'; $env:CAP_PUBLISH='false'
     $env:TEMP=Join-Path $mobileRoot '.tmp'; $env:TMP=$env:TEMP
     $env:VITE_XIJIE_AUTH_MODE='service'; $env:XIJIE_IDENTITY_URL=$appOrigin.GetLeftPart([UriPartial]::Authority)
-    $Market = $Market.ToLowerInvariant()
     $env:VITE_XIJIE_MARKET=$Market
     Remove-Item Env:FIGMA_PUBLIC_URL -ErrorAction SilentlyContinue
     if ($Unsigned) { foreach ($name in $signing) { [Environment]::SetEnvironmentVariable($name,$null,'Process') } }
@@ -55,7 +66,7 @@ try {
     try { & node node_modules/vite/bin/vite.js build --mode production --outDir $webOutput 2>&1 | Tee-Object -FilePath (Join-Path $mobileRoot 'artifacts/build-release-web.log'); if ($LASTEXITCODE -ne 0) { throw 'Service frontend build failed.' } } finally { Pop-Location }
     $public=Join-Path $assets 'public'; New-Item -ItemType Directory -Force -Path $public | Out-Null
     Get-ChildItem -LiteralPath $webOutput -Force | Copy-Item -Destination $public -Recurse -Force
-    @{'appId'='app.elysium.xijie';'appName'='西界';'webDir'='public';'loggingBehavior'='none';'android'=@{'allowMixedContent'=$false;'webContentsDebuggingEnabled'=$false;'appendUserAgent'="ElynearMarket/$Market"};'includePlugins'=@();'server'=@{'url'=$appOrigin.GetLeftPart([UriPartial]::Authority);'errorPath'='release-offline.html'}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $assets 'capacitor.config.json') -Encoding utf8NoBOM
+    @{'appId'='app.elysium.xijie';'appName'='西界';'webDir'='public';'loggingBehavior'='none';'android'=@{'allowMixedContent'=$false;'webContentsDebuggingEnabled'=$false;'appendUserAgent'=$userAgent};'includePlugins'=@();'server'=@{'url'=$appOrigin.GetLeftPart([UriPartial]::Authority);'errorPath'='release-offline.html'}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $assets 'capacitor.config.json') -Encoding utf8NoBOM
     '[]' | Set-Content -LiteralPath (Join-Path $assets 'capacitor.plugins.json') -Encoding utf8NoBOM
     # The offline page is served from Capacitor's local origin. A relative retry
     # would open local assets instead of reconnecting to the configured service.
@@ -66,6 +77,7 @@ try {
     Push-Location (Join-Path $mobileRoot 'android')
     try {
         $buildArgs=@('--no-daemon','--console=plain','--max-workers=2','-PxijieRelease=true',"-PxijieVersionCode=$VersionCode","-PxijieVersionName=$VersionName","-PxijieReleaseAssetsDir=$($assets.Replace('\','/'))",':app:assembleRelease',':app:bundleRelease')
+        $buildArgs=@("-PxijieGoogleWebClientId=$googleWebClientId")+$buildArgs
         if ($Play) { $buildArgs=@('-PxijiePlay=true')+$buildArgs }
         if ($WechatAppId) { $buildArgs=@("-PxijieWechatAppId=$WechatAppId")+$buildArgs }
         if ($Offline) { $buildArgs=@('--offline')+$buildArgs }
@@ -76,8 +88,19 @@ try {
     $label=if($Unsigned){'unsigned'}else{'signed'}
     if ($Play) { $label="play-$label" }
     if ($Market -eq 'mainland') { $label="mainland-$label" }
-    Copy-Item -LiteralPath (Join-Path $mobileRoot "android/app/build/outputs/apk/release/$apkName") -Destination (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk") -Force
-    Copy-Item -LiteralPath (Join-Path $mobileRoot 'android/app/build/outputs/bundle/release/app-release.aab') -Destination (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.aab") -Force
-    Get-FileHash -LiteralPath (Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk") -Algorithm SHA256
+    $apk = Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk"
+    $aab = Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.aab"
+    Copy-Item -LiteralPath (Join-Path $mobileRoot "android/app/build/outputs/apk/release/$apkName") -Destination $apk -Force
+    Copy-Item -LiteralPath (Join-Path $mobileRoot 'android/app/build/outputs/bundle/release/app-release.aab') -Destination $aab -Force
+    $checks = @($apk, '--aab', $aab, '--origin', $appOrigin.GetLeftPart([UriPartial]::Authority),
+                '--version-code', $VersionCode, '--version-name', $VersionName, '--market', $Market, '--web-root', $webOutput)
+    if ($Play) { $checks += '--play' }
+    if (-not $Unsigned) {
+        $checks += '--signed'
+        if ($env:XIJIE_ANDROID_UPLOAD_CERT_SHA256) { $checks += @('--upload-cert-sha256', $env:XIJIE_ANDROID_UPLOAD_CERT_SHA256) }
+    }
+    & python -B -X utf8 (Join-Path $mobileRoot 'verify-release.py') @checks
+    if ($LASTEXITCODE -ne 0) { throw 'Release package verification failed. Do not distribute these files.' }
+    Get-FileHash -LiteralPath $apk,$aab -Algorithm SHA256
     Write-Output "Release package built ($label). HTTPS service reachability, real device paths and distribution signatures require separate verification."
 } finally { foreach ($name in ($names+$signing)) { [Environment]::SetEnvironmentVariable($name,$before[$name],'Process') } }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { Sheet } from '../ui'
 import { currentPrivacyNotice } from './currentPrivacyNotice'
+import { isFreePlayRelease } from '../commerce/freePlay'
 import { ActivitySetting } from '../operations/ActivitySetting'
 
 export type LoginDocumentKind = 'terms' | 'privacy' | 'ai'
@@ -88,6 +89,9 @@ function DocumentContent({ kind, document, onGuest }: {
   const { result, retry } = document
   const content = useRef<HTMLDivElement>(null)
   return <div ref={content} role="region" aria-label={zh ? '文件正文' : 'Document text'} tabIndex={0}>
+      {kind === 'terms' && isFreePlayRelease() && <p className="mb-3 font-medium">
+        {zh ? '此 Google Play 版本仅供年满 18 岁的用户使用。其他版本的监护人同意条款不适用于此版本。' : 'This Google Play edition is for adults aged 18 or older. Guardian consent for other editions does not grant access to this edition.'}
+      </p>}
       {kind === 'ai' ? <p>{t('ai.body')}</p>
         : result.status === 'ready' ? kind === 'terms' ? <TermsBody body={result.body} /> : <p className="whitespace-pre-wrap text-[15px] leading-relaxed [overflow-wrap:anywhere]">{result.body}</p>
         : result.status === 'missing' ? <p role="status">{zh ? '当前版本未提供这份服务条款的正文。' : 'The Terms of Service are unavailable in this version.'}</p>

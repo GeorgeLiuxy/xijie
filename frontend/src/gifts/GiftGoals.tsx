@@ -10,6 +10,7 @@ import './goals.css'
 import { claimGoalReward, GoalError, goalRequest, getGiftGoal, goalUrl } from './client'
 import {createAlbum,readAlbum,contributeAlbum,withdrawAlbum,adoptAlbum,closeAlbum,claimAlbum,albumPending,albumCreateKey,albumContributionKey,reviewAlbum,pendingAlbumReviews,retireRejectedAlbumReview,type AlbumReviewSnapshot,AlbumError} from '../serviceAlbums'
 import type {ReferralContext} from '../serviceReferrals'
+import { isFreePlayRelease } from '../commerce/freePlay'
 export { getGiftGoal, goalUrl } from './client'
 const GiftGoalScene=lazy(()=>import('./GiftGoalScene').then(m=>({default:m.GiftGoalScene})))
 
@@ -84,7 +85,7 @@ function ScopedGoalComposer({ target, onClose, onCreated, initialKind = 'flight'
   }, [])
 
   async function publish() {
-    if (lock.current || !name.trim() || !message.trim()) return
+    if (isFreePlayRelease() || lock.current || !name.trim() || !message.trim()) return
     const payload = { kind, world: target.world, name: name.trim(), message: message.trim() }
     const fingerprint = JSON.stringify(payload)
     if (request.current.fingerprint !== fingerprint) request.current = { id: crypto.randomUUID(), fingerprint }
@@ -151,6 +152,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
 }) {
   const { lang } = useI18n(), zh = isZh(lang)
   const reports=useContentReports()
+  const historyOnly = isFreePlayRelease()
   const service=import.meta.env.VITE_XIJIE_AUTH_MODE==='service'
   const lifetime=useRef<AbortController|undefined>(undefined),autoClaimed=useRef(false),mutationEpoch=useRef(0),reviewScope=useRef('')
   const viewKey=JSON.stringify([id,serviceContext?.accountId,serviceContext?.sessionId]);reviewScope.current=viewKey
@@ -189,7 +191,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
       }
     }
     void read()
-    const timer = window.setInterval(() => { if (!document.hidden) void read() }, 1500)
+    const timer = window.setInterval(() => { if (!document.hidden) void read() }, historyOnly ? 30000 : 1500)
     const focus = () => { if (!document.hidden) void read() }
     const restricted = () => {
       if (!service || !serviceContext || lock.current) return
@@ -202,7 +204,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
     document.addEventListener('visibilitychange', focus)
     window.addEventListener('xijie:reported-contribution-hidden', restricted)
     return () => { live = false;controller.abort(); window.clearInterval(timer); document.removeEventListener('visibilitychange', focus); window.removeEventListener('xijie:reported-contribution-hidden', restricted) }
-  }, [id, retry,serviceContext?.sessionId,serviceContext?.accountId])
+  }, [id, retry,serviceContext?.sessionId,serviceContext?.accountId,historyOnly])
 
   useEffect(() => {
     const token = goal?.rewardToken
@@ -238,7 +240,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
   const remaining = goal ? Math.max(0, goal.target - goal.current) : 0
 
   async function help() {
-    if (lock.current || !goal?.canHelp || !contributionText) return
+    if (historyOnly || lock.current || !goal?.canHelp || !contributionText) return
     lock.current = true; setBusy(true); setNotice('')
     try {
       const next = service?await contributeAlbum(id,contributionText,lifetime.current?.signal,viewer):await goalRequest<GiftGoal>(encodeURIComponent(id) + '/help', { text: contributionText })
@@ -261,7 +263,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
   }
 
   async function share() {
-    if (!goal||goal.album&&!goal.album.url) return
+    if (historyOnly || !goal||goal.album&&!goal.album.url) return
     const detail = goal.album?goal.message:goal.completed
       ? (zh ? `${publicTitle(goal, true)}已完成，一起看看大家的贡献。` : `${publicTitle(goal, false)} is complete. See what everyone added.`)
       : (zh ? `${goal.message}\n还差 ${remaining} ${unit}，你的这次参与会增加 ${amount} ${unit}。` : `${goal.message}\n${remaining} ${unit} remaining. Your contribution adds ${amount}.`)
@@ -295,7 +297,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
     <section className="gg-hero gg-hero-interactive">
       <Suspense fallback={<div style={{height:220}}/>}><GiftGoalScene kind={goal.kind} current={goal.current} target={goal.target} parts={goal.parts} world={goal.world}/></Suspense>
       <div className="gg-hero-caption">
-      <small>{goal.isOwner ? (zh ? '你发起的共同心愿' : 'Your shared wish') : (zh ? '一份邀请，等你的那一份心意' : 'An invitation to add something of your own')}</small>
+      <small>{goal.isOwner ? (zh ? '你发起的共同心愿' : 'Your shared wish') : historyOnly ? (zh ? '共同心愿' : 'Shared wish') : (zh ? '一份邀请，等你的那一份心意' : 'An invitation to add something of your own')}</small>
       <h1>{goal.album?.status==='closed'?(zh?'这张邀请已关闭':'This invitation is closed'):publicTitle(goal, zh)}</h1>{!service&&<span>{destination(goal.world, lang).place}</span>}
       </div>
     </section>
@@ -311,7 +313,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
             : <div className="gg-fuel" role="progressbar" aria-label={zh ? '补给进度' : 'Fuel progress'} aria-valuenow={goal.current} aria-valuemin={0} aria-valuemax={goal.target}>{Array.from({ length: goal.target }, (_, index) => <i key={index} data-done={index < goal.current} />)}</div>}
         <p className="gg-rule">{goal.kind === 'flight' ? (zh ? '发起人已投入 4 份，每位同行者固定补给 2 份。' : 'The sender contributes 4. Each traveller adds exactly 2.') : goal.kind === 'home' ? (zh ? '每位同行者添一个部件，完成后保留每一份贡献。' : 'Each traveller adds one part. The finished work keeps every contribution.') : (zh ? '每位同行者留一段回忆，一起做成一份可回看的故事集。' : 'Each traveller adds a memory to a book you can revisit.')}</p>
       </section>
-      {goal.canHelp && <form className="gg-help" onSubmit={event => { event.preventDefault(); void help() }}>
+      {!historyOnly && goal.canHelp && <form className="gg-help" onSubmit={event => { event.preventDefault(); void help() }}>
         {service&&<p className="gg-caption">{zh?'只有你和发起人能看到投稿。提交后，发起人可在审核通过后把它收进 TA 的记忆；TA 今后的 AI 回应可能提到这段内容。你可在此撤回投稿，并停止后续使用。':'Only you and the sender can read your contribution. After approval, the sender may save it to the character’s memories, and future AI replies may mention it. You can withdraw your contribution and stop future use here.'}</p>}
         <label className="gg-label">{goal.kind === 'album' ? (zh ? '你记得的那一段' : 'The part you remember') : (zh ? '捎上的祝愿（可改写）' : 'Your enclosed wish (optional)')}
           <textarea value={enteredText} maxLength={120} onChange={event => setText(event.target.value)} placeholder={goal.kind === 'album' ? (zh ? '那时，我们一起……' : 'I remember when we…') : defaultText} disabled={busy||!!contributionIntent} />
@@ -324,9 +326,11 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
         <p>{service?(rewardStored?(zh?'基础赠礼券已到账，可以用来寄一件基础礼物。':'Your basic gift voucher has arrived. Use it to send one eligible gift.'):(zh?'这次投稿已通过审核，可以领取一张基础赠礼券。':'Your contribution has been approved. You can collect one basic gift voucher.')):rewardStored ? (zh ? '回程邮资已存入你的背包。' : 'Return postage is in your backpack.') : (zh ? '这次帮助已记入，一份基础回程邮资已为你保留。' : 'Your contribution is recorded and one basic return postage is reserved.')}</p>
         {owner ? <button className="gg-primary" onClick={onClose}>{zh ? '回去挑一件自己的礼物' : 'Choose a gift of my own'}</button> : <button className="gg-primary" onClick={service && rewardStored ? onClose : claim}>{service ? rewardStored ? (zh ? '去挑礼物' : 'Choose a gift') : (zh ? '领取赠礼券' : 'Collect gift voucher') : (zh ? '用回程邮资挑礼物' : 'Use my return postage')}</button>}
       </section>}
+      {!historyOnly && <>
       {goal.isOwner && goal.album?.status!=='closed' && <div className="gg-owner-note"><I.Keep /><p>{goal.completed ? (zh ? '共同成果与每一份贡献已保存在这张邀请里。' : 'The shared result and every contribution are saved here.') : (zh ? '你的第一份投入已记入。把邀请交给愿意一起完成它的人。' : 'Your first contribution is recorded. Invite someone to help complete it.')}</p></div>}
       <button disabled={!!goal.album&&!goal.album.url} className={goal.isOwner && !goal.completed ? 'gg-primary' : 'gg-secondary'} onClick={share}>{goal.completed ? (zh ? '分享这份共同成果' : 'Share the result') : (zh ? '把邀请递给下一位' : 'Pass the invitation on')}</button>
       {manualShare && <label className="gg-label">{zh ? '复制邀请地址' : 'Copy invitation link'}<input readOnly value={goal.album?.url??goalUrl(id)} onFocus={event => event.target.select()} /></label>}
+      </>}
       {serviceContext&&goal.album?.url&&<button disabled={busy} className="gg-secondary" onClick={closePublic}>{zh?'关闭这张公开邀请':'Close this public invitation'}</button>}
       {goal.album?.ownContribution&&goal.album.ownContribution.status!=='withdrawn'&&<button disabled={busy} className="gg-secondary" onClick={withdraw}>{zh?'撤回我的投稿及后续使用':'Withdraw my contribution and future use'}</button>}
       <p className="gg-notice" role="status">{notice || (failed ? (zh ? '暂时连接不上，正在重新加载进度。' : 'Connection lost. Reloading the shared progress.') : '')}</p>

@@ -9,10 +9,25 @@ const response=data=>new Response(JSON.stringify({data}),{headers:{'Content-Type
 const deny=(status,code)=>new Response(JSON.stringify({error:{code}}),{status})
 const link=()=>({id:randomUUID(),publicName:'分享用称呼',url:'http://localhost/invite/'+'a'.repeat(43),status:'active',version:1,createdAt:new Date().toISOString()})
 const status=link=>({link,records:[],receivedRewardCount:0})
-async function harness(fetch,storage=new Map()){
+async function harness(fetch,storage=new Map(),free=false){
  const context=vm.createContext({fetch,crypto:globalThis.crypto,URL,DOMException,AbortController,location:{origin:'http://localhost'},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
- const module=new vm.SourceTextModule(code,{context});await module.link(()=>{throw Error('Unexpected runtime import')});await module.evaluate();return {api:module.namespace,storage}
+ const module=new vm.SourceTextModule(code,{context});await module.link(name=>{
+   assert.equal(name,'./commerce/freePlay')
+   return new vm.SyntheticModule(['isFreePlayRelease'],function(){this.setExport('isFreePlayRelease',()=>free)},{context})
+ });await module.evaluate();return {api:module.namespace,storage}
 }
+test('free Play never creates an invitation and preserves viewing and revoking a previous one',async()=>{
+ const calls=[],v=link(),ctx={accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized:assert.fail}
+ const h=await harness(async(path,init)=>{
+   calls.push([path,init.method])
+   return response(status(calls.length===1?v:null))
+ },new Map(),true),client=h.api.createReferralClient(ctx)
+ await assert.rejects(client.create('朋友'),{code:'FEATURE_DISABLED'})
+ assert.equal(h.storage.size,0)
+ assert.equal((await client.status()).inviteId,v.id)
+ assert.equal((await client.revoke(v.id,v.version)).inviteId,null)
+ assert.deepEqual(calls,[['/v1/referrals','GET'],['/v1/referrals/links/'+v.id+'/revoke','POST'],['/v1/referrals','GET']])
+})
 test('unknown create result freezes its name and key across reopening without preview rewards',async()=>{
  const value=link(),calls=[],storage=new Map(),ctx={accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}}
  let posted=0

@@ -3,6 +3,7 @@ package app.elysium.figma.dev;
 import android.app.Activity;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.view.Window;
@@ -16,6 +17,21 @@ import java.net.URISyntaxException;
 
 @CapacitorPlugin(name = "WindowSurface")
 public class WindowSurfacePlugin extends Plugin {
+    private Integer pageColor;
+
+    @Override
+    protected void handleOnConfigurationChanged(Configuration config) {
+        // Capacitor restores the launch window color while reapplying system bar
+        // styles. Wait until all plugins have run, then restore the current page.
+        Activity activity = getActivity();
+        if (activity == null || pageColor == null) return;
+        activity.getWindow().getDecorView().post(() -> {
+            if (!activity.isFinishing() && !activity.isDestroyed()) {
+                activity.getWindow().getDecorView().setBackgroundColor(pageColor);
+            }
+        });
+    }
+
     static boolean trustedPage(String server, String page, boolean debug) {
         if (server == null || page == null) return false;
         try {
@@ -97,6 +113,7 @@ public class WindowSurfacePlugin extends Plugin {
                 return;
             }
             Window window = activity.getWindow();
+            pageColor = surfaceColor;
             window.getDecorView().setBackgroundColor(surfaceColor);
             if (Build.VERSION.SDK_INT < 35) {
                 window.setStatusBarColor(surfaceColor);

@@ -5,7 +5,7 @@ import {createOpenAICompatible} from '@ai-sdk/openai-compatible'
 import {uuid,type Message} from './contracts.js'
 import type {PersonContext,StorageContext,MemoryContext,AutomaticMemoryContext} from './dependencies.js'
 import {decodeVirtualWorldContext,type VirtualWorldContext} from './virtual-world.js'
-import {GenerationError} from './provider.js'
+import {checkedCompanionReply,GenerationError} from './provider.js'
 
 export type GatherProvenance={provider:'openai';model:string;responseId:string|null;promptVersion:'person-gather-replies-v1'}
 export type GatherGenerationInput={
@@ -21,7 +21,7 @@ const sourceChanged=()=>new GenerationError('GATHER_CONTEXT_CHANGED',false,true)
 export function gatherOutput(value:string){
  const result=value.trim()
  if(!text(result,4000,true))throw new GenerationError('MODEL_INVALID_OUTPUT',true)
- return result
+ return checkedCompanionReply(result)
 }
 
 function privateMemories(input:GatherGenerationInput){

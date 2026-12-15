@@ -5,7 +5,7 @@ import {createOpenAICompatible} from '@ai-sdk/openai-compatible'
 import {uuid} from './contracts.js'
 import type {PersonContext,StorageContext} from './dependencies.js'
 import {decodeVirtualWorldContext,type VirtualWorldContext} from './virtual-world.js'
-import {GenerationError} from './provider.js'
+import {checkedCompanionReply,GenerationError} from './provider.js'
 
 export type LetterProvenance={provider:'openai';model:string;responseId:string|null;promptVersion:'person-letter-replies-v1'}
 export type LetterGenerationInput={accountId:string;jobId:string;attemptId:string;letterReplies:StorageContext;authorizationVersion:number;letter:{id:string;body:string;version:number};person:PersonContext;virtualWorld:VirtualWorldContext;signal:AbortSignal}
@@ -13,7 +13,7 @@ export interface LetterGenerationProvider{generate(input:LetterGenerationInput):
 export function letterOutput(value:string){
  const text=value.trim()
  if(!text||[...text].length>4000||text.includes('\0')||/\p{Surrogate}/u.test(text))throw new GenerationError('MODEL_INVALID_OUTPUT',true)
- return text
+ return checkedCompanionReply(text)
 }
 export function createLetterGenerationProvider(options:{fetch?:Parameters<typeof createOpenAICompatible>[0]['fetch']}={}):LetterGenerationProvider{
  const baseURL=process.env.MODEL_BASE_URL?.trim(),model=configuredTextModel('letter_reply'),apiKey=modelApiKey()
