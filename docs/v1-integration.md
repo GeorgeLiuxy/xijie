@@ -2,6 +2,12 @@
 
 2026 年 12 月 15 日。沿用同一包名和主站来源，构建 3 更新启动与初次相见动效，构建 4 更新英文底栏为 Chats、Moments、Discover、Me，构建 5 增加私人照片本机预览，构建 6 增加私聊分段显示与打断。
 
+## Google Play 免费候选 · 1.0.0（20261215）
+
+12 月 15 日 13:55（北京时间），主站完成身份库 [051](../backend/services/identity/db/051_account_deletion_entry.sql)、身份服务、会话回复保护、文字进程与网页切换。网页入口 SHA-256 为 `e8aad4b27872c2ee3d91eeaa75e77522a395662c8b743cdc980332b1bfc44e37`，与签名 AAB 对应的网页一致。原内测构建的内置网页摘要保留在下方作为历史记录。先前部署的会话库 026 至 028 保持不变。
+
+Google Play 沿用已登记的 `app.elysium.xijie`。签名 AAB 的 SHA-256 为 `aad6212eccc7b8273850703c8791f7c656e839c8a2c3a48742a5b918b56dae0c`。此候选未包含 Billing 或 FCM。主站已有的自愿订阅推送服务保持运行。原内测包和商店包的应用 ID 不同，无法原地升级。在 Play 正式分发签名与数据迁移核实前，保留 Pixel 8 上的原内测包及资料。详见[首发核对单](play-v1-review.md)。
+
 ## 构建 9 · Android 私聊系统通知
 
 沿用 `app.elysium.figma.dev`、原签名与主站，版本 `1.0.0-internal.9`，网页修订号 `v1.0.0-b9`。保留构建 8 的本机历史、照片缓存和前台会话事件流。Google 登录、照片审核及授权策略不变。主站已发布，Pixel 8 从构建 6 同签名原位升级，保留首次安装时间和数据目录。未替换分发目录中原有的 APK。
@@ -89,7 +95,7 @@ Pixel 8 从构建 4 原地升级到 `1.0.0-internal.6`，签名和装机包摘�
 
 ## 发布顺序与验收边界
 
-1. 保留已执行的身份库 037 和会话库 018。先在备份和测试库上核对新增的 [身份库 051](../backend/services/identity/db/051_account_deletion_entry.sql) 与 [会话库 026](../backend/services/conversations/db/026_chat_voice_messages.sql)，再分别部署相应服务，最后发布同版网页和移动端。仅合并代码不会执行生产迁移。
+1. 身份库已应用至 051，会话库已应用至 028。复核生产迁移登记后再部署相应服务、同版网页和移动端。保留数据库备份与回滚演练，避免重复应用历史迁移。
 2. [原声与主动转写](../deploy/voice-transcription/README.md) 分开控制。先核对授权、存储、删除、导出、访问范围与同机识别进程，验证失败时保留输入。仅在验收通过后开启对应客户端入口。
 3. 按 [Android 主站登录核对步骤](../deploy/production/android-internal/README.md) 复核 Google 登记、系统账号选择、浏览器回跳和已有账号关联。Google Cloud 改绑会使旧试验包失去原生登录，不能由 Git 合并代替。
 4. 按 [移动端版本规则](../mobile/README.md) 使用 `--verify-only` 先验证候选。分发后才更新 `published`。真实账号、真机麦克风与播放、模型长期效果和 iOS 签名包仍需各自验收。
