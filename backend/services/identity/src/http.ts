@@ -721,6 +721,25 @@ class InternalIdentityController {
     }
   }
 
+  @Post('conversations/push-session')
+  @HttpCode(200)
+  async pushSession(@Req() request: Request, @Body() body: unknown) {
+    const expected = this.config.conversationsServiceToken
+    if (!expected || request.get('Origin') !== undefined || request.get('Sec-Fetch-Site') !== undefined ||
+        request.get('Cookie') !== undefined || Object.keys(request.query).length) {
+      throw new ApiError(404, 'NOT_FOUND', 'This endpoint was not found.')
+    }
+    const candidate = /^Bearer ([0-9a-f]{64})$/i.exec(request.get('Authorization') || '')?.[1]
+    if (!candidate || !timingSafeEqual(Buffer.from(candidate, 'hex'), Buffer.from(expected, 'hex'))) {
+      throw new ApiError(403, 'FORBIDDEN', 'The calling service is not authorized.')
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 2 ||
+        !('accountId' in body) || typeof body.accountId !== 'string' || !UUID.test(body.accountId) ||
+        !('sessionId' in body) || typeof body.sessionId !== 'string' || !UUID.test(body.sessionId)) throw invalid()
+    const active = await this.store.pushSessionActive(body.accountId.toLowerCase(), body.sessionId.toLowerCase())
+    return { data: { active } }
+  }
+
   private giftsReferrals(request:Request){
     const expected=this.config.giftsServiceToken,candidate=/^Bearer ([0-9a-f]{64})$/i.exec(request.get('Authorization')||'')?.[1]
     if(!expected||!this.referrals)throw new ReferralError(403,'FEATURE_DISABLED')

@@ -205,6 +205,44 @@
 .me-preferences { display: grid; gap: 13px; }
 .me-preferences section > div { border: 1px solid var(--color-line); border-radius: 14px; background: var(--color-paper); }
 .me-preferences [role='switch'] + [role='switch'] { border-top: 1px solid var(--color-line); }
+.me-push { grid-template-columns: minmax(0, 1fr); font-size: 14px; overflow-wrap: anywhere; }
+.me-push p { color: var(--color-ink-soft); line-height: 1.6; }
+.me-push [role='alert'] { color: var(--color-sun-deep); }
+.me-push-state { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.me-push-state button { flex: none; max-width: 45%; }
+.me-push-fields { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.me-push-hours { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 0 16px 14px; }
+.me-push-hours .me-field { align-content: end; gap: 5px; color: var(--color-ink-soft); font-size: 13px; }
+.me-push-hours input { min-width: 0; padding-inline: 8px; background: var(--color-canvas); }
+.night .me-push-hours input { color-scheme: dark; }
+.me-push-hours p { grid-column: 1 / -1; }
+.me-push summary {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding: 8px 16px;
+  gap: 10px;
+  font-size: 15.5px;
+  cursor: pointer;
+}
+.me-push summary::-webkit-details-marker { display: none; }
+.me-push summary span { margin-inline-start: auto; color: var(--color-muted); font-size: 13px; }
+.me-push summary svg { width: 14px; height: 14px; flex: none; color: var(--color-ink-soft); }
+.me-push details[open] summary { border-bottom: 1px solid var(--color-line); }
+.me-push details[open] summary svg { transform: rotate(90deg); }
+.me-push-actions:not(:empty) {
+  position: sticky;
+  bottom: 0;
+  display: grid;
+  gap: 8px;
+  padding: 8px 0;
+  background: var(--color-canvas);
+}
+.me-push [role='switch'] { scroll-margin-block: 54px 64px; }
+@container account (max-width: 330px) {
+  .me-push-hours { padding-inline: 10px; gap: 6px; }
+  .me-push-hours input { padding-inline: 4px; }
+}
 .me-reading { color: var(--color-ink-soft); font-size: 14px; line-height: 1.65; }
 .me-reading h3 { color: var(--color-ink); font-weight: 600; }
 .me-reading p { margin: 3px 0 12px; }

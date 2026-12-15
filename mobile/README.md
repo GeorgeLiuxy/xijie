@@ -20,7 +20,7 @@ python -B mobile/build-internal.py --jdk "$env:JAVA_HOME" --sdk "$env:ANDROID_HO
 
 默认构建 `global` 市场的服务模式网页，开启运营统计与投放，随后组装并核验 APK。脚本仅在核验通过后替换同名产物，打印 APK 和网页入口的 SHA-256，不连接手机或部署主站。Gradle 缓存齐全时可加 `--offline`。合并验收时加 `--verify-only`，构建并校验候选包，保留 artifacts 里的已发 APK。保留 Python 断言，不使用 `-O`。
 
-- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.0`，候选 `versionCode` 为 `8`，网页修订号自动生成为 `v1.0.0-b8`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
+- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.0`，候选 `versionCode` 为 `9`，网页修订号自动生成为 `v1.0.0-b9`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
 - 如需复用已构建的网页，用 `--web-root` 指向同一市场、同一修订号的完整服务模式产物。核对打包入口与待部署网页的哈希。单独更新线上网页不会更新已安装的首屏。
 - 仅在明确需要大陆市场时使用 `--market mainland`，输出 `elynear-v1-mainland-internal.apk`。该变体不写入 Google Web 客户端 ID，与默认包共用包名和签名，无法作为另一款应用并装。
 
@@ -80,7 +80,22 @@ Android 构建 8 在同一登录校验下增加加密 SQLite 缓存。聊天和�
 
 - 私聊只保存打开过的、服务端确认可见的普通文字。默认最近一页 50 条，翻看更多后最多保留最近 150 条。每人最多 512 KiB，总计最多 64 个会话、12 MiB，写入 14 天后过期。旧窗口用新读取的窗口替换。离线阅读不会标记已读，开启隐藏摘要时离线详情也隐藏文字。
 - 私照和缩略图每次展示前仍申请服务器读取授权。内存最多 48 项、12 MiB、10 分钟。Android 原生缓存最多 256 项、48 MiB、48 小时，每项上限 1 MiB。缩略图最长边 768 像素，原图另存。超过单项上限时仍可在线读取。所有记录还受会话有效期限制。
-- 前台有一条[会话事件流](../backend/services/conversations/README.md#前台会话变化)。健康连接下，空闲聊天和会话列表每 90 秒核对一次，生成中、等待回执或审核时可加快。退后台关闭连接，断线和重连补读，旧服务自动回退到原刷新路径。进程退出后不接收系统推送。
+- 前台有一条[会话事件流](../backend/services/conversations/README.md#前台会话变化)。健康连接下，空闲聊天和会话列表每 90 秒核对一次，生成中、等待回执或审核时可加快。退后台关闭连接，断线和重连补读，旧服务自动回退到原刷新路径。
+
+### 构建 9 的 Android 私聊通知
+
+全球版沿用 `app.elysium.figma.dev`、原登录项目和签名。构建前在当前进程设置 `XIJIE_FIREBASE_CONFIG`，指向 Firebase 下载的 Android 客户端 `google-services.json`。本机可使用下面的命令。应用服务账号文件只能交给后端发送进程。
+
+```powershell
+$env:XIJIE_FIREBASE_CONFIG = Join-Path $env:LOCALAPPDATA 'Elynear\Android\google-services.json'
+python -B mobile/build-internal.py --jdk "$env:JAVA_HOME" --sdk "$env:ANDROID_HOME" --verify-only
+```
+
+未设置该变量时，应用没有推送 SDK、通知权限、通知设置入口和接收服务。单独验包时也应使用相同配置或显式指定 `--push`。不同包名需分别登记，当前内测客户端配置不能用于上架包名。生成的 APK 包含客户端所需的公开标识，原始 JSON 和后端私钥不应出现在包内或 Git 中。
+
+先完成[服务端配置](../deploy/production/README.md)，测试手机需具备可用的 Google Play 服务。登录后在「我 → 消息通知」手动开启，首次默认 22:00 至次日 08:00 免打扰，可调整或关闭，也可以按人物静音。前台仍用事件流，后台只显示通用提醒，点开后校验当前会话及目标消息。换号、退出或撤销授权后不应再打开旧聊天。关闭通知后先在本机停用，若服务端未确认需联网重试。
+
+实测时先确认普通未读私聊可以触发通知，再把应用切到后台，使用 `adb shell am kill app.elysium.figma.dev` 模拟可回收的后台进程，确认进程消失后再触发回复，验证通知和点击定位。系统设置里的「强行停止」会使应用进入停止状态，需要重新打开，不能用来代替进程回收测试。还应分别验证拒绝权限、静音、已读、重新登录、离线后重连及无 Google Play 服务的降级行为。
 
 验收时分别用未登录和已同步账号，在飞行模式下强停应用后重开，再恢复网络。另测网络连接正常但接口超时、返回 503、401、切换账号和隐藏消息摘要。前端受控验证命令为 `python frontend/test/visual/verify_offline_startup.py dist`，需先生成服务模式构建。登录回跳、系统返回、相机、键盘和购买依赖平台实现，需在两端分别验收。比如当前 iOS 支持查看订单，购买仍显示暂未开放。跨设备数据用正式服务的同一测试账号验证：一端发一条消息，另一端重新打开同一对话，核对消息内容与条数。本机演示账号、草稿与演示回复只用于本机体验。
 

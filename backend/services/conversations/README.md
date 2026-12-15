@@ -135,6 +135,27 @@ node --env-file=.env.local dist/worker.js
 
 ## 本轮接口
 
+### Android 私聊回复系统通知
+
+默认关闭。先为 Identity 部署仅允许 Conversations 服务调用的 `POST /internal/v1/conversations/push-session`，再给 Conversations 应用 `028_chat_push.sql`。API 和 Worker 的 `FCM_ENABLED=true` 与 `XIJIE_PUSH_TOKEN_KEY` 必须一致。密钥是独立随机生成的 32 字节，以 64 个十六进制字符保存。仅 Worker 通过 `FCM_SERVICE_ACCOUNT_FILE` 读取只读挂载的服务账号文件，使用绝对路径。密钥、令牌与服务账号文件都不得进入客户端、构建产物或日志。替换加密密钥后需重新注册设备。密钥不匹配的 Worker 不能消费旧绑定。
+
+通用 `dist/worker.js` 和托管文字服务的 `dist/text-worker.js` 均支持推送，沿用站点原有入口。启用前确认 `GET /v1/conversations/push/availability` 返回 `data.available=true`。它检查故事存储授权、迁移、配置与最近 60 秒内相同密钥的 Worker 心跳。此检查不向 Google 发送消息，无法替代真实设备送达验收。
+
+数据库只在相同密钥的发送进程有有效心跳时创建投递。正常退出只撤销本进程的心跳。常规重启保留重试，异常退出的心跳在 60 秒后失效。全局停用时，在 API 和每个发送进程显式设置 `FCM_ENABLED=false` 并重启，停止所有旧发送进程，保留关闭状态的 Worker 执行清理。启动及每分钟清理一次，移除失去发送进程的待发任务，保留已发点击记录。恢复前确认未发任务已清空。部署路径见[生产模板](../../../deploy/production/README.md#android-私聊回复通知)。
+
+所有接口沿用同源登录 Cookie 和 `X-Xijie-Expected-Session`，不接受查询参数。写请求和点击解析还要求已登记的 Origin 和 UUID 格式的 `Idempotency-Key`。安装 ID 由设备随机生成，不能用电话、硬件标识或账号 ID 代替。
+
+| 路径（均以 `/v1/conversations/push` 开头） | 行为 |
+| --- | --- |
+| `GET /devices/:installationId` | 仅读取当前账号、本次会话的开关、绑定 ID、时区和静音设置。不会返回令牌。 |
+| `PUT /devices/:installationId` | 首次开启提交 `token`、IANA `timeZone`、`quietHours` 与 `mutedPersonIds`。静音时段允许跨午夜，使用 `{start:"22:00",end:"08:00"}` 或 `null`。后台刷新令牌或调整偏好需携带 `expectedBindingId`。新令牌使用新绑定。 |
+| `DELETE /devices/:installationId` | 提交 `If-Match: "<bindingId>"` 关闭，同步清理此绑定的待投递和点击记录。 |
+| `POST /resolve` | 提交 `{bindingId,deliveryId}`，验证当前绑定、登录账号、人物与消息后，返回 `conversationId`、`personId`、`messageId`。解析不标记已读。 |
+
+只有开启后新提交的普通私聊数字人文字回复进入队列。消息事务内创建待发记录。相同设备和会话的连续新回复合并等待 5 秒，最长 12 秒。创建与发送时均检查人物和夜间静音，静音期间的消息不会在次日补发。发送前再向 Identity 核对当前会话，复查权限、设备、人物、原消息与未读状态。发往 FCM 的应用数据只含随机绑定 ID 和投递 ID。接收端必须匹配当前绑定并按投递 ID 去重。消息已交给推送服务后可能仍在途中，无法保证撤回。
+
+发生临时故障最多尝试四次，间隔从 60 秒开始退避。待发任务 20 分钟后失效，已发点击记录保留 48 小时，命令去重记录保留 7 天。账号擦除会删除绑定及其投递记录。前台 SSE 仍只承担在线刷新。
+
 ### 前台会话变化
 
 在 Conversations 库应用 `027_conversation_changes.sql` 后，同源客户端可通过 `fetch` 请求 `GET /v1/conversations/changes`。携带登录 Cookie 和当前会话 UUID 请求头 `X-Xijie-Expected-Session`，不带查询参数。需要有效会话和私密故事存储授权。应用入口已有的 `/v1/conversations/*` 转发规则覆盖此路径。反向代理应逐帧转发 `text/event-stream`，空闲超时应长于客户端的 50 秒心跳等待时间。

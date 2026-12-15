@@ -17,6 +17,7 @@ import { MemorySheet } from './MemorySheet'
 import type { Memory } from './model'
 import { consentBundle } from './auth/consentBundle'
 import { StatusBar, ReturnSplash, AuthFlow, BottomNav, MePage, type EmbeddedAuthControls, type NavKey } from './shell'
+import { chatPushClient, type PushTarget } from './mobile/chatPush'
 import { useIdentitySession, type IdentitySession } from './auth/useIdentitySession'
 import { useClientActivity } from './operations/activity'
 import { DeletionProgress } from './auth/DataRights'
@@ -52,7 +53,7 @@ import type {StoryBranch} from './serviceStoryControls'
 import { useServiceLetters } from './serviceLetters'
 import { useServiceMemories } from './serviceMemories'
 import { useServiceSocial, type PostRetryJournal, type PostReview } from './serviceSocial'
-import { clearConversationDraft } from './conversationHistory'
+import { clearConversationDraft, hasConversationDraft } from './conversationHistory'
 import { usePreviewReplies } from './previewReplies'
 import { inferAudience } from './gifts/catalog'
 import { applyGiftReward, getGiftState, receiveGift, openReceivedGift, hasArrived, targetMatchesPerson, receiptMatchesPerson } from './gifts/store'
@@ -259,6 +260,14 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const [conversationWorlds, setConversationWorlds] = useState<WorldCard[]>([])
   const serviceSessionId = canSeek ? verified?.session.id : undefined
   const refreshIdentity = identity?.refresh
+  const pushClient = useMemo(() => verified && serviceSessionId && !accessDenied
+    ? chatPushClient({ accountId: verified.account.id, sessionId: serviceSessionId }, () => { void refreshIdentity?.() })
+    : undefined, [verified?.account.id, serviceSessionId, accessDenied, refreshIdentity])
+  const [pushTarget, setPushTarget] = useState<PushTarget>()
+  useEffect(() => {
+    setPushTarget(undefined)
+    return pushClient?.start(setPushTarget)
+  }, [pushClient])
   const storyScope = useMemo(() => ({ sessionId: serviceSessionId, accountId: verified?.account.id }), [serviceSessionId, verified?.account.id])
   const personView = useCallback((person: ServicePerson, world: WorldId) => {
     let id = peopleIds.current.get(person.id)
@@ -1292,7 +1301,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setUser({ ...account, nick: saved?.nickname ?? account.nick, postDraftSession: crypto.randomUUID() }); setIntro(false); setRoute({ s: 'home' }); setIris('login')
   }
   const logout = () => {
-    if (identity) { void identity.perform('logout'); return }
+    if (identity) {
+      void identity.perform('logout').then(signedOut => { if (signedOut) void pushClient?.forget() })
+      return
+    }
     if (previewUser) clearPreviewSession(previewUser)
     giftReturnReceived.current = null
     setGift(null); setGiftHub(false); setInvites(false); setGiftResume(null); setRewardNotice('')
@@ -1351,6 +1363,26 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   }, [agreement, welcomeEligible, serviceSessionId, refreshIdentity, lang])
   const welcomeOpen = welcomeEligible && agreement === 'show' && !iris
   const overlayOpen = otherOverlay || welcomeOpen
+  useEffect(() => {
+    if (!pushTarget || !pushClient || offline || iris || overlayOpen || switchingAccount ||
+        agreement !== 'done' || peopleLoad !== 'ready' || onLeaveDeletion) return
+    const person = people.find(item => item.serverId === pushTarget.personId)
+    setPushTarget(undefined)
+    if (!person) return
+    // Do not replace an editor or a flow the user started while the tap was resolving.
+    if (document.activeElement?.matches('input, textarea, [contenteditable="true"]') ||
+        document.querySelector('[role="dialog"][aria-modal="true"]')) return
+    const anchor = { conversationId: pushTarget.conversationId, messageId: pushTarget.messageId }
+    if (route.s === 'person') {
+      if (route.branch || route.letter || route.call || route.captureOperationId || !current?.serverId ||
+          hasConversationDraft(draftOwner, current.serverId, true)) return
+      if (route.id === person.id) {
+        setRoute({ s: 'person', id: person.id, anchor, from: route.from })
+        return
+      }
+    } else if (!navKey) return
+    openPerson(person.id, undefined, anchor)
+  }, [pushTarget, pushClient, offline, iris, overlayOpen, switchingAccount, agreement, peopleLoad, people, onLeaveDeletion, route, navKey, draftOwner, current])
   useEffect(() => {
     if (guestTransfer) offerPending.current = false
     if (!offerPending.current || agreement !== 'done' || !guestTransferAvailable || !memoryService || iris || overlayOpen || switchingAccount || route.s !== 'home') return
@@ -1483,7 +1515,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 onLetter={openLetter} onVisit={person => openWorld(person.world, person.id)} />
             )}
             {user && route.s === 'me' && (
-              <MePage user={user} postage={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.credits} vouchers={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.entitlements['return-stamp'] ?? 0}
+              <MePage user={user} push={pushClient} pushPeople={people} postage={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.credits} vouchers={serviceMode && giftService?.status !== 'ready' ? undefined : giftLedger.entitlements['return-stamp'] ?? 0}
                 serviceAccount={serviceMode} accountBusy={!!identity?.action} accountNotice={identity?.notice}
                 onDays={openDays}
                 aiPermission={verified && identity ? { sessionId: verified.session.id, onUnauthorized: identity.refresh, onChanged: loadPeople } : undefined}

@@ -9,11 +9,13 @@ parser.add_argument('apk',type=Path)
 parser.add_argument('--origin',required=True)
 parser.add_argument('--signed',action='store_true')
 parser.add_argument('--play',action='store_true',help='Expect the Play billing release variant.')
+parser.add_argument('--push',action='store_true',help='Require Firebase Messaging (also selected by XIJIE_FIREBASE_CONFIG).')
 parser.add_argument('--version-code',type=int)
 parser.add_argument('--version-name')
 parser.add_argument('--aab',type=Path)
 parser.add_argument('--web-root', type=Path, help='Compare the staged Vite output with the packaged frontend.')
 args=parser.parse_args()
+push=args.push or bool(os.environ.get('XIJIE_FIREBASE_CONFIG', '').strip())
 if not __debug__:
  parser.error('Release verification must run with Python assertions enabled.')
 origin=urlsplit(args.origin)
@@ -101,7 +103,7 @@ assert 'application-debuggable' not in badging
 assert "application-label:'西界'" in badging
 manifest=run(aapt,'dump','xmltree',args.apk,'--file','AndroidManifest.xml')
 apk_tree=aapt_manifest(manifest)
-auth_manifest=verify_auth_manifest(apk_tree,'app.elysium.xijie',play=args.play)
+auth_manifest=verify_auth_manifest(apk_tree,'app.elysium.xijie',play=args.play,push=push)
 release_info=verify_release_manifest(apk_tree)
 assert 'android.permission.ACCESS_NETWORK_STATE' in manifest, 'WebView offline recovery needs network state.'
 assert 'android.permission.RECORD_AUDIO' in manifest
@@ -136,6 +138,9 @@ with zipfile.ZipFile(args.apk) as apk:
  assert b'USB' not in apk.read('assets/public/index.html')
  assert 'META-INF/CERT.RSA' not in apk.namelist() or args.signed
  bundled=b''.join(apk.read(name) for name in apk.namelist() if name.startswith('assets/public/assets/') and name.endswith('.js'))
+ assert b'BEGIN PRIVATE KEY' not in bundled and b'BEGIN RSA PRIVATE KEY' not in bundled, 'Private key material in web assets.'
+ if push:
+  assert b'ChatPush' in bundled and b'/v1/conversations/push' in bundled, 'Missing push client.'
  for marker in ('elysium.auth.preview.', '登录演示', '使用本机账号', '演示验证码', '购买演示', '购买邮资（演示）', '示例人物与礼物', 'local demo login'):
   assert marker.encode('utf-8') not in bundled, 'Test-only login or checkout found in release assets.'
  if args.play:
@@ -146,7 +151,7 @@ with zipfile.ZipFile(args.apk) as apk:
  native_capture=b''.join(apk.read(name) for name in apk.namelist() if name.endswith('.dex'))
  assert all(value in native_capture for value in [b'Lapp/elysium/figma/dev/ChatCapturePlugin;',b'reconcileOwner',b'CAPTURE_VERSION_CONFLICT',b'xijie-chat-capture']), 'APK is missing native camera recovery.'
  assert b'xijie.chat-capture.v1' in bundled and b'ChatCapture' in bundled, 'APK is missing the camera recovery client.'
- auth_dex=verify_auth_dex(apk,sdk,application_id='app.elysium.xijie',play=args.play)
+ auth_dex=verify_auth_dex(apk,sdk,application_id='app.elysium.xijie',play=args.play,push=push)
 gradle=(Path(__file__).resolve().parent/'android/app/build.gradle').read_text(encoding='utf-8')
 assert "implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'" in gradle,'The official SDK dependency must remain pinned.'
 if args.signed:
@@ -178,9 +183,9 @@ if args.aab:
   assert b'xijie.chat-capture.v1' in bundled and b'ChatCapture' in bundled, 'AAB is missing the camera recovery client.'
   manifest=bundle.read('base/manifest/AndroidManifest.xml');assert b'android.permission.RECORD_AUDIO' in manifest and b'/native-auth/complete' in manifest
   bundle_tree=protobuf_manifest(manifest)
-  bundle_auth_manifest=verify_auth_manifest(bundle_tree,'app.elysium.xijie',play=args.play)
+  bundle_auth_manifest=verify_auth_manifest(bundle_tree,'app.elysium.xijie',play=args.play,push=push)
   assert verify_release_manifest(bundle_tree)==release_info, 'APK/AAB release identities differ.'
-  bundle_auth_dex=verify_auth_dex(bundle,sdk,prefix='base/dex/',application_id='app.elysium.xijie',play=args.play)
+  bundle_auth_dex=verify_auth_dex(bundle,sdk,prefix='base/dex/',application_id='app.elysium.xijie',play=args.play,push=push)
   assert bundle_auth_manifest==auth_manifest,'APK and AAB authentication manifest policy must agree.'
   assert b'android.permission.MODIFY_AUDIO_SETTINGS' in manifest, 'AAB must also declare Capacitor audio settings permission.'
   assert b'android.permission.ACCESS_NETWORK_STATE' in manifest, 'AAB must support WebView offline recovery.'

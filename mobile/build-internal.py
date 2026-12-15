@@ -93,7 +93,8 @@ def verify(apk, assets):
     assert f"versionCode='{code}'" in badging and f"versionName='{name}-internal.{code}'" in badging
     manifest = run(tools/'aapt2.exe', 'dump', 'xmltree', apk, '--file', 'AndroidManifest.xml')
     tree = aapt_manifest(manifest)
-    verify_auth_manifest(tree, app_id)
+    push = bool(env.get('XIJIE_FIREBASE_CONFIG', '').strip())
+    verify_auth_manifest(tree, app_id, push=push)
     app = next(x['attrs'] for x in tree['children'] if x['tag']=='application')
     assert not app.get('android:debuggable') and app['android:allowBackup'] is False
     application = next(x for x in tree['children'] if x['tag']=='application')
@@ -124,8 +125,12 @@ def verify(apk, assets):
         dex = [z.read(f) for f in z.namelist() if f.endswith('.dex')]
         assert any(b'getClientInfo' in data for data in dex)
         assert any(b'OfflineCachePlugin' in data and b'OfflineCacheStore' in data for data in dex)
+        if push:
+            assert b'ChatPush' in js and b'/v1/conversations/push' in js
+            assert any(b'ChatPushService;' in data for data in dex)
+        assert not any(b'BEGIN PRIVATE KEY' in data for data in dex + [js])
         assert any(version['googleWebClientId'].encode() in data for data in dex) == (opts.market == 'global')
-        verify_auth_dex(z, opts.sdk, application_id=app_id, play=False)
+        verify_auth_dex(z, opts.sdk, application_id=app_id, play=False, push=push)
     print('PASS internal HTTPS, signature, network, manifest, complete bundled web release and operations bridge')
 
 

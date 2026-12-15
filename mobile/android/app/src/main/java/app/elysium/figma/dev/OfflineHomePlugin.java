@@ -136,6 +136,7 @@ public final class OfflineHomePlugin extends Plugin {
         run(STORAGE, call, () -> {
             if (call.getData().length() != 0) throw new IllegalArgumentException();
             String origin = trustedOrigin(this), cookie = cookie(origin);
+            ChatPushPlugin.checkSession(getContext(), origin);
             if (cookie == null) {
                 BINDINGS.invalidate();
                 delete();
@@ -149,6 +150,11 @@ public final class OfflineHomePlugin extends Plugin {
     }
 
     private static void verify(String origin, String cookie, OfflineHomeScope scope) throws Exception {
+        JSONObject data = currentSession(origin, cookie, scope.sessionId);
+        if (!scope.verifiedBy(data.opt("accountId"), data.opt("id"), data.opt("expiresAt"))) throw new SecurityException();
+    }
+
+    static JSONObject currentSession(String origin, String cookie, String sessionId) throws Exception {
         HttpURLConnection request = (HttpURLConnection) new URL(origin + SESSION_PATH).openConnection();
         request.setRequestMethod("GET");
         request.setInstanceFollowRedirects(false);
@@ -157,15 +163,14 @@ public final class OfflineHomePlugin extends Plugin {
         request.setReadTimeout(6000);
         request.setRequestProperty("Cookie", cookie);
         request.setRequestProperty("Origin", origin);
-        request.setRequestProperty("X-Xijie-Expected-Session", scope.sessionId);
+        request.setRequestProperty("X-Xijie-Expected-Session", sessionId);
         request.setRequestProperty("Accept", "application/json");
         request.setRequestProperty("Accept-Encoding", "identity");
         try {
             if (request.getResponseCode() != 200 || request.getContentType() == null
                 || !"application/json".equalsIgnoreCase(request.getContentType().split(";", 2)[0].trim())) throw new SecurityException();
             try (InputStream in = request.getInputStream()) {
-                JSONObject data = new JSONObject(new String(bytes(in, 16384), StandardCharsets.UTF_8)).getJSONObject("data");
-                if (!scope.verifiedBy(data.opt("accountId"), data.opt("id"), data.opt("expiresAt"))) throw new SecurityException();
+                return new JSONObject(new String(bytes(in, 16384), StandardCharsets.UTF_8)).getJSONObject("data");
             }
         } finally { request.disconnect(); }
     }
@@ -185,6 +190,7 @@ public final class OfflineHomePlugin extends Plugin {
                 run(STORAGE, call, () -> {
                     BINDINGS.check(attempt);
                     unchanged(this, origin, cookie);
+                    ChatPushPlugin.checkSession(getContext(), origin);
                     loadSnapshot(origin, cookie, scope);
                     if (scope.expiresAt <= System.currentTimeMillis()) throw new SecurityException();
                     byte[] digest = OfflineHomeScope.digest(origin, cookie);
@@ -226,7 +232,7 @@ public final class OfflineHomePlugin extends Plugin {
     @PluginMethod public void clear(PluginCall call) {
         run(STORAGE, call, () -> {
             if (call.getData().length() != 0) throw new IllegalArgumentException();
-            trustedOrigin(this);
+            ChatPushPlugin.checkSession(getContext(), trustedOrigin(this));
             BINDINGS.invalidate();
             delete();
             call.resolve(new JSObject());

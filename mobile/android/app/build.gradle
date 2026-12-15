@@ -43,6 +43,31 @@ if (internalRequested) {
     googleWebId = cap.android.appendUserAgent == 'ElynearMarket/global' ? internalVersion.googleWebClientId : ''
 }
 if (googleWebId && !(googleWebId ==~ /[0-9]+-[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com/)) throw new GradleException('Invalid Google Web OAuth client ID.')
+// Optional external Android client configuration. Never package the source JSON, an
+// Admin credential, or a service account. No SDK or push permissions in other builds.
+def firebasePath = providers.environmentVariable('XIJIE_FIREBASE_CONFIG').orElse('').get().trim()
+def push = !firebasePath.isEmpty() && !bundledPreview
+def firebaseFields = [:]
+if (push) {
+    try {
+        def config = new groovy.json.JsonSlurper().parse(rootProject.file(firebasePath))
+        def packageName = releaseRequested ? 'app.elysium.xijie' : internalId
+        def clients = config.client.findAll { it.client_info?.android_client_info?.package_name == packageName }
+        def number = config.project_info.project_number
+        def projectId = config.project_info.project_id
+        def appId = clients[0].client_info.mobilesdk_app_id
+        def key = clients[0].api_key[0].current_key
+        if (config.private_key || config.type || clients.size() != 1 ||
+            !(number ==~ /[1-9][0-9]{4,19}/) || !(projectId ==~ /[a-z][a-z0-9-]{4,28}[a-z0-9]/) ||
+            !(appId ==~ /1:[0-9]+:android:[a-f0-9]+/) || !appId.startsWith("1:${number}:android:") ||
+            !(key ==~ /AIza[A-Za-z0-9_-]{35}/) || (googleWebId && !googleWebId.startsWith(number + '-'))) {
+            throw new IllegalArgumentException()
+        }
+        firebaseFields = [FCM_SENDER_ID: number, FCM_PROJECT_ID: projectId, FCM_APP_ID: appId, FCM_API_KEY: key]
+    } catch (Exception invalid) {
+        throw new GradleException('XIJIE_FIREBASE_CONFIG must point to the matching Android google-services.json.')
+    }
+}
 // Public WeChat mobile AppID only. The connector secret belongs to Logto, never the APK.
 def wechatAppId = providers.gradleProperty('xijieWechatAppId').orElse('').get()
 if (!wechatAppId.isEmpty() && !(wechatAppId ==~ /wx[0-9a-fA-F]{16}/)) throw new GradleException('xijieWechatAppId must be the approved WeChat mobile AppID or empty.')
@@ -72,6 +97,8 @@ android {
     compileSdk = rootProject.ext.compileSdkVersion
     buildFeatures { buildConfig true }
     defaultConfig {
+        firebaseFields.each { name, value -> buildConfigField 'String', name, '"' + value + '"' }
+        buildConfigField 'boolean', 'CHAT_PUSH', push.toString()
         buildConfigField 'String', 'GOOGLE_WEB_CLIENT_ID', '"' + googleWebId + '"'
         buildConfigField 'String', 'WECHAT_APP_ID', '"' + wechatAppId + '"'
         manifestPlaceholders = [xijieAppLinkHost: releaseRequested ? new groovy.json.JsonSlurper().parse(file(releaseAssets + '/capacitor.config.json')).server.url.toURI().host : 'disabled.invalid']
@@ -118,6 +145,13 @@ android {
         }
     }
     if (releaseRequested) sourceSets.release.assets.srcDirs = [releaseAssets]
+    sourceSets.main.java.srcDir(push ? 'src/push/java' : 'src/noPush/java')
+    if (push) {
+        sourceSets.main.res.srcDir('src/push/res')
+        sourceSets.debug.manifest.srcFile 'src/push/AndroidManifest.xml'
+        sourceSets.release.manifest.srcFile 'src/push/AndroidManifest.xml'
+        if (internalRequested) sourceSets.internal.manifest.srcFile 'src/push/AndroidManifest.xml'
+    }
     sourceSets.release.java.srcDir(playCatalog ? 'src/play/java' : 'src/noPlay/java')
     sourceSets.release.java.srcDir('src/noPreview/java')
     sourceSets.debug.java.srcDir('src/noPlay/java')
@@ -147,6 +181,10 @@ androidComponents {
     if (internalRequested) beforeVariants(selector().withBuildType('debug')) { variant -> variant.enable = false }
 }
 dependencies {
+    if (push) {
+        implementation 'com.google.firebase:firebase-messaging:26.0.3'
+        implementation 'com.google.android.gms:play-services-tasks:18.4.1'
+    }
     if (offlineModels) {
         debugImplementation files(rootProject.file('../../.tmp/voice-transcription/android/sherpa-onnx-1.13.3.aar'))
         debugImplementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.0'

@@ -34,6 +34,7 @@ import {
 } from "./contracts.js"
 import { ConversationStore } from "./store.js"
 import { ConversationChanges } from './changes.js'
+import { ChatPush, pushInput, pushTokenKey } from './chat-push.js'
 import { eraseInput, eraseConversations, exportConversations, rightsContext, rightsQuery, rightsToken } from './data-rights.js'
 import {AutomaticSourceStore,automaticEventQuery,automaticReferences,emptyAutomaticBody} from './automatic-sources.js'
 import {GiftProjectionStore} from './gifts.js'
@@ -153,6 +154,7 @@ function tagged<T extends { version: number }>(response: Response, data: T) {
 class ConversationsController {
   private readonly transcribeVoice: ReturnType<typeof voiceTranscriber>
   private readonly chatVoiceMessages: ChatVoiceMessages
+  private readonly push: ChatPush
   constructor(
     @Inject(CONFIG) private readonly config: ConversationConfig,
     @Inject(ConversationStore) private readonly store: ConversationStore,
@@ -160,6 +162,7 @@ class ConversationsController {
   ) {
     this.transcribeVoice = voiceTranscriber(config.voiceTranscriptionOrigin)
     this.chatVoiceMessages = new ChatVoiceMessages(store.pool, store.dependencies)
+    this.push = new ChatPush(store.pool, store.dependencies, pushTokenKey())
   }
   private session(request: Request) {
     return this.store.dependencies.session(
@@ -388,6 +391,42 @@ class ConversationsController {
     const {session}=await this.writer(r)
     return {data:await this.store.encounters.withdraw(session.accountId,identifier(p),identifier(id))}
   }
+  private checkPushRequest(request:Request) {
+    if (Object.keys(request.query).length || !uuid.test(request.get('X-Xijie-Expected-Session') ?? '')) throw invalid()
+  }
+  @Get('conversations/push/availability')
+  async pushAvailability(@Req() request:Request) {
+    this.checkPushRequest(request)
+    const session = await this.session(request)
+    return {data:{available:session.storyStorage.allowed && await this.push.available()}}
+  }
+  @Get('conversations/push/devices/:installationId')
+  async readPush(@Req() request:Request,@Param('installationId') id:string) {
+    this.checkPushRequest(request)
+    return {data:await this.push.device(await this.session(request),identifier(id))}
+  }
+  @Put('conversations/push/devices/:installationId')
+  async savePush(@Req() request:Request,@Param('installationId') id:string,@Body() body:unknown) {
+    this.checkPushRequest(request)
+    const {session,key}=await this.writer(request)
+    return {data:await this.push.change(session,identifier(id),key,{kind:'bind',prefs:pushInput(body)})}
+  }
+  @Delete('conversations/push/devices/:installationId')
+  async disablePush(@Req() request:Request,@Param('installationId') id:string) {
+    this.checkPushRequest(request)
+    const {session,key}=await this.writer(request)
+    const match=/^"([^"]+)"$/.exec(request.get('If-Match')??'')
+    if(!match)throw new ConversationError(428,'PRECONDITION_REQUIRED','The current binding is required.')
+    return {data:await this.push.change(session,identifier(id),key,{kind:'remove',expected:identifier(match[1])})}
+  }
+  @Post('conversations/push/resolve')
+  @HttpCode(200)
+  async resolvePush(@Req() request:Request,@Body() body:unknown) {
+    this.checkPushRequest(request)
+    const {session}=await this.writer(request)
+    return {data:await this.push.resolve(session,body)}
+  }
+
   @Get('conversations/changes')
   async changesStream(@Req() request: Request, @Res() response: Response) {
     const expected = request.get('X-Xijie-Expected-Session')

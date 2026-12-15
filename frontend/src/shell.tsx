@@ -4,14 +4,15 @@ import { splitModels } from './mobile/offlineModels'
 import { OfflinePackDetails } from './mobile/OfflinePackDetails'
 import {StandingNotice, useAccountStatus} from './Governance'
 import { ActivitySetting } from './operations/ActivitySetting'
-import { AppleLogo, ArrowRight, ArrowsLeftRight, GoogleLogo, Key, Compass, NotePencil, CircleNotch, MoonStars, Password as PasswordIcon, ShieldCheck, SignOut, Sun, Wallet, UserPlus, WechatLogo } from '@phosphor-icons/react'
+import { AppleLogo, ArrowRight, ArrowsLeftRight, BellSimple, GoogleLogo, Key, Compass, NotePencil, CircleNotch, MoonStars, Password as PasswordIcon, ShieldCheck, SignOut, Sun, Wallet, UserPlus, WechatLogo } from '@phosphor-icons/react'
 import { useI18n, fmtClock, LANGS, COUNTRIES, initialAuthCountry, rememberAuthCountry, isZh, type WorldId } from './i18n'
-import type { Theme, User } from './model'
+import type { Person, Theme, User } from './model'
 import { WORLDS } from './worlds'
 import { I, Sheet, Switch, Toast, haptic, chime, fxPrefs, useStatusTone, NightCtx, type BarTone } from './ui'
 import { isNativeRuntime, useBrowserBackStep, useNativeBack } from './mobile/back'
 import { plotFlight } from './mobile/launch'
 import { ContextSheet } from './mobile/ContextSheet'
+import { ChatPushPanel } from './mobile/ChatPushPanel'
 import { authorizeDemoProvider, DEMO_SMS_CODE, requestDemoSms, verifyDemoSms, type SmsChallenge } from './auth/preview'
 import { IdentityRequestError, type IdentityNotice } from './auth/useIdentitySession'
 import { AiTextPermission, TextStoragePermission, PersonVoiceStoragePermission, PhotoStoragePermission, PersonPhotoStoragePermission, GiftStoragePermission, GiftReturnsPermission, GiftPhotoStoragePermission, LetterStoragePermission, LetterRepliesPermission, GatherRepliesPermission, ChatPhotoStoragePermission, ChatImageRepliesPermission, WorldActionPermission } from './auth/AiTextPermission'
@@ -1095,7 +1096,7 @@ export function BottomNav({ active, onGo, dark }: { active: NavKey; onGo: (s: Na
 }
 
 /* ================================ 我 ================================ */
-type MePanel = 'account' | 'appearance' | 'language' | 'preferences' | 'privacy' | 'logout' | 'delete' | 'export' | 'password' | 'devices' | 'bindEmail'
+type MePanel = 'account' | 'appearance' | 'language' | 'preferences' | 'push' | 'privacy' | 'logout' | 'delete' | 'export' | 'password' | 'devices' | 'bindEmail'
 
 function ManagePasswordEntry({ service, disabled, zh, open, bind, google }: { service: PasswordService; disabled: boolean; zh: boolean; open: (identifier?:string,firstPassword?:boolean) => void; bind: (identifier:string)=>void; google?:AccountAuthenticationControls['googleLink'] }) {
   const [state, setState] = useState<'loading' | 'available' | 'hidden' | 'failed'>('loading')
@@ -1137,7 +1138,7 @@ function ManagePasswordEntry({ service, disabled, zh, open, bind, google }: { se
   </button></>
 }
 
-export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSwitchAccount, large, onToggleLarge, readAloud, onToggleRead, calm, onToggleCalm, haptics, onToggleHaptics, sound, onToggleSound, theme, onTheme, onGifts, onInvite, onUnavailable, serviceAccount = false, accountBusy = false, accountNotice, aiPermission, dataRights, authentication, rightsReturn, onRightsReturnConsumed, onLeaveDeletion }: {
+export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSwitchAccount, large, onToggleLarge, readAloud, onToggleRead, calm, onToggleCalm, haptics, onToggleHaptics, sound, onToggleSound, theme, onTheme, onGifts, onInvite, onUnavailable, serviceAccount = false, accountBusy = false, accountNotice, aiPermission, dataRights, authentication, rightsReturn, onRightsReturnConsumed, onLeaveDeletion, push, pushPeople }: {
   user: User; postage?: number; vouchers?: number; onNick?: (n: string) => void | boolean | Promise<void|boolean>; onLogout: () => void
   onDays?: () => void
   onSwitchAccount: (trigger: HTMLButtonElement | null) => void
@@ -1152,6 +1153,8 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
   rightsReturn?: { mode: 'export' | 'delete' | 'devices'; requestId: string }
   onRightsReturnConsumed?: (requestId: string) => void
   onLeaveDeletion?: () => void
+  push?: import('./mobile/chatPush').ChatPushClient
+  pushPeople?: Person[]
 }) {
   const { t, lang } = useI18n()
   const reports = useContentReports()
@@ -1160,6 +1163,8 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
   useStatusTone(night ? 'light' : 'dark')
   const [scrolled, setScrolled] = useState(false)
   const [panel, setPanel] = useState<MePanel | null>(() => onLeaveDeletion && dataRights ? 'delete' : null)
+  const [pushBusy, setPushBusy] = useState(false)
+  useEffect(() => { if (panel === 'push' && !push) setPanel(null) }, [panel, push])
   const [deletionVerified, setDeletionVerified] = useState(false)
   const deletionBusy = useRef(false)
   const [exportOpen,setExportOpen]=useState(false)
@@ -1189,6 +1194,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
     appearance: t('me.group.look'),
     language: zh ? '语言' : 'Language',
     preferences: zh ? '易用性与声音' : 'Accessibility & sound',
+    push: zh ? '消息通知' : 'Message notifications',
     privacy: zh ? '隐私与 AI 说明' : 'Privacy & AI',
     logout: t('me.logout.title'),
     delete: zh ? '注销账号' : 'Delete account',
@@ -1222,7 +1228,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
     panelBack.current?.focus({ preventScroll: true })
   }
   function closePanel() {
-    if(nickBusy)return
+    if(nickBusy || (panel === 'push' && pushBusy))return
     if (panel === 'export') {
       setPanel(exportSource.current ?? 'account')
       exportSource.current = null
@@ -1280,6 +1286,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
           <div className="me-setting-list">
             <MeSettingRow label={titles.appearance} value={t('me.theme.' + theme)} icon={<MoonStars />} onClick={() => setPanel('appearance')} />
             <MeSettingRow label={titles.language} value={native} icon={<I.Globe />} onClick={() => setPanel('language')} />
+            {push && <MeSettingRow label={titles.push} icon={<BellSimple />} onClick={() => setPanel('push')} />}
             <MeSettingRow label={titles.preferences} icon={<I.Gear />} onClick={() => setPanel('preferences')} />
             <MeSettingRow label={titles.privacy} icon={<ShieldCheck />} onClick={() => setPanel('privacy')} />
             {reports && <MeSettingRow label={zh ? '举报记录' : 'Your reports'} icon={<I.Comment />} onClick={reports.history} />}
@@ -1292,7 +1299,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
       {panel && <ContextSheet className="me-settings-sheet" label={titles[panel]} onClose={closePanel}>
         <header className="me-panel-heading">
           <h2>{titles[panel]}</h2>
-          <button ref={panelBack} data-context-close onClick={closePanel} aria-label={t(panel === 'logout' || panel === 'delete' || panel === 'export' ? 'common.back' : 'common.close')}>
+          <button ref={panelBack} data-context-close disabled={panel === 'push' && pushBusy} onClick={closePanel} aria-label={t(panel === 'logout' || panel === 'delete' || panel === 'export' ? 'common.back' : 'common.close')}>
             {panel === 'logout' || panel === 'delete' || panel === 'export' ? <I.Back /> : <I.X />}
           </button>
         </header>
@@ -1364,6 +1371,8 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
             </button>)}
           </div>}
           {panel === 'language' && <LanguageOptions onSelect={closePanel} />}
+          {panel === 'push' && push && <ChatPushPanel key={aiPermission?.sessionId ?? dataRights?.sessionId}
+            push={push} people={pushPeople} zh={zh} onBusy={setPushBusy} />}
           {panel === 'preferences' && <div className="me-preferences">
             <section>
               <h3>{t('me.group.a11y')}</h3>

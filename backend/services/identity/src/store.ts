@@ -640,6 +640,28 @@ export class IdentityStore {
     return result.rows[0] ?? null
   }
 
+  async pushSessionActive(accountId: string, sessionId: string): Promise<boolean> {
+    // A pending switch or reauthentication can advance the slot generation without
+    // replacing its one active session. Check that session and enforcement together.
+    const result = await this.pool.query<{ active: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM app_sessions s ${sessionJoins}
+         JOIN app_session_slots slot ON slot.id = s.slot_id
+         JOIN auth_attempts login ON login.id = s.auth_attempt_id AND login.slot_id = slot.id
+           AND login.client_registration_key = s.client_registration_key
+           AND login.state = 'completed' AND login.expected_generation <= slot.generation
+         WHERE s.account_id = $1 AND s.id = $2 AND ${validSession}
+           AND s.expires_at > clock_timestamp()
+           AND NOT EXISTS (
+             SELECT 1 FROM governance_actions
+             WHERE account_id = s.account_id AND action = 'suspend' AND NOT released
+               AND appeal_decision IS DISTINCT FROM 'accept' AND expires_at > statement_timestamp()
+           )
+       ) AS active`, [accountId, sessionId],
+    )
+    return result.rows[0]?.active === true
+  }
+
   async accountContext(accountId: string) {
     const result = await this.pool.query<{ accountId: string; status: 'active'; accessVersion: number }>(
       `SELECT id AS "accountId", status, access_version AS "accessVersion" FROM accounts WHERE id=$1 AND status='active'`, [accountId],

@@ -14,6 +14,17 @@
 
 照片处理需应用 Media 至 `008_private_delivery.sql`，Identity 至少至 `037_material_policies.sql`。Identity 按完整文件名记录迁移，同前缀的两份 `036` 都要保留。先按[私人照片上线步骤](../media-review/README.md)核对并同步双语说明。更新 API、Worker 与客户端，使用 `MEDIA_REVIEW_MODE=private` 让四类新私人照片校验后直发。原有显式 `manual` 设置继续要求人工审核。保留独立 `MEDIA_REVIEW_OPERATOR_TOKEN`、审核人标识、策略版本和旧审核决定。审核路径仅供受控运维私网访问，不能开放 `/internal/v1/media-reviews` 到公网。
 
+## Android 私聊回复通知
+
+系统通知默认关闭。启用前确认应用已取得用户同意，Android 包含推送模块，设备可用 Google Play 服务，且客户端与服务端配置指向同一个 Firebase 项目。Google 登录和推送分别配置。构建时 `XIJIE_FIREBASE_CONFIG` 只指向匹配当前 Android 应用 ID 的客户端 `google-services.json`。服务账号文件不得进入 APK、前端或 API 环境。
+
+1. 先更新 Identity，确保其与 Conversations 共用同一角色的 `XIJIE_CONVERSATIONS_SERVICE_TOKEN`。Worker 通过 `XIJIE_IDENTITY_URL` 的私有 HTTPS 源核验 `POST /internal/v1/conversations/push-session`。保持公网 `/internal/*` 禁用。`Caddyfile.example` 现有 `/v1/conversations/*` 路由已覆盖设备登记、解除和点击解析。
+2. 构建 Conversations，并在备份后用原有 `launch.mjs migrate` 或该服务的 `dist/migrate.js` 应用到 `028_chat_push.sql`，保留先前迁移。API 与所有参与发送的 Worker 使用同一个 Conversations 数据库、相同的 `FCM_ENABLED=true` 和独立生成的 `XIJIE_PUSH_TOKEN_KEY`（32 个随机字节，编码为 64 位十六进制字符串）。密钥更换后设备需要重新登记。
+3. 选择现有的回复 Worker 入口。托管文字模型的站点使用 `elynear-text-worker.service` 时，将模板工作目录指向本次构建，单独用 `/etc/elynear/text/push.env` 提供 `FCM_SERVICE_ACCOUNT_FILE`。该变量指向仅服务账号和运维可读的绝对路径。通用入口 `dist/worker.js` 使用 `runtime.json.example` 中独立的 `private/conversations-worker.env`，在其中提供完整会话环境和服务账号路径。无需为了推送同时启动两个入口。托管文字模型的开关不控制推送。
+4. 允许发送进程使用 HTTPS 访问 Google OAuth 和 FCM。静态 `check` 不会验证 Firebase 权限。用已授权的测试账号访问 `GET /v1/conversations/push/availability`，确认 `available=true` 后在设备手动开启，验证退到后台、进程被回收、点击回到原聊天、已读、免打扰和退出账号。该接口只确认本地配置、存储授权和存活心跳，不代表 Google 接受请求或真机已送达。
+
+暂停时把 API 与所有发送进程的 `FCM_ENABLED` 显式设为 `false` 并重启，保留带清理逻辑的 Worker 运行。正常关停立即撤销该进程心跳，异常中断最多保留 60 秒。确认没有活跃的旧 Worker，且待发和发送中的投递已清空再恢复。异常中断时至少等一次心跳失效及后续清理周期。已交给 Google 的消息可能仍在途中。回退应用版本时保留迁移记录和表，避免改写已执行迁移。详见[会话服务说明](../../backend/services/conversations/README.md#android-私聊回复系统通知)。
+
 ## Android 与 Google Play 联调
 
 执行 `check-play` 时须同时配置账号数据导出与注销、内容举报的 API 和处理进程。按实际运行清单启用 `rights-worker` 与 `reports-worker`，核对六个业务服务的地址和对应角色凭据、导出加密密钥、队列名及身份提供方删除配置。检查只读配置，不会开启收款或发起删除。对外发布前还要按[公开隐私与注销网页](./public-privacy.md)核实中英文页面和收件渠道，按[内容审核](../operations/README.md#内容审核)验证审核权限、处置结果与复核。构建与部署 Identity 时保留服务目录下的 `shared/`。

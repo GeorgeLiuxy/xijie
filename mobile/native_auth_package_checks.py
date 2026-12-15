@@ -124,11 +124,14 @@ def protobuf_manifest(data):
     return result
 
 
-def verify_auth_manifest(manifest, application_id, play=False):
+def verify_auth_manifest(manifest, application_id, play=False, push=False):
     assert manifest['attrs'].get('package') == application_id, 'Wrong actual manifest package.'
     private_permission = application_id + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
     expected = {'android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE', 'android.permission.RECORD_AUDIO',
                 'android.permission.MODIFY_AUDIO_SETTINGS', private_permission}
+    if push:
+        expected.update({'android.permission.POST_NOTIFICATIONS', 'android.permission.WAKE_LOCK',
+                         'com.google.android.c2dm.permission.RECEIVE'})
     if play:
         assert application_id == 'app.elysium.xijie', 'Play requires the release application ID.'
         expected.add('com.android.vending.BILLING')
@@ -143,6 +146,33 @@ def verify_auth_manifest(manifest, application_id, play=False):
     assert len(queries) == 1 and any(c['tag'] == 'package' and c['attrs'].get('android:name') == 'com.tencent.mm' for c in queries[0]['children']), 'Missing scoped WeChat package query.'
     applications = [c for c in manifest['children'] if c['tag'] == 'application']
     assert len(applications) == 1, 'One application is required.'
+    components = applications[0]['children']
+    def named(tag, name):
+        return [item for item in components if item['tag'] == tag and item['attrs'].get('android:name') == name]
+    receivers = named('receiver', 'com.google.firebase.iid.FirebaseInstanceIdReceiver')
+    services = named('service', 'app.elysium.figma.dev.ChatPushService')
+    def actions(component):
+        return [action['attrs'].get('android:name') for child in component['children']
+                if child['tag'] == 'intent-filter' for action in child['children'] if action['tag'] == 'action']
+    for action, expected_handlers in [('com.google.android.c2dm.intent.RECEIVE', receivers),
+                                      ('com.google.firebase.MESSAGING_EVENT', services)]:
+        handlers = [item for item in components if action in actions(item)]
+        assert handlers == expected_handlers and all(actions(item) == [action] for item in handlers), 'Unexpected push intent handler.'
+    assert not named('provider', 'com.google.firebase.provider.FirebaseInitProvider'), 'Push must be opt-in.'
+    assert not named('service', 'com.google.firebase.messaging.FirebaseMessagingService'), 'Unexpected SDK fallback service.'
+    if push:
+        assert len(receivers) == 1 and receivers[0]['attrs'].get('android:exported') is True
+        assert receivers[0]['attrs'].get('android:permission') == 'com.google.android.c2dm.permission.SEND'
+        assert len(services) == 1 and services[0]['attrs'].get('android:exported') is False
+        assert all(item['attrs'].get('android:enabled', True) is True for item in receivers + services), 'Push handler disabled.'
+        for setting, value in [('firebase_messaging_auto_init_enabled', False),
+                               ('firebase_messaging_notification_delegation_enabled', False),
+                               ('firebase_data_collection_default_enabled', False),
+                               ('firebase_analytics_collection_deactivated', True)]:
+            fields = named('meta-data', setting)
+            assert len(fields) == 1 and fields[0]['attrs'].get('android:value') is value, setting
+    else:
+        assert not receivers and not services, 'Unexpected push components in unconfigured build.'
     store = [c for c in applications[0]['children'] if c['tag'] == 'meta-data'
              and c['attrs'].get('android:name') == 'com.google.android.play.billingclient.version']
     billing = [c for c in applications[0]['children'] if c['tag'] in ('activity', 'activity-alias')
@@ -160,7 +190,8 @@ def verify_auth_manifest(manifest, application_id, play=False):
     assert not any(c['tag'] == 'intent-filter' for c in callback['children']), 'WeChat callback must not expose a general URI filter.'
     assert 'android:permission' not in callback['attrs'], 'Callback cannot depend on an unrelated caller permission.'
     return {'permissions': sorted(expected), 'wechatCallback': expected_callback,
-            'wechatCallbackExported': True, 'otherVariantWechatCallbackDeclared': False}
+            'wechatCallbackExported': True, 'otherVariantWechatCallbackDeclared': False,
+            'pushNotificationsConfigured': push}
 
 
 def reject_preview_models(names, defined):
@@ -174,7 +205,10 @@ def reject_preview_models(names, defined):
         raise ValueError('Offline preview asset or native library found in this build.')
 
 
-def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False):
+def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False, push=False):
+    assert not (push and offline_preview), 'Offline previews cannot register for push.'
+    assert not any(name.lower().endswith('google-services.json') or 'firebase-adminsdk-' in name.lower()
+                   for name in package.namelist()), 'Do not package source Firebase configuration or Admin credentials.'
     names = sorted(n for n in package.namelist() if n.startswith(prefix) and re.fullmatch(r'classes(?:(?:[2-9]|[1-9][0-9]+))?\.dex', n[len(prefix):]))
     assert names, 'Missing packaged DEX.'
     descriptors = [b'Lcom/tencent/mm/opensdk/openapi/WXAPIFactory;', b'Lcom/tencent/mm/opensdk/modelmsg/SendAuth$Req;',
@@ -185,6 +219,7 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
     defined = set()
     for name in names:
         data = package.read(name)
+        assert b'BEGIN PRIVATE KEY' not in data and b'BEGIN RSA PRIVATE KEY' not in data, 'Private key material in DEX.'
         assert len(data) >= 112 and data[:4] == b'dex\n', 'Invalid packaged DEX header.'
         strings, strings_offset = struct.unpack_from('<II', data, 0x38)
         types, types_offset = struct.unpack_from('<II', data, 0x40)
@@ -205,6 +240,11 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
     assert all(value in defined for value in descriptors), 'Official SDK/native private callback classes are not defined in DEX.'
     for cls in (b'Lapp/elysium/figma/dev/PlayCatalogPlugin;', b'Lcom/android/billingclient/api/BillingClient;'):
         assert (cls in defined) == play, 'Play catalog SDK and native bridge must match the selected distribution.'
+    # Other Google libraries can contain Firebase encoders even without messaging.
+    for cls in (b'Lapp/elysium/figma/dev/ChatPushService;', b'Lapp/elysium/figma/dev/ChatPushState;',
+                b'Lapp/elysium/figma/dev/ChatPushStore;', b'Lcom/google/firebase/messaging/FirebaseMessaging;',
+                b'Lcom/google/firebase/messaging/FirebaseMessagingService;', b'Lcom/google/firebase/iid/FirebaseInstanceIdReceiver;'):
+        assert (cls in defined) == push, 'FCM SDK and native receiver must match the selected distribution.'
     analyzer = Path(sdk) / 'cmdline-tools/latest/bin/apkanalyzer.bat'
     assert analyzer.is_file(), 'The installed Android SDK apkanalyzer is required for native capability verification.'
     with tempfile.TemporaryDirectory(prefix='xijie-native-dex-') as temp:
@@ -216,6 +256,14 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
         result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.NativeAuthPlugin', str(target)], capture_output=True)
         assert result.returncode == 0, 'Official apkanalyzer could not read NativeAuthPlugin code.'
         code = result.stdout.decode('utf-8', errors='strict')
+        if push:
+            result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.ChatPushPlugin', str(target)], capture_output=True)
+            assert result.returncode == 0, 'Cannot inspect push bridge.'
+            bridge = result.stdout.decode('utf-8', errors='strict')
+            for method in ('status', 'enable', 'bind', 'disable', 'clear', 'consume'):
+                assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', bridge, re.M), 'Missing push bridge method: ' + method
+            for marker in ('xijie:push-changed', 'installationId', 'tokenChanged', 'FirebaseMessaging;->getToken'):
+                assert marker in bridge, 'Push bridge missing ' + marker
         if play:
             result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.PlayCatalogPlugin', str(target)], capture_output=True)
             assert result.returncode == 0, 'Cannot inspect Play bridge.'

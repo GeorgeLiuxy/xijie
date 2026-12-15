@@ -120,7 +120,12 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
     const voiceMessages = voiceMessagesAvailable ? (await db.query(`SELECT id,conversation_id AS "conversationId",duration_ms AS "durationMs",
       created_at AS "createdAt",mime_type AS "contentType",replace(encode(audio,'base64'),chr(10),'') AS audio
       FROM conversation_voice_messages WHERE ${voiceVisibility} ORDER BY conversation_id,sequence`, voiceScope)).rows : undefined
-    const data = { ...(encounterHistory.length?{encounterHistory}:{}), callSessions, ...(replySpeech === undefined ? {} : { replySpeech }), ...(voiceMessages === undefined ? {} : { voiceMessages }), storyBranches,storyMessages,storyJobs,storyEvents,offlineLifePlans,offlineLifeRuns,conversations, messages, messageMedia, photoReplyJobs, worldEvents, worldActionJobs, letters, letterReplies, letterReplyJobs, letterReadCursors,gatherReplyJobs,gatherReplyParticipants,gatherReplySlots }, serialized = JSON.stringify(data)
+    const pushAvailable = (await db.query("SELECT to_regclass('chat_push_bindings') IS NOT NULL AS present")).rows[0].present
+    const notifications = pushAvailable ? (await db.query(`SELECT time_zone AS "timeZone",quiet_start AS "quietStart",
+      quiet_end AS "quietEnd",ARRAY(SELECT p FROM unnest(muted_people) p WHERE p=ANY($2::uuid[])) AS "mutedPersonIds",
+      created_at AS "createdAt",updated_at AS "updatedAt" FROM chat_push_bindings WHERE account_id=$1 ORDER BY id`,
+      [accountId,visible])).rows : []
+    const data = { ...(notifications.length?{notifications}:{}), ...(encounterHistory.length?{encounterHistory}:{}), callSessions, ...(replySpeech === undefined ? {} : { replySpeech }), ...(voiceMessages === undefined ? {} : { voiceMessages }), storyBranches,storyMessages,storyJobs,storyEvents,offlineLifePlans,offlineLifeRuns,conversations, messages, messageMedia, photoReplyJobs, worldEvents, worldActionJobs, letters, letterReplies, letterReplyJobs, letterReadCursors,gatherReplyJobs,gatherReplyParticipants,gatherReplySlots }, serialized = JSON.stringify(data)
     if (Buffer.byteLength(serialized) > LIMIT) throw new ConversationError(413, 'EXPORT_TOO_LARGE', 'The export exceeds the supported size.')
     await db.query('COMMIT')
     const stillVisible = (await dependencies.persons(accountId)).map(person => person.id).sort()
@@ -152,6 +157,10 @@ export async function eraseConversations(pool: Pool, queueSchema: string, accoun
     await db.query('SET CONSTRAINTS ALL DEFERRED')
     // The conversation FK cascades to all voice bytes, quarantined records and retry tombstones.
     await db.query('DELETE FROM encounter_plans WHERE account_id=$1',[accountId])
+    if ((await db.query("SELECT to_regclass('chat_push_bindings') IS NOT NULL AS present")).rows[0].present) {
+      await db.query('DELETE FROM chat_push_bindings WHERE account_id=$1',[accountId])
+      await db.query('DELETE FROM chat_push_commands WHERE account_id=$1',[accountId])
+    }
     for (const table of ['call_grants','call_sessions','story_events','story_messages','story_jobs','story_branches','person_world_events','offline_life_runs','offline_life_plans','message_media','photo_reply_jobs','conversation_commands', 'outbox_events', 'letter_read_cursors','letter_replies','letter_reply_jobs','letters','gather_reply_slots','gather_reply_participants','gather_reply_jobs','generation_jobs', 'messages', 'conversations']) await db.query('DELETE FROM ' + table + ' WHERE account_id=$1', [accountId])
     await db.query('COMMIT'); return { accountId, requestId, erasedAt, alreadyErased: false }
   } catch (error) { await db.query('ROLLBACK'); throw error } finally { db.release() }

@@ -101,6 +101,7 @@ export interface ContextProvider {
   gift?(accountId:string,deliveryId:string):Promise<GiftDelivery>
   receivedGift?(accountId:string,receivedId:string):Promise<ReceivedGift>
   session(cookie: string, expected?: string): Promise<SessionContext>
+  pushSession?(accountId: string, sessionId: string): Promise<boolean>
   account(accountId: string): Promise<AccountContext>
   person(accountId: string, personId: string): Promise<PersonContext>
   persons(accountId: string): Promise<PersonContext[]>
@@ -125,6 +126,18 @@ export class MemoryLookupTransportError extends ConversationError {
 }
 export class Dependencies implements ContextProvider {
   constructor(private readonly config: ConversationConfig) {}
+  async pushSession(accountId: string, sessionId: string): Promise<boolean> {
+    try {
+      const response = await fetch(new URL('/internal/v1/conversations/push-session', this.config.identityOrigin), {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3000),
+        headers: { Authorization: 'Bearer ' + this.config.serviceToken, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId, sessionId }),
+      })
+      const result = response.ok ? await response.json() as {data?:{active?:boolean}} : undefined
+      if (typeof result?.data?.active === 'boolean') return result.data.active
+    } catch { /* No delivery without a positive current-session check. */ }
+    throw dependencyUnavailable()
+  }
   async resolveWorldStages(world:VirtualWorldContext,refs:WorldStageRef[]):Promise<WorldStage[]>{
     let response:Response
     try{response=await fetch(new URL('/internal/v1/persons/'+world.personId+'/world-stages/resolve',this.config.peopleOrigin),{method:'POST',redirect:'error',signal:AbortSignal.timeout(3000),headers:{Authorization:'Bearer '+this.config.serviceToken,'X-Xijie-Account-Id':world.accountId,'Content-Type':'application/json'},body:JSON.stringify({expectedPersonVersion:world.personVersion,expectedWorldVersion:world.worldVersion,stages:refs})})}catch{throw dependencyUnavailable()}

@@ -19,6 +19,7 @@ parser.add_argument('--origin', default='http://127.0.0.1:5174',
                     help='Expected debug HTTP 127.0.0.1 origin; defaults to port 5174.')
 parser.add_argument('--apk', type=Path, help='Package to inspect; defaults to the current debug artifact.')
 parser.add_argument('--bundled-preview', action='store_true', help='Require the self-contained Android preview assets.')
+parser.add_argument('--push', action='store_true', help='Require the opt-in Firebase Messaging build (also selected by XIJIE_FIREBASE_CONFIG).')
 parser.add_argument('--offline-models', action='store_true', help='Verify bundled arm64 speech models and plugins.')
 parser.add_argument('--local-chat', action='store_true', help='Also verify the bundled Qwen model and JNI.')
 parser.add_argument('--split-models', action='store_true', help='Verify the lightweight preview and four adjacent model splits.')
@@ -31,6 +32,9 @@ if args.local_chat:
     args.offline_models = True
 if args.offline_models and not args.bundled_preview:
     parser.error('Offline models are restricted to bundled previews.')
+if args.push and args.bundled_preview:
+    parser.error('Bundled previews cannot register for push.')
+push = args.push or (not args.bundled_preview and bool(os.environ.get('XIJIE_FIREBASE_CONFIG', '').strip()))
 
 def sha256(stream):
     digest = hashlib.sha256()
@@ -90,7 +94,7 @@ assert "launchable-activity: name='app.elysium.figma.dev.MainActivity'" in badgi
 assert "application-label:'西界'" in badging
 assert "minSdkVersion:'24'" in badging and "targetSdkVersion:'36'" in badging
 manifest = run(aapt, 'dump', 'xmltree', artifact, '--file', 'AndroidManifest.xml')
-auth_manifest = verify_auth_manifest(aapt_manifest(manifest), 'app.elysium.figma.dev')
+auth_manifest = verify_auth_manifest(aapt_manifest(manifest), 'app.elysium.figma.dev', push=push)
 assert 'windowSoftInputMode' in manifest and '0x00000010' in manifest
 assert 'android.permission.ACCESS_NETWORK_STATE' in manifest, 'WebView offline recovery needs network state.'
 assert 'android.permission.RECORD_AUDIO' in manifest, 'Microphone capture requires RECORD_AUDIO.'
@@ -125,7 +129,7 @@ with ExitStack() as stack:
     dex = b''.join(package.read(name) for name in package.namelist() if name.endswith('.dex'))
     assert b'Lapp/elysium/figma/dev/ChatCapturePlugin;' in dex, 'Native camera recovery plugin is missing.'
     assert all(value in dex for value in [b'reconcileOwner', b'CAPTURE_VERSION_CONFLICT', b'xijie-chat-capture']), 'Native camera recovery protocol is incomplete.'
-    auth_dex = verify_auth_dex(package, sdk, application_id='app.elysium.figma.dev', offline_preview=args.offline_models)
+    auth_dex = verify_auth_dex(package, sdk, application_id='app.elysium.figma.dev', offline_preview=args.offline_models, push=push)
     if args.offline_models:
         assert config['loggingBehavior'] == 'none'
         packages = dict.fromkeys(TREES, package)

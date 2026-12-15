@@ -22,6 +22,9 @@ logs/
 Thumbs.db
 *.jks
 *.keystore
+google-services.json
+elynear-chat-push.json
+*-firebase-adminsdk-*.json
 *.p12
 *.pfx
 *.mobileprovision

@@ -6,6 +6,7 @@ import { ConversationQueue, REPLY_QUEUE } from './queue.js'
 import { ConversationStore } from './store.js'
 import { createGenerationProvider, GenerationError } from './provider.js'
 import { GenerationEngine } from './engine.js'
+import { startChatPush } from './push-worker.js'
 import { serveTextControl, textControl } from '../../../runtime/text-control.mjs'
 import { readTextPolicy } from '../../../runtime/managed-text.mjs'
 
@@ -29,6 +30,7 @@ const engine = new GenerationEngine(store,{
 let closing = false, checking = false, subscribed = false
 let timer:NodeJS.Timeout | undefined
 let socket:Awaited<ReturnType<typeof serveTextControl>> | undefined
+let stopPush:Awaited<ReturnType<typeof startChatPush>>
 async function stop(failed = false) {
   if (closing) return
   closing = true
@@ -37,6 +39,7 @@ async function stop(failed = false) {
   control.close()
   socket?.close()
   engine.stop()
+  await stopPush?.()
   await queue.stop().catch(()=>{})
   await pool.end()
 }
@@ -69,6 +72,9 @@ try {
   await queue.start()
   await tick()
   if (!closing) {
+    // The managed-text deployment has no general-purpose conversation worker.
+    // Device notifications have their own switch, independent of text policy.
+    stopPush = await startChatPush(pool,store.dependencies)
     socket = await serveTextControl(control,requiredEnv('ELYNEAR_TEXT_SOCKET'))
     timer = setInterval(()=>void tick(),5000)
     process.once('SIGTERM',()=>void stop())

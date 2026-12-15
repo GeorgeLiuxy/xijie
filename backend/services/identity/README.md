@@ -95,6 +95,8 @@ LOGTO_MANAGEMENT_DELETE_USERS=true
 
 `GET /internal/v1/accounts/{id}/context` 的只读服务调用方为 People、Conversations 与 Memories，使用各自已配置凭据；People 在读取迁居上下文前复核账号仍为 active。缺失／错误凭据或不可用账号均拒绝。此服务凭据不代替用户会话，也不授予公开授权写入或数据权利管理权限。角色测试使用三套独立凭据，避免共用测试 token 掩盖服务间权限缺口。
 
+推送前，Conversations worker 通过内网调用 `POST /internal/v1/conversations/push-session`，使用专属 `XIJIE_CONVERSATIONS_SERVICE_TOKEN` 作 Bearer 凭据。JSON 请求只传 `{accountId,sessionId}` 两个 UUID，不带用户 Cookie、查询参数或消息内容。仅当响应为 200 且 `data.active === true` 时，才可通过此项会话检查。身份库需已应用 `045_governance.sql`。先发布身份服务，公网网关始终禁止此路径，代理与应用日志不得记录凭据。
+
 AI grant 绑定同账号的准确隐私告知授权版本，数据库以生成的固定用途与复合外键约束该引用。告知更新并重新确认后，旧 grant 不会在相同 AI 版本下自动生效；必须重新明确授予。AI 政策更新也使旧决定失效，授权计数不重置。
 
 撤回只推进本用途的版本并写 `AiTextProcessingRevoked.v1`；文字保存授权不被改动。生成服务须在受理、调用模型与写回时核验版本。事件只是通知，跨服务最终读取仍以当前授权为准，不提供跨库原子事务保证。已有正文的读写与删除沿其独立权限处理，不由 AI 撤回隐式删除。

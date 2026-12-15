@@ -10,6 +10,8 @@ User=ely-text
 Group=ely-text
 WorkingDirectory=/srv/elynear/releases/companion-20261210/backend/services/conversations
 EnvironmentFile=/etc/elynear/services/conversations.env
+# Optional. Only this worker should receive FCM_SERVICE_ACCOUNT_FILE.
+EnvironmentFile=-/etc/elynear/text/push.env
 Environment=ELYNEAR_TEXT_POLICY_FILE=/run/elynear-text/policy/live.json
 Environment=ELYNEAR_TEXT_SOCKET=/run/elynear-text/staff/control.sock
 Environment=MODEL_EXECUTION_ENABLED=false
