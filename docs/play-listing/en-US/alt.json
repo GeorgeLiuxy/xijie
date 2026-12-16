@@ -1,7 +1,10 @@
 {
-  "feature.png": "A lantern lights a ferry under moonlit stone arches beside the words “Remember the last ferry?”",
-  "01-chat.png": "Kai, an AI character, celebrates the news that the writer got into the choir.",
-  "02-memory.png": "The original memory about the last ferry is bookmarked and ready to use in a letter.",
-  "03-discover.png": "In Discover, the Tidal Arcade world is centred on a star map.",
-  "04-world.png": "Stillwater crossing at dusk, with a boat beside the water and controls for time and seasons."
+  "feature.png": "Two people exchange a letter on a lantern-lit ferry. The words read “Elynear. I still want to hear that last line.”",
+  "01-chat.png": "Kai, an AI character, asks to hear the song that was cut short by the ferry horn.",
+  "02-world.png": "A lantern-lit ferry at sunset in Tidal Arcade. The panorama has time and season controls.",
+  "03-memory.png": "Two memories in the writer’s own words, with The last ferry bookmarked on this device.",
+  "04-letter.png": "A letter to Kai about a ticket in the sheet music, with an AI reply requested for tomorrow morning.",
+  "05-moments.png": "A sunset photo and a note about singing on the ferry, saved in Moments.",
+  "06-dates.png": "Important dates shows a first trip to the sea and offers a choice to write a letter or visit Kai.",
+  "07-discover.png": "Kai’s world, Tidal Arcade, appears on the star map in Discover."
 }

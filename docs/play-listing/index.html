@@ -4,63 +4,103 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>西界 · Elynear | Google Play</title>
 <style>
-*{box-sizing:border-box}body{background:#fff9f1;color:#18274d;margin:0 auto;max-width:1072px;padding:0 24px 64px;font:16px/1.6 system-ui,sans-serif}
-nav{display:flex;align-items:center;gap:18px;padding:17px 0;font-size:14px;border-bottom:1px solid #dbcfc5}nav span{margin-right:auto}nav a{color:#3555aa}
-header{display:flex;align-items:center;gap:20px;margin:26px 0}header img{width:86px;border-radius:21px;box-shadow:0 4px 25px #c5ae9b60}
-h1{margin:0;font:500 36px Georgia,serif}p{white-space:pre-wrap;margin:8px 0 0;max-width:72ch}
-img{display:block;width:100%;border-radius:12px}section{padding:1px 0 28px;border-bottom:1px solid #dbcfc5}
-.phones{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:12px 0 20px}details{padding:10px 0}summary{cursor:pointer}h2{font-size:18px}
-@media(max-width:660px){body{padding:0 14px 30px;font-size:14px}nav{gap:10px;font-size:12px}header img{width:62px}h1{font-size:26px}.phones{grid-template-columns:1fr 1fr}}
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--page:#fff;--ink:#161d2e;--mute:#475163;--line:#e1e4ea;--accent:#2851a7}
+@media(prefers-color-scheme:dark){:root{--page:#11151e;--ink:#f7f4f1;--mute:#b6bdd0;--line:#343949;--accent:#afc8ff}}
+body{background:var(--page);color:var(--ink);max-width:1112px;margin:auto;padding:0 28px 36px;font:16px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+nav,header{display:flex;align-items:center;gap:20px}
+nav{padding:15px 0;font-size:14px;border-bottom:1px solid var(--line)}
+nav span{margin-right:auto;color:var(--mute)}
+a{color:inherit;text-decoration:none}
+nav a[aria-current]{color:var(--accent);font-weight:650}
+header{margin:30px 0 26px;gap:24px}
+.icon{flex:0 0 90px}
+img{display:block;width:100%;height:auto}
+.icon img{border-radius:22%}
+h1{margin:0;font-size:clamp(24px,3.5vw,34px);font-weight:550;line-height:1.25;letter-spacing:-.025em}
+p{white-space:pre-wrap;margin:8px 0;color:var(--mute)}
+header p{margin:7px 0 0}
+.hero,.shot{display:block;border-radius:15px;overflow:hidden}
+.phones{display:flex;overflow-x:auto;gap:14px;scroll-snap-type:x proximity;scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding:0 0 13px;margin:17px 0 6px}
+.shot{scroll-snap-align:start;flex:0 0 calc((100% - 42px)/4)}
+details{padding:16px 0;border-top:1px solid var(--line)}
+summary{font-size:19px;font-weight:550;cursor:pointer}
+summary::marker{color:var(--mute);font-size:14px}
+.story{max-width:700px;line-height:1.8;padding:0 4px}.story h3{margin:1em 0 .15em}
+footer{font-size:13px;border-top:1px solid var(--line);padding-top:14px;color:var(--mute)}
+dialog{inset:0;max-width:100%;max-height:100dvh;padding:0;border:0;background:transparent;color:#fff;overflow:visible}
+dialog::backdrop{background:#060a16ed}
+dialog img{max-height:82dvh;max-width:94vw;width:auto;object-fit:contain;border-radius:9px;margin:auto}
+.controls{display:flex;justify-content:center;align-items:center;gap:26px;margin:8px auto}
+button{border:none;color:inherit;background:transparent;font-size:25px;cursor:pointer;min-width:44px;min-height:44px}
+button:disabled{opacity:.2}
+#close{position:fixed;top:8px;right:12px;z-index:2;border-radius:50%;background:#0a112bc9}
+@media(max-width:760px){body{padding:0 18px 30px;font-size:14px}nav{gap:12px;font-size:13px}header{margin:22px 0;gap:15px;align-items:flex-start}.icon{flex-basis:68px}h1{font-size:22px}
+.phones{gap:10px;scroll-snap-type:x mandatory;margin-top:13px}.shot{flex-basis:46%}.hero,.shot{border-radius:10px}summary{font-size:17px}}
 </style>
-<nav><span>Elynear · 商店预览</span><a href="#zh-CN">简体中文</a><a href="#en-US">English</a></nav>
-<p>界面来自本地合成测试，正式发布前须对照 Play 安装包。点击素材可查看原图。</p>
-<p lang="en">Local previews with fictional test content. Check against the Play build before publishing.</p>
+<nav><span>Google Play · 商店预览</span><a href="#zh-CN">简体中文</a><a href="#en-US" lang="en">English</a></nav>
 <section lang="zh-CN" id="zh-CN">
-<header><a href="icon.png"><img src="icon.png" alt="Elynear"></a>
-<div><h1>西界 Elynear</h1><p>和 AI 人物聊聊今天，给回忆夹一枚书签，去星图里看一场日落。</p></div></header>
-<a href="zh-CN/feature.png"><img src="zh-CN/feature.png" alt="月光穿过石拱，渡船上亮着暖灯。画面上写着「还记得那班渡船吗？」"></a>
-<div class="phones"><a href="zh-CN/01-chat.png"><img src="zh-CN/01-chat.png" alt="得知我入选了合唱团，AI 人物阿澄和我一起欢呼。"></a><a href="zh-CN/02-memory.png"><img src="zh-CN/02-memory.png" alt="渡船靠岸时看见月亮的回忆原文，已夹上书签，还可以用来写一封信。"></a><a href="zh-CN/03-discover.png"><img src="zh-CN/03-discover.png" alt="星图中央是潮汐回廊，可以进入这个世界，或找到人物阿澄。"></a><a href="zh-CN/04-world.png"><img src="zh-CN/04-world.png" alt="黄昏的幽水渡口，水边停着一艘船，下方可以调节时间和季节。"></a></div>
-<details><summary>完整介绍和版本说明</summary>
-<p>「我们坐了最后一班渡船。靠岸时刚好能看见月亮。」
-
-有些故事，两句话就能写完。西界是一个为成年人留出的私人空间。你可以在这里写故事，和 AI 人物聊天，随时回来读读当时写下的原话。
-
-从一个称呼开始
-你会怎么叫 TA？你们是怎么认识的？也许你最先想到的，是夏天分西瓜时，TA 总会提前把小银勺放进冰箱。写下这一件小事，就有了故事的开头。
-
-想说的时候，接着聊
-等了很久的好消息、今天遇见的趣事，或是上次话说到一半的那个合唱团，都可以聊。经你允许，AI 可以参考人物故事和以往的对话。AI 可能记错细节，回复属于虚构演绎，不代表现实中任何人的言行或想法。
-
-给回忆夹一枚书签
-打开珍藏的回忆，读一遍原文，把它标记在这台设备上，或从这段回忆写一封信。在「我」里的「隐私与 AI 说明」中，你可以查看和调整资料保存与 AI 处理的选择。
-
-在渡口坐一会儿
-从星图走进潮汐回廊，环顾水面，看天色慢慢变化。今天不想说话，也可以只在这里坐坐。
-
-AI 聊天需要登录账号、连接网络并授权处理文字。请使用虚构人物和故事，避免填写真实个人资料或他人隐私。</p><h2>版本说明</h2><p>欢迎来到西界。和 AI 人物聊一聊，给一段回忆夹上书签，或走进全景世界看看。支持简体中文和英文。</p></details>
+<header><a class="icon" href="icon.png"><img src="icon.png" alt="Elynear"></a>
+<div><h1>西界 Elynear · AI 角色聊天</h1><p>和你创造的 AI 角色聊天，给共同的往事夹枚书签。今晚写封信，明早再读回信。</p></div></header>
+<a class="hero" href="zh-CN/feature.png"><img width="1024" height="500" src="zh-CN/feature.png" alt="夕阳下，两人在亮着船灯的渡船上交换信件。画面写着「西界 Elynear，那首歌，我还想听完。」"></a>
+<div class="rail"><div class="phones" tabindex="0" aria-label="手机截图"><a class="shot" href="zh-CN/01-chat.png"><img width="1080" height="1920" src="zh-CN/01-chat.png" alt="聊天里，AI 角色阿澄想听渡船上被汽笛打断的那首歌。"></a><a class="shot" href="zh-CN/02-world.png"><img width="1080" height="1920" src="zh-CN/02-world.png" alt="潮汐回廊的黄昏全景。船灯亮起，可以调整时间和季节。"></a><a class="shot" href="zh-CN/03-memory.png"><img width="1080" height="1920" src="zh-CN/03-memory.png" alt="记忆列表里有两段自己写下的往事，《夜航》已加上本机书签。"></a><a class="shot" href="zh-CN/04-letter.png"><img width="1080" height="1920" src="zh-CN/04-letter.png" alt="写给阿澄的信，提起夹在歌谱里的船票，并选择请 AI 明早回信。"></a><a class="shot" href="zh-CN/05-moments.png"><img width="1080" height="1920" src="zh-CN/05-moments.png" alt="空间里的渡船照片，配文记录了这次终于唱完的那首歌。"></a><a class="shot" href="zh-CN/06-dates.png"><img width="1080" height="1920" src="zh-CN/06-dates.png" alt="重要日子里记着第一次一起看海的日期，可以写封信或去坐坐。"></a><a class="shot" href="zh-CN/07-discover.png"><img width="1080" height="1920" src="zh-CN/07-discover.png" alt="在星图里选中了阿澄所在的潮汐回廊，可以进入这个世界。"></a></div></div>
+<details><summary>关于西界</summary><div class="story"><p>「我进合唱团啦！」
+「那我能点歌了吗？」
+「想听哪首？」
+「渡船上那首。上次你刚唱到最后一句，汽笛就响了。」</p><p>在西界，你可以创造一个 AI 角色，写下你们共同的过去。后来的故事，或许在聊天里，或许在明早的一封回信里。</p><h3>那晚，谁和你一起坐船？</h3><p>你叫他阿澄。那天你们赶上了最后一班渡船，也是你第一次在别人面前唱歌。一个称呼，一件小事，就够你们开场了。经你允许，AI 可以参考你写下的人物故事和之前聊过的事，接着往下聊。</p><h3>给那一晚夹枚书签</h3><p>在「记忆」里，你可以随时重读自己写下的原文，给喜欢的片段加上本机书签，或从那段回忆开始写信。</p><p>「阿澄，这次我从最后一句唱起。」</p><p>你可以请 AI 角色现在回信，也可以把回信留到明早。在「空间」配上照片记下今天，或把相遇那天存进「重要日子」。</p><h3>再去渡口坐坐</h3><p>从「星图」找到阿澄，走进潮汐回廊。转身看看水面上的船灯，把天色调到黄昏。今天没什么想说的，也可以坐一会儿。</p><p>西界面向成年人，支持简体中文和英文。请使用虚构人物和故事，不要填写真实个人资料或他人隐私。</p><p>以上对话为虚构示例。AI 回复可能记错细节，不代表真实人物的言行或想法。AI 聊天需要登录、联网并同意处理文字。你可以在「我」的「隐私与 AI 说明」中查看和调整相关选择。</p></div></details>
+<details><summary>版本说明</summary><p>欢迎来到西界。和 AI 人物聊一聊，给一段回忆夹上书签，或走进全景世界看看。支持简体中文和英文。</p></details>
 </section>
 <section lang="en-US" id="en-US">
-<header><a href="icon.png"><img src="icon.png" alt="Elynear"></a>
-<div><h1>Elynear</h1><p>Chat with an AI character, bookmark memories and explore quiet worlds.</p></div></header>
-<a href="en-US/feature.png"><img src="en-US/feature.png" alt="A lantern lights a ferry under moonlit stone arches beside the words “Remember the last ferry?”"></a>
-<div class="phones"><a href="en-US/01-chat.png"><img src="en-US/01-chat.png" alt="Kai, an AI character, celebrates the news that the writer got into the choir."></a><a href="en-US/02-memory.png"><img src="en-US/02-memory.png" alt="The original memory about the last ferry is bookmarked and ready to use in a letter."></a><a href="en-US/03-discover.png"><img src="en-US/03-discover.png" alt="In Discover, the Tidal Arcade world is centred on a star map."></a><a href="en-US/04-world.png"><img src="en-US/04-world.png" alt="Stillwater crossing at dusk, with a boat beside the water and controls for time and seasons."></a></div>
-<details><summary>Full description and release notes</summary>
-<p>You took the last ferry. Just as you reached the shore, you saw the moon. Some stories fit in two lines.
-
-Elynear is a private space for adults to write stories, chat with an AI character and revisit moments in their own words.
-
-Start with a name
-Give your character a name and describe how you know each other. A single detail, like a spoon left in the fridge for the first bite of watermelon, can give you a place to begin.
-
-Come back to the conversation
-Share good news, talk through an ordinary day or pick up a thread from an earlier chat. With your permission, the AI can draw on the character’s story and earlier conversations. It can miss details or get them wrong. Its replies are fictional and do not represent what a real person said or thought.
-
-Keep your own words
-Open a memory to read the original, bookmark it on this device or use it to start a letter. You can revisit your choices about storage and AI processing under Me, then Privacy &amp; AI.
-
-Stay awhile
-In Discover, step into Tidal Arcade, look around the water and watch the light change. Some days you might just want to sit by the ferry.
-
-AI chat requires an account, an internet connection and permission to process your text. Use fictional characters and stories. Keep personal details and other people’s private information out of the app.</p><h2>Release notes</h2><p>Meet Elynear. Start a conversation with an AI character, bookmark a memory or step into a panoramic world. You can switch between English and Simplified Chinese.</p></details>
+<header><a class="icon" href="icon.png"><img src="icon.png" alt="Elynear"></a>
+<div><h1>Elynear – AI Character Chat</h1><p>Create an AI character. Continue your story in chats, memories and letters.</p></div></header>
+<a class="hero" href="en-US/feature.png"><img width="1024" height="500" src="en-US/feature.png" alt="Two people exchange a letter on a lantern-lit ferry. The words read “Elynear. I still want to hear that last line.”"></a>
+<div class="rail"><div class="phones" tabindex="0" aria-label="Phone screenshots"><a class="shot" href="en-US/01-chat.png"><img width="1080" height="1920" src="en-US/01-chat.png" alt="Kai, an AI character, asks to hear the song that was cut short by the ferry horn."></a><a class="shot" href="en-US/02-world.png"><img width="1080" height="1920" src="en-US/02-world.png" alt="A lantern-lit ferry at sunset in Tidal Arcade. The panorama has time and season controls."></a><a class="shot" href="en-US/03-memory.png"><img width="1080" height="1920" src="en-US/03-memory.png" alt="Two memories in the writer’s own words, with The last ferry bookmarked on this device."></a><a class="shot" href="en-US/04-letter.png"><img width="1080" height="1920" src="en-US/04-letter.png" alt="A letter to Kai about a ticket in the sheet music, with an AI reply requested for tomorrow morning."></a><a class="shot" href="en-US/05-moments.png"><img width="1080" height="1920" src="en-US/05-moments.png" alt="A sunset photo and a note about singing on the ferry, saved in Moments."></a><a class="shot" href="en-US/06-dates.png"><img width="1080" height="1920" src="en-US/06-dates.png" alt="Important dates shows a first trip to the sea and offers a choice to write a letter or visit Kai."></a><a class="shot" href="en-US/07-discover.png"><img width="1080" height="1920" src="en-US/07-discover.png" alt="Kai’s world, Tidal Arcade, appears on the star map in Discover."></a></div></div>
+<details><summary>About this app</summary><div class="story"><p>“I got into the choir!”
+“Can I put in a request?”
+“Which song?”
+“The one you sang on the ferry. The horn got the last line.”</p><p>In Elynear, you create an AI character and write a little of your shared past. What happens next can unfold in a conversation, a letter or a visit to a place you imagined together.</p><h3>Who was on that ferry?</h3><p>Maybe you call them Kai. Maybe that night was the first time you sang in front of anyone. A name and a detail are enough to start. With your permission, the AI can draw on the story you wrote and your earlier chats when you talk again.</p><h3>A bookmark for that night</h3><p>Keep the crossing in Memories, in your own words. Bookmark it on this device to find it again, or open it and start a letter.</p><p>“Kai, this time I’ll start with the last line.”</p><p>Ask for an AI reply now or choose tomorrow morning. You can also pair a photo with a few words in Moments, or mark the day you met in Important dates.</p><h3>Back to the water</h3><p>Find Kai on the star map in Discover. Step into Tidal Arcade, turn toward the lanterns and set the sky to dusk. Stay as long as you like, even if there’s nothing to say.</p><p>Elynear is for adults and supports English and Simplified Chinese. Please use fictional characters and stories. Leave out real personal information and other people’s private details.</p><p>The conversation above is an example. AI replies are fictional, may get details wrong and do not represent a real person’s words or thoughts. AI chat requires an account, an internet connection and consent to process your text. Manage your choices in Me under Privacy &amp; AI.</p></div></details>
+<details><summary>Release notes</summary><p>Meet Elynear. Start a conversation with an AI character, bookmark a memory or step into a panoramic world. You can switch between English and Simplified Chinese.</p></details>
 </section>
+<footer>上架前预览 · 截图使用虚构示例。横向滚动浏览，点图放大。<br>Listing preview with fictional examples. Swipe to browse or open an image.</footer>
+<dialog><button id="close" aria-label="关闭 Close">×</button><img alt="">
+<div class="controls"><button id="prev" aria-label="上一张 Previous">‹</button><output></output><button id="next" aria-label="下一张 Next">›</button></div></dialog>
+<script>
+const all = s => Array.from(document.querySelectorAll(s))
+const dialog = document.querySelector('dialog')
+let index = 0, images = [], start
+function selectLocale(){
+  const lang = location.hash==='#en-US'?'en-US':'zh-CN'
+  document.documentElement.lang=lang
+  all('section').forEach(s=>s.hidden=s.id!==lang)
+  all('nav a').forEach(a=>a.toggleAttribute('aria-current',a.hash==='#'+lang))
+  scrollTo(0,0)
+}
+all('nav a').forEach(a=>a.onclick=e=>{e.preventDefault();history.pushState({},'',a.hash);selectLocale()})
+window.addEventListener('popstate',selectLocale)
+selectLocale()
+function openAt(i){
+  if(i<0||i>=images.length)return
+  index=i
+  const pic=dialog.querySelector('img')
+  pic.src=images[i].href
+  pic.alt=images[i].querySelector('img').alt
+  dialog.querySelector('output').textContent=(i+1)+' / '+images.length
+  dialog.querySelector('#prev').disabled=i===0
+  dialog.querySelector('#next').disabled=i===images.length-1
+  if(!dialog.open)dialog.showModal()
+}
+all('section a').forEach(a=>a.onclick=e=>{
+  if(e.metaKey||e.ctrlKey||e.shiftKey)return
+  e.preventDefault()
+  images=a.classList.contains('shot')?Array.from(a.closest('section').querySelectorAll('.shot')):[a]
+  openAt(images.indexOf(a))
+})
+dialog.querySelector('#close').onclick=()=>dialog.close()
+dialog.querySelector('#prev').onclick=()=>openAt(index-1)
+dialog.querySelector('#next').onclick=()=>openAt(index+1)
+dialog.onkeydown=e=>{if(e.key==='ArrowLeft')openAt(index-1);if(e.key==='ArrowRight')openAt(index+1)}
+dialog.ontouchstart=e=>start=e.changedTouches[0].clientX
+dialog.ontouchend=e=>{const dx=e.changedTouches[0].clientX-start;if(Math.abs(dx)>48)openAt(index-Math.sign(dx))}
+dialog.onclick=e=>{if(e.target===dialog)dialog.close()}
+</script>
 </html>

@@ -1,0 +1,11 @@
+# 西界 · 那首歌，我还想听完
+
+[渡船插画母版](crossing.png)采用内置 imagegen 生成，未使用外部 API、用户照片或个人资料。在 [feature.html](feature.html) 中叠印双语标题。玻璃蝶沿用现有应用剪影和材质，文字和截图单独渲染。
+
+## 插画提示原文
+
+```text
+Use case: ads-marketing. Create one beautiful, highly finished original cinematic 2.05:1 ultra-wide horizontal key art illustration for Elynear, a literary app about meeting fictional characters, correspondence and memory. Actual art only, absolute full bleed. NO TYPE OR GRAPHICS.
+Scene: The last crossing, a vast calm basin at twilight beneath a single monumental weathered pale stone arcade step by step receding into the far distance over water. The vault is like translucent blue water with elegant refracted caustics on the ceiling. At x=69% y=60% there is one small, gracefully elongated old wooden passenger ferry seen broadside at slight angle. Its gently curved canopy is open on the sides and glows with a few softly lit warm amber lamps. Two modest small silhouettes of adults seated opposite each other on the boat exchanging a letter, both in profile, instantly legible as two people having a quiet moment together. They are the soul of the picture. Their scale in the image is small, not a close-up. Peach apricot glow behind them, an echo of sunset in the distance and copper trails in the water. A few pale motes of light ascending. Framing: keep the ferry in the middle-right within 52%-84% of the frame and recognizable. The left 45 percent of the image must be calm, very deep midnight blue misty negative space for typography to be added later, with handsome hints of a huge shadowed arch fading to ink blue, very subtle reflections, no bright details in that area. Sky and silhouettes top and bottom can extend to crop. No panel divisions, no text.
+Style: refined atmospheric hand-painted cinematic animation background, luminous gouache highlights, delicate visible brushwork preserved in high quality, quiet, restrained and gorgeous chiaroscuro. Blue hour palette from midnight navy, lapis, cornflower blue and palest lilac to honey and apricot in one place behind the ferry. Breathtaking sense of scale like a private dream. Not photoreal, not childish. No city, no crowds, no landmarks, no heavy ornament, no fireworks, no wordmarks, no stars graphic, no butterflies, no frames, no watermarks.
+```
