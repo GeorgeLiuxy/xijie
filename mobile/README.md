@@ -178,7 +178,7 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 ## Google Play 主站发行
 
-全球正式包使用 `app.elysium.xijie` 与 `https://app.reunion.chat`，以后沿用同一个 Play 应用的测试轨道和正式轨道。默认不包含 Billing。WebView 在 `ElynearMarket/global` 后追加 `ElynearRelease/free-v1`，让共享网页收起购买入口。这个标记只控制客户端显示，不能用于授予服务权限。收费版本显式传 `-Play`，仍沿用同一个包名。仅当提供与正式包名匹配的 `XIJIE_FIREBASE_CONFIG` 时打包 FCM。
+全球正式包使用 `app.elysium.xijie` 与 `https://app.reunion.chat`，沿用同一个 Play 应用的测试轨道和正式轨道。默认构建不包含 Billing，WebView 标记为 `ElynearMarket/global ElynearRelease/free-v1`。显式传 `-Play` 时包含 Billing，标记为 `ElynearMarket/global ElynearRelease/play-v1`。仅带 `ElynearMarket/global` 的旧内测包使用单独的登录回跳。标记只用于界面和登录路径选择，不能授予服务权限。推送配置独立于 Billing，仅当提供与正式包名匹配的 `XIJIE_FIREBASE_CONFIG` 时打包 FCM。
 
 全球发行和内测共用 `android/internal-version.json` 中的 Google Web Client ID。正式版本号从命令行单独传入。Gradle 和验包器分别检查 Web ID、分发标记、包名和授权桥。正式 Android OAuth 客户端需要 Play 应用签名证书 SHA-1，域名关联需要它的 SHA-256。还要核对主站返回的 Google `nativeSdkEnabled`，从 Play 安装实测账号选择和回跳。
 
@@ -220,7 +220,7 @@ python verify-release.py artifacts/xijie-10001-unsigned.apk --aab artifacts/xiji
 
 `verify-release.py` 会从实际产物读取版本、SDK、权限、调试标记和登录回跳域名，并检查 APK 的启动图标、网络策略及断网重试链接。传入 `--aab` 后会一并比较两份产物的版本信息、前端文件清单和内容哈希。传入 `--signed` 后还会校验 APK 签名，并使用 JDK 21 检查所提供 AAB 的每个内容条目及其与同次构建 APK 的签名证书是否相同。签名构建不能使用 `.invalid` 验证域名。
 
-构建 Google Play 变体时给同一条构建命令增加 `-Play`，验收时增加 `--play`。例如上述未签名示例的 Play 产物为 `artifacts/xijie-10001-play-unsigned.apk` 和 `artifacts/xijie-10001-play-unsigned.aab`，报告为 `artifacts/release-play-verification.json`。普通变体仍使用 `artifacts/release-verification.json`。Play 变体的静态检查不代表商品可售或支付成功。
+仅全球版支持 Billing。给上述构建命令增加 `-Play`，验收时增加 `--play`。构建和验包都会拒绝大陆版搭配 Billing。例如上述未签名示例的计费版产物为 `artifacts/xijie-10001-play-unsigned.apk` 和 `artifacts/xijie-10001-play-unsigned.aab`，报告为 `artifacts/release-play-verification.json`。免费版仍使用 `artifacts/release-verification.json`。验包器会检查计费版的本地网页是否包含两个正式版标记。向测试轨道分发前，还要确认主站网页及身份服务能识别两者，分别验证成年确认、Google 原生登录、正式回跳和自愿订阅推送，并检查旧免费版仍隐藏购买入口。静态检查不代表商品可售或支付成功。
 
 Play 变体的「资产与记录 → 购买邮资」通过原生 BillingClient 拉起购买。仅当服务端目录允许购买、当前商店仅有一个受支持的购买选项、商品与意图的 SGD 金额和实时商店价格全部相符时才可下单。其他原生版本保留原订单查询，不能打开网页收银台。客户端只传递商店凭证，后台负责验单、发放和消费确认。购买中断后，登录原账号并切回前台会自动检查未完成的交易，也可以在购买页手动查询。
 

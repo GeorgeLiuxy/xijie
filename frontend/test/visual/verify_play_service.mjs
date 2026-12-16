@@ -19,7 +19,7 @@ const [{ GiftsStore }, { CommerceStore }, { PlayStore }, { createGiftsApp }, { G
 async function frontend(fetch, bridge, storage) {
   const context = vm.createContext({
     crypto: webcrypto, AbortController, DOMException, setTimeout, clearTimeout, URL, URLSearchParams,
-    TextEncoder, fetch, window: { Capacitor: bridge }, localStorage: storage,
+    TextEncoder, fetch, navigator: { userAgent: "Android ElynearMarket/global ElynearRelease/play-v1" }, window: { Capacitor: bridge }, localStorage: storage,
   })
   const modules = {}
   for (const name of ['freePlay', 'serviceOrders', 'playCatalog', 'playPayments', 'serviceCheckout']) {

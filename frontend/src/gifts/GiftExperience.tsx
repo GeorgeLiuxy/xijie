@@ -9,7 +9,7 @@ import type { GiftTarget, GiftReceipt, GiftOpenOptions, GoalKind } from './types
 import { giftPhotoMessage, useGiftService } from './giftServiceContext'
 import { MediaError } from '../serviceMedia'
 import { AlbumError, listAlbums } from '../serviceAlbums'
-import { isFreePlayRelease } from '../commerce/freePlay'
+import { isPlayRelease } from '../commerce/freePlay'
 import type {ReferralContext} from '../serviceReferrals'
 import type {GiftGoalLink} from './types'
 import { useNativeBack } from '../mobile/back'
@@ -110,7 +110,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const [contextSession] = useState(initialPresentation === 'compact')
   const [compact, setCompact] = useState(initialPresentation === 'compact')
   // The quick gift sheet has no wish history. Defer this read until it is visible.
-  const skipHistory = isFreePlayRelease() && compact && !goal
+  const skipHistory = isPlayRelease() && compact && !goal
   useEffect(() => {
     if (!serviceContext || skipHistory) return
     const controller = new AbortController()
@@ -119,7 +119,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
         .map(item => ({ id: item.id, target, kind: item.kind ?? 'album', createdAt: Date.parse(item.createdAt) })))
     }).catch(error => {
       if (controller.signal.aborted) return
-      if (isFreePlayRelease() && error instanceof AlbumError && error.code === 'FEATURE_DISABLED') {
+      if (isPlayRelease() && error instanceof AlbumError && error.code === 'FEATURE_DISABLED') {
         setServiceGoals([])
         return
       }

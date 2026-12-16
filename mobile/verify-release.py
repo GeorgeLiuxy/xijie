@@ -2,7 +2,8 @@
 from pathlib import Path
 import argparse,hashlib,json,os,re,subprocess,zipfile
 from urllib.parse import urlsplit
-from native_auth_package_checks import aapt_manifest, protobuf_manifest, release_google_audience, verify_auth_manifest, verify_auth_dex
+from native_auth_package_checks import (aapt_manifest, protobuf_manifest, release_google_audience,
+                                       verify_auth_manifest, verify_auth_dex, verify_release_market, verify_release_web_profile)
 
 parser=argparse.ArgumentParser()
 parser.add_argument('apk',type=Path)
@@ -20,6 +21,10 @@ args=parser.parse_args()
 push=args.push or bool(os.environ.get('XIJIE_FIREBASE_CONFIG', '').strip())
 if not __debug__:
  parser.error('Release verification must run with Python assertions enabled.')
+try:
+ verify_release_market(args.market,args.play)
+except AssertionError as error:
+ parser.error(str(error))
 origin=urlsplit(args.origin)
 if (origin.scheme!='https' or not origin.hostname or origin.username is not None
     or origin.path not in ('','/') or origin.query or origin.fragment):
@@ -150,8 +155,7 @@ with zipfile.ZipFile(args.apk) as apk:
   assert apk.fp.read(16)!=b'APK Sig Block 42', 'Unexpected APK signing block.'
  bundled=b''.join(apk.read(name) for name in apk.namelist() if name.startswith('assets/public/assets/') and name.endswith('.js'))
  assert b'BEGIN PRIVATE KEY' not in bundled and b'BEGIN RSA PRIVATE KEY' not in bundled, 'Private key material in web assets.'
- if args.market=='global' and not args.play:
-  assert b'ElynearRelease/free-v1' in bundled.replace(b'\\/',b'/'), 'The release frontend does not recognize the free client.'
+ verify_release_web_profile(bundled,args.market,args.play)
  if audience:
   assert all(marker in bundled for marker in (b'google_sdk',b'nativeSdkEnabled',b'googleNative')), 'Missing native Google sign-in client.'
  if push:

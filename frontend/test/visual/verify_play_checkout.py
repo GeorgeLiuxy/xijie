@@ -47,7 +47,7 @@ createRoot(document.getElementById('root')).render(<LangProvider><App /></LangPr
 
 
 def verify(browser, origin):
-    page = browser.new_page(locale="zh-CN", viewport={"width": 360, "height": 720}, has_touch=True,
+    page = browser.new_page(user_agent="Android ElynearMarket/global ElynearRelease/play-v1", locale="zh-CN", viewport={"width": 360, "height": 720}, has_touch=True,
                             is_mobile=True, reduced_motion="reduce")
     errors, posts = [], []
     page.on("pageerror", lambda error: errors.append(str(error)))

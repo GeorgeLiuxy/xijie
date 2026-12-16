@@ -205,17 +205,36 @@ def reject_preview_models(names, defined):
         raise ValueError('Offline preview asset or native library found in this build.')
 
 
-def release_google_audience(config, market, play, audience):
-    """A release loads the shared site, so its actual UA must identify the free experience."""
+FREE_RELEASE = 'ElynearRelease/free-v1'
+BILLING_RELEASE = 'ElynearRelease/play-v1'
+
+
+def verify_release_market(market, play):
     assert market in ('global', 'mainland'), 'Unknown release market.'
+    assert not play or market == 'global', 'Google Play Billing requires the global market.'
+
+
+def release_google_audience(config, market, play, audience):
+    """Both global releases use the Play return path. A bare market belongs to the internal build."""
+    verify_release_market(market, play)
     expected = 'ElynearMarket/' + market
-    if market == 'global' and not play:
-        expected += ' ElynearRelease/free-v1'
-    assert config['android'].get('appendUserAgent') == expected, 'Wrong release market or free distribution marker.'
+    if market == 'global':
+        expected += ' ' + (BILLING_RELEASE if play else FREE_RELEASE)
+    assert config['android'].get('appendUserAgent') == expected, 'Wrong release market or Play distribution marker.'
     if market == 'mainland':
         return ''
     assert isinstance(audience, str) and re.fullmatch(r'[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com', audience), 'Invalid main site Google Web Client ID.'
     return audience
+
+
+def verify_release_web_profile(bundled, market, play):
+    """The shared frontend must keep recognizing existing free clients when Billing ships."""
+    verify_release_market(market, play)
+    if market == 'global':
+        js = bundled.replace(rb'\/', b'/')
+        for marker in ([FREE_RELEASE, BILLING_RELEASE] if play else [FREE_RELEASE]):
+            pattern = rb'(?<![\w.-])' + re.escape(marker.encode('ascii')) + rb'(?![\w.-])'
+            assert re.search(pattern, js), 'The release frontend is missing ' + marker
 
 
 def verify_google_picker(plugin, picker, audience):

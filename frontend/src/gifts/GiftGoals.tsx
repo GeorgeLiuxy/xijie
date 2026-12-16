@@ -10,7 +10,7 @@ import './goals.css'
 import { claimGoalReward, GoalError, goalRequest, getGiftGoal, goalUrl } from './client'
 import {createAlbum,readAlbum,contributeAlbum,withdrawAlbum,adoptAlbum,closeAlbum,claimAlbum,albumPending,albumCreateKey,albumContributionKey,reviewAlbum,pendingAlbumReviews,retireRejectedAlbumReview,type AlbumReviewSnapshot,AlbumError} from '../serviceAlbums'
 import type {ReferralContext} from '../serviceReferrals'
-import { isFreePlayRelease } from '../commerce/freePlay'
+import { isPlayRelease } from '../commerce/freePlay'
 export { getGiftGoal, goalUrl } from './client'
 const GiftGoalScene=lazy(()=>import('./GiftGoalScene').then(m=>({default:m.GiftGoalScene})))
 
@@ -85,7 +85,7 @@ function ScopedGoalComposer({ target, onClose, onCreated, initialKind = 'flight'
   }, [])
 
   async function publish() {
-    if (isFreePlayRelease() || lock.current || !name.trim() || !message.trim()) return
+    if (isPlayRelease() || lock.current || !name.trim() || !message.trim()) return
     const payload = { kind, world: target.world, name: name.trim(), message: message.trim() }
     const fingerprint = JSON.stringify(payload)
     if (request.current.fingerprint !== fingerprint) request.current = { id: crypto.randomUUID(), fingerprint }
@@ -152,7 +152,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
 }) {
   const { lang } = useI18n(), zh = isZh(lang)
   const reports=useContentReports()
-  const historyOnly = isFreePlayRelease()
+  const historyOnly = isPlayRelease()
   const service=import.meta.env.VITE_XIJIE_AUTH_MODE==='service'
   const lifetime=useRef<AbortController|undefined>(undefined),autoClaimed=useRef(false),mutationEpoch=useRef(0),reviewScope=useRef('')
   const viewKey=JSON.stringify([id,serviceContext?.accountId,serviceContext?.sessionId]);reviewScope.current=viewKey

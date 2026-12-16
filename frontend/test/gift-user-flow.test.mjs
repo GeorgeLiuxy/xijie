@@ -33,6 +33,10 @@ test('free Play keeps free, already paid for and voucher gifts, but no inaccessi
   const existing = { credits:5, inventory:{parcel:1}, entitlements:{'return-stamp':1} }
   assert.deepEqual(select(gifts,{credits:0,inventory:{},entitlements:{}}).map(g=>g.id),['card'])
   assert.deepEqual(select(gifts,existing).map(g=>g.id),['card','flower','parcel','letter'])
+  // A verified price can make postage gifts reachable, never social goals or inventory-only gifts.
+  const inventoryOnly = {...present,id:'rare',availableSources:['inventory']}
+  assert.deepEqual(select([...gifts, inventoryOnly],{credits:0,inventory:{},entitlements:{}},true).map(g=>g.id),
+    ['card','flower','parcel','letter'])
 })
 function hooks() {
   const state = [], refs = []; let si = 0, ri = 0
@@ -143,7 +147,7 @@ async function goalHarness({ claimError, fulfilled = false } = {}) {
   h.state.push({ key, value: goal }, false, false, '', false, '', 'visitor', 0, fulfilled, false)
   const code = await functions('../src/gifts/GiftGoals.tsx', ['publicTitle', 'albumIssue', 'GiftGoalView'])
   const render = vm.runInNewContext(code + '\nGiftGoalView', { React: { createElement: element }, ...h, useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true,
-    useContentReports: () => undefined, isFreePlayRelease: () => false, AlbumError, I: icons, Suspense: 'Suspense', GiftGoalScene: 'GiftGoalScene', Header: 'Header',
+    useContentReports: () => undefined, isPlayRelease: () => false, AlbumError, I: icons, Suspense: 'Suspense', GiftGoalScene: 'GiftGoalScene', Header: 'Header',
     homeParts: ['门牌', '窗', '灯', '长椅', '花箱', '屋顶'], homePartsEn: ['Nameplate', 'Window', 'Lamp', 'Bench', 'Flower box', 'Roof'],
     albumPending() {}, albumContributionKey: () => 'pending', pendingAlbumReviews: () => [],
     claimAlbum: async (...args) => { calls.push(args); if (claimError) throw claimError; return { status: 'fulfilled' } },

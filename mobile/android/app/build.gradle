@@ -88,8 +88,9 @@ if (releaseRequested) {
     if (!(releaseCode ==~ /[1-9][0-9]{0,8}/) || releaseName.isBlank() || releaseName.length() > 80) throw new GradleException('Explicit release versionCode and versionName are required.')
     if (releaseAssets.isBlank() || !file(releaseAssets + '/capacitor.config.json').isFile()) throw new GradleException('Run mobile/build-release.ps1 to stage the actual service frontend.')
     def cap = new groovy.json.JsonSlurper().parse(file(releaseAssets + '/capacitor.config.json'))
-    def globalAgent = playCatalog ? 'ElynearMarket/global' : 'ElynearMarket/global ElynearRelease/free-v1'
-    if (cap.appId != 'app.elysium.xijie' || !(cap.android.appendUserAgent in [globalAgent, 'ElynearMarket/mainland'])) {
+    def globalAgent = playCatalog ? 'ElynearMarket/global ElynearRelease/play-v1' : 'ElynearMarket/global ElynearRelease/free-v1'
+    def allowedAgents = playCatalog ? [globalAgent] : [globalAgent, 'ElynearMarket/mainland']
+    if (cap.appId != 'app.elysium.xijie' || !(cap.android.appendUserAgent in allowedAgents)) {
         throw new GradleException('Release app ID, market or billing distribution mismatch.')
     }
     if (cap.android.appendUserAgent == globalAgent) {

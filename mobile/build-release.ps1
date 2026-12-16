@@ -11,6 +11,7 @@ param(
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
+if ($Play -and $Market -ne 'global') { throw 'Google Play Billing requires -Market global.' }
 if ($WechatAppId -and $WechatAppId -cnotmatch '^wx[0-9a-fA-F]{16}$') { throw 'WechatAppId must be the approved public WeChat mobile AppID or empty.' }
 $appOrigin = [Uri]$Origin
 if (-not $appOrigin.IsAbsoluteUri -or $appOrigin.Scheme -ne 'https' -or $appOrigin.UserInfo -or $appOrigin.Query -or $appOrigin.Fragment -or $appOrigin.AbsolutePath -ne '/' -or $appOrigin.IsLoopback) { throw 'Origin must be the public first-party HTTPS app origin, without a path or credentials.' }
@@ -26,7 +27,9 @@ if ($Market -eq 'global') {
     if ($googleWebClientId -isnot [string] -or $googleWebClientId -cnotmatch '\A[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com\z') {
         throw 'A valid Google Web Client ID is required for a global release.'
     }
-    if (-not $Play) { $userAgent += ' ElynearRelease/free-v1' }
+    # A bare global marker belongs to the USB internal client and uses its callback path.
+    if ($Play) { $userAgent += ' ElynearRelease/play-v1' }
+    else { $userAgent += ' ElynearRelease/free-v1' }
 }
 if (-not $Unsigned) {
     # Use the same origin policy as the Play deployment and App Links checks.

@@ -1,6 +1,6 @@
 """Main-site Android smoke check with fresh anonymous cookie jars.
 
-python -B verify.py --client PUBLIC_OIDC_APP_ID [--require-android]
+python -B verify.py --client PUBLIC_OIDC_APP_ID [--require-android] [--release free-v1|play-v1]
 The default checks browser fallback. Never contacts Google, submits a valid
 credential, redeems a ticket, registers an account or reads existing cookies.
 """
@@ -202,11 +202,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--client', required=True, help='Main Logto public OIDC application ID')
     parser.add_argument('--require-android', action='store_true')
-    parser.add_argument('--internal', action='store_true', help='Use the internal WebView agent instead of Play')
+    build = parser.add_mutually_exclusive_group()
+    build.add_argument('--internal', action='store_true', help='Use the internal WebView agent instead of Play')
+    build.add_argument('--release', choices=('free-v1', 'play-v1'), default='free-v1', help='Play release marker (default: free-v1)')
     options = parser.parse_args()
     if options.internal and options.require_android:
         parser.error('The internal package uses the browser handoff. Run --require-android separately for Play.')
-    MOBILE['User-Agent'] = 'Android ElynearMarket/global' + ('' if options.internal else ' ElynearRelease/free-v1')
+    MOBILE['User-Agent'] = 'Android ElynearMarket/global' + ('' if options.internal else ' ElynearRelease/' + options.release)
     try:
         verify(options.client, options.require_android, options.internal)
     except Exception:

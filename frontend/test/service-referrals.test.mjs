@@ -13,7 +13,7 @@ async function harness(fetch,storage=new Map(),free=false){
  const context=vm.createContext({fetch,crypto:globalThis.crypto,URL,DOMException,AbortController,location:{origin:'http://localhost'},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
  const module=new vm.SourceTextModule(code,{context});await module.link(name=>{
    assert.equal(name,'./commerce/freePlay')
-   return new vm.SyntheticModule(['isFreePlayRelease'],function(){this.setExport('isFreePlayRelease',()=>free)},{context})
+   return new vm.SyntheticModule(['isPlayRelease'],function(){this.setExport('isPlayRelease',()=>free)},{context})
  });await module.evaluate();return {api:module.namespace,storage}
 }
 test('free Play never creates an invitation and preserves viewing and revoking a previous one',async()=>{

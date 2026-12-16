@@ -17,8 +17,8 @@ import { giftPlacementLabel } from './PersonalGiftScene'
 import { getGiftDraft, useGiftDraft } from './giftDraft'
 import { useGiftState } from './GiftLedger'
 import { giftPhotoMessage, giftServiceMessage, useGiftService } from './giftServiceContext'
-import { PurchaseEntry } from '../commerce/PurchaseEntry'
-import { isFreePlayRelease } from '../commerce/freePlay'
+import { PurchaseEntry, usePurchaseEntry } from '../commerce/PurchaseEntry'
+import { isFreePlayRelease, isPlayRelease } from '../commerce/freePlay'
 import type { GiftService } from '../serviceGifts'
 import { useNativeBack } from '../mobile/back'
 import './gifts.css'
@@ -60,9 +60,9 @@ const categories: GiftCategory[] = ['emotion', 'care', 'pet', 'home', 'collectio
 
 // Receipts and unfinished sends use their original snapshot, independent of
 // whether the current account can fund another gift.
-function giftsWithExistingAssets(catalog: GiftService['catalog'], state: GiftService['state']) {
+function giftsWithExistingAssets(catalog: GiftService['catalog'], state: GiftService['state'], canBuyPostage = false) {
   return catalog.filter(item => item.available && item.effect !== 'build' && item.effect !== 'fuel'
-    && ((!item.availableSources || item.availableSources.includes('trial')) && item.cost <= state.credits
+    && ((!item.availableSources || item.availableSources.includes('trial')) && (canBuyPostage || item.cost <= state.credits)
       || (!item.availableSources || item.availableSources.includes('inventory')) && (state.inventory[item.id] ?? 0) > 0
       || (!item.availableSources || item.availableSources.includes('voucher')) && item.acceptsVoucher && (state.entitlements['return-stamp'] ?? 0) > 0))
 }
@@ -76,17 +76,19 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
   const service = useGiftService()
   const state = useGiftState(owner)
   const pendingIntent = service?.pending(target.identity)
-  const freePlay = isFreePlayRelease()
+  const playRelease = isPlayRelease()
+  const { status: purchaseStatus } = usePurchaseEntry(playRelease && !isFreePlayRelease() && !!service && !!onPurchase)
+  const canBuyPostage = purchaseStatus === 'open'
   const browseCatalog = useMemo(() => {
-    if (!freePlay || !service) return (service ? service.catalog : giftCatalog).filter(item => item.effect !== 'fuel')
-    return giftsWithExistingAssets(service.catalog, state)
-  }, [service?.catalog, freePlay, state.credits, state.inventory, state.entitlements])
+    if (playRelease && service) return giftsWithExistingAssets(service.catalog, state, canBuyPostage)
+    return (service ? service.catalog : giftCatalog).filter(item => item.effect !== 'fuel' && (!playRelease || item.effect !== 'build'))
+  }, [service?.catalog, playRelease, canBuyPostage, state.credits, state.inventory, state.entitlements])
   const [draft, updateDraft, clearDraft] = useGiftDraft(owner, target)
   const selectedId = pendingIntent?.body.giftId ?? draft.giftId
   const quantity = pendingIntent?.body.quantity ?? draft.quantity
   const note = pendingIntent?.body.note ?? draft.note
   const preferred = pendingIntent ? pendingIntent.body.source === 'voucher' ? 'reward' : pendingIntent.body.source : draft.source
-  const [tab, setTab] = useState<StudioTab>(freePlay && initialTab === 'goals' ? 'catalog' : initialTab)
+  const [tab, setTab] = useState<StudioTab>(playRelease && initialTab === 'goals' ? 'catalog' : initialTab)
   const [category, setCategory] = useState<Category>(() => getGift((!initialReceipt && initialGift) || selectedId || '')?.category ?? 'recommended')
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
@@ -111,7 +113,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
   const items = useMemo(() => {
     const directGift = service ? browseCatalog.find(item => item.id === ((!initialReceipt && initialGift) || selectedId)) : getGift((!initialReceipt && initialGift) || selectedId || '')
     // Legacy flight links can still open their explicit supply; normal browsing hides fuel.
-    let result = directGift?.effect === 'fuel' ? [...browseCatalog, directGift] : browseCatalog
+    let result = !playRelease && directGift?.effect === 'fuel' ? [...browseCatalog, directGift] : browseCatalog
     // Compact browsing only limits the display below. Its selected draft still resolves
     // against the entire catalogue, including an explicitly restored legacy item.
     if (compact) return result
@@ -128,7 +130,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     if (filter === 'free') result = result.filter(item => item.available && item.cost === 0)
     if (filter === 'owned') result = result.filter(item => (state.inventory[item.id] ?? 0) > 0)
     return result
-  }, [query, category, filter, target.audience, state.inventory, initialGift, initialReceipt, selectedId, compact, browseCatalog])
+  }, [query, category, filter, target.audience, state.inventory, initialGift, initialReceipt, selectedId, compact, browseCatalog, playRelease])
   // The submit action and its summary always refer to a visible, explicit choice.
   const gift = pendingIntent?.definition ?? items.find(item => item.id === selectedId)
   const compactConfirm = compact && compactStep === 'confirm' && !!gift
@@ -245,7 +247,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
 
   async function submit() {
     if (lock.current || !gift || !pendingIntent && !gift.available) return
-    if (goalGift) { if (!freePlay) onGoal(gift.effect === 'fuel' ? 'flight' : 'home'); return }
+    if (goalGift) { if (!playRelease) onGoal(gift.effect === 'fuel' ? 'flight' : 'home'); return }
     const input = { target, giftId: gift.id, quantity, note: note.trim(), source }
     const fingerprint = JSON.stringify(input)
     const request = draft.request?.fingerprint === fingerprint ? draft.request : { fingerprint, id: makeId() }
@@ -410,7 +412,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <div className="gs-category-scroll" role="group" aria-label={text('礼物分类', 'Gift categories')}>
           <button disabled={busy || !!pendingIntent} aria-pressed={category === 'recommended'} onClick={() => changeCategory('recommended')}>{text('为 TA 挑选', 'For them')}</button>
           <button disabled={busy || !!pendingIntent} aria-pressed={category === 'all'} onClick={() => changeCategory('all')}>{text('全部', 'All')}<small>{browseCatalog.length}</small></button>
-          {categories.filter(key => !freePlay || category === key || browseCatalog.some(item => item.category === key)).map(key => <button disabled={busy || !!pendingIntent} key={key} aria-pressed={category === key} onClick={() => changeCategory(key)}>{categoryLabels[key][zh ? 0 : 1]}</button>)}
+          {categories.filter(key => !playRelease || category === key || browseCatalog.some(item => item.category === key)).map(key => <button disabled={busy || !!pendingIntent} key={key} aria-pressed={category === key} onClick={() => changeCategory(key)}>{categoryLabels[key][zh ? 0 : 1]}</button>)}
         </div>
         <div className="gs-filter-row"><span>{text(`${items.length} 件礼物`, `${items.length} gifts`)}</span><select value={filter} disabled={busy || !!pendingIntent} onChange={event => setFilter(event.target.value as Filter)} aria-label={text('获得方式', 'How to get it')}><option value="all">{text('全部方式', 'All sources')}</option><option value="free">{text('免费心意', 'Free thoughts')}</option><option value="owned">{text('背包已有', 'In my bag')}</option></select></div>
       </div>}
@@ -467,9 +469,9 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
       { kind: 'album', cn: '一起做一份记忆', en: 'A memory made together', desc: '每人捎一句话，把大家的贡献合成一份共同记忆。', english: 'Everyone adds a few words to a shared keepsake.', marker: 'SHARED MEMORY' },
     ]
     content = <section className="gs-content-scroll scroll-quiet">
-      {!freePlay && <div className="gs-section-heading"><span className="gs-eyebrow">SOMETHING WE MAKE</span><h2>{text('给心愿，找个同行人', 'Find someone to share a wish')}</h2><p>{text('从一个具体的愿望开始，看看大家能一起留下什么。', 'Start with a wish and see what you can make together.')}</p></div>}
+      {!playRelease && <div className="gs-section-heading"><span className="gs-eyebrow">SOMETHING WE MAKE</span><h2>{text('给心愿，找个同行人', 'Find someone to share a wish')}</h2><p>{text('从一个具体的愿望开始，看看大家能一起留下什么。', 'Start with a wish and see what you can make together.')}</p></div>}
       {onOpenGoal && ownGoals.length > 0 && <div className="gs-existing-goals"><h3>{text('继续我们的心愿', 'Continue a shared wish')}</h3>{ownGoals.slice().reverse().map(goal => <button key={goal.id} onClick={() => onOpenGoal(goal.id)}><span className="gs-existing-symbol">{goal.kind === 'flight' ? <PaperPlaneTiltIcon /> : goal.kind === 'home' ? <HouseSimpleIcon /> : <ImageIcon />}</span><span><b>{goal.kind === 'flight' ? text('共同航班', 'Shared departure') : goals.find(item => item.kind === goal.kind)?.[zh ? 'cn' : 'en']}</b><small>{text('发起于', 'Started')} {new Date(goal.createdAt).toLocaleDateString(zh ? 'zh-CN' : 'en')}</small></span><ArrowUpRightIcon /></button>)}</div>}
-      {!freePlay && <>
+      {!playRelease && <>
         {goals.map(goal => <button className={'gs-goal-card gs-goal-' + goal.kind} key={goal.kind} onClick={() => onGoal(goal.kind)}><small>{goal.marker}</small><span className="gs-goal-symbol">{goal.kind === 'home' ? <HouseSimpleIcon /> : <ImageIcon />}</span><h3>{zh ? goal.cn : goal.en}</h3><p>{zh ? goal.desc : goal.english}</p><span className="gs-goal-open">{text('开始一个共同目标', 'Start a shared wish')}<ArrowUpRightIcon /></span></button>)}
         <p className="gs-local-note">{service ? text('发起前可以预览公开内容。朋友投稿通过你的审核后，才计入完成进度。', 'Preview what you share before starting. Contributions count toward progress after you approve them.') : text('发起前预览公开内容。每份贡献计入同一个目标。', 'Preview what you share before starting. Every contribution joins the same goal.')}</p>
       </>}
@@ -501,7 +503,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     { id: 'receipts', cn: '已寄出的', en: 'Sent', icon: PackageIcon },
     { id: 'received', cn: '收到的', en: 'Received', icon: PresentIcon },
   ]
-  const visibleTabs = freePlay && !ownGoals.length ? tabs.filter(item => item.id !== 'goals') : tabs
+  const visibleTabs = playRelease && !ownGoals.length ? tabs.filter(item => item.id !== 'goals') : tabs
   return <div ref={root} className={'gift-studio' + (large ? ' gs-large' : '') + (compact ? ' gs-compact' + (compactConfirm ? ' gs-compact-confirm' : ' gs-compact-choose') : '')} role={inContext ? undefined : 'dialog'} aria-modal={inContext ? undefined : true} aria-label={text(`给${target.name}挑礼物`, `Gifts for ${target.name}`)} onKeyDown={event => {
     if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault(); event.stopPropagation()

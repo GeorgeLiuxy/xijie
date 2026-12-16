@@ -1,4 +1,4 @@
-"""Check the free Play welcome path against local release assets with isolated accounts."""
+"""Check both Play welcome paths against local release assets with isolated accounts."""
 from functools import partial
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -9,11 +9,12 @@ from playwright.sync_api import expect, sync_playwright
 from verify_auth import StaticApp
 
 
-def verify(browser, origin, zh, play):
+def verify(browser, origin, zh, release):
+    play = bool(release)
     locale = 'zh-CN' if zh else 'en-US'
     context = browser.new_context(viewport={'width': 360 if zh else 320, 'height': 680},
         is_mobile=True, has_touch=True, reduced_motion='reduce', locale=locale, service_workers='block',
-        user_agent='Mozilla/5.0 (Linux; Android 16) ElynearMarket/global' + (' ElynearRelease/free-v1' if play else ''))
+        user_agent='Mozilla/5.0 (Linux; Android 16) ElynearMarket/global' + (f' ElynearRelease/{release}' if play else ''))
     writes, errors = [], []
     channels = ['guest', 'account', 'google']
 
@@ -65,7 +66,7 @@ def verify(browser, origin, zh, play):
         expect(actions.last).to_be_disabled()
     assert not errors and not writes, (errors,writes)
     context.close()
-    print('PASS',locale,'Play' if play else 'standard','terms, guest choices, no account write')
+    print('PASS',locale,release or 'standard','terms, guest choices, no account write')
 
 
 if __name__ == '__main__':
@@ -75,9 +76,9 @@ if __name__ == '__main__':
         Thread(target=server.serve_forever, daemon=True).start()
         browser = pw.chromium.launch()
         try:
-            for play in (True, False):
+            for release in ('free-v1', 'play-v1', None):
                 for zh in (True, False):
-                    verify(browser, f'http://127.0.0.1:{server.server_port}', zh, play)
+                    verify(browser, f'http://127.0.0.1:{server.server_port}', zh, release)
         finally:
             browser.close()
             server.shutdown()

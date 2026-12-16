@@ -11,7 +11,7 @@
 全球版如需 Android 系统账号选择器，先完成以下核对。
 
 1. Google Play 正式包使用 `app.elysium.xijie`。每张 Play 分发证书的 SHA-1 都要在原项目中对应一个 Android OAuth 客户端。核对三张证书的 SHA-256 与[域名关联文件](../play-v1/assetlinks.json)一致。不要把本机上传签名、内测包或旧试验包加入正式清单。
-2. `OIDC_GOOGLE_WEB_CLIENT_ID` 与主包的 `googleWebClientId` 一致。将已核实的正式 Android 客户端 ID 以逗号分隔填入 `OIDC_GOOGLE_ANDROID_CLIENT_IDS`，不同时设置旧单值 `OIDC_GOOGLE_ANDROID_CLIENT_ID`。单客户端内测环境可沿用单值配置。关闭原生登录时三项均留空。多客户端模式仅向带 `ElynearRelease/free-v1` 标记的全球版 Android 客户端展示系统入口。
+2. `OIDC_GOOGLE_WEB_CLIENT_ID` 与主包的 `googleWebClientId` 一致。将已核实的正式 Android 客户端 ID 以逗号分隔填入 `OIDC_GOOGLE_ANDROID_CLIENT_IDS`，不同时设置旧单值 `OIDC_GOOGLE_ANDROID_CLIENT_ID`。单客户端内测环境可沿用单值配置。关闭原生登录时三项均留空。多客户端模式仅向带 `ElynearRelease/free-v1` 或 `ElynearRelease/play-v1` 标记的全球版 Android 客户端展示系统入口。标记只用于入口和回跳选择，登录仍须验证 Google 凭证。
 3. 系统账号选择器用于普通登录与切换账号。绑定和敏感操作重新验证仍需浏览器回跳。验证同一账号通过两种方式登录后仍能看到同一份资料。内地版不内置 Google Web ID。
 
 ## 部署浏览器回跳页
@@ -59,7 +59,9 @@ python3 -B verify.py --client "$MAIN_LOGTO_APP_ID"
 python3 -B verify.py --client "$MAIN_LOGTO_APP_ID" --internal
 ```
 
-启用系统账号选择器之后，给第一条命令加上 `--require-android`，额外检查原生挑战和无效凭证被拒绝。该步骤仍不能证明 Google 已为具体包名和证书授权。登录策略、条款或页面变化后，先核对预期和页面摘要再运行。
+启用系统账号选择器之后，给第一条命令加上 `--require-android`，额外检查原生挑战和无效凭证被拒绝。默认检查 `free-v1`，检查含 Billing 的包时再加 `--release play-v1`。该步骤仍不能证明 Google 已为具体包名和证书授权。登录策略、条款或页面变化后，先核对预期和页面摘要再运行。
+
+从仓库根目录运行 `node --use-system-ca deploy/production/play-v1/check.mjs` 时，登录项默认只检查免费版。部署兼容版本后，加上 `--include-billing` 可同时检查两个 Play 版本的原生登录入口和内部包的浏览器入口。该选项不创建订单，也不验证购买能力。
 
 实际账号验收另需覆盖从应用发起、取消、确认、回到同一次登录和票据过期。避免保存含回调参数的截图和日志。
 

@@ -78,8 +78,9 @@ export function PurchaseProvider({ context, children }: { context?: OrderService
   return <Catalog.Provider value={catalog ?? null}>{children}</Catalog.Provider>
 }
 
-export function usePurchaseEntry() {
-  const catalog = useContext(Catalog)
+export function usePurchaseEntry(enabled = true) {
+  const provider = useContext(Catalog)
+  const catalog = enabled ? provider : null
   const status = useSyncExternalStore(catalog?.subscribe ?? ignore, catalog?.snapshot ?? unavailable)
   return { status: isFreePlayRelease() ? 'hidden' as const : status, retry: catalog?.check }
 }

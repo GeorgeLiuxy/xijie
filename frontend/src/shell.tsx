@@ -18,7 +18,7 @@ import { IdentityRequestError, type IdentityNotice } from './auth/useIdentitySes
 import { AiTextPermission, TextStoragePermission, PersonVoiceStoragePermission, PhotoStoragePermission, PersonPhotoStoragePermission, GiftStoragePermission, GiftReturnsPermission, GiftPhotoStoragePermission, LetterStoragePermission, LetterRepliesPermission, GatherRepliesPermission, ChatPhotoStoragePermission, ChatImageRepliesPermission, WorldActionPermission } from './auth/AiTextPermission'
 import { PermissionSettings } from './auth/PermissionSettings'
 import { LoginDocument, loginDocumentTitle, TermsDisclosure, useLoginDocumentText, type LoginDocumentKind } from './auth/LoginDocument'
-import { isFreePlayRelease } from './commerce/freePlay'
+import { isPlayRelease } from './commerce/freePlay'
 import { DataRights } from './auth/DataRights'
 import type { RightsContext } from './auth/dataRightsClient'
 import type { SocialProvider } from './auth/nativeAuth'
@@ -181,7 +181,7 @@ function usePhonePolicy(embedded?: EmbeddedAuthControls) {
 
 export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore, onCancelDeletion, onOpenReceipt, embedded, method: selectedMethod = 'sms', onMethodChange, message: externalMessage }: AuthFlowProps) {
   // A self-declaration for this distribution only. Never require age consent to erase an account.
-  const adultEdition = isFreePlayRelease()
+  const adultEdition = isPlayRelease()
   const adultSignIn = adultEdition && !onCancelDeletion
   const [guestAdult, setGuestAdult] = useState(false)
   const { policy: phonePolicy, retry: retryPhonePolicy, refresh: refreshPhonePolicy } = usePhonePolicy(embedded)

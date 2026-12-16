@@ -44,9 +44,12 @@ const token = () => randomBytes(32).toString('base64url')
 function androidBuild(request: Request) {
   if (request.get('X-Xijie-Platform') !== 'android') return
   const tokens = (request.get('User-Agent') ?? '').split(/\s+/)
-  if (tokens.includes('ElynearRelease/free-v1')) return 'play'
-  if (tokens.some(token => token.startsWith('ElynearRelease/'))) return
-  if (tokens.includes('ElynearMarket/global') || tokens.includes('ElynearMarket/mainland')) return 'internal'
+  const markets = tokens.filter(token => token.startsWith('ElynearMarket/'))
+  const releases = tokens.filter(token => token.startsWith('ElynearRelease/'))
+  if (markets.length !== 1 || releases.length > 1) return
+  if (!releases.length && (markets[0] === 'ElynearMarket/global' || markets[0] === 'ElynearMarket/mainland')) return 'internal'
+  if (markets[0] === 'ElynearMarket/global' &&
+      (releases[0] === 'ElynearRelease/free-v1' || releases[0] === 'ElynearRelease/play-v1')) return 'play'
 }
 
 class ApiError extends Error {

@@ -6,7 +6,7 @@ import { ContextSheet } from '../mobile/ContextSheet'
 import { deferredPage } from '../deferredPage'
 import { getPublicInvite, inviteStatus, inviteUrl, syncInviteRewards, type InviteStatus } from './client'
 import {createReferralClient,publicReferral,joinReferral,type ReferralContext} from '../serviceReferrals'
-import { isFreePlayRelease } from '../commerce/freePlay'
+import { isPlayRelease } from '../commerce/freePlay'
 import './goals.css'
 import './invite.css'
 
@@ -25,7 +25,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
 }) {
   const { lang } = useI18n(), zh = isZh(lang)
   useStatusTone(useContext(NightCtx) ? 'light' : 'dark')
-  const historyOnly = isFreePlayRelease()
+  const historyOnly = isPlayRelease()
   const [status, setStatus] = useState<InviteStatus | null>(null)
   const [retryingMemory, setRetryingMemory] = useState(false)
   const [name, setName] = useState((nickname || (zh ? '一位朋友' : 'A friend')).slice(0, 32))

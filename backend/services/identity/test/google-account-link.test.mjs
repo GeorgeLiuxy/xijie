@@ -30,6 +30,8 @@ const playClients=['legacy','classical','pqc'].map(name=>'123-'+name+'.apps.goog
 const playEnv={OIDC_GOOGLE_ANDROID_CLIENT_IDS:playClients.join(', ')}
 const internalAgent='Mozilla/5.0 (Android) ElynearMarket/global'
 const playAgent=internalAgent+' ElynearRelease/free-v1'
+const billingAgent=internalAgent+' ElynearRelease/play-v1'
+const playAgents=[playAgent,billingAgent]
 const {privateKey,publicKey}=await generateKeyPair('RS256')
 const keyring=createLocalJWKSet({keys:[{...await exportJWK(publicKey),kid:'fixture'}]})
 const verify=(token,nonce,cfg)=>verifyAndroidGoogle(token,nonce,cfg,keyring)
@@ -401,31 +403,39 @@ async function mixedSite(t,androidEnv){
   return {db,mail,upstream,client,publish,acceptedTerms,request,google}
 }
 
-test('Play Android OAuth clients redeem to the same account while an unlisted client cannot sign in',async t=>{
+test('free and billing Play builds share Google identity and both reject an unlisted OAuth client',async t=>{
   const {client,publish,google,request}=await mixedSite(t,playEnv)
   await publish(['account','google','guest'])
-  for(const agent of [playAgent,internalAgent,undefined,playAgent+'0',internalAgent+' fakeElynearRelease/free-v1']){
+  for(const agent of [...playAgents,internalAgent,undefined,playAgent+'0',billingAgent+'0',
+    internalAgent+' fakeElynearRelease/free-v1',internalAgent+' fakeElynearRelease/play-v1',
+    'ElynearRelease/play-v1','ElynearMarket/mainland ElynearRelease/play-v1',
+    playAgent+' ElynearRelease/play-v1',billingAgent+' ElynearRelease/future',billingAgent+' ElynearRelease/play-v1',
+    billingAgent+' ElynearMarket/global',playAgent+' ElynearMarket/mainland']){
     const caps=await client('android',agent)('auth/providers')
     const option=caps.data.find(p=>p.id==='google')
     assert.ok(option.enabled && option.nativeHandoffEnabled)
-    assert.equal(option.nativeSdkEnabled===true,agent===playAgent)
+    assert.equal(option.nativeSdkEnabled===true,playAgents.includes(agent),agent)
   }
-  for(const platform of ['web','ios']){
-    const caps=await client(platform,playAgent)('auth/providers')
-    assert.equal(caps.data.find(p=>p.id==='google').nativeSdkEnabled,undefined)
-  }
-  const denied=client('android',playAgent),verifier=random()
-  const {data:start}=await denied('auth/native-attempts',request('google_sdk',verifier),201)
-  assert.equal(start.serverClientId,config.webClientId)
-  await denied('auth/native-google/'+start.attemptId+'/complete',{idToken:await signed(start.nonce),verifier},401)
-  await denied('sessions/current',null,401)
   const owners=new Set()
-  for(const azp of playClients){
-    const send=client('android',playAgent)
-    await google(send,'google_sdk',undefined,200,{azp})
-    const {data:session}=await send('sessions/current')
-    assert.ok(session.accountId)
-    owners.add(session.accountId)
+  for(const agent of playAgents){
+    const mainland=await client('android',agent)('auth/providers',null,200,undefined,{'X-Xijie-Market':'mainland'})
+    assert.equal(mainland.data.find(p=>p.id==='google').nativeSdkEnabled,undefined)
+    for(const platform of ['web','ios']){
+      const caps=await client(platform,agent)('auth/providers')
+      assert.equal(caps.data.find(p=>p.id==='google').nativeSdkEnabled,undefined)
+    }
+    const denied=client('android',agent),verifier=random()
+    const {data:start}=await denied('auth/native-attempts',request('google_sdk',verifier),201)
+    assert.equal(start.serverClientId,config.webClientId)
+    await denied('auth/native-google/'+start.attemptId+'/complete',{idToken:await signed(start.nonce),verifier},401)
+    await denied('sessions/current',null,401)
+    for(const azp of playClients){
+      const send=client('android',agent)
+      await google(send,'google_sdk',undefined,200,{azp})
+      const {data:session}=await send('sessions/current')
+      assert.ok(session.accountId)
+      owners.add(session.accountId)
+    }
   }
   assert.equal(owners.size,1)
 })
@@ -434,7 +444,7 @@ test('browser return path stays bound to the initiating Android build across ret
   const {client,publish,request}=await mixedSite(t,playEnv)
   await publish(['account','google','guest'])
   const regular='/native-auth/complete',internal='/native-auth/complete-internal'
-  for(const [agent,path] of [[internalAgent,internal],['ElynearMarket/mainland',internal],[playAgent,regular],
+  for(const [agent,path] of [[internalAgent,internal],['ElynearMarket/mainland',internal],[playAgent,regular],[billingAgent,regular],
     ['notElynearMarket/global',regular],[internalAgent+' ElynearRelease/future',regular],[undefined,regular]]){
     const app=client('android',agent)
     const other=path===regular?internalAgent:playAgent

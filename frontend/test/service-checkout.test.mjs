@@ -18,16 +18,32 @@ async function harness(fetch,store=storage(),production=false,navigator,platform
    window: platform ? { Capacitor: { getPlatform: () => platform } } : undefined }),modules={}
  for(const [name,code]of Object.entries(sources))modules[name]=new vm.SourceTextModule(code,{context:sandbox,initializeImportMeta(meta){meta.env={PROD:production}}})
  await modules.serviceCheckout.link(name=>{assert.ok(['./serviceOrders','./freePlay'].includes(name));return modules[name.slice(2)]});await modules.serviceCheckout.evaluate()
- return{api:modules.serviceCheckout.namespace,orders:modules.serviceOrders.namespace,store}
+ return{api:modules.serviceCheckout.namespace,orders:modules.serviceOrders.namespace,edition:modules.freePlay.namespace,store}
 }
-test('the free Play client cannot fall through to hosted checkout when the native bridge is missing', async () => {
+test('release rules are shared and billing requires one exact global Play marker', async () => {
+  const market = 'ElynearMarket/global'
+  const billing = 'ElynearRelease/play-v1'
+  const free = 'ElynearRelease/free-v1'
+  for (const [suffix, play, restricted] of [
+    [market, false, false], [market+' '+free, true, true], [market+' '+billing, true, false],
+    [billing, true, true], [market+' '+billing+' '+free, true, true],
+    [market+' '+billing+' '+billing, true, true], [market+' '+market+' '+billing, true, true],
+    [market+' ElynearMarket/mainland '+billing, true, true], [market+' '+billing+'0', true, true],
+    [market+' other'+billing, false, false],
+  ]) {
+    const h = await harness(assert.fail, storage(), true, {userAgent: 'Android '+suffix})
+    assert.equal(h.edition.isPlayRelease(), play, suffix)
+    assert.equal(h.edition.isFreePlayRelease(), restricted, suffix)
+  }
+})
+test('neither Play build can fall through to hosted checkout even when the native bridge is missing', async () => {
   const ctx = context(), p = product(), previous = order(p)
-  for (const platform of [undefined, 'web', 'android']) {
+  for (const release of ['free-v1','play-v1']) for (const platform of [undefined, 'web', 'android']) {
     const reads = []
     const h = await harness(async (path, init) => {
       reads.push([path, init.method])
       return envelope(previous)
-    }, storage(), true, { userAgent: 'Mozilla/5.0 ElynearMarket/global ElynearRelease/free-v1' }, platform)
+    }, storage(), true, { userAgent: 'Mozilla/5.0 ElynearMarket/global ElynearRelease/'+release }, platform)
     const client = h.api.createCheckoutClient(ctx)
     assert.equal(client.hostedCheckoutAvailable, false)
     assert.equal((await client.products()).purchasingEnabled, false)
