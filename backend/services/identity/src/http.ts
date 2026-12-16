@@ -24,7 +24,7 @@ import {AccountProfileStore,AccountProfileError,accountProfileInput} from './acc
 import {ModelExecutionStore,ModelExecutionError,modelPurposes,directChatModelAvailable,conversationModelAvailability,type ModelService} from './model-execution.js'
 import {isModelAttemptUsage} from '../../../runtime/model-execution.mjs'
 import { CallInterestError, CallInterestStore, callInterestInput } from './call-interests.js'
-import {NativeAuthStore,NativeAuthError} from './native-auth.js'
+import {NativeAuthStore,NativeAuthError,nativeReturnPath} from './native-auth.js'
 import {PasswordAuth} from './password.js'
 import { accountPhoneNumber } from './phone-number.js'
 import {PasswordError} from './password-provider.js'
@@ -39,6 +39,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const PROOF = /^[A-Za-z0-9_-]{43}$/
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const token = () => randomBytes(32).toString('base64url')
+
+// Presentation and fixed return-path hints only. Never authorize a credential by UA.
+function androidBuild(request: Request) {
+  if (request.get('X-Xijie-Platform') !== 'android') return
+  const tokens = (request.get('User-Agent') ?? '').split(/\s+/)
+  if (tokens.includes('ElynearRelease/free-v1')) return 'play'
+  if (tokens.some(token => token.startsWith('ElynearRelease/'))) return
+  if (tokens.includes('ElynearMarket/global') || tokens.includes('ElynearMarket/mainland')) return 'internal'
+}
 
 class ApiError extends Error {
   constructor(
@@ -273,11 +282,13 @@ class IdentityController {
       this.writeCookie(response,'browser',token(),86400)
     }
     const market = request.get('X-Xijie-Market')
+    const playClients = this.config.googleAndroid && 'androidClientIds' in this.config.googleAndroid
     const loginPolicy = await this.loginPolicy?.forClient(v2, v2 && (market === 'global' || market === 'mainland') ? market : undefined)
     const data = (['apple','google','wechat'] as const).map(id => ({
       id, enabled: this.config.socialProviders?.[id] === true && (!loginPolicy || loginPolicy.channels.includes(id)),
       nativeHandoffEnabled: this.config.nativeHandoffEnabled === true && !!this.native,
-      ...(id === 'google' && this.native?.googleEnabled && market==='global' && request.get('X-Xijie-Platform')==='android' ? {nativeSdkEnabled:true} : {}),
+      ...(id === 'google' && this.native?.googleEnabled && market==='global' && request.get('X-Xijie-Platform')==='android' &&
+          (!playClients || androidBuild(request)==='play') ? {nativeSdkEnabled:true} : {}),
       ...(id === 'wechat' && this.wechat ? {nativeSdkEnabled:this.wechat.enabled} : {}),
     }))
     return {data, ...(loginPolicy ? {meta: {loginPolicy}} : {})}
@@ -374,7 +385,8 @@ class IdentityController {
     if(expected!==undefined||purpose!=='sign_in')await activeSession(this.config,this.store,request)
     const browser=readCookie(this.config,request,'browser')??token(),session=readCookie(this.config,request,'session'),state=token(),nonce=token(),verifier=token()
     const draft={id:randomUUID(),acceptedTerms:acceptedTerms(v),browserHash:digest(browser),sessionHash:session?digest(session):null,clientRegistrationKey:this.config.clientRegistrationKey,key,purpose,provider,stateHash:digest(state),nonce,verifier,authorizationUrl:transport==='google_sdk'?this.config.origin:await this.oidc.authorize({state,nonce,verifier,fresh:true,...(transport==='browser'?{provider}:{})}),expiresAt:new Date(Date.now()+ATTEMPT_SECONDS*1000)},extra={expectedSessionId:expected,verifierChallenge:v.verifierChallenge,launchProof:v.launchProof,transport}
-    const result=transport==='wechat_sdk'?await this.wechat!.start(draft,{...extra,transport}):await this.native.start(draft,extra)
+    const internalAndroidReturn=transport==='browser' && androidBuild(request)==='internal'
+    const result=transport==='wechat_sdk'?await this.wechat!.start(draft,{...extra,transport}):await this.native.start(draft,{...extra,internalAndroidReturn})
     this.writeCookie(response,'browser',browser,24*60*60);return{data:result}
   }
   private nativeSdkScope(request:Request){const browser=readCookie(this.config,request,'browser'),session=readCookie(this.config,request,'session'),expectedSessionId=request.get('X-Xijie-Expected-Session');if(!browser)throw new NativeAuthError(403,'AUTH_RESTART_REQUIRED');if(expectedSessionId!==undefined&&!UUID.test(expectedSessionId))throw invalid();return{browserHash:digest(browser),sessionHash:session?digest(session):undefined,expectedSessionId,key:this.referralKey(request)}}
@@ -460,7 +472,7 @@ class IdentityController {
       if(native){
         const proof=readCookie(this.config,request,'native_browser')
         if(proof)try{return response.redirect(303,await this.native.callback(callback,digest(state),digest(proof)))}catch{/* Native requests never fall through to ordinary Web session creation. */}
-        return response.redirect(303,'/native-auth/complete?attemptId='+native.attempt_id+'&status=failed')
+        return response.redirect(303,nativeReturnPath(native)+'?attemptId='+native.attempt_id+'&status=failed')
       }
     }
     const browser = readCookie(this.config, request, 'browser')

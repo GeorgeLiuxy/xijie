@@ -182,15 +182,22 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 全球发行和内测共用 `android/internal-version.json` 中的 Google Web Client ID。正式版本号从命令行单独传入。Gradle 和验包器分别检查 Web ID、分发标记、包名和授权桥。正式 Android OAuth 客户端需要 Play 应用签名证书 SHA-1，域名关联需要它的 SHA-256。还要核对主站返回的 Google `nativeSdkEnabled`，从 Play 安装实测账号选择和回跳。
 
-已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。从仓库根目录运行以下两步，示例构建号首次上传前须与 Console 核对。构建依赖已缓存时可加 `-Offline`。
+已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。Play 内部测试草稿已使用 20261216，下一次构建请先核对控制台中的最大版本号。以下示例从仓库根目录运行，使用正式包专用的 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
 
 ```powershell
-$release = @{ VersionCode = 20261215; VersionName = '1.0.0'; Jdk = $env:JAVA_HOME }
-./mobile/build-release.ps1 @release -Origin https://app.reunion.chat -Unsigned
-./mobile/play-upload.ps1 @release
+$release = @{ VersionCode = [int](Read-Host '未使用的新构建号'); VersionName = '1.0.0'; Jdk = $env:JAVA_HOME }
+if ($release.VersionCode -le 20261216) { throw '该构建号不高于已上传的版本' }
+$priorFirebase = $env:XIJIE_FIREBASE_CONFIG
+try {
+    $env:XIJIE_FIREBASE_CONFIG = (Resolve-Path -LiteralPath "$env:LOCALAPPDATA\Elynear\Android\Play\google-services.json" -ErrorAction Stop).Path
+    ./mobile/build-release.ps1 @release -Origin https://app.reunion.chat -Unsigned
+    ./mobile/play-upload.ps1 @release -Push
+} finally {
+    $env:XIJIE_FIREBASE_CONFIG = $priorFirebase
+}
 ```
 
-第一步生成和检验未签名 APK、AAB。第二步仅接受主站全球版，再次核对实际产物及暂存网页，随后单独签名并验证两包使用相同的预期上传证书。免费版产物是 `mobile/artifacts/xijie-20261215-signed.aab` 和同名 APK，报告是 `mobile/artifacts/release-verification.json`。两个脚本均不上传、不安装。后续启用 Billing 时两步都传 `-Play`。单独为推送包签名时保持构建时的环境变量或传 `-Push`。
+第一步生成和检验未签名 APK、AAB。第二步仅接受主站全球版，再次核对实际产物及暂存网页，随后单独签名并验证两包使用相同的预期上传证书。免费版产物是 `mobile/artifacts/xijie-<构建号>-signed.aab` 和同名 APK，报告是 `mobile/artifacts/release-verification.json`。两个脚本均不上传、不安装。后续启用 Billing 时两步都传 `-Play`。单独为推送包签名时保持构建时的环境变量或传 `-Push`。
 
 上传密钥存放在 `%LOCALAPPDATA%\Elynear\AndroidUpload`，仅限创建它的 Windows 用户。随机口令由当前用户的 DPAPI 保护，只进入独立的 JDK 签名子进程。该目录下只有公钥证书 `upload.pem` 可对外提供。仅在确认是首次初始化并取得授权后，才使用 `play-upload.ps1 -Initialize`。已有目录会拒绝覆盖。更换机器或 Windows 账号前先核对密钥恢复安排，单独复制密文无法在另一账号上解锁。上传证书和 Google Play 分发证书用途不同，正式安装与升级请从 Play 测试轨道验证。
 

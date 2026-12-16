@@ -21,15 +21,18 @@
 </style>
 <main>
   <h1>西界 <span lang="en">Elynear</span></h1>
-  <p id="zh">请打开西界内测版，重新发起 Google 登录。</p>
-  <p id="en" lang="en">Open the Elynear beta app and start Google sign-in again.</p>
+  <p id="zh">请打开西界，重新发起登录。</p>
+  <p id="en" lang="en">Open Elynear and start sign-in again.</p>
   <button id="open" type="button" hidden>返回西界 <span lang="en">· Return to Elynear</span></button>
 </main>
 <script>
   (() => {
     const origin = 'https://app.reunion.chat'
-    const path = '/native-auth/complete'
-    if (location.origin !== origin || location.pathname !== path) return
+    const appPath = '/native-auth/complete'
+    const path = location.pathname
+    if (location.origin !== origin || (path !== appPath && path !== '/native-auth/complete-internal')) return
+    // Only the landing path differs. Both APKs accept the same exact intent path.
+    const target = path === appPath ? 'app.elysium.xijie' : 'app.elysium.figma.dev'
     let query = location.search
     const exact = location.href === origin + path + query
     // Scrub even malformed callbacks before offering any action.
@@ -42,8 +45,8 @@
     const button = document.getElementById('open')
     const initial = [zh.textContent, en.textContent]
     const failed = query.endsWith('&status=failed')
-    zh.textContent = failed ? '这次登录未完成。返回西界内测版后可以重试。' : '请回到西界内测版，完成这次登录。'
-    en.textContent = failed ? 'Sign-in did not finish. Return to the Elynear beta app to retry.' : 'Return to the Elynear beta app to finish signing in.'
+    zh.textContent = failed ? '这次登录未完成。返回西界后可以重试。' : '请回到西界，完成这次登录。'
+    en.textContent = failed ? 'Sign-in did not finish. Return to Elynear to retry.' : 'Return to Elynear to finish signing in.'
     button.hidden = false
     function forget() {
       query = ''
@@ -58,8 +61,8 @@
     button.addEventListener('click', event => {
       if (!event.isTrusted || !navigator.userActivation?.isActive || !query) return
       if (Date.now() >= expires) return forget()
-      const intent = 'intent://app.reunion.chat' + path + query +
-        '#Intent;scheme=https;package=app.elysium.figma.dev;S.browser_fallback_url=' + encodeURIComponent(origin + path) + ';end'
+      const intent = 'intent://app.reunion.chat' + appPath + query +
+        '#Intent;scheme=https;package=' + target + ';S.browser_fallback_url=' + encodeURIComponent(origin + path) + ';end'
       forget()
       location.assign(intent)
     })

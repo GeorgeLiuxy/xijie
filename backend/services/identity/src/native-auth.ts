@@ -8,7 +8,10 @@ import type {OidcProvider,VerifiedPrincipal} from './oidc.js'
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex')
 const equal=(a:string,b:string)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b))
 export class NativeAuthError extends Error{constructor(readonly status:number,readonly code:string){super(code)}}
-type Row={attempt_id:string;transport?:'browser'|'wechat_sdk'|'google_sdk';purpose?:ClientPurpose;browser_hash:string;expected_session_id:string|null;request_fingerprint:string;verifier_hash:string;launch_hash:string;external_browser_hash:string|null;state:string;claim_id:string|null;ticket_hash:string|null;private_cipher:Buffer|null;redeem_key:string|null;expires_at:Date;verified_until:Date|null}
+type Row={attempt_id:string;internal_android_return?:boolean;transport?:'browser'|'wechat_sdk'|'google_sdk';purpose?:ClientPurpose;browser_hash:string;expected_session_id:string|null;request_fingerprint:string;verifier_hash:string;launch_hash:string;external_browser_hash:string|null;state:string;claim_id:string|null;ticket_hash:string|null;private_cipher:Buffer|null;redeem_key:string|null;expires_at:Date;verified_until:Date|null}
+export function nativeReturnPath(row:Pick<Row,'internal_android_return'>){
+ return row.internal_android_return===true?'/native-auth/complete-internal':'/native-auth/complete'
+}
 type Reauthenticated={status:'reauthenticated';sessionId:string;reauthenticatedAt:string}
 type Linked={status:'linked';provider:'google';sessionId:string}
 export class NativeAuthStore{
@@ -18,17 +21,26 @@ export class NativeAuthStore{
  private enabled(){if(this.config.nativeHandoffEnabled!==true)throw new NativeAuthError(503,'AUTH_PROVIDER_UNAVAILABLE')}
  private encrypt(id:string,value:unknown){const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',this.key,iv);cipher.setAAD(Buffer.from(id));const data=Buffer.concat([cipher.update(JSON.stringify(value),'utf8'),cipher.final()]);return Buffer.concat([iv,cipher.getAuthTag(),data])}
  private decrypt(id:string,value:Buffer){try{const cipher=createDecipheriv('aes-256-gcm',this.key,value.subarray(0,12));cipher.setAAD(Buffer.from(id));cipher.setAuthTag(value.subarray(12,28));return JSON.parse(Buffer.concat([cipher.update(value.subarray(28)),cipher.final()]).toString('utf8'))}catch{throw new NativeAuthError(409,'AUTH_RESTART_REQUIRED')}}
- private returnUrl(id:string,ticket:string){const url=new URL('/native-auth/complete',this.config.origin);url.searchParams.set('attemptId',id);url.searchParams.set('ticket',ticket);return url.href}
- async start(draft:AttemptDraft,extra:{expectedSessionId?:string;verifierChallenge:string;launchProof:string;transport?:'browser'|'wechat_sdk'|'google_sdk'}){
+ private returnUrl(row:Row,ticket:string){const url=new URL(nativeReturnPath(row),this.config.origin);url.searchParams.set('attemptId',row.attempt_id);url.searchParams.set('ticket',ticket);return url.href}
+ async start(draft:AttemptDraft,extra:{expectedSessionId?:string;verifierChallenge:string;launchProof:string;transport?:'browser'|'wechat_sdk'|'google_sdk';internalAndroidReturn?:boolean}){
   this.enabled();if(extra.transport==='wechat_sdk'&&draft.provider!=='wechat')throw new NativeAuthError(400,'INVALID_ARGUMENT');const fingerprint=hash(JSON.stringify([draft.provider,draft.purpose,extra.expectedSessionId??null,extra.verifierChallenge,hash(extra.launchProof),extra.transport??'browser']))
   if(extra.transport==='google_sdk' && (!this.googleEnabled || draft.provider!=='google' || !['sign_in','switch'].includes(draft.purpose)))throw new NativeAuthError(403,'AUTH_PROVIDER_UNAVAILABLE')
   let googleNonce:string|undefined
   const result=await this.identity.begin({...draft,nativeHandoff:true},async(db,id)=>{
    if(extra.transport==='google_sdk') googleNonce=(await db.query('SELECT nonce FROM auth_attempts WHERE id=$1',[id])).rows[0].nonce
-   const prior=(await db.query<Row>('SELECT * FROM native_auth_handoffs WHERE attempt_id=$1 FOR UPDATE',[id])).rows[0]
-   if(prior){if(prior.request_fingerprint!==fingerprint||prior.browser_hash!==draft.browserHash)throw new StoreError('IDEMPOTENCY_CONFLICT');return}
+   const existing=await db.query<Row>('SELECT * FROM native_auth_handoffs WHERE attempt_id=$1 FOR UPDATE',[id])
+   // Before migration 052 the original return route is the only available one.
+   const internal=(extra.transport??'browser')==='browser' && extra.internalAndroidReturn===true &&
+     existing.fields.some(field=>field.name==='internal_android_return')
+   const prior=existing.rows[0]
+   if(prior){
+    if(prior.request_fingerprint!==fingerprint || prior.browser_hash!==draft.browserHash ||
+       (prior.internal_android_return===true)!==internal)throw new StoreError('IDEMPOTENCY_CONFLICT')
+    return
+   }
    await db.query(`INSERT INTO native_auth_handoffs(attempt_id,browser_hash,expected_session_id,request_fingerprint,verifier_hash,launch_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,[id,draft.browserHash,extra.expectedSessionId??null,fingerprint,extra.verifierChallenge,hash(extra.launchProof),draft.expiresAt])
    if(extra.transport && extra.transport!=='browser')await db.query('UPDATE native_auth_handoffs SET transport=$2 WHERE attempt_id=$1',[id,extra.transport])
+   if(internal)await db.query('UPDATE native_auth_handoffs SET internal_android_return=true WHERE attempt_id=$1',[id])
   })
   if(extra.transport==='google_sdk')return{attemptId:result.id,expiresAt:result.expiresAt.toISOString(),nonce:googleNonce,serverClientId:this.config.googleAndroid!.webClientId}
   const launch=new URL('/v1/auth/native-launch/'+result.id,this.config.origin);launch.searchParams.set('proof',extra.launchProof)
@@ -84,7 +96,7 @@ export class NativeAuthStore{
  async callback(callback:URL,stateHash:string,externalBrowserHash:string):Promise<string>{
   this.enabled();const row=await this.forState(stateHash)
   if(!row||!row.external_browser_hash||!equal(row.external_browser_hash,externalBrowserHash)||row.expires_at.getTime()<=Date.now())throw new NativeAuthError(410,'AUTH_RESTART_REQUIRED')
-  if(row.state==='verified'&&row.private_cipher&&row.verified_until&&row.verified_until.getTime()>Date.now()){const data=this.decrypt(row.attempt_id,row.private_cipher);return this.returnUrl(row.attempt_id,data.ticket)}
+  if(row.state==='verified'&&row.private_cipher&&row.verified_until&&row.verified_until.getTime()>Date.now()){const data=this.decrypt(row.attempt_id,row.private_cipher);return this.returnUrl(row,data.ticket)}
   if(row.state!=='launched')throw new NativeAuthError(409,'AUTH_RESTART_REQUIRED')
   const claimId=randomUUID(),attempt=await this.identity.claim({browserHash:row.browser_hash,stateHash,claimId})
   if(!attempt||attempt==='completed'||attempt.clientRegistrationKey!==this.config.clientRegistrationKey)throw new NativeAuthError(409,'AUTH_RESTART_REQUIRED')
@@ -98,7 +110,7 @@ export class NativeAuthStore{
     const leased=await db.query(`UPDATE auth_attempts SET exchange_lease_until=$3 WHERE id=$1 AND exchange_claim_id=$2 AND state='pending' AND exchange_lease_until>clock_timestamp()`,[row.attempt_id,claimId,updated.rows[0].verified_until]);if(!leased.rowCount)throw new NativeAuthError(409,'AUTH_RESTART_REQUIRED')
     await db.query('COMMIT')
    }catch(error){await db.query('ROLLBACK');throw error}finally{db.release()}
-   return this.returnUrl(row.attempt_id,ticket)
+   return this.returnUrl(row,ticket)
   }catch(error){await this.identity.fail({browserHash:row.browser_hash,attemptId:row.attempt_id,claimId});await this.pool.query("UPDATE native_auth_handoffs SET state='cancelled',private_cipher=NULL,ticket_hash=NULL WHERE attempt_id=$1 AND state IN('launched','verified')",[row.attempt_id]);throw error}
  }
  private async replay(row:Row|undefined,key:string,sessionHash?:string):Promise<string|Reauthenticated|Linked>{

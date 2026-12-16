@@ -1,9 +1,9 @@
-# Import inside the app.reunion.chat internal route before the SPA rewrite.
+# Import on app.reunion.chat before the SPA rewrite. Never log the one-time ticket.
 # Pass the same web release directory name as the index.html deployment.
 # elynear-edge.service cannot read /srv/elynear/releases.
 @internalAppReturn {
     host app.reunion.chat
-    path /native-auth/complete
+    path /native-auth/complete /native-auth/complete-internal
 }
 handle @internalAppReturn {
     log_skip
@@ -11,7 +11,7 @@ handle @internalAppReturn {
     header Referrer-Policy "no-referrer"
     header X-Robots-Tag "noindex, nofollow"
     header X-Content-Type-Options "nosniff"
-    header Content-Security-Policy "default-src 'none'; img-src data:; script-src 'sha256-972okessTg5ZNjxJphf7IxjVu/9ul4PXLqDNqrYz/Mg='; style-src 'sha256-YLOlIaaQMoffakZsFtlg+62QTMYjNWuAoNIdWiwNAdw='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    header Content-Security-Policy "default-src 'none'; img-src data:; script-src 'sha256-I540GgpqduNuS6dX+PYHbPK52/hlrYFcED5chb6Ei9w='; style-src 'sha256-YLOlIaaQMoffakZsFtlg+62QTMYjNWuAoNIdWiwNAdw='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     @unsupportedReturnMethod not method GET HEAD
     respond @unsupportedReturnMethod 405
     root * /srv/elynear/web/{args[0]}

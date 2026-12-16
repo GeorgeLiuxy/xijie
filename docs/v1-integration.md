@@ -2,7 +2,13 @@
 
 2026 年 12 月 15 日。沿用同一包名和主站来源，构建 3 更新启动与初次相见动效，构建 4 更新英文底栏为 Chats、Moments、Discover、Me，构建 5 增加私人照片本机预览，构建 6 增加私聊分段显示与打断。
 
-## Google Play 免费候选 · 1.0.0（20261215）
+## Google Play 内部测试草稿 · 1.0.0（20261216）
+
+沿用 `app.elysium.xijie` 与主站，已上传带自愿订阅 FCM 的免费 AAB，SHA-256 为 `c7da50fc43f7ae96adbf8638b8f2761f054a2129a629307db51950fe443782f7`。首次上传证书核对一致。未分发、未送审。后续变更递增构建号，使用同一个 Play 应用。
+
+12 月 16 日 09:08（北京时间），主站完成身份库 [052](../backend/services/identity/db/052_internal_android_return.sql) 和 Google 原生登录配置切换。正式包三张分发证书对应独立的 Android OAuth 客户端，共用原 Web 客户端。回跳按发起登录的客户端选择固定入口。主站与包内网页入口 SHA-256 均为 `b0706499391a8888cb73568bda93f20f8b52e8c457b09e339c07a0f29374a984`。原内测包、用户授权和照片审核保持不变。Play 安装、账号登录及推送送达待验，详见[首发核对单](play-v1-review.md)。
+
+## 历史记录 · Google Play 免费候选 1.0.0（20261215）
 
 12 月 15 日 13:55（北京时间），主站完成身份库 [051](../backend/services/identity/db/051_account_deletion_entry.sql)、身份服务、会话回复保护、文字进程与网页切换。网页入口 SHA-256 为 `e8aad4b27872c2ee3d91eeaa75e77522a395662c8b743cdc980332b1bfc44e37`，与签名 AAB 对应的网页一致。原内测构建的内置网页摘要保留在下方作为历史记录。先前部署的会话库 026 至 028 保持不变。
 

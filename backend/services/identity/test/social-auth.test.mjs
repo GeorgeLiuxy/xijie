@@ -103,7 +103,8 @@ test('real OIDC and native handoff code/PKCE/JWKS routing preserves the original
   config.nativeHandoffEnabled=true;invalidSignature=false
   const verifier=randomUUID().replaceAll('-','')+'abcdefghijk',launchProof=randomUUID().replaceAll('-','')+'ABCDEFGHIJK',nativeKey=randomUUID(),nativeBody={provider:'google',purpose:'sign_in',verifierChallenge:createHash('sha256').update(verifier).digest('hex'),launchProof}
   assert.equal((await fetch(origin+'/v1/auth/native-attempts',{method:'POST',headers:{...headers,Cookie:originalCookies,'Idempotency-Key':randomUUID()},body:JSON.stringify({...nativeBody,purpose:'switch'})})).status,401)
-  const nativeStart=await fetch(origin+'/v1/auth/native-attempts',{method:'POST',headers:{...headers,'Idempotency-Key':nativeKey},body:JSON.stringify({...nativeBody,acceptedTerms})});assert.equal(nativeStart.status,201)
+  // A deployment without 052 still supports the original browser return path.
+  const nativeStart=await fetch(origin+'/v1/auth/native-attempts',{method:'POST',headers:{...headers,'Idempotency-Key':nativeKey,'X-Xijie-Platform':'android','User-Agent':'ElynearMarket/global'},body:JSON.stringify({...nativeBody,acceptedTerms})});assert.equal(nativeStart.status,201)
   const native=(await nativeStart.json()).data,viewCookie=nativeStart.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_browser=')).split(';')[0],launchUrl=new URL(native.launchUrl)
   const browserLaunch=await fetch(origin+launchUrl.pathname+launchUrl.search,{redirect:'manual'});assert.equal(browserLaunch.status,303)
   const externalCookie=browserLaunch.headers.getSetCookie().find(v=>v.startsWith('xijie_dev_native_browser=')).split(';')[0]

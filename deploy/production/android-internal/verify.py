@@ -21,7 +21,7 @@ AUTH = 'https://auth.reunion.chat'
 GOOGLE = '450322357892-miqnhda48l1iq2g63s1kdf09gods1edr.apps.googleusercontent.com'
 MOBILE = {'X-Xijie-Login-Version': '2', 'X-Xijie-Platform': 'android', 'X-Xijie-Market': 'global', 'Origin': APP}
 # deploy/production/android-internal/native-return.html, normalized to LF.
-RETURN_SHA256 = 'f09df474270f207572d881132ff89df51af4ae0260565d564955a4d3d9142247'
+RETURN_SHA256 = '52e3eac3ee5264a2991f67a7cce360ab0cbd09e94383ea2ad5709bab618e7f4c'
 stage = 'arguments'
 
 
@@ -75,11 +75,11 @@ def verify_return(browser, uri):
     check(headers.get('Referrer-Policy') == 'no-referrer' and headers.get('X-Content-Type-Options') == 'nosniff')
     policy = {s.strip() for s in headers.get('Content-Security-Policy', '').split(';') if s.strip()}
     check(policy == {"default-src 'none'", "img-src data:", "frame-ancestors 'none'", "base-uri 'none'",
-                     "form-action 'none'", "script-src 'sha256-972okessTg5ZNjxJphf7IxjVu/9ul4PXLqDNqrYz/Mg='",
+                     "form-action 'none'", "script-src 'sha256-I540GgpqduNuS6dX+PYHbPK52/hlrYFcED5chb6Ei9w='",
                      "style-src 'sha256-YLOlIaaQMoffakZsFtlg+62QTMYjNWuAoNIdWiwNAdw='"})
 
 
-def verify(client, require_android):
+def verify(client, require_android, internal):
     global stage
     check(re.fullmatch('[a-zA-Z0-9._-]{1,128}', client))
     app, browser = fresh(), fresh()
@@ -93,8 +93,11 @@ def verify(client, require_android):
     check('google' in policy.get('promotedChannels', ['google']))
     google, = [p for p in providers['data'] if p['id'] == 'google']
     check(google['enabled'] is True and google['nativeHandoffEnabled'] is True)
-    stage = 'internal return page'
+    if internal:
+        check(not google.get('nativeSdkEnabled'))
+    stage = 'both Android browser return pages'
     verify_return(browser, APP + '/native-auth/complete')
+    verify_return(browser, APP + '/native-auth/complete-internal')
     stage = 'main issuer and Google connector'
     config, _, _ = request(browser, AUTH + '/oidc/.well-known/openid-configuration')
     check(config['issuer'] == AUTH + '/oidc' and config['authorization_endpoint'] == AUTH + '/oidc/auth')
@@ -181,7 +184,8 @@ def verify(client, require_android):
         check(failure['error'] == 'access_denied' and failure['state'] == args['state'])
         _, finish, _ = request(browser, callback, expected=(303,))
         finish = url.urljoin(APP, finish)
-        check(finish == APP + '/native-auth/complete?attemptId=' + attempt + '&status=failed')
+        path = '/native-auth/complete-internal' if internal else '/native-auth/complete'
+        check(finish == APP + path + '?attemptId=' + attempt + '&status=failed')
         finished = True
         stage = 'cancelled return page'
         verify_return(browser, finish)
@@ -198,9 +202,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--client', required=True, help='Main Logto public OIDC application ID')
     parser.add_argument('--require-android', action='store_true')
+    parser.add_argument('--internal', action='store_true', help='Use the internal WebView agent instead of Play')
     options = parser.parse_args()
+    if options.internal and options.require_android:
+        parser.error('The internal package uses the browser handoff. Run --require-android separately for Play.')
+    MOBILE['User-Agent'] = 'Android ElynearMarket/global' + ('' if options.internal else ' ElynearRelease/free-v1')
     try:
-        verify(options.client, options.require_android)
+        verify(options.client, options.require_android, options.internal)
     except Exception:
         # Do not print URLs, headers, proofs, response contents or exception messages.
         raise SystemExit('FAIL ' + stage) from None

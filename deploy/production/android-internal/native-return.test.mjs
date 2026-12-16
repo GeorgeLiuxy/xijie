@@ -37,19 +37,19 @@ function render(url, agent = 'Mozilla/5.0 (Linux; Android 13)') {
   return { navigation, replacements, elements, button, activation, events, advance: ms => { now += ms } }
 }
 
-test('internal callback is an explicit host-scoped opt-in before SPA handling, separate from release links', () => {
+test('both Android callbacks are host-scoped before SPA handling and separate from signing associations', () => {
   const optIn = '# import android-internal/Caddyfile.return <release>'
   assert.ok(example.includes(optIn) && example.indexOf(optIn) < example.indexOf('try_files {path} /index.html'))
   assert.doesNotMatch(example, /^\s*import .*android-internal/m)
   assert.match(example, /handle \/\.well-known\/assetlinks\.json \{\s*header Content-Type application\/json\s*file_server/)
-  assert.match(site, /@internalAppReturn \{\s*host app\.reunion\.chat\s*path \/native-auth\/complete\s*\}\s*handle @internalAppReturn \{/)
+  assert.match(site, /@internalAppReturn \{\s*host app\.reunion\.chat\s*path \/native-auth\/complete \/native-auth\/complete-internal\s*\}\s*handle @internalAppReturn \{/)
   assert.match(site, /@unsupportedReturnMethod not method GET HEAD\s*respond @unsupportedReturnMethod 405/)
   assert.match(site, /root \* \/srv\/elynear\/web\/\{args\[0\]\}\s*rewrite \* \/native-return\.html\?\s*file_server/)
   assert.doesNotMatch(site, /^\s*root \* \/srv\/elynear\/releases/m)
   for (const guard of ['log_skip', 'header Cache-Control "no-store"', 'header Referrer-Policy "no-referrer"',
     'header X-Content-Type-Options "nosniff"', "default-src 'none'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"])
     assert.ok(site.includes(guard), guard)
-  assert.doesNotMatch(site + html, /assetlinks|\.well-known|app\.elysium\.xijie|trial\.reunion\.chat|unsafe-inline|unsafe-eval/)
+  assert.doesNotMatch(site + html, /assetlinks|\.well-known|app\.elysium\.xijie\.googletrial|trial\.reunion\.chat|unsafe-inline|unsafe-eval/)
 })
 
 test('the main site leaves the two Google SDK client examples commented and does not opt into a trial list', async () => {
@@ -58,7 +58,7 @@ test('the main site leaves the two Google SDK client examples commented and does
   assert.deepEqual(clients.map(m => m[1]), ['WEB', 'ANDROID'])
   assert.equal(clients[0][2], clients[1][2])
   assert.notEqual(clients[0][3], clients[1][3])
-  assert.doesNotMatch(env, /^\s*(?:OIDC_GOOGLE_(?:WEB|ANDROID)_CLIENT_ID|XIJIE_GOOGLE_TRIAL_ALLOWED_EMAILS)=/m)
+  assert.doesNotMatch(env, /^\s*(?:OIDC_GOOGLE_(?:WEB|ANDROID)_CLIENT_IDS?|XIJIE_GOOGLE_TRIAL_ALLOWED_EMAILS)=/m)
 })
 
 test('hash-pinned static page requires no application bundle or external resources', () => {
@@ -70,27 +70,33 @@ test('hash-pinned static page requires no application bundle or external resourc
   assert.match(html, /<button [^>]*hidden>/)
 })
 
-test('both server outcomes scrub the address and require a trusted, active tap for a single internal intent', () => {
-  for (const query of [success, failed]) {
-    const { navigation, replacements, elements, button, activation } = render(endpoint + query)
-    assert.deepEqual(replacements, ['/native-auth/complete'])
-    assert.deepEqual(navigation, [])
-    assert.equal(button.hidden, false)
-    assert.equal(elements.en.textContent.includes('did not finish'), query === failed)
-    assert.equal(elements.zh.textContent.includes('未完成'), query === failed)
-    for (const value of [ticket, id]) assert.ok(!JSON.stringify(elements).includes(value))
-    button.click({ isTrusted: false })
-    activation.isActive = false
-    button.click({ isTrusted: true })
-    assert.deepEqual(navigation, [])
-    activation.isActive = true
-    button.click({ isTrusted: true })
-    button.click({ isTrusted: true })
-    assert.deepEqual(navigation, [
-      'intent://app.reunion.chat/native-auth/complete' + query +
-      '#Intent;scheme=https;package=app.elysium.figma.dev;S.browser_fallback_url=' + encodeURIComponent(endpoint) + ';end',
-    ])
-    assert.equal(button.hidden, true)
+test('each landing page scrubs the address and returns to its fixed APK only on a trusted tap', () => {
+  for (const [suffix, target] of [['', 'app.elysium.xijie'], ['-internal', 'app.elysium.figma.dev']]) {
+    for (const query of [success, failed]) {
+      const { navigation, replacements, elements, button, activation } = render(endpoint + suffix + query)
+      assert.deepEqual(replacements, ['/native-auth/complete' + suffix])
+      assert.deepEqual(navigation, [])
+      assert.equal(button.hidden, false)
+      assert.equal(elements.en.textContent.includes('did not finish'), query === failed)
+      assert.equal(elements.zh.textContent.includes('未完成'), query === failed)
+      for (const value of [ticket, id]) assert.ok(!JSON.stringify(elements).includes(value))
+      button.click({ isTrusted: false })
+      activation.isActive = false
+      button.click({ isTrusted: true })
+      assert.deepEqual(navigation, [])
+      activation.isActive = true
+      button.click({ isTrusted: true })
+      button.click({ isTrusted: true })
+      assert.deepEqual(navigation, [
+        'intent://app.reunion.chat/native-auth/complete' + query +
+        '#Intent;scheme=https;package=' + target + ';S.browser_fallback_url=' + encodeURIComponent(endpoint + suffix) + ';end',
+      ])
+      assert.equal(button.hidden, true)
+    }
+    for (const extra of ['&package=app.elysium.xijie', '#Intent;package=other;end', '&target=internal']) {
+      const view = render(endpoint + suffix + success + extra)
+      assert.ok(view.button.hidden && !view.button.click)
+    }
   }
 })
 
@@ -109,7 +115,8 @@ test('the clean fallback, duplicate or foreign fields, altered proof and fragmen
 
 test('the same document cannot forward credentials on another site, another path or a non-Android browser', () => {
   for (const url of [endpoint.replace('app.', 'trial.'), endpoint.replace('https:', 'http:'),
-    endpoint.replace('chat/', 'chat:8443/'), endpoint.replace('app.', 'other@app.'), endpoint + '/', endpoint + 'x']) {
+    endpoint.replace('chat/', 'chat:8443/'), endpoint.replace('app.', 'other@app.'), endpoint + '/', endpoint + 'x',
+    endpoint + '-internal/', endpoint + '-internalX', endpoint + '-play', endpoint + '%2dinternal']) {
     const view = render(url + success)
     assert.ok(view.button.hidden && !view.button.click)
     assert.deepEqual(view.navigation, [])

@@ -1,22 +1,46 @@
 # Elynear · 免费首发核对单
 
-2026-12-15 · 新加坡 · 英文与简体中文 · Android 1.0.0（20261215） · app.elysium.xijie
+2026-12-16 · 新加坡 · 英文与简体中文 · Android 1.0.0（20261216） · app.elysium.xijie
 
 这是候选包的核对记录。它连接 https://app.reunion.chat ，联网后以主站实际发布的网页为准。审核前要在 Play 安装的版本上重新核实所列入口。当前线上授权仍要求使用虚构人物和合成资料。下述个人资料用途尚未对外发布。
 
-## 12 月 15 日实测
+## 12 月 15 日实测（历史记录，当前状态见下方 12 月 16 日复核）
 
 - 主站于北京时间 13:55 切换到 `5e0c73c` 对应的网页及服务。备份和回滚演练后已应用身份库 051。复核全部 129 个网页文件、9 个身份服务与迁移文件、20 个会话服务文件。身份、会话和文字服务运行正常，登录策略和回跳页面保持不变。
 - 主站部署检查通过 25 项，覆盖首页、网页注销入口、核心资源、中英文政策与条款、匿名请求保护及支持入口。商店发布还需单独核实。中英文条款和注销链接通过，Android 原生 Google 登录尚未启用，应用关联地址返回 404。隐私声明沿用第 8 版，四项资料用途维持合成资料范围，与个人资料候选方案存在预期差异。保留照片审核。
 - 上传签名的 APK 已在独立 Android 36 模拟器中冷启动并显示登录页，未发现崩溃。Pixel 8 仍使用原内测包，未增装另一个图标。设备上的 Play 发行签名、账号登录和真实推送仍待验证。
 - 控制台截图确认 Elynear 处于 Draft，内部测试的创建版本步骤已勾选。尚未核实草稿内的文件、版本号及签名绑定。本次未向 Play 上传、提交审核或分发。
 
+## 12 月 16 日控制台复核
+
+Play Console 原有的第一个内部测试草稿为空。上传本次签名 AAB 并保存英文版本说明后，刷新回读确认草稿内为 `20261216 (1.0.0)`，最低 API 24、目标 API 36。没有分发、邀请测试者或送审。该构建号已使用。封闭测试尚未开始，控制台显示 0 名测试者加入。
+
+在 Elynear 原 Google Cloud 项目为正式包及三张 Play 分发证书分别登记了 Android OAuth 客户端。证书为 `deployment_cert.der`、`hybrid_classical_cert.der` 和 `hybrid_pqc_cert.der`。已回读客户端列表，保留试验包与 Web 客户端。原 Firebase 项目已登记正式包，AAB 和 APK 均包含自愿订阅所需的 FCM。未启用 Analytics 或 Billing，未发送测试通知。
+
+从 Play 的 Upload key 区下载公开证书后，核对本机上传证书和实际签名包，三者 SHA-256 一致。独立版本列表显示 `20261216 (1.0.0) · Internal testing · Draft`。请勿重复上传。
+
+## 12 月 16 日主站和模拟器复验
+
+北京时间 09:08，身份服务、网页及两条回跳路径完成切换。切换前核对 139 个旧文件、52 条已执行迁移的摘要并备份。身份库 052 先在事务内演练回滚，随后提交一次。首次切换后的 HTTPS 探测误用了本机监听地址，自动恢复旧服务和网关。核实公网监听地址、已提交的迁移和旧服务状态后重新切换。新版 271 个文件、进程配置和 25 项公开检查通过。
+
+- 主站的 Android App Links 返回三张 Play 分发证书，未加入上传或调试证书。正式全球包获得 Google 原生挑战，旧内测包保留浏览器登录。无效凭证未获会话，两种客户端分别取消授权后回到对应路径。检查在访问 Google 授权页之前结束，没有验证真实账号身份。
+- 既有发送进程使用同一个 Firebase 项目。正式包需用户自愿订阅，不能继承内测包的设备令牌。未向任何设备发送测试消息。
+- 独立 Android 36 模拟器（4 KB 内存页）以同一上传签名从 20261215 升级。部署后应用冷启动，模拟器系统界面等待一次后，账号、游客、Google 和隐私入口均可见。未观察到应用崩溃或通知权限弹窗。主站与包内首页摘要一致。上传签名下的链接状态为 `legacy_failure`，需通过 Play 安装后再测链接、真实登录和通知送达。未改动 Pixel 8。
+
+## 送审前需补充的隐私说明
+
+公开检查中，Google 登录、应用关联、中英文条款和注销入口均通过。另有四项与未发布的个人资料候选不一致，分别是中英文总声明和两种语言下的资料授权集合。现网保持第 8 版和四项合成资料限定，保留照片人工审核。当前双语总声明未明确写出 Google 和 Firebase。以下内容供修订审阅，须与实际数据流、供应商处理地区、留存和删除方式一起复核。补齐披露可以独立于扩大资料授权范围进行，不能据此启用个人资料用途。参见 [Google Play 用户数据说明](https://support.google.com/googleplay/android-developer/answer/10144311?hl=zh-Hans)和 [Firebase SDK 披露说明](https://firebase.google.com/docs/android/play-data-disclosure)。
+
+**中文草案**　选择 Google 登录时，西界使用 Google 提供的账号标识和已验证邮箱核实身份并处理账号关联。你也可以使用西界账号登录。只有在你自愿开启私聊通知后，应用才会请求 Firebase 消息令牌。Google Firebase 处理应用安装标识、推送令牌及随机编号。西界处理推送令牌、设备绑定编号、提醒偏好和投递状态。发送到 Firebase 的提醒不含聊天正文、人物姓名或照片。你可以在「我」的通知设置中关闭此设备的提醒。
+
+**English draft**　If you choose Google sign-in, Elynear uses the account identifier and verified email provided by Google to check your identity and link accounts. You can also sign in with an Elynear account. The app requests a Firebase messaging token only when you opt in to private chat alerts. Google Firebase processes an app installation identifier, a messaging token and random IDs. Elynear handles the token, a device binding ID, alert preferences and delivery status. Alerts sent to Firebase contain no chat text, character names or photos. You can turn off alerts for this device in the notification settings under Me.
+
 ## 版本与提交顺序
 
-1. 沿用已登记的应用。先查看现有内部测试草稿，核对已有版本号和上传证书。只有版本号可用、上传签名匹配或确认首次绑定后，才使用本次 AAB。若证书不同，保留草稿和原密钥。进入 [Protected with Play](https://play.google.com/console/u/0/developers/app/protect-with-play) 后查看 Play app signing 中的应用签名证书。[Google 签名说明](https://support.google.com/googleplay/android-developer/answer/9842756?hl=zh-Hans)要求混合签名应用核对全部三组分发指纹。
-2. 用 Play **应用签名证书**的 SHA-1 及包名登记或核对 Android OAuth 客户端。沿用 Elynear 的 Web 客户端和原账号体系。上传证书、调试证书均不得代替分发证书。核实同一 Web 受众和配套 Android ID 后，再更新主站原生凭证配置。验证新登录与原帐号能落到同一身份，登录取消、切换和敏感操作重验均可恢复。
-3. 用分发证书 SHA-256 和 [关联工具](../deploy/production/android-links.mjs) 校验 /.well-known/assetlinks.json。不要公开调试签名。用商店安装包复验浏览器回跳。需要通知时，在原 Firebase 项目为同一正式包登记安卓客户端并重新验包。此候选未包含 Firebase 推送 SDK。
-4. 现有主站已完成上述发布。后续变更前按[发布说明](../deploy/production/public-privacy.md)复核备份、迁移状态和网页版本，保留原登录、照片审核、已有推送账号和权利处理进程。无需重复执行迁移 051。
+1. 沿用已保存的内部测试草稿。后续若有包体变更，递增构建号并沿用已登记的上传密钥。签名轮换时按 [Google 签名说明](https://support.google.com/googleplay/android-developer/answer/9842756?hl=zh-Hans)核对全部分发指纹。
+2. 获准分发后，通过 Play 测试轨道安装，验证原生 Google 登录与原账号对应同一身份，登录取消、切换和敏感操作重验均可恢复。
+3. 用分发证书 SHA-256 和 [关联工具](../deploy/production/android-links.mjs) 校验 /.well-known/assetlinks.json。不要公开调试签名。用商店安装包复验浏览器回跳，覆盖通知拒绝、自愿开启、取消订阅和换号清理。
+4. 后续变更前按[发布说明](../deploy/production/public-privacy.md)复核备份、迁移状态和网页版本，保留原登录、照片审核、已有推送账号和权利处理进程。无需重复执行迁移 051 或 052。
 5. 用虚构账号核实全新安装、正常账号登录、AI 授权与撤权、人物创建、连续两轮聊天、关注记忆或纠正、清缓存和注销。注销测试使用单独账号，避免审核凭据作废。未登录进入网页注销不得创建新账号。审核员需要独立且可重复登录的账号，密码只填受限 App access 字段，不写入文档或代码。
 6. 根据产品实际开放范围核对 [隐私候选](../deploy/production/play-v1/privacy.candidate.json)、[四项用途](../deploy/production/play-v1/material.candidate.json) 及其他用途的独立授权。确认运营者资料、供应商处理与删除条件、留存及备份清理周期。上线新版授权会导致用户需要再次确认，旧授权不能自动扩展。不得同时改变照片人工审核策略。
 7. [中英文商店预览](play-listing/index.html) 内的说明与当前虚构资料范围一致。开放其他资料后需同步核对文案。完成商店所有声明及发布地区设置，复核 AI 素材来源与声明。若为 2023 年 11 月 13 日后创建的个人开发者账号，按[封测规则](https://support.google.com/googleplay/android-developer/answer/14151465)至少 12 名测试者连续加入封测满 14 天，再按实际反馈申请正式发布权限。
@@ -45,20 +69,21 @@
 | 照片 | 用户选择上传的头像、配图、聊天图片及赠礼照片 | 自愿。按用途保存与人工审核。只有单独允许的看图用途才发给模型 |
 | 音频 | 候选清单有麦克风权限 | 必须对实际开放的录音、实时通话及上传抓取数据流。不能仅用权限声明作结论 |
 | 应用互动、诊断 | 推荐送达及展示回执、使用统计、运行异常 | 统计可选，推荐计数独立，区分必要功能和可选分析 |
-| 设备或其他 ID | 会话、平台、设备绑定、随机统计 ID | 核对用途与可关联性。未编入本包的通知 SDK 不当作已运行。后续引入 FCM 需重查 |
+| 设备或其他 ID | 会话、平台、设备绑定、随机统计 ID、Firebase 安装标识和 FCM 注册令牌 | 已关闭 FCM 自动初始化。按自愿开通消息提醒时的实际数据流核对应用功能、处理方、可选性、留存与解绑。禁止将通知权限状态当作无数据传输的证据 |
 | 购买历史等金融信息 | 历史订单、钱包和权益明细 | 此版没有新购。按账号实际请求复核历史记录与交易留存 |
 | 地点、通讯录、日历、健康等 | 人物世界、故事日期不等于读取定位、通讯录或日历 | 核查 SDK、服务端地址处理和实际可访问功能，含 IP 是否用于确定位置 |
 | 数据保护 | 主站使用 HTTPS，Android 有加密历史和本机缓存 | 复查登录、模型、媒体上传和各 SDK 全链路。只在设备本地处理的数据单列，不能误报端到端加密 |
 
 ## 本地复核
 
-下列命令只检查候选文案和已发布的公开信息，不写入生产数据。需要先编译身份服务才能运行页面预览。最后一条在未提供正式分发签名或线上未同步时预期返回非零。
+下列命令只检查候选文案和已发布的公开信息，不写入生产数据。需要先编译身份服务才能运行页面预览。最后一条还会拿个人资料候选与线上声明比对。当前保留合成资料范围，预期有四项差异，不能据此自动更新授权。
 
 ```powershell
 node docs/play-listing/check.mjs
 node --test deploy/production/play-v1/check.test.mjs
 node deploy/production/play-v1/preview.mjs
+node --use-system-ca deploy/production/android-links.mjs verify https://app.reunion.chat --play-v1
 node --use-system-ca deploy/production/play-v1/check.mjs
 ```
 
-应用签名证书可用后，将其 SHA-256 作为最后一条命令的附加参数。若有签名轮换，按实际分发证书逐一传入。该检查只核对公开配置与文案一致性，登录、真实设备、生产处理流程和控制台审核另行验证。
+最后一条命令默认核对本次下载的全部三组 Play 签名 SHA-256。若有签名轮换，按实际分发证书逐一传入并复核保存的签名集合。该检查只核对公开配置与文案一致性，登录、真实设备、生产处理流程和控制台审核另行验证。

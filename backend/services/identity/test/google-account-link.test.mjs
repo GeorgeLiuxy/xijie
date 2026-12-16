@@ -26,6 +26,10 @@ const appOrigin='https://app.example.test'
 const email='member@example.test'
 
 const config=googleAndroidConfig('123-web.apps.googleusercontent.com','123-android.apps.googleusercontent.com')
+const playClients=['legacy','classical','pqc'].map(name=>'123-'+name+'.apps.googleusercontent.com')
+const playEnv={OIDC_GOOGLE_ANDROID_CLIENT_IDS:playClients.join(', ')}
+const internalAgent='Mozilla/5.0 (Android) ElynearMarket/global'
+const playAgent=internalAgent+' ElynearRelease/free-v1'
 const {privateKey,publicKey}=await generateKeyPair('RS256')
 const keyring=createLocalJWKSet({keys:[{...await exportJWK(publicKey),kid:'fixture'}]})
 const verify=(token,nonce,cfg)=>verifyAndroidGoogle(token,nonce,cfg,keyring)
@@ -44,6 +48,44 @@ test('Android proofs require a fresh signed Google subject, intended audience an
     await assert.rejects(verify(await signed(nonce,p),nonce,config))
   }
   await assert.rejects(verify(await signed(nonce,{},(await generateKeyPair('RS256')).privateKey),nonce,config))
+})
+
+test('Android OAuth settings select exactly one validated same-project client source',()=>{
+  const [first,second]=playClients
+  const web=config.webClientId
+  assert.deepEqual(mainConfig().googleAndroid,config)
+  assert.deepEqual(mainConfig(playEnv).googleAndroid,{webClientId:web,androidClientIds:playClients})
+  assert.deepEqual(googleAndroidConfig(web,undefined,first),{webClientId:web,androidClientIds:[first]})
+  assert.throws(()=>mainConfig({...playEnv,OIDC_GOOGLE_ANDROID_CLIENT_ID:config.androidClientId}),/only one/)
+  assert.throws(()=>googleAndroidConfig(web,first,''),/only one/)
+  assert.throws(()=>googleAndroidConfig(web,'',first),/only one/)
+  assert.throws(()=>googleAndroidConfig(web,first+','+second))
+  assert.throws(()=>googleAndroidConfig(undefined,undefined,first))
+  assert.throws(()=>googleAndroidConfig(web))
+  for(const value of ['',',',first+',',','+first,first+', ,'+second,first+', '+first,
+    first+','+web,first+',999-other.apps.googleusercontent.com',first+',*',first+';'+second]){
+    assert.throws(()=>mainConfig({OIDC_GOOGLE_ANDROID_CLIENT_IDS:value}),/OAuth client/)
+  }
+})
+
+test('Android proofs check each authorized party exactly and retain Web audience and nonce checks',async()=>{
+  const nonce=random(),multiple=mainConfig(playEnv).googleAndroid
+  for(const cfg of [config,multiple]){
+    for(const azp of [undefined,config.webClientId]){
+      assert.deepEqual((await verify(await signed(nonce,{azp}),nonce,cfg)).google,{subject:'12345',email})
+    }
+  }
+  for(const azp of playClients){
+    const proof=await signed(nonce,{azp})
+    assert.deepEqual((await verify(proof,nonce,multiple)).google,{subject:'12345',email})
+    await assert.rejects(verify(proof,nonce,config))
+    await assert.rejects(verify(proof,random(),multiple))
+    await assert.rejects(verify(await signed(nonce,{azp,aud:azp}),nonce,multiple))
+  }
+  for(const azp of [config.androidClientId,'123-unlisted.apps.googleusercontent.com',
+      playClients[1].toUpperCase(),playClients[2]+' ',[playClients[0]],null,'']){
+    await assert.rejects(verify(await signed(nonce,{azp}),nonce,multiple))
+  }
 })
 
 test('Google proof requires matching connector and Google subject, verified email and an exact trial address',()=>{
@@ -266,20 +308,20 @@ test('Android HTTP sign-in requires the same WebView, emits no cookie until rede
 
 // Use the main site's credential and policy stores. Only the mailer and the
 // upstream providers are fixtures. No trial allowlist or external requests.
-function mainConfig(){
+function mainConfig(androidEnv={OIDC_GOOGLE_ANDROID_CLIENT_ID:config.androidClientId}){
   const original=process.env
   try{
     process.env={NODE_ENV:'test',OIDC_ISSUER:issuer,OIDC_CALLBACK_URL:appOrigin+'/v1/auth/callback',
       OIDC_CLIENT_ID:'main',OIDC_CLIENT_SECRET:random(),DATABASE_URL:'unused',
       OIDC_NATIVE_HANDOFF_ENABLED:'true',OIDC_GOOGLE_ENABLED:'true',
-      OIDC_GOOGLE_WEB_CLIENT_ID:config.webClientId,OIDC_GOOGLE_ANDROID_CLIENT_ID:config.androidClientId}
+      OIDC_GOOGLE_WEB_CLIENT_ID:config.webClientId,...androidEnv}
     return readConfig()
   }finally{process.env=original}
 }
 
-async function mixedSite(t){
+async function mixedSite(t,androidEnv){
   const db=await database(t)
-  const settings=mainConfig()
+  const settings=mainConfig(androidEnv)
   const store=new IdentityStore(db),secret=randomBytes(32).toString('hex'),mail=[]
   const creds=new AccountCredentials(db,secret,async message=>{mail.push(message)})
   await creds.checkKey()
@@ -314,13 +356,13 @@ async function mixedSite(t){
   await app.listen(0,'127.0.0.1')
   t.after(()=>app.close())
   const base=await app.getUrl()
-  function client(platform='android'){
+  function client(platform='android',agent){
     const cookies=new Map()
-    return async(path,body,status=200,sessionId)=>{
+    return async(path,body,status=200,sessionId,headers={})=>{
       const res=await fetch(base+'/v1/'+path,{redirect:'manual',method:body?'POST':'GET',
         headers:{Origin:appOrigin,'X-Xijie-Login-Version':'2','X-Xijie-Market':'global','X-Xijie-Platform':platform,
           'Idempotency-Key':randomUUID(),'Content-Type':'application/json',Cookie:[...cookies.values()].join('; '),
-          ...(sessionId?{'X-Xijie-Expected-Session':sessionId}:{})},
+          ...(sessionId?{'X-Xijie-Expected-Session':sessionId}:{}),...(agent?{'User-Agent':agent}:{}),...headers},
         body:body?JSON.stringify(body):undefined})
       for(const cookie of res.headers.getSetCookie())cookies.set(cookie.split('=')[0],cookie.split(';')[0])
       assert.equal(res.status,status,path.split('?')[0])
@@ -358,6 +400,73 @@ async function mixedSite(t){
   }
   return {db,mail,upstream,client,publish,acceptedTerms,request,google}
 }
+
+test('Play Android OAuth clients redeem to the same account while an unlisted client cannot sign in',async t=>{
+  const {client,publish,google,request}=await mixedSite(t,playEnv)
+  await publish(['account','google','guest'])
+  for(const agent of [playAgent,internalAgent,undefined,playAgent+'0',internalAgent+' fakeElynearRelease/free-v1']){
+    const caps=await client('android',agent)('auth/providers')
+    const option=caps.data.find(p=>p.id==='google')
+    assert.ok(option.enabled && option.nativeHandoffEnabled)
+    assert.equal(option.nativeSdkEnabled===true,agent===playAgent)
+  }
+  for(const platform of ['web','ios']){
+    const caps=await client(platform,playAgent)('auth/providers')
+    assert.equal(caps.data.find(p=>p.id==='google').nativeSdkEnabled,undefined)
+  }
+  const denied=client('android',playAgent),verifier=random()
+  const {data:start}=await denied('auth/native-attempts',request('google_sdk',verifier),201)
+  assert.equal(start.serverClientId,config.webClientId)
+  await denied('auth/native-google/'+start.attemptId+'/complete',{idToken:await signed(start.nonce),verifier},401)
+  await denied('sessions/current',null,401)
+  const owners=new Set()
+  for(const azp of playClients){
+    const send=client('android',playAgent)
+    await google(send,'google_sdk',undefined,200,{azp})
+    const {data:session}=await send('sessions/current')
+    assert.ok(session.accountId)
+    owners.add(session.accountId)
+  }
+  assert.equal(owners.size,1)
+})
+
+test('browser return path stays bound to the initiating Android build across retries, failures and callback replay',async t=>{
+  const {client,publish,request}=await mixedSite(t,playEnv)
+  await publish(['account','google','guest'])
+  const regular='/native-auth/complete',internal='/native-auth/complete-internal'
+  for(const [agent,path] of [[internalAgent,internal],['ElynearMarket/mainland',internal],[playAgent,regular],
+    ['notElynearMarket/global',regular],[internalAgent+' ElynearRelease/future',regular],[undefined,regular]]){
+    const app=client('android',agent)
+    const other=path===regular?internalAgent:playAgent
+    const external=client('web',other)
+    const payload=request('browser',random()),key=randomUUID()
+    const start=(ua,status)=>app('auth/native-attempts?package=ignored',payload,status,undefined,
+      {'Idempotency-Key':key,...(ua?{'User-Agent':ua}:{})})
+    const {data:attempt}=await start(agent,201)
+    assert.deepEqual((await start(agent,201)).data,attempt)
+    assert.equal((await start(other,409)).error.code,'IDEMPOTENCY_CONFLICT')
+    const launch=new URL(attempt.launchUrl)
+    const login=await external('auth/native-launch/'+attempt.attemptId+launch.search,null,303)
+    const callback='auth/callback?state='+login.searchParams.get('state')+'&package=ignored&returnPath=/other'
+    const failed=await client('web')(callback+'&code=wrong-browser',null,303)
+    assert.equal(failed.href,appOrigin+path+'?attemptId='+attempt.attemptId+'&status=failed')
+    const result=await external(callback+'&code=fixture',null,303)
+    assert.equal(result.origin+result.pathname,appOrigin+path)
+    assert.equal(result.searchParams.get('attemptId'),attempt.attemptId)
+    assert.deepEqual([...result.searchParams.keys()],['attemptId','ticket'])
+    assert.match(result.searchParams.get('ticket'),/^[A-Za-z0-9_-]{43}$/)
+    assert.equal((await external(callback+'&code=fixture',null,303)).href,result.href)
+    await external('sessions/current',null,401)
+    await app('sessions/current',null,401)
+
+    const {data:cancelled}=await app('auth/native-attempts',request('browser',random()),201)
+    const cancelLogin=await external('auth/native-launch/'+cancelled.attemptId+new URL(cancelled.launchUrl).search,null,303)
+    const denied='auth/callback?state='+cancelLogin.searchParams.get('state')+'&error=access_denied'
+    const cancelResult=await external(denied,null,303)
+    assert.equal(cancelResult.href,appOrigin+path+'?attemptId='+cancelled.attemptId+'&status=failed')
+    assert.equal((await external(denied,null,303)).href,cancelResult.href)
+  }
+})
 
 test('main Android policy adds Google without dropping local access, guests or platform restrictions',async t=>{
   const {client,publish,upstream,acceptedTerms,request,google}=await mixedSite(t)

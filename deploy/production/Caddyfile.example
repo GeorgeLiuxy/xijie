@@ -12,8 +12,8 @@ https://app.example.test:8443 {
     route {
         @internal path /internal/* /v1/ops/*
         respond @internal 404
-        # Only for the app.reunion.chat Android HTTPS internal build. Keep disabled
-        # for Play and other origins. Replace <release> with the directory name
+        # Only for app.reunion.chat Android browser returns (Play and internal).
+        # Replace <release> with the directory name
         # shared by index.html and native-return.html under /srv/elynear/web/.
         # import android-internal/Caddyfile.return <release>
         @conversationSearch {

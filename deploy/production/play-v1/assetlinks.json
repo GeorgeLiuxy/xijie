@@ -1,0 +1,16 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.elysium.xijie",
+      "sha256_cert_fingerprints": [
+        "6F:3A:D9:E2:63:9D:64:BC:05:BD:03:5B:DC:B8:96:62:9A:4F:B6:06:CE:DA:E5:1B:CD:21:0B:39:EF:ED:85:35",
+        "AE:C7:CD:9F:31:C5:4B:4A:97:EA:69:2A:DB:C7:37:B5:3E:D5:CA:49:C4:63:BC:07:47:B6:06:56:CE:B9:46:F8",
+        "C3:6A:F3:D1:60:0D:68:19:57:79:DE:48:68:02:BA:DB:FD:22:81:63:F6:94:DC:A0:71:A7:37:9A:98:1A:37:AC"
+      ]
+    }
+  }
+]

@@ -66,7 +66,11 @@ export function readConfig() {
   if (giftsServiceToken && !/^[0-9a-f]{64}$/i.test(giftsServiceToken)) throw new Error('Invalid XIJIE_GIFTS_SERVICE_TOKEN')
 
   return {
-    googleAndroid: googleAndroidConfig(process.env.OIDC_GOOGLE_WEB_CLIENT_ID?.trim(), process.env.OIDC_GOOGLE_ANDROID_CLIENT_ID?.trim()),
+    googleAndroid: googleAndroidConfig(
+      process.env.OIDC_GOOGLE_WEB_CLIENT_ID?.trim(),
+      process.env.OIDC_GOOGLE_ANDROID_CLIENT_ID?.trim(),
+      process.env.OIDC_GOOGLE_ANDROID_CLIENT_IDS?.trim(),
+    ),
     socialProviders,nativeHandoffEnabled,smsDeliveryEnabled,accountReader,googleAllowedEmails,
     referrals: readReferralsConfig(callback.origin),
     firstPartyExperience: process.env.OIDC_FIRST_PARTY_EXPERIENCE === 'true' ||

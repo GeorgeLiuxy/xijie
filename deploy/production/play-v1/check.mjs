@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { validateLinks } from '../android-links.mjs'
+import { playSigningFingerprints, validateLinks } from '../android-links.mjs'
 import { preparePrivacyNotice } from '../../../backend/services/identity/scripts/privacy-notice.mjs'
 import { prepareMaterialPolicies } from '../../../backend/services/identity/scripts/material-policies.mjs'
 
@@ -113,7 +113,8 @@ export async function audit(request = fetch, certs = []) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const checks = await audit(fetch, process.argv.slice(2))
+  const supplied = process.argv.slice(2)
+  const checks = await audit(fetch, supplied.length ? supplied : await playSigningFingerprints())
   console.log(JSON.stringify({origin,checkedAt:new Date().toISOString(),checks},null,2))
   if (checks.some(row => !row.ok)) process.exitCode = 1
 }

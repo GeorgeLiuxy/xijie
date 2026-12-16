@@ -38,6 +38,16 @@ export function validateLinks(data, values) {
   }
 }
 
+export async function playSigningFingerprints() {
+  const data = JSON.parse(await readFile(new URL('./play-v1/assetlinks.json', import.meta.url), 'utf8'))
+  const values = data[0]?.target?.sha256_cert_fingerprints
+  if (data.length !== 1 || !Array.isArray(values) || new Set(values.map(fingerprint)).size !== 3) {
+    throw Error('Expected all three Elynear Play hybrid signing certificates')
+  }
+  validateLinks(data, values)
+  return values
+}
+
 export async function prepare(directory, values) {
   const data = androidLinks(values)
   const root = resolve(directory)
@@ -75,8 +85,9 @@ export async function verify(origin, values, request = fetch) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [command, target, ...values] = process.argv.slice(2)
+  const [command, target, ...args] = process.argv.slice(2)
   try {
+    const values = args.length === 1 && args[0] === '--play-v1' ? await playSigningFingerprints() : args
     if (command === 'origin' && !values.length) console.log(publicAppOrigin(target))
     else if (command === 'prepare') await prepare(target, values)
     else if (command === 'verify') await verify(target, values)

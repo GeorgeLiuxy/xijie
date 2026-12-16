@@ -6,9 +6,17 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { androidLinks, prepare, validateLinks, verify } from './android-links.mjs'
+import { androidLinks, playSigningFingerprints, prepare, validateLinks, verify } from './android-links.mjs'
 
 const key = () => randomBytes(32).toString('hex')
+test('Play V1 publishes the three distinct distribution identities and rejects a single-key snippet', async () => {
+  const fingerprints = await playSigningFingerprints()
+  const shipped = JSON.parse(await readFile(new URL('./play-v1/assetlinks.json', import.meta.url), 'utf8'))
+  assert.deepEqual(shipped, androidLinks(fingerprints))
+  assert.equal(new Set(fingerprints).size, 3)
+  for (const key of fingerprints) assert.throws(() => validateLinks(androidLinks([key]), fingerprints))
+  assert.throws(() => validateLinks(androidLinks([...fingerprints, key()]), fingerprints))
+})
 test('release signing CLI accepts only a canonical public app origin', () => {
   const check = url => spawnSync(process.execPath, [fileURLToPath(new URL('./android-links.mjs', import.meta.url)), 'origin', url], {encoding:'utf8'})
   const valid = check('https://app.links-fixture.com/')

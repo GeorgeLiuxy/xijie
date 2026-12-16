@@ -37,15 +37,15 @@
 
 ```sh
 node deploy/production/launch.mjs check-play --config "$RUNTIME_CONFIG" --origin "$APP_ORIGIN"
-node deploy/production/android-links.mjs prepare "$BUILT_WEB_ROOT" "$PLAY_SIGNING_SHA256"
+node deploy/production/android-links.mjs prepare "$BUILT_WEB_ROOT" --play-v1
 ```
 
-第一条在已有逐服务配置检查之外，核对七个 API 的公开源、Google 登录、原生回跳及网页收银隔离。它只做静态检查，不连接数据库。第二条在已构建的前端目录生成 `.well-known/assetlinks.json`。已有文件会保留原样并接受核验。密钥轮换时可以按空格追加多个受信指纹。每次重新构建后重新执行准备命令，部署时须包含隐藏目录。
+第一条在已有逐服务配置检查之外，核对七个 API 的公开源、Google 登录、原生回跳及网页收银隔离。它只做静态检查，不连接数据库。第二条按[三张分发证书](play-v1/assetlinks.json)在已构建的前端目录生成 `.well-known/assetlinks.json`。已有文件会保留原样并接受核验。签名变更时核对控制台的全部分发证书，更新受信集合和测试。也可将 `--play-v1` 替换成按空格分隔的全套 SHA-256 指纹。每次重新构建后重新执行准备命令，部署时须包含隐藏目录。
 
 在自有的真实 HTTPS 入口发布后，再运行以下只读验证。该命令要求无重定向的 JSON 响应，检查正式包名、关系与完整指纹集合。安装来自 Play 的包后，还需在手机上完成登录、取消和换号的实际回跳验证。参见 [Android App Links 验证文件](https://developer.android.com/training/app-links/configure-assetlinks)。
 
 ```sh
-node deploy/production/android-links.mjs verify "$APP_ORIGIN" "$PLAY_SIGNING_SHA256"
+node deploy/production/android-links.mjs verify "$APP_ORIGIN" --play-v1
 ```
 
 ## 预检、迁移、启动
