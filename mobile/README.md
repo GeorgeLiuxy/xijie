@@ -182,7 +182,7 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 全球发行和内测共用 `android/internal-version.json` 中的 Google Web Client ID。正式版本号从命令行单独传入。Gradle 和验包器分别检查 Web ID、分发标记、包名和授权桥。正式 Android OAuth 客户端需要 Play 应用签名证书 SHA-1，域名关联需要它的 SHA-256。还要核对主站返回的 Google `nativeSdkEnabled`，从 Play 安装实测账号选择和回跳。
 
-2026 年 12 月 16 日，Pixel 8 上的 Play 版已通过系统选择器完成 Google 登录，正式回跳地址解析到 `app.elysium.xijie`。旧内测包与 Google 试验包均已停用，保留原数据。后续在该机测试优先通过同一 Play 轨道更新。详见[商店安装验收记录](../docs/play-v1-review.md)。
+2026 年 12 月 16 日，Pixel 8 上的 Play 版已通过系统选择器完成 Google 登录，正式回跳地址解析到 `app.elysium.xijie`。旧内测包与 Google 试验包均已停用，保留原数据。该机正式包已验证自愿订阅、解绑和重新开启，回收后台进程后收到一次无正文诊断通知。实际未读聊天触发和点击定位仍需单独验收。后续在该机测试优先通过同一 Play 轨道更新。详见[商店安装验收记录](../docs/play-v1-review.md)。
 
 已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。Play 内部测试轨道已发布 20261216，下一次构建请先核对控制台中的最大版本号。以下示例从仓库根目录运行，使用正式包专用的 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
 
