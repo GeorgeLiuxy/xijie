@@ -24,11 +24,22 @@ export function readTextPolicy() {
     if (!Number.isSafeInteger(timestamp) || age < -2000 || age > 20000 ||
         !Number.isSafeInteger(activatedAt) || activatedAt < 1 || activatedAt > timestamp ||
         typeof revision !== 'string' || !uuid.test(revision) || model !== textModel || !validScope(value)) return null
-    return { revision, model, accounts, dailyLimit, dailyTotal, activatedAt }
+    // Each additional use must be approved for this particular publication.
+    // A new key, audience or budget always starts with direct replies only.
+    return { revision, model, accounts, dailyLimit, dailyTotal, activatedAt,
+      ...(value.letterReplyRevision === revision ? {letterReplyRevision:revision} : {}),
+      ...(value.offlineLifeRevision === revision ? {offlineLifeRevision:revision} : {}),
+    }
   } catch { return null }
 }
 
-export function textAllowed(policy, accountId) {
-  return !!policy && typeof accountId === 'string' && uuid.test(accountId.toLowerCase()) &&
+export function textPurposeAllowed(policy, purpose) {
+  return !!policy && !!policy.revision && (purpose === 'text_reply' ||
+    (purpose === 'letter_reply' && policy.letterReplyRevision === policy.revision) ||
+    (purpose === 'offline_life' && policy.offlineLifeRevision === policy.revision))
+}
+
+export function textAllowed(policy, accountId, purpose = 'text_reply') {
+  return textPurposeAllowed(policy,purpose) && typeof accountId === 'string' && uuid.test(accountId.toLowerCase()) &&
     (policy.accounts[0] === '*' || policy.accounts.includes(accountId.toLowerCase()))
 }

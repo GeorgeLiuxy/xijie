@@ -76,9 +76,42 @@ async function harness(storage = new Map(), native = true) {
     count:name=>history.filter(([method])=>method===name).length,
     reader:(ctx,purpose='post_attachment',conversationId,thumbnail=false)=>{
       const client=new service.MediaClient(ctx,purpose,conversationId)
-      return (picture,target)=>client.read(picture,target,new AbortController().signal,thumbnail)
+      return (picture,target,signal=new AbortController().signal)=>client.read(picture,target,signal,thumbnail)
     }}
 }
+
+test('simultaneous original and thumbnail views authorize separately and share one body and resize',async()=>{
+  const h=await harness(),ctx=owner(),p=photo(),target=randomUUID()
+  const full=h.reader(ctx),thumb=h.reader(ctx,'post_attachment',undefined,true)
+  const result=await Promise.all([full(p,target),thumb(p,target),thumb(p,target),full(p,target)])
+  assert.deepEqual(await Promise.all(result.map(blob=>blob.text())),['sample-image','small','small','sample-image'])
+  assert.equal(h.count('authorize'),4)
+  assert.equal(h.count('download'),1)
+  assert.equal(h.count('thumbnail'),1)
+  assert.equal(h.count('read'),2)
+  assert.equal(h.count('write'),2)
+})
+
+test('a cancelled view cannot suppress its peer and eviction fences all in-flight readers',async()=>{
+  for(const mode of ['cancel','delete','different']){
+    const h=await harness(),ctx=owner(),p=photo(),target=randomUUID(),read=h.reader(ctx)
+    const controller=new AbortController()
+    let finish
+    h.settings.pending=new Promise(resolve=>{finish=resolve})
+    const first=read(p,target,controller.signal)
+    await new Promise(resolve=>setImmediate(resolve))
+    const second=read(p,mode==='different'?randomUUID():target)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(h.count('read'),mode==='different'?2:1)
+    if(mode==='cancel')controller.abort()
+    if(mode==='delete')await h.service.evictPrivatePhoto(ctx,p.id)
+    finish({token:'synthetic-write'})
+    const results=await Promise.allSettled([first,second])
+    assert.equal(results[0].status,mode==='different'?'fulfilled':'rejected')
+    assert.equal(results[1].status,mode==='delete'?'rejected':'fulfilled')
+    assert.equal(h.count('download'),mode==='delete'?0:mode==='different'?2:1)
+  }
+})
 
 test('all four owner-only purposes authorize every display, including hot and cold cache hits',async()=>{
   for(const purpose of ['post_attachment','conversation_attachment','person_photo','gift_delivery_photo']){

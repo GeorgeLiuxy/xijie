@@ -14,10 +14,28 @@ const element=(type,props,...children)=>({type,props:{...props,children:children
 const all=node=>node&&typeof node==='object'?[node,...(node.props?.children??[]).flatMap(all)]:[]
 const text=node=>typeof node==='string'?node:node&&typeof node==='object'?(node.props?.children??[]).map(text).join(''):''
 const labels={'letter.to':'致 合成人物','letter.ph':'写下想说的话…','letter.reply':'请 TA 回信','letter.reply.ai':'AI 撰写','letter.when.morning':'明早送达','letter.when.now':'即刻','letter.seal':'封存','letter.kept':'已收进你们的信匣','common.close':'关闭'}
+test('only the server reply can be reported and a restricted reply keeps its original letter',()=>{
+ const seen=[],h=componentHarness('LetterCard',{useContentReports:()=>({open:(target,preview)=>seen.push({target,preview})})})
+ const l={id:1,serverId:randomUUID(),text:'原信不应传给审核',date:'今天',wantReply:true,reply:'虚构回复',replyCreatedAt:1234}
+ const render=value=>h.render({l:value,person:{name:'合成人物'}})
+ const action=tree=>all(tree).find(n=>n.type==='button'&&text(n)==='举报回信')
+ assert.equal(action(render(l)),undefined)
+ const serverReplyId=randomUUID()
+ action(render({...l,serverReplyId})).props.onClick({stopPropagation(){}})
+ assert.equal(seen[0].target.subjectType,'message')
+ assert.equal(seen[0].target.subjectId,serverReplyId)
+ assert.equal(seen[0].preview.text,l.reply)
+ assert.equal(seen[0].preview.at,l.replyCreatedAt)
+ assert.ok(!JSON.stringify(seen).includes(l.text))
+ const hidden=render({...l,reply:undefined,replyState:'blocked',replyFailure:{code:'CONTENT_RESTRICTED'}})
+ assert.equal(action(hidden),undefined)
+ assert.ok(text(hidden).includes(l.text)&&text(hidden).includes('已隐藏')&&!text(hidden).includes(l.reply))
+ h.unmount()
+})
 function componentHarness(name,extra={}){
  let si=0,ri=0,ei=0,tid=0;const states=[],refs=[],effects=[],pending=[],timers=new Map();let haptics=0
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useContext:()=>false}
- const context=vm.createContext({...hooks,React:{createElement:element},useI18n:()=>({lang:'zh-CN',t:k=>labels[k]??k}),useStatusTone(){},NightCtx:{},letterDrafts:new Map(),useNativeBack(){},isZh:()=>true,letterMessage:()=> '封存结果尚未确认，信的内容已保留',letterView:value=>({id:1,text:value.body}),nid:()=>1,fmtDate:()=> '2026年11月13日',nextMorning:()=>1,isTomorrow:()=>false,fxPrefs:{calm:false},haptic(){haptics++},chime(){},I:{X:'X'},WorldScene:'WorldScene',Arrival:'Arrival',LetterGlyph:'LetterGlyph',Switch:'Switch',Toast:'Toast',Lens:'Lens',window:{setTimeout(fn,ms){timers.set(++tid,{fn,ms});return tid}},clearTimeout:id=>timers.delete(id),...extra})
+ const context=vm.createContext({...hooks,React:{createElement:element},useContentReports:()=>undefined,useI18n:()=>({lang:'zh-CN',t:k=>labels[k]??k}),useStatusTone(){},NightCtx:{},letterDrafts:new Map(),useNativeBack(){},isZh:()=>true,letterMessage:()=> '封存结果尚未确认，信的内容已保留',letterView:value=>({id:1,text:value.body}),nid:()=>1,fmtDate:()=> '2026年11月13日',nextMorning:()=>1,isTomorrow:()=>false,fxPrefs:{calm:false},haptic(){haptics++},chime(){},I:{X:'X'},WorldScene:'WorldScene',Arrival:'Arrival',LetterGlyph:'LetterGlyph',Switch:'Switch',Toast:'Toast',Lens:'Lens',window:{setTimeout(fn,ms){timers.set(++tid,{fn,ms});return tid}},clearTimeout:id=>timers.delete(id),...extra})
  const component=vm.runInContext(compile(fn(name))+'\n'+name,context)
  return {render(props){si=ri=ei=0;const result=component(props);while(pending.length)pending.shift()();return result},timers,get haptics(){return haptics},unmount(){effects.forEach(e=>e.cleanup?.())}}
 }
@@ -41,6 +59,83 @@ test('an unknown sealing result keeps the original draft and close action; an un
   if(unmount){h.unmount();gate.resolve({body:'保留完整原信'});await settle();assert.equal(h.timers.size,0);assert.equal(h.haptics,0)}
   else {gate.reject(new Error('unknown'));await settle();tree=h.render(props);assert.equal(all(tree).find(n=>n.type==='textarea').props.value,'保留完整原信');assert.equal(all(tree).find(n=>n.props?.className?.includes('letter-seal')).props.disabled,false);const close=all(tree).find(n=>n.type==='button'&&n.props['aria-label']==='关闭');assert.equal(close.props.disabled,false);close.props.onClick();assert.equal(closed,1);assert.equal(h.haptics,0);h.unmount()}
  }
+})
+
+test('reopening the composer follows one actual service submission, including late acceptance and definite or uncertain failures',async t=>{
+ const source=await readFile(new URL('../src/serviceLetters.ts',import.meta.url),'utf8')
+ const serviceCode=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText
+ const submit=tree=>all(tree).find(n=>n.props?.className?.includes('letter-seal'))
+ const field=tree=>all(tree).find(n=>n.type==='textarea')
+ const success=tree=>all(tree).some(n=>n.type==='Toast'&&n.props.text==='已收进你们的信匣')
+ for(const outcome of ['accepted','paused','lost','withdrawn','wrong-id'])await t.test(outcome,async()=>{
+  const gate=defer(),storage=new Map(),posts=[],owner={accountId:randomUUID(),personId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}}
+  const fetch=async(_url,init)=>{
+   if(!init.method)return Response.json({data:[],meta:{nextCursor:null}})
+   const body=JSON.parse(init.body)
+   posts.push(body)
+   if(posts.length===1){
+    await gate.promise
+    if(outcome==='lost')throw Error('Connection lost')
+    if(outcome==='paused')return Response.json({error:{code:'MODEL_EXECUTION_UNAVAILABLE'}},{status:409})
+    if(outcome==='withdrawn')return Response.json({error:{code:'LETTER_STORAGE_PERMISSION_REQUIRED'}},{status:403})
+   }
+   return Response.json({data:{id:randomUUID(),personId:owner.personId,...body,
+    ...(outcome==='wrong-id'&&posts.length===1?{clientLetterId:randomUUID()}:{}),
+    createdAt:'2026-12-01T10:00:00Z',version:1,unread:false}})
+  }
+  const {createLetterService}=vm.runInNewContext(serviceCode+'\nexports',{exports:{},require:()=>({}),fetch,
+   Headers,AbortController,DOMException,TextEncoder,crypto:globalThis.crypto,setTimeout,clearTimeout,
+   sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
+  const service=createLetterService(owner,()=>{}),draft={text:'这一封只寄一次',wantReply:true,when:'now'}
+  service.saveDraft(draft)
+  let closes=0
+  const props={draftKey:'one',serviceAccount:true,service,person:{name:'合成人物'},onClose(){closes++},onSent(){assert.fail('No local delivery')}}
+  const first=componentHarness('LetterComposerView')
+  submit(first.render(props)).props.onClick()
+  all(first.render(props)).find(n=>n.props?.['aria-label']==='关闭').props.onClick()
+  first.unmount()
+  const next=componentHarness('LetterComposerView')
+  const pending=next.render(props)
+  assert.equal(field(pending).props.readOnly,true)
+  assert.equal(submit(pending).props.disabled,true)
+  assert.equal(service.inFlight().key,posts[0].clientLetterId)
+  gate.resolve()
+  await settle()
+  const current=next.render(props)
+  assert.equal(posts.length,1)
+  assert.equal(service.inFlight(),undefined)
+  assert.equal(first.timers.size,0)
+  assert.equal(success(current),outcome==='accepted')
+  if(outcome==='accepted'){
+   assert.equal(submit(current).props.disabled,true)
+   submit(pending).props.onClick()
+   submit(current).props.onClick()
+   await settle()
+   assert.equal(posts.length,1)
+   assert.equal(service.draft().text,'')
+   ;[...next.timers.values()].find(timer=>timer.ms===1400).fn()
+   assert.equal(closes,2)
+  }else if(outcome==='paused'){
+   assert.equal(field(current).props.readOnly,false)
+   assert.equal(field(current).props.value,draft.text)
+   field(current).props.onChange({target:{value:'我改了主意'}})
+   all(current).find(n=>n.type==='Switch').props.onToggle()
+   submit(next.render(props)).props.onClick()
+   await settle()
+   assert.equal(posts[1].body,'我改了主意')
+   assert.equal(posts[1].replyMode,'none')
+   assert.notEqual(posts[1].clientLetterId,posts[0].clientLetterId)
+  }else{
+   assert.equal(field(current).props.readOnly,true)
+   assert.equal(service.pending().key,posts[0].clientLetterId)
+   assert.equal(submit(current).props.disabled,false)
+   submit(current).props.onClick()
+   await settle()
+   assert.deepEqual(posts,[posts[0],posts[0]])
+  }
+  next.unmount()
+  service.dispose()
+ })
 })
 
 test('a memory enters the verified letter draft only after selection and keeps existing text',()=>{

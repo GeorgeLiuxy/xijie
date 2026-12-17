@@ -252,6 +252,49 @@ test('image attribution is verified, overlapping actions expire independently an
  assert.deepEqual(await store.enforcement(f.b),{suspended:false,publishingRestricted:false})
 })
 
+test('a private AI letter reply reaches review by HTTP and can be hidden without exposing or removing the original',async t=>{
+ const {fixture:conversationFixture}=await import('../../conversations/test/fixture.mjs')
+ const {ConversationsModule,ConversationErrors,conversationHeaders}=await import('../../conversations/dist/http.js')
+ const {LetterEngine}=await import('../../conversations/dist/letter-engine.js')
+ const {worldContextRevision}=await import('../../conversations/dist/virtual-world.js')
+ const f=await fixture(t),chat=await conversationFixture(t),a=chat.account(),p=a.person
+ await f.pool.query('INSERT INTO accounts(id,registered_at,updated_at) VALUES($1,clock_timestamp(),clock_timestamp())',[a.id])
+ const permission={allowed:true,authorizationVersion:1}
+ Object.assign(chat.accounts.get(a.id),{letterStorage:permission,letterReplies:permission})
+ p.worldVersion=1
+ chat.dependencies.virtualWorld=async()=>{
+  const w={accountId:a.id,personId:p.id,personVersion:p.version,worldVersion:1,reality:'virtual',branch:'main',
+   currentWorld:{id:p.worldId,code:'courtyard',displayName:'Synthetic courtyard',catalogVersion:1,enabled:true},recentMovements:[]}
+  return {...w,revision:worldContextRevision(w)}
+ }
+ const letter=await chat.store.letters.create(a.id,p.id,randomUUID(),{clientLetterId:randomUUID(),body:'Private source is not evidence',replyMode:'now'},randomUUID())
+ await new LetterEngine(chat.store.letters,{async generate(){return {text:'Reply for a synthetic review',provenance:{
+  provider:'openai',model:'synthetic',responseId:'synthetic',promptVersion:'person-letter-replies-v1',
+ }}}}).run(letter.replyJobId)
+ const original=await chat.store.letters.get(a.id,p.id,letter.id)
+ const serviceToken=randomBytes(32).toString('hex'),old=process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN
+ process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN=serviceToken
+ t.after(()=>{if(old===undefined)delete process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN;else process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN=old})
+ const app=await NestFactory.create(ConversationsModule.register({webOrigin:'http://localhost',serviceToken,queueSchema:chat.queueSchema},chat.store),{logger:false})
+ app.use(conversationHeaders);app.useGlobalFilters(new ConversationErrors());await app.listen(0,'127.0.0.1');t.after(()=>app.close())
+ const store=new ReportStore(f.pool,new ReportGateway({serviceToken,conversationsOrigin:await app.getUrl()}))
+ const payload=reportInput({subjectType:'message',subjectId:original.reply.id,reason:'privacy'})
+ await assert.rejects(store.create(f.a,randomUUID(),payload),{code:'SOURCE_UNAVAILABLE'})
+ const receipt=await store.create(a.id,randomUUID(),payload)
+ const row=(await f.pool.query('SELECT source_kind,container_id FROM content_reports WHERE id=$1',[receipt.id])).rows[0]
+ assert.deepEqual(row,{source_kind:'letter_reply',container_id:letter.id})
+ const evidence=await store.evidence(receipt.id,'reviewer')
+ assert.equal(evidence.text,original.reply.body)
+ assert.ok(!JSON.stringify(evidence).includes(original.body))
+ const operation=randomUUID()
+ for(let i=0;i<2;i++)assert.equal((await store.resolve(receipt.id,operation,1,f.decision,'reviewer')).status,'resolved')
+ const after=await chat.store.letters.get(a.id,p.id,letter.id)
+ assert.equal(after.body,original.body)
+ assert.equal(after.reply,undefined)
+ assert.equal(after.failure.code,'CONTENT_RESTRICTED')
+ await assert.rejects(store.evidence(receipt.id,'reviewer'),{code:'NOT_FOUND'})
+})
+
 test('real Nest/session/source HTTP path enforces Origin, expected session and independent operator scopes before actual restriction',async t=>{
  const f=await fixture(t),social=await socialFixture(t);for(const file of ['004_shared_albums.sql','005_content_moderation.sql'])await social.pool.query(await readFile(new URL('../../social/db/'+file,import.meta.url),'utf8'));const template=social.account(),account=structuredClone(social.accounts.get(template));account.accountId=f.a;social.accounts.set(f.a,account);social.people.set(f.a,[]);const source=await social.store.create(f.a,randomUUID(),post('合成 HTTP 举报正文'))
  const serviceToken=randomBytes(32).toString('hex'),old=process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN;process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN=serviceToken;t.after(()=>{if(old===undefined)delete process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN;else process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN=old})

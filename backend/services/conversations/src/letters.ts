@@ -45,10 +45,24 @@ const large=()=>new ConversationError(413,'LETTER_HISTORY_TOO_LARGE','The comple
 const personRef=(p:PersonContext)=>({id:p.id,version:p.version,accessVersion:p.accessVersion,worldId:p.worldId,worldVersion:p.worldVersion})
 const memoryRef=(r:LetterRow)=>r.source_memory_id&&r.source_memory_version?{id:r.source_memory_id,version:r.source_memory_version}:undefined
 function dto(r:ReadRow):Letter{const sourceMemory=memoryRef(r);return{id:r.id,personId:r.person_id,clientLetterId:r.client_letter_id,body:r.body,replyMode:r.reply_mode,...(r.time_zone?{timeZone:r.time_zone}:{}),...(sourceMemory?{sourceMemory}:{}),...(r.reply_at?{replyAt:r.reply_at.toISOString()}:{}),...(r.reply_job_id?{replyJobId:r.reply_job_id,replyJobState:r.job_state!}:{}),...(r.failure_code?{failure:{code:r.failure_code,retryable:r.retryable===true}}:{}),...(r.reply?{reply:r.reply}:{}),createdAt:r.created_at.toISOString(),version:r.version,unread:!!r.reply&&BigInt(r.reply.sequence)>BigInt(r.last_read_sequence)}}
-const readSql=`SELECT l.*,j.state AS job_state,j.version AS job_version,j.failure_code,j.retryable,
+// The durable command is the visibility decision for the reply alone. Keep
+// generation provenance, the original letter and the read cursor intact.
+const restrictOperation='letter.reply.restrict'
+export const visibleLetterReply=`NOT EXISTS (
+ SELECT 1 FROM conversation_commands restriction
+ WHERE restriction.account_id=r.account_id AND restriction.operation='${restrictOperation}' AND restriction.target=r.id::text
+)`
+const reviewSql=`SELECT r.id,r.person_id,r.letter_id,r.job_id,r.body AS text,j.version
+ FROM letter_replies r
+ JOIN letters l ON l.account_id=r.account_id AND l.person_id=r.person_id AND l.id=r.letter_id AND l.reply_job_id=r.job_id
+ JOIN letter_reply_jobs j ON j.account_id=r.account_id AND j.id=r.job_id AND j.reply_id=r.id
+ WHERE r.account_id=$1 AND r.id=$2 AND l.removed_at IS NULL AND j.state='succeeded' AND ${visibleLetterReply}`
+const readSql=`SELECT l.*,CASE WHEN j.state='succeeded' AND r.id IS NULL THEN 'blocked' ELSE j.state END AS job_state,
+ j.version AS job_version,CASE WHEN j.state='succeeded' AND r.id IS NULL THEN 'CONTENT_RESTRICTED' ELSE j.failure_code END AS failure_code,j.retryable,
  CASE WHEN r.id IS NULL THEN NULL ELSE jsonb_build_object('id',r.id,'body',r.body,'sequence',r.sequence::text,'createdAt',to_char(r.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'aiGenerated',true) END AS reply,
  COALESCE(c.last_read_sequence,0)::text AS last_read_sequence FROM letters l LEFT JOIN letter_reply_jobs j ON j.account_id=l.account_id AND j.id=l.reply_job_id
- LEFT JOIN letter_replies r ON r.account_id=l.account_id AND r.letter_id=l.id LEFT JOIN letter_read_cursors c ON c.account_id=l.account_id AND c.person_id=l.person_id
+ LEFT JOIN letter_replies r ON r.account_id=l.account_id AND r.letter_id=l.id AND j.reply_id=r.id AND ${visibleLetterReply}
+ LEFT JOIN letter_read_cursors c ON c.account_id=l.account_id AND c.person_id=l.person_id
  WHERE l.account_id=$1 AND l.person_id=$2 AND l.removed_at IS NULL`
 
 export class LetterStore{
@@ -69,7 +83,12 @@ export class LetterStore{
   if(after.account.accessVersion!==before.account.accessVersion||after.person.version!==before.person.version||after.person.accessVersion!==before.person.accessVersion||storage&&after.account.letterStorage?.authorizationVersion!==before.account.letterStorage?.authorizationVersion)throw changed()
   return after
  }
- private replyPermission(account:AccountContext){if(account.letterReplies?.allowed!==true||!account.storyStorage.allowed)throw replyDenied()}
+ private replyPermission(account:AccountContext){
+  const production=process.env.NODE_ENV==='production'
+  if(account.letterReplies?.allowed!==true||!account.storyStorage.allowed||production&&!account.productionModelExecution?.allowed)throw replyDenied()
+  if(account.letterReplyModelAvailable===false||production&&account.letterReplyModelAvailable!==true)
+   throw new ConversationError(409,'MODEL_EXECUTION_UNAVAILABLE','Letter replies are currently unavailable.')
+ }
  private async validateSourceMemory(accountId:string,personId:string,ref:LetterMemoryRef){
   if(!this.dependencies.validateLetterMemory)throw new ConversationError(503,'DEPENDENCY_UNAVAILABLE','The chosen memory cannot be verified right now.')
   if(await this.dependencies.validateLetterMemory(accountId,personId,ref)!==true)throw memoryChanged()
@@ -112,6 +131,35 @@ export class LetterStore{
   await this.same(before);return this.get(accountId,personId,id)
  }
  private async enqueue(db:PoolClient,id:string,at:Date){if(!this.queue.sendLetter)throw new Error('Letter queue is unavailable');await this.queue.sendLetter(db,id,randomUUID(),at)}
+ async reviewReply(accountId:string,replyId:string){
+  const row=(await this.pool.query(reviewSql,[accountId,replyId])).rows[0]
+  if(!row)throw notFound()
+  await this.access(accountId,row.person_id)
+  const latest=(await this.pool.query(reviewSql,[accountId,replyId])).rows[0]
+  if(!latest)throw notFound()
+  if(hash(row)!==hash(latest))throw changed()
+  return row
+ }
+ async restrictReply(accountId:string,replyId:string,operationId:string,input:{letterId:string;reportId:string;version:number;sourceHash:string}){
+  return this.tx(accountId,db=>this.command(db,accountId,restrictOperation,replyId,operationId,input,async()=>{
+   const row=(await db.query(reviewSql+' FOR UPDATE OF j,r,l',[accountId,replyId])).rows[0]
+   if(!row||row.letter_id!==input.letterId)throw notFound()
+   if(row.version!==input.version||hash(['letter_reply',row.text,'text',null])!==input.sourceHash)
+    throw new ConversationError(412,'SOURCE_CHANGED','The reviewed letter reply changed.')
+   await this.access(accountId,row.person_id,true,db)
+   // Keep the successful generation and its immutable reply FK. The normal
+   // job trigger suppresses same-state updates, so send the same account-only
+   // invalidation as migration 027, delivered only after the decision commits.
+   const updated=(await db.query(`UPDATE letter_reply_jobs SET version=version+1,updated_at=clock_timestamp()
+    WHERE account_id=$1 AND id=$2 AND reply_id=$3 AND version=$4 RETURNING version`,[accountId,row.job_id,replyId,input.version])).rows[0]
+   if(!updated)throw changed()
+   await db.query(`SELECT pg_notify('xijie_chat_' || md5(current_schema()),
+    encode(sha256(convert_to($1::text,'UTF8')), 'hex') || ':letters')`,[accountId])
+   await this.event(db,'LetterGenerationChanged.v1',accountId,row.job_id,updated.version,
+    {jobId:row.job_id,letterId:row.letter_id,state:'blocked'},operationId)
+   return {subjectId:replyId,restricted:true}
+  }))
+ }
  async latestUnread(accountId:string):Promise<UnreadLetterReply|null>{
   const account=await this.dependencies.account(accountId)
   if(account.accountId!==accountId||account.status!=='active')throw notFound()
@@ -123,7 +171,7 @@ export class LetterStore{
    const result=await this.pool.query<{person_id:string;letter_id:string;created_at:Date}>(`SELECT r.person_id,r.letter_id,r.created_at
     FROM letter_replies r JOIN letters l ON l.account_id=r.account_id AND l.person_id=r.person_id AND l.id=r.letter_id
     LEFT JOIN letter_read_cursors c ON c.account_id=r.account_id AND c.person_id=r.person_id
-    WHERE r.account_id=$1 AND r.person_id=ANY($2::uuid[]) AND l.removed_at IS NULL AND r.sequence>COALESCE(c.last_read_sequence,0)
+    WHERE r.account_id=$1 AND r.person_id=ANY($2::uuid[]) AND l.removed_at IS NULL AND ${visibleLetterReply} AND r.sequence>COALESCE(c.last_read_sequence,0)
      AND NOT EXISTS(SELECT 1 FROM account_erasure_fences f WHERE f.account_id=$1 AND f.erased_at IS NOT NULL)
     ORDER BY r.created_at DESC,r.id DESC LIMIT 1`,[accountId,personIds])
    const row=result.rows[0]
@@ -140,17 +188,18 @@ export class LetterStore{
  }
  async snapshot(accountId:string,personId:string){
   const before=await this.access(accountId,personId),db=await this.pool.connect();let rows:ReadRow[]
-  try{await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const budget=(await db.query<{count:string;bytes:string}>(`SELECT count(*)::text AS count,COALESCE(sum(octet_length(l.body)+COALESCE(octet_length(r.body),0)),0)::text AS bytes FROM letters l LEFT JOIN letter_replies r ON r.account_id=l.account_id AND r.letter_id=l.id WHERE l.account_id=$1 AND l.person_id=$2 AND l.removed_at IS NULL`,[accountId,personId])).rows[0];if(Number(budget.count)>1000||Number(budget.bytes)>8*1024*1024)throw large();rows=(await db.query<ReadRow>(readSql+' ORDER BY l.created_at DESC,l.id DESC',[accountId,personId])).rows;await db.query('COMMIT')}catch(e){await db.query('ROLLBACK');throw e}finally{db.release()}
+  try{await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const budget=(await db.query<{count:string;bytes:string}>(`SELECT count(*)::text AS count,COALESCE(sum(octet_length(l.body)+COALESCE(octet_length(r.body),0)),0)::text AS bytes FROM letters l LEFT JOIN letter_replies r ON r.account_id=l.account_id AND r.letter_id=l.id AND ${visibleLetterReply} WHERE l.account_id=$1 AND l.person_id=$2 AND l.removed_at IS NULL`,[accountId,personId])).rows[0];if(Number(budget.count)>1000||Number(budget.bytes)>8*1024*1024)throw large();rows=(await db.query<ReadRow>(readSql+' ORDER BY l.created_at DESC,l.id DESC',[accountId,personId])).rows;await db.query('COMMIT')}catch(e){await db.query('ROLLBACK');throw e}finally{db.release()}
   const items=rows.map(dto);if(Buffer.byteLength(JSON.stringify(items))>8*1024*1024)throw large();await this.same(before)
   const versions=(await this.pool.query(`SELECT l.id,l.version,j.version AS job_version,c.last_read_sequence::text FROM letters l LEFT JOIN letter_reply_jobs j ON j.account_id=l.account_id AND j.id=l.reply_job_id LEFT JOIN letter_read_cursors c ON c.account_id=l.account_id AND c.person_id=l.person_id WHERE l.account_id=$1 AND l.person_id=$2 AND l.removed_at IS NULL ORDER BY l.created_at DESC,l.id DESC`,[accountId,personId])).rows
   if(hash(versions.map(r=>[r.id,r.version,r.job_version,r.last_read_sequence??'0']))!==hash(rows.map(r=>[r.id,r.version,r.job_version,r.last_read_sequence])))throw changed()
-  return{items,revision:hash({items,jobs:rows.map(r=>[r.reply_job_id,r.job_version]),access:before.account.accessVersion,storage:before.account.letterStorage,person:[before.person.id,before.person.version,before.person.accessVersion]})}
+  const replyAvailable = before.account.letterReplyModelAvailable ?? (process.env.NODE_ENV === 'production' ? false : undefined)
+  return{items,replyAvailable,revision:hash({items,jobs:rows.map(r=>[r.reply_job_id,r.job_version]),access:before.account.accessVersion,storage:before.account.letterStorage,person:[before.person.id,before.person.version,before.person.accessVersion]})}
  }
  async get(accountId:string,personId:string,id:string){const before=await this.access(accountId,personId),r=(await this.pool.query<ReadRow>(readSql+' AND l.id=$3',[accountId,personId,id])).rows[0];if(!r)throw notFound();await this.same(before);const fresh=(await this.pool.query<ReadRow>(readSql+' AND l.id=$3',[accountId,personId,id])).rows[0];if(!fresh)throw notFound();if(hash(r)!==hash(fresh))throw changed();return dto(r)}
  async read(accountId:string,personId:string,key:string,replyId:string){
   const before=await this.access(accountId,personId)
   await this.tx(accountId,async db=>this.command(db,accountId,'letter.read',personId,key,{throughReplyId:replyId},async()=>{
-   const r=(await db.query<{id:string;sequence:string}>('SELECT r.id,r.sequence::text FROM letter_replies r JOIN letters l ON l.account_id=r.account_id AND l.id=r.letter_id WHERE r.account_id=$1 AND r.person_id=$2 AND r.id=$3 AND l.removed_at IS NULL',[accountId,personId,replyId])).rows[0];if(!r)throw notFound()
+   const r=(await db.query<{id:string;sequence:string}>(`SELECT r.id,r.sequence::text FROM letter_replies r JOIN letters l ON l.account_id=r.account_id AND l.id=r.letter_id WHERE r.account_id=$1 AND r.person_id=$2 AND r.id=$3 AND l.removed_at IS NULL AND ${visibleLetterReply}`,[accountId,personId,replyId])).rows[0];if(!r)throw notFound()
    await db.query('UPDATE letter_read_cursors SET last_read_sequence=$3,last_read_reply_id=$4,read_at=clock_timestamp() WHERE account_id=$1 AND person_id=$2 AND last_read_sequence<$3',[accountId,personId,r.sequence,r.id]);return{accepted:true}
   }))
   await this.same(before);const current=(await this.pool.query('SELECT last_read_reply_id,read_at FROM letter_read_cursors WHERE account_id=$1 AND person_id=$2',[accountId,personId])).rows[0];return{lastReadReplyId:current.last_read_reply_id,readAt:current.read_at.toISOString()}
@@ -175,6 +224,9 @@ export class LetterStore{
  })}
  private async replyAccess(j:LetterJob,source:LetterRow,db:Pool|PoolClient=this.pool){
   const access=await this.access(j.account_id,j.person_id,true,db);this.replyPermission(access.account)
+  // A new publication must not automatically send a backlog of private letters.
+  if(access.account.directChatModelActivatedAt!==undefined&&j.created_at.getTime()<access.account.directChatModelActivatedAt)
+   throw new ConversationError(409,'MODEL_EXECUTION_UNAVAILABLE','The original reply configuration has changed.')
   if(access.account.accessVersion!==source.account_access_version||access.account.letterStorage!.authorizationVersion!==source.storage_authorization_version||access.account.storyStorage.authorizationVersion!==source.story_authorization_version||access.account.letterReplies!.authorizationVersion!==source.reply_authorization_version)throw new ConversationError(403,'AUTHORIZATION_CHANGED','The accepted letter authorization changed.')
   return access
  }
@@ -221,7 +273,7 @@ export class LetterStore{
   let audit=(await this.pool.query<LetterJob>("SELECT * FROM letter_reply_jobs WHERE state IN ('queued','running') AND id>$1 ORDER BY id LIMIT 50",[this.auditCursor])).rows
   if(!audit.length){this.auditCursor='00000000-0000-0000-0000-000000000000';audit=(await this.pool.query<LetterJob>("SELECT * FROM letter_reply_jobs WHERE state IN ('queued','running') ORDER BY id LIMIT 50")).rows}
   for(const j of audit){this.auditCursor=j.id;try{await this.authority(j,true)}catch(error){
-   if(!(error instanceof ConversationError)||(![401,403,404].includes(error.status)&&error.code!=='LETTER_MEMORY_SOURCE_CHANGED'))continue
+   if(!(error instanceof ConversationError)||(![401,403,404].includes(error.status)&&!['LETTER_MEMORY_SOURCE_CHANGED','MODEL_EXECUTION_UNAVAILABLE'].includes(error.code)))continue
    try{await this.tx(j.account_id,async db=>{const row=(await db.query<LetterJob>("UPDATE letter_reply_jobs SET state='blocked',attempt_id=NULL,lease_until=NULL,failure_code=$4,retryable=false,version=version+1,updated_at=clock_timestamp() WHERE id=$1 AND version=$2 AND attempt_id IS NOT DISTINCT FROM $3::uuid AND state IN ('queued','running') RETURNING *",[j.id,j.version,j.attempt_id,error.code])).rows[0];if(row)await this.event(db,'LetterGenerationChanged.v1',j.account_id,j.id,row.version,{jobId:j.id,letterId:j.letter_id,state:'blocked'},j.id)})}catch(e){if(!(e instanceof ConversationError&&e.status===404))throw e}
   }}
   const candidates=(await this.pool.query<LetterJob>("SELECT * FROM letter_reply_jobs WHERE (state='running' AND lease_until<=clock_timestamp()) OR(state='queued' AND next_attempt_at<=clock_timestamp() AND updated_at<clock_timestamp()-interval '2 minutes') ORDER BY updated_at LIMIT 50")).rows

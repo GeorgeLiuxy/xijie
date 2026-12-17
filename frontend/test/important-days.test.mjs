@@ -16,6 +16,75 @@ vm.runInNewContext(await compile('importantDates'), { exports: dates, Date })
 const { dateStorageKey, localDay, occasions, parseDates, validMonthDay } = dates
 const hook = await compile('useImportantDays')
 
+test('preferences learn locally, respect explicit dates, forget old choices and tolerate damaged scores', () => {
+  const { respondToIdea, preferredIdea } = dates
+  const options = ['bookmark','visit','letter']
+  const today = '2026-12-12', tomorrow = '2026-12-13'
+  let state = parseDates(null)
+  assert.equal(preferredIdea(options, state, today), 'bookmark')
+  state = respondToIdea(state, 'bookmark', 'skip', today)
+  assert.equal(preferredIdea(options, state, today), 'visit')
+  for (let i = 0; i < 20; i++) state = respondToIdea(state,'letter','open',today)
+  state = parseDates(JSON.stringify(state))
+  assert.equal(state.ideas.letter, 4)
+  assert.equal(preferredIdea(options,state,tomorrow), 'letter')
+  assert.equal(preferredIdea([...options,'day'],state,today), 'day')
+  assert.equal(preferredIdea(['bookmark','visit'],state,today), 'bookmark')
+  for (let i = 0; i < 3; i++) state = respondToIdea(state,'visit','open',today)
+  assert.equal(preferredIdea(options,state,tomorrow), 'visit')
+  const invalid = parseDates(JSON.stringify({ ...state, ideas:{ visit:1000 } }))
+  assert.ok(invalid)
+  assert.equal(invalid.ideas, undefined)
+})
+
+test('hiding today never changes a preference, including on the first use', () => {
+  const today = '2026-12-12', tomorrow = '2026-12-13'
+  const options = ['bookmark','visit','letter']
+  const fresh = parseDates(null)
+  for (const before of [fresh,dates.respondToIdea(fresh,'visit','open',today)]) {
+    const type = dates.preferredIdea(options,before,today)
+    const saved = dates.respondToIdea(before,type,'hide',today)
+    assert.deepEqual({...saved},{...before,hiddenOn:today})
+    const later = parseDates(JSON.stringify(saved))
+    assert.equal(dates.preferredIdea(options,later,tomorrow), dates.preferredIdea(options,before,tomorrow))
+  }
+})
+
+test('a viewed or rotated date yields to other ideas until local midnight, even after navigation and reload', () => {
+  const { respondToIdea, preferredIdea } = dates
+  const today = '2026-12-12', tomorrow = '2026-12-13'
+  const options = ['day','bookmark','visit','letter']
+  const state = {custom:[],showToday:true}
+  for (const action of ['open','skip']) {
+    let saved = parseDates(JSON.stringify(respondToIdea(state,'day',action,today)))
+    assert.equal(saved.ideas,undefined)
+    assert.equal(preferredIdea(options,saved,today),'bookmark')
+    saved = parseDates(JSON.stringify(respondToIdea(saved,'bookmark','open',today)))
+    assert.equal(preferredIdea(options,saved,today),'visit')
+    assert.equal(preferredIdea(options,saved,tomorrow),'day')
+    assert.equal(preferredIdea(options.slice(1),saved,tomorrow),'bookmark')
+    // Manual selection order stays unchanged, even with a new eligible date.
+    assert.deepEqual(options,['day','bookmark','visit','letter'])
+    saved = respondToIdea(saved,'letter','open',tomorrow)
+    assert.deepEqual(JSON.parse(JSON.stringify(saved.dailyIdeas)),{date:tomorrow,types:['letter']})
+  }
+})
+
+test('daily ranking stores only a bounded set of categories, damaged metadata leaves dates usable', () => {
+  const today = '2026-12-12'
+  let settings = parseDates(null)
+  for (const id of ['letter','day','visit','letter','bookmark','visit'])
+    settings = dates.respondToIdea(settings,id,'open',today)
+  assert.deepEqual(JSON.parse(JSON.stringify(settings.dailyIdeas)),{date:today,types:['day','bookmark','visit','letter']})
+  const custom = [customDay(randomUUID())]
+  for (const dailyIdeas of [{date:today,types:[randomUUID()]},{date:'yesterday',types:['day']},{date:today,types:'day'}]) {
+    const parsed = parseDates(JSON.stringify({custom,showToday:true,dailyIdeas}))
+    assert.equal(parsed.dailyIdeas,undefined)
+    assert.equal(parsed.custom[0].label,custom[0].label)
+    assert.equal(parsed.showToday,true)
+  }
+})
+
 function customDay(person, monthDay = '02-29') {
   return { id: randomUUID(), person, monthDay, label: '第一次看海' }
 }

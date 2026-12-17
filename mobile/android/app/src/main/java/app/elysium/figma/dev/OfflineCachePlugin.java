@@ -69,7 +69,9 @@ public final class OfflineCachePlugin extends Plugin {
         // Images still require the live binding AND the web layer's read grant.
         boolean live = op == Operation.WRITE || (op == Operation.READ && kind == Kind.IMAGE);
         String owner = authorize(data, digest, live);
-        String slot = op == Operation.CLEAR ? null : SCOPE.slot(kind, (String) data.opt("key"));
+        String key = op == Operation.CLEAR ? null : (String) data.opt("key");
+        String slot = op == Operation.CLEAR ? null : SCOPE.slot(kind, key);
+        boolean thumbnail = OfflineCacheScope.isThumbnail(kind, key);
         if (op == Operation.CLEAR) SCOPE.clear(kind);
         if (op == Operation.REMOVE) SCOPE.remove(kind, slot);
         if (op == Operation.WRITE) SCOPE.check(kind, slot, (String) data.opt("token"));
@@ -79,14 +81,14 @@ public final class OfflineCachePlugin extends Plugin {
         else if (op == Operation.REMOVE) STORE.remove(kind, slot);
         else if (op == Operation.WRITE) {
             byte[] value = bytes(kind, (String) data.opt("value"));
-            STORE.write(SCOPE, kind, slot, System.currentTimeMillis(), value, () -> {
+            STORE.write(SCOPE, kind, slot, thumbnail, System.currentTimeMillis(), value, () -> {
                 OfflineHomePlugin.unchanged(this, origin, cookie);
                 authorize(data, digest, true);
             });
             SCOPE.remove(kind, slot);
             result.put("token", SCOPE.token(kind, slot));
         } else {
-            byte[] value = STORE.read(SCOPE, kind, slot, System.currentTimeMillis());
+            byte[] value = STORE.read(SCOPE, kind, slot, thumbnail, System.currentTimeMillis());
             if (value != null) result.put("value", kind == Kind.IMAGE
                 ? Base64.encodeToString(value, Base64.NO_WRAP) : new String(value, StandardCharsets.UTF_8));
             OfflineHomePlugin.unchanged(this, origin, cookie);

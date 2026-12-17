@@ -52,9 +52,18 @@ def verify(browser, origin, mode, output):
       window.copied = []
       Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>copied.push(text)}})
       window.paced = []
+      window.beats = {}
       new MutationObserver(changes => {
-        for (const c of changes) if (c.attributeName === 'data-reply-pacing' && c.target.dataset.replyPacing)
-          paced.push(c.target.dataset.serverMessageId)
+        for (const c of changes) if (c.attributeName === 'data-reply-pacing' && c.target.dataset.replyPacing) {
+          const id = c.target.dataset.serverMessageId
+          paced.push(id)
+          // Sample in the first DOM turn. Saving a screenshot on a slow host
+          // may take longer than the entire three-part reveal.
+          beats[id] = [...c.target.querySelectorAll('.chat-reply-part')].map(part => ({
+            opacity: getComputedStyle(part).opacity,
+            delay: part.getAnimations()[0]?.effect.getTiming().delay ?? 0
+          }))
+        }
       }).observe(document, {attributes: true, subtree: true, attributeFilter:['data-reply-pacing']})
     """)
 
@@ -154,6 +163,7 @@ def verify(browser, origin, mode, output):
         expect(row.locator('.chat-message-bubble')).to_have_attribute('aria-label', text)
         expect(row.locator('.chat-message-time')).to_have_count(1)
         expect(row.locator('.chat-avatar')).to_have_count(1)
+        expect(page.locator('.chat-openers')).to_have_count(0)
         if mode in ('three', 'interrupt', 'regular'):
             assert page.evaluate('paced') == [reply['id']]
             if mode == 'interrupt':
@@ -161,9 +171,10 @@ def verify(browser, origin, mode, output):
                 expect(entry).to_have_value('Another thought')
                 assert parts.last.evaluate("p => getComputedStyle(p).opacity") == '1'
             elif mode == 'three':
-                page.wait_for_timeout(190 if output else 400)
+                beats = page.evaluate('id => beats[id]', reply['id'])
+                assert [beat['opacity'] for beat in beats] == ['1', '0', '0'], beats
+                assert 0 < beats[1]['delay'] < 400 < beats[2]['delay'] <= 1240, beats
                 assert not receipts
-                assert parts.last.evaluate("p => getComputedStyle(p).opacity") == '0'
             expect(parts.last).to_have_css('opacity', '1')
             expect(row).not_to_have_attribute('data-reply-pacing', 'true')
             if output:

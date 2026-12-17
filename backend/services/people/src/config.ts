@@ -40,6 +40,7 @@ export function readConfig() {
     host: '127.0.0.1',
     port,
     webOrigin: webOrigin.origin,
+    keepsakeSync: process.env.PEOPLE_KEEPSAKE_SYNC_ENABLED === 'true',
     identityContextUrl: new URL('/internal/v1/session-context', identityUrl),
     serviceToken, conversationsServiceToken, memoriesServiceToken, socialServiceToken, dataRightsServiceToken, mediaServiceToken,mediaOrigin,giftsServiceToken,
     sessionCookie: webOrigin.protocol === 'https:' ? '__Host-xijie_session' : 'xijie_dev_session',

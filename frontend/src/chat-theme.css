@@ -152,6 +152,11 @@
 @media (max-height: 650px) {
   .letter-layout .letter-paper > div { padding: 12px 16px; }
   .letter-layout .letter-paper h2 { font-size: 20px; line-height: 1.3; }
+  .letter-layout .letter-writing-area { margin-block: 6px; }
+  .letter-layout .letter-controls { padding-bottom: max(16px, var(--app-safe-bottom)); }
+  .letter-layout .letter-controls [role=switch] { padding-block: 8px; }
+  .letter-layout .letter-controls > div + div { margin-top: 5px; padding-block: 2px; }
+  .letter-layout .letter-seal { min-height: 48px; margin-top: 6px; }
 }
 .night .letter-paper {
   background-image: repeating-linear-gradient(to bottom, transparent 0 33px, rgba(201, 216, 255, .08) 33px 34px);

@@ -37,11 +37,13 @@ function storeFor(accountId?: string, previewSession?: string) {
     }
     window.addEventListener('storage', storage)
     window.addEventListener('xijie:private-drafts-erased', refresh)
+    window.addEventListener('elynear:days-changed', refresh)
     window.addEventListener('pageshow', refresh)
     changed.addEventListener('change', refresh)
     return () => {
       window.removeEventListener('storage', storage)
       window.removeEventListener('xijie:private-drafts-erased', refresh)
+      window.removeEventListener('elynear:days-changed', refresh)
       window.removeEventListener('pageshow', refresh)
       changed.removeEventListener('change', refresh)
     }

@@ -9,7 +9,28 @@ import {fixture} from './fixture.mjs'
 import {ConversationsModule,ConversationErrors,conversationHeaders} from '../dist/http.js'
 import {VoiceCallStore} from '../dist/voice-store.js'
 import {VoiceHub} from '../dist/voice-hub.js'
+import {VoiceError} from '../dist/voice-provider.js'
 import {exportConversations,eraseConversations} from '../dist/data-rights.js'
+
+test('production discovery fails closed on old identity services, missing AI agreement and revoked model access',async t=>{
+ const original=process.env.NODE_ENV
+ t.after(()=>{if(original===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=original})
+ process.env.NODE_ENV='production'
+ const grant={allowed:true,authorizationVersion:1}
+ const session={sessionId:randomUUID(),accountId:randomUUID(),storyStorage:grant,voiceCalls:grant}
+ const account={...session,status:'active'}
+ const context={dependencies:{session:async()=>session,account:async()=>account}}
+ const calls=new VoiceCallStore(context,{enabled:true,model:'synthetic',maxSeconds:30},randomUUID())
+ const hub=new VoiceHub(calls,{available(){},connect(){assert.fail('discovery connected')}},{})
+ const check=()=>hub.capabilities('',session.sessionId)
+ assert.deepEqual(await check(),{voice:'unavailable',video:'unavailable'})
+ account.voiceCallModelAvailable=true
+ assert.equal((await check()).voice,'permission')
+ account.productionModelExecution=grant
+ assert.deepEqual(await check(),{voice:'ready',video:'unavailable',maxSeconds:30})
+ account.voiceCallModelAvailable=false
+ assert.equal((await check()).voice,'unavailable')
+})
 
 test('real call HTTP/WebSocket state comes only from the provider and fences permissions, grants, audio, teardown and erasure',async t=>{
  const f=await fixture(t),a=f.account(),other=f.account(),cookie='xijie_dev_session='+a.credential,foreign='xijie_dev_session='+other.credential,grant={allowed:true,authorizationVersion:1}
@@ -23,6 +44,27 @@ test('real call HTTP/WebSocket state comes only from the provider and fences per
  const until=async(id,state)=>{for(let i=0;i<100;i++){const value=await read(id);if(value?.state===state)return value;await new Promise(r=>setTimeout(r,30))}throw new Error('Call did not reach '+state)}
  let client
  try{
+  const probe=(extra={})=>fetch(config.webOrigin+'/v1/call-sessions/capabilities',{headers:{...headers,...extra}})
+  assert.equal((await probe({'X-Xijie-Expected-Session':other.sessionId})).status,401)
+  assert.equal((await probe({'X-Xijie-Expected-Session':''})).status,400)
+  const ready=await probe()
+  assert.equal(ready.status,200)
+  assert.match(ready.headers.get('cache-control'),/no-store/)
+  assert.deepEqual((await ready.json()).data,{voice:'ready',video:'unavailable',maxSeconds:60})
+  const before=provider.available
+  provider.available=()=>{throw new VoiceError(503,'VOICE_CALLS_DISABLED')}
+  assert.deepEqual((await(await probe()).json()).data,{voice:'unavailable',video:'unavailable'})
+  provider.available=before
+  f.accounts.get(a.id).voiceCallModelAvailable=false
+  assert.equal((await(await probe()).json()).data.voice,'unavailable')
+  assert.equal((await post('/v1/conversations/'+conversation+'/call-sessions',{mode:'voice'})).status,503)
+  f.accounts.get(a.id).voiceCallModelAvailable=true
+  f.sessions.get(a.credential).voiceCalls={allowed:true,authorizationVersion:2}
+  assert.equal((await(await probe()).json()).data.voice,'permission')
+  f.sessions.get(a.credential).voiceCalls=grant
+  assert.equal((await f.pool.query('select count(*)::int as n from call_sessions')).rows[0].n,0)
+  assert.equal(connections.length,0)
+  assert.equal(budgets.length,0)
   const key=randomUUID(),created=await post('/v1/conversations/'+conversation+'/call-sessions',{mode:'voice'},key);assert.equal(created.status,201);const call=(await created.json()).data;assert.equal(call.state,'created');assert.equal(call.startedAt,null);assert.equal(call.durationSeconds,null)
   assert.equal((await(await post('/v1/conversations/'+conversation+'/call-sessions',{mode:'voice'},key)).json()).data.id,call.id)
   assert.equal((await post('/v1/conversations/'+conversation+'/call-sessions',{mode:'voice'})).status,409)

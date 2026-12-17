@@ -105,7 +105,10 @@ export function textControl({vault, masterFile, fetcher = fetch, clock = Date.no
     const active = state.active
     if (closed || !active) { rmSync(policyFile,{force:true}); return }
     const {revision, accounts, dailyLimit, dailyTotal, model, activatedAt} = active
-    replace(policyFile,JSON.stringify({revision,accounts,dailyLimit,dailyTotal,model,activatedAt,timestamp:clock()}),0o640)
+    replace(policyFile,JSON.stringify({revision,accounts,dailyLimit,dailyTotal,model,activatedAt,timestamp:clock(),
+      ...(process.env.ELYNEAR_LETTER_REPLY_REVISION === revision ? {letterReplyRevision:revision} : {}),
+      ...(process.env.ELYNEAR_OFFLINE_LIFE_REVISION === revision ? {offlineLifeRevision:revision} : {}),
+    }),0o640)
   }
   function commit(change) {
     if (closed) throw Error('Service stopping')
@@ -167,14 +170,14 @@ export function textControl({vault, masterFile, fetcher = fetch, clock = Date.no
     } finally { busy = false }
   }
   return {command, heartbeat,
-    credentials(accountId) {
+    credentials(accountId,purpose='text_reply') {
       const active = state.active
       const valid = id => {
         const live = readTextPolicy()
         return !closed && !!active && active === state.active && id === accountId &&
-          live?.revision === active.revision && textAllowed(live,id)
+          live?.revision === active.revision && textAllowed(live,id,purpose)
       }
-      return valid(accountId) ? {model:textModel,apiKey:active.key,valid} : null
+      return valid(accountId) ? {model:textModel,apiKey:active.key,purpose,valid} : null
     },
     close() { closed = true; heartbeat() },
   }

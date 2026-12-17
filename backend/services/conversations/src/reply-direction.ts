@@ -18,7 +18,11 @@ const join = /^(?:(?:你|请|我想让你|我只想让你)?(?:陪我|一起|咱�
 const quiet = /^(?:我想安静(?:一会儿?)?|安静陪我(?:一会儿?)?|陪我安静(?:一会儿?)?|(?:先|就|只要)?陪我(?:安静地?)?坐一?会儿?(?:就好|吧)?|先别说话|不用说话|不用回复|just sit with me|let's just be quiet|no need to (?:reply|say anything))$/iu
 const listenZh = /^(?:(?:可以|能不能|能|想请你|请你?|你|我想让你|我需要你)?(?:先|就|只)?听我(?:说|讲)(?:说|讲|一会儿?|会儿|完)?(?:好吗|好不好|就好|吗)?|我只想(?:说说|倾诉|吐槽)(?:一下|一会儿?)?|(?:我需要你|请你?|你)先听(?:着|就好)?)$/u
 const listenEn = /^(?:(?:(?:could|can|would) you |please )?(?:just )?listen(?: to me)?(?: for a (?:bit|while))?|i (?:just )?(?:need|want) to vent)$/iu
-const noAdvice = /^(?:(?:你|请你?)?(?:先|暂时)?(?:别|不要|不用|不必)(?:再|急着)?(?:劝我?|安慰我|帮我想办法|给我?(?:出主意|建议|支招|上课)|提建议|讲道理|说教|教我(?:怎么|应该|该|如何)|告诉我(?:应该|该怎么))|我?(?:暂时|先)?不(?:想听|想要|需要)(?:你的?)?建议|(?:please )?(?:no advice|do not (?:give me advice|try to fix (?:this|it)|lecture me|tell me what to do)|i (?:do not (?:need|want)|am not asking for) (?:any )?advice)\b)/iu
+const noAdvice = /^(?:(?:你|请你?)?(?:先|也|暂时)?(?:别|不要|不用|不必)(?:再|急着)?(?:劝我?|安慰我|帮我想办法|给我?(?:出主意|建议|支招|上课|讲道理)|提建议|讲道理|说教|教我(?:怎么|应该|该|如何)|告诉我(?:应该|该怎么))|我?(?:暂时|先)?不(?:想听|想要|需要)(?:你的?)?建议|(?:please )?(?:no advice|do not (?:give me advice|try to fix (?:this|it)|lecture me|tell me what to do)|i (?:do not (?:need|want)|am not asking for) (?:any )?advice)\b)/iu
+// Inviting agreement still calls for the character's own perspective. Keep
+// this narrow: a request for comfort or an account of someone else's words
+// does not ask us to adjudicate a disagreement.
+const seekAgreement = /^(?:你(?:也|肯定也|是不是也)(?:觉得|认为)我(?:没错|是对的|做得对|说得对)(?:对吧|吧|吗)?|(?:你|请你)?就(?:直接)?说我(?:没错|是对的|对不对|做得对)(?:吧|就好|就行)?|(?:please )?(?:just )?(?:tell me|say) (?:that )?i(?: am|'m) right|you (?:also )?(?:think|agree) (?:that )?i(?: am|'m) right(?: too)?)$/iu
 const noQuestions = /^(?:(?:你|请你?)?(?:先|也|暂时)?(?:别|不要|不用|不必)(?:再|急着)?(?:问|追问)|(?:please )?(?:no (?:more )?questions?|do not ask)\b)/iu
 const adviceZh = /^(?:请你?|你能不能|你能|能不能|可以|那)?(?:直接|先)?(?:帮我(?:一起)?想想?(?:个|一下|一个)?(?:办法|主意|怎么)|(?:给我|我?(?:想听听?|想要|需要)(?:你的?)?)(?:一些|一点|一个|点|个)?(?:具体的?)?(?:建议|办法)|我(?:该|要)?怎么办|我该怎么|有什么建议)/u
 const adviceEn = /^(?:(?:(?:can|could|would) you |please )?(?:help me (?:figure|work|decide|plan|think)|give me (?:some )?advice)|what (?:should i do|do you suggest|would you do)|how (?:should|can) i|i (?:need|want|would like|could use) (?:some |your )?advice|can we work (?:it|this) out together)\b/iu
@@ -53,9 +57,9 @@ function direct(text: string): Intent {
     } else if (quiet.test(part) || listenZh.test(part) || listenEn.test(part)) {
       intent.direction = quiet.test(part) ? 'quiet' : 'acknowledge'
       delete intent.invitation
-    } else if (opinion.test(part) || join.test(part)) {
+    } else if (opinion.test(part) || seekAgreement.test(part) || join.test(part)) {
       intent.direction = 'defer'
-      intent.invitation = opinion.test(part) ? 'opinion' : 'join'
+      intent.invitation = join.test(part) ? 'join' : 'opinion'
     } else if (close.test(part) || change.test(part) || taskRequest.test(part)) {
       intent.direction = 'defer'
       if (close.test(part) && raw === clauses.at(-1)) intent.invitation = 'close'
@@ -85,15 +89,24 @@ export function replyIntent(messages: readonly Message[], boundary = 0): Intent 
     // Retain compatible limits in an uninterrupted burst ("no advice" /
     // "what do you think?"). Stop when they change the topic or say goodbye.
     if (latest.invitation === 'close' || latest.direction === 'defer' && !latest.invitation && !latest.noAdvice && !latest.noQuestions) return latest
-    for (let i = messages.length - 2; i >= Math.max(boundary,messages.length - 3); i--) {
+    let answered = false
+    for (let i = messages.length - 2, left = 2; i >= boundary && left; i--) {
       const previous = messages[i]
-      if (previous.author.kind !== 'self' || !ordinary(previous)) break
+      if (!ordinary(previous)) break
+      // A brief acknowledgement doesn't cancel a limit when the user then
+      // asks for a view. Don't revive an invitation that was already answered.
+      if (previous.author.kind !== 'self') {
+        if (answered || (!latest.invitation && latest.direction !== 'help')) break
+        answered = true
+        continue
+      }
+      left--
       const prior = direct(previous.text)
       if (prior.invitation === 'close' || prior.direction === 'defer' && !prior.invitation && !prior.noAdvice && !prior.noQuestions) break
       if (prior.noQuestions) latest.noQuestions = true
       if (prior.noAdvice && latest.direction !== 'help') latest.noAdvice = true
-      if (latest.direction === 'defer' && !latest.invitation && prior.invitation) latest.invitation = prior.invitation
-      if (prior.direction && prior.direction !== 'defer') break
+      if (!answered && latest.direction === 'defer' && !latest.invitation && prior.invitation) latest.invitation = prior.invitation
+      if (prior.direction && prior.direction !== 'defer' || !prior.direction && newTask.test(previous.text)) break
     }
     return latest
   }
@@ -107,8 +120,14 @@ export function replyIntent(messages: readonly Message[], boundary = 0): Intent 
     if (turn.author.kind !== 'self') continue
     const prior = direct(turn.text)
     if (prior.invitation === 'close') break
-    if (prior.direction === 'acknowledge' || prior.direction === 'listen') return { direction: 'continue' }
-    if (prior.noAdvice || prior.noQuestions) return { direction: 'defer', noAdvice: prior.noAdvice, noQuestions: prior.noQuestions }
+    if (prior.noAdvice) latest.noAdvice = true
+    if (prior.noQuestions) latest.noQuestions = true
+    if (prior.direction === 'acknowledge' || prior.direction === 'listen') return { ...latest, direction: 'continue' }
+    if (prior.noAdvice || prior.noQuestions) {
+      latest.direction = 'defer'
+      remaining--
+      continue
+    }
     if (prior.direction || newTask.test(turn.text)) break
     remaining--
   }

@@ -18,6 +18,7 @@ type Read = Owner & {
 // entries at 48 MiB / 256 items / 48 hours, under its verified session binding.
 const memory = new Map<string, Entry>()
 const active = new Set<{ id: string; canceled: boolean }>()
+const pending = new Map<string, { id: string; task: Promise<Blob> }>()
 const nativeLimit = 1024 * 1024, memoryLimit = 12 * nativeLimit, maxEdge = 768
 let used = 0, current: Owner | undefined
 const same = (a: Owner, b?: Owner) => a.accountId === b?.accountId && a.sessionId === b.sessionId
@@ -48,11 +49,13 @@ function remember(key: string, entry: Entry) {
 export function release(owner?: Owner) {
   if (owner && !same(owner, current)) return
   for (const item of active) item.canceled = true
+  pending.clear()
   memory.clear(); used = 0
 }
 export async function evict(owner: Owner, id: string) {
   if (same(owner, current)) {
     for (const item of active) if (item.id === id) item.canceled = true
+    for (const [binding, item] of pending) if (item.id === id) pending.delete(binding)
     forget(photoKey(id, false)); forget(photoKey(id, true))
   }
   await Promise.all([false, true].map(thumb => native('remove', {
@@ -119,6 +122,7 @@ export async function read(options: Read, check: () => void, download: () => Pro
       throw new DOMException('Photo no longer available', 'AbortError')
   }
   async function load(thumb: boolean): Promise<Blob> {
+    valid()
     const key = photoKey(photo.id, thumb)
     const binding = JSON.stringify([accountId, sessionId, key, purpose, conversationId, targetId, authorizationVersion,
       photo.version, photo.width, photo.height, photo.byteSize, photo.mimeType])
@@ -128,6 +132,29 @@ export async function read(options: Read, check: () => void, download: () => Pro
       remember(key, cached)
       return cached.blob
     }
+    // Only coalesce work after each caller has obtained its own read proof.
+    // The caller's authorization and lifetime are checked again on delivery.
+    const existing = pending.get(binding)
+    if (existing) {
+      try {
+        const result = await existing.task
+        valid()
+        return result
+      } catch (error) {
+        valid()
+        // If the initiating view went away, an independent reader can still
+        // fetch using its own proof. Never retry a denied server response.
+        if ((error as Error)?.name !== 'AbortError') throw error
+        return load(thumb)
+      }
+    }
+    const task = populate(thumb, key, binding)
+    pending.set(binding, { id: photo.id, task })
+    try { return await task } finally {
+      if (pending.get(binding)?.task === task) pending.delete(binding)
+    }
+  }
+  async function populate(thumb: boolean, key: string, binding: string): Promise<Blob> {
     forget(key)
     const address: Key = { accountId, sessionId, key, kind: 'image' }
     const stored = await native('read', address)

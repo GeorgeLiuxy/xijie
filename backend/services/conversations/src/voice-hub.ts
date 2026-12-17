@@ -12,6 +12,22 @@ export class VoiceHub{
  private server?:WebSocketServer
  private sweep?:NodeJS.Timeout
  constructor(readonly calls:VoiceCallStore,readonly provider:VoiceProvider,readonly config:ConversationConfig,private readonly budget={claim:claimVoiceExecution,finish:finishVoiceExecution}){}
+ async capabilities(cookie:string,expected:string){
+  const context=this.calls.store.dependencies,session=await context.session(cookie,expected)
+  const unavailable={voice:'unavailable',video:'unavailable'} as const
+  // Never reserve a budget, mint a grant or dial the provider during discovery.
+  try{this.provider.available(session.accountId)}catch(error){
+   if(error instanceof VoiceError)return unavailable
+   throw error
+  }
+  const account=await context.account(session.accountId)
+  try{this.calls.checkAccess(session,account)}catch(error){
+   if(error instanceof VoiceError&&error.code==='VOICE_CALLS_DISABLED')return unavailable
+   if(error instanceof VoiceError&&['STORAGE_PERMISSION_REQUIRED','VOICE_CALL_PERMISSION_REQUIRED','AI_PERMISSION_REQUIRED'].includes(error.code))return{voice:'permission',video:'unavailable'}
+   throw error
+  }
+  return{voice:'ready',video:'unavailable',maxSeconds:this.calls.config.maxSeconds}
+ }
  async prepare(cookie:string,expected:string|undefined,conversation:string,key:string){const session=await this.calls.store.dependencies.session(cookie,expected);this.provider.available(session.accountId);await this.calls.recover();return this.calls.create(cookie,expected,conversation,key)}
  async attach(server:Server){
   await this.calls.recover();const wss=new WebSocketServer({noServer:true,maxPayload:24576,perMessageDeflate:false,handleProtocols:protocols=>protocols.has('xijie.voice.v1')?'xijie.voice.v1':false});this.server=wss

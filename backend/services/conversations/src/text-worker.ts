@@ -9,9 +9,10 @@ import { GenerationEngine } from './engine.js'
 import { startChatPush } from './push-worker.js'
 import { serveTextControl, textControl } from '../../../runtime/text-control.mjs'
 import { readTextPolicy } from '../../../runtime/managed-text.mjs'
+import { managedCompanions } from './managed-companions.js'
 
-// Separate from the multi-purpose worker. No subscriptions to voice, stories,
-// images, letters, proactive encounters, or automatic-memory work.
+// Private chat by default. Only revision-approved letters and daily life
+// can add subscriptions. No voice, branches, images, encounters or memory jobs.
 const config = readConfig()
 const pool = new Pool({connectionString:config.databaseUrl,connectionTimeoutMillis:5000,statement_timeout:5000})
 const queue = new ConversationQueue(config.databaseUrl,config.queueSchema)
@@ -20,6 +21,7 @@ const control = textControl({
   masterFile: join(requiredEnv('CREDENTIALS_DIRECTORY'),'text-master'),
 })
 const store = new ConversationStore(pool,new Dependencies(config),queue)
+const companions = managedCompanions(store,queue,control)
 const engine = new GenerationEngine(store,{
   async generate(input) {
     const managed = control.credentials(input.accountId)
@@ -39,6 +41,7 @@ async function stop(failed = false) {
   control.close()
   socket?.close()
   engine.stop()
+  companions.stop()
   await stopPush?.()
   await queue.stop().catch(()=>{})
   await pool.end()
@@ -53,7 +56,9 @@ async function tick() {
     control.heartbeat()
     // Starting the operator endpoint must not claim or expire pre-existing
     // replies. Admission and the per-turn checks still fence work in flight.
-    if (!readTextPolicy()) {
+    const policy = readTextPolicy()
+    await companions.sync(policy)
+    if (!policy) {
       if (subscribed) await queue.boss.offWork(REPLY_QUEUE, {wait:false})
       subscribed = false
       return

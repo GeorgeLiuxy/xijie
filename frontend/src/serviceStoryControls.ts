@@ -63,7 +63,7 @@ export function storyClient(context:StoryContext,signal:AbortSignal){
  async function mutate<T>(path:string,method:'POST'|'PUT',body:Record<string,unknown>,version:number|undefined,validate:(value:T)=>T){
   pending??={path,method,body,version,key:crypto.randomUUID()};remember()
   try{const result=await request<T>(pending.path,{method:pending.method,headers:{'Content-Type':'application/json','Idempotency-Key':pending.key,...(pending.version?{'If-Match':'"v'+pending.version+'"'}:{})},body:JSON.stringify(pending.body)});const accepted=validate(result.data);pending=undefined;remember();return accepted}
-  catch(error){if(error instanceof StoryError&&(error.status===400&&['INVALID_ARGUMENT','VALIDATION_FAILED'].includes(error.code)||pending?.method==='PUT'&&error.status===412&&error.code==='VERSION_CONFLICT')){pending=undefined;remember()}throw error}
+  catch(error){if(error instanceof StoryError&&(error.status===400&&['INVALID_ARGUMENT','VALIDATION_FAILED'].includes(error.code)||pending?.method==='PUT'&&(error.status===412&&error.code==='VERSION_CONFLICT'||error.status===409&&error.code==='MODEL_EXECUTION_UNAVAILABLE'))){pending=undefined;remember()}throw error}
  }
  return {get pending(){return pending},
   async encounterSettings(){

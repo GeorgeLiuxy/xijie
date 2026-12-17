@@ -192,6 +192,7 @@ androidComponents {
     if (internalRequested) beforeVariants(selector().withBuildType('debug')) { variant -> variant.enable = false }
 }
 dependencies {
+    testImplementation "junit:junit:$junitVersion"
     if (push) {
         implementation 'com.google.firebase:firebase-messaging:26.0.3'
         implementation 'com.google.android.gms:play-services-tasks:18.4.1'

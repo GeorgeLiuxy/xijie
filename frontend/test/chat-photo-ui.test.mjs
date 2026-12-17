@@ -243,6 +243,18 @@ test('profile call routes open distinct reminder settings with the verified sess
    preview.props.onClose()
    assert.ok(all(h.render(p)).some(n=>n.type==='CallInterestSheet'))
   }else assert.equal(reminder.props.onPhotoPreview,undefined)
+  reminder.props.onOpenVoice(false)
+  const primer=all(h.render(p)).find(n=>n.type==='CallOverlay')
+  assert.equal(primer.props.mode,'voice')
+  assert.equal(primer.props.serviceAccount,true)
+  assert.equal(primer.props.voiceService.personId,p.person.serverId)
+  assert.equal(primer.props.voiceService.sessionId,p.serviceConversation.sessionId)
+  assert.equal(primer.props.voiceService.conversationId,remote.conversationId)
+  primer.props.onEnd(4)
+  const other={...p,serviceConversation:{...p.serviceConversation,sessionId:'different'}}
+  assert.equal(all(h.render(other)).some(n=>n.type==='CallOverlay'),false)
+  primer.props.onClose()
+  assert.equal(all(h.render(p)).some(n=>['CallOverlay','CallInterestSheet'].includes(n.type)),false)
   assert.equal(h.writes,0)
  }
  const photoFree=harness(remoteState()),noPhoto=props();noPhoto.startCall='video';assert.equal(all(photoFree.render(noPhoto)).find(n=>n.type==='CallInterestSheet').props.onPhotoPreview,undefined)

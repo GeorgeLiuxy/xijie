@@ -1,13 +1,14 @@
 import 'reflect-metadata'
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {randomUUID,randomBytes} from 'node:crypto'
+import {randomUUID,randomBytes,createHash} from 'node:crypto'
 import {fork} from 'node:child_process'
 import {once} from 'node:events'
 import {NestFactory} from '@nestjs/core'
 import {fixture,eventually} from './fixture.mjs'
 import {letterInput} from '../dist/letters.js'
 import {LetterEngine} from '../dist/letter-engine.js'
+import {ConversationReviewController} from '../dist/content-review.js'
 import {GenerationError} from '../dist/provider.js'
 import {worldContextRevision} from '../dist/virtual-world.js'
 import {ConversationsModule,ConversationErrors,conversationHeaders} from '../dist/http.js'
@@ -20,6 +21,71 @@ function enable(f,a){const account=f.accounts.get(a.id);account.letterStorage={a
 const create=(f,a,value=input(),key=randomUUID())=>f.store.letters.create(a.id,a.person.id,key,value,randomUUID())
 async function due(f,id){await f.pool.query("UPDATE letter_reply_jobs SET scheduled_at=clock_timestamp()-interval '1 second',next_attempt_at=clock_timestamp()-interval '1 second' WHERE id=$1",[id]);await f.pool.query('UPDATE letters SET reply_at=(SELECT scheduled_at FROM letter_reply_jobs WHERE id=$1) WHERE reply_job_id=$1',[id])}
 async function server(t,f){const config={webOrigin:'http://localhost',serviceToken:randomBytes(32).toString('hex'),queueSchema:f.queueSchema};const app=await NestFactory.create(ConversationsModule.register(config,f.store),{logger:false});app.use(conversationHeaders);app.useGlobalFilters(new ConversationErrors());await app.listen(0,'127.0.0.1');t.after(()=>app.close());const origin=await app.getUrl();return async(a,path,method='GET',body,extra={})=>{const r=await fetch(origin+path,{method,headers:{Origin:config.webOrigin,Cookie:'xijie_dev_session='+a.credential,'X-Xijie-Expected-Session':a.sessionId,...(method!=='GET'?{'Idempotency-Key':randomUUID()}:{}),...(body?{'Content-Type':'application/json'}:{}),...extra},...(body?{body:JSON.stringify(body)}:{})});return{status:r.status,...await r.json()}}}
+
+test('report review restricts only the verified AI reply without losing a letter, a sibling reply or a read cursor',async t=>{
+ const f=await fixture(t),a=f.account(),b=f.account(),account=enable(f,a)
+ const original=await create(f,a,input('now')),second=await create(f,a,input('now'))
+ const engine=new LetterEngine(f.store.letters,{async generate(v){return {...output,text:v.letter.id===original.id?'AI reply for review':'Another reply'}}})
+ await engine.run(second.replyJobId)
+ await engine.run(original.replyJobId)
+ const read=()=>f.store.letters.get(a.id,a.person.id,original.id)
+ const first=await read(),other=await f.store.letters.get(a.id,a.person.id,second.id)
+ const api=new ConversationReviewController(f.store),token=randomBytes(32).toString('hex'),old=process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN
+ process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN=token
+ t.after(()=>{if(old===undefined)delete process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN;else process.env.XIJIE_CONTENT_REVIEW_SERVICE_TOKEN=old})
+ const request=(account=a.id)=>({query:{},get:name=>({Authorization:'Bearer '+token,'X-Xijie-Account-Id':account})[name]})
+ const id=first.reply.id
+ for(const invalid of [original.id,original.replyJobId])await assert.rejects(api.read(request(),invalid),{code:'NOT_FOUND'})
+ await assert.rejects(api.evidence(request(b.id),id),{code:'NOT_FOUND'})
+ account.letterStorage.allowed=false
+ await assert.rejects(api.evidence(request(),id),{code:'LETTER_STORAGE_PERMISSION_REQUIRED'})
+ account.letterStorage.allowed=true
+ const source=(await api.read(request(),id)).data
+ assert.equal(source.sourceKind,'letter_reply')
+ assert.equal(source.containerId,original.id)
+ const evidence=(await api.evidence(request(),id)).data
+ assert.equal(evidence.text,first.reply.body)
+ assert.ok(!JSON.stringify(evidence).includes(original.body))
+ const action={operationId:randomUUID(),reportId:randomUUID(),version:source.version,sourceHash:source.hash,containerId:source.containerId,sourceKind:source.sourceKind}
+ await assert.rejects(api.restrict(request(b.id),id,action),{code:'NOT_FOUND'})
+ await assert.rejects(api.restrict(request(),id,{...action,containerId:second.id}),{code:'NOT_FOUND'})
+ await assert.rejects(api.restrict(request(),id,{...action,sourceHash:'0'.repeat(64)}),{code:'SOURCE_CHANGED'})
+ await assert.rejects(api.restrict(request(),id,{...action,version:source.version+1}),{code:'SOURCE_CHANGED'})
+ assert.equal((await read()).reply.id,id)
+ const before=await f.store.letters.snapshot(a.id,a.person.id)
+ const channel='xijie_chat_'+createHash('md5').update(f.schema).digest('hex')
+ const listener=await f.pool.connect(),notifications=[]
+ try{
+  await listener.query('LISTEN '+channel)
+  listener.on('notification',event=>notifications.push(event.payload))
+  for(let n=0;n<2;n++)assert.equal((await api.restrict(request(),id,action)).data.restricted,true)
+  await eventually(()=>notifications.length>0)
+  assert.deepEqual(notifications,[createHash('sha256').update(a.id).digest('hex')+':letters'])
+ }finally{listener.release(true)}
+ await assert.rejects(api.restrict(request(),id,{...action,reportId:randomUUID()}),{code:'IDEMPOTENCY_CONFLICT'})
+ await assert.rejects(api.evidence(request(),id),{code:'NOT_FOUND'})
+ const after=await f.store.letters.snapshot(a.id,a.person.id)
+ assert.notEqual(after.revision,before.revision)
+ assert.ok(!JSON.stringify(after).includes(first.reply.body))
+ const kept=await read()
+ assert.equal(kept.body,original.body)
+ assert.equal(kept.failure.code,'CONTENT_RESTRICTED')
+ assert.equal(kept.replyJobState,'blocked')
+ assert.equal(kept.reply,undefined)
+ assert.equal(kept.unread,false)
+ assert.equal((await f.store.letters.latestUnread(a.id)).letterId,second.id)
+ await assert.rejects(f.store.letters.read(a.id,a.person.id,randomUUID(),id),{code:'NOT_FOUND'})
+ await f.store.letters.read(a.id,a.person.id,randomUUID(),other.reply.id)
+ assert.equal(await f.store.letters.latestUnread(a.id),null)
+ const {data}=await exportConversations(f.pool,f.dependencies,a.id,'interaction_data')
+ assert.deepEqual(data.letterReplies.map(r=>r.id),[other.reply.id])
+ assert.equal(data.letters.length,2)
+ assert.ok(!JSON.stringify(data).includes(first.reply.body))
+ const job=await f.store.letters.find(original.replyJobId)
+ assert.equal(job.reply_id,id)
+ assert.equal(job.state,'succeeded')
+ assert.equal(job.version,source.version+1)
+})
 
 test('letters HTTP keeps one accepted intent, full revision pages, permissions and exact person ownership',async t=>{
  const f=await fixture(t),a=f.account(),b=f.account(),account=enable(f,a);enable(f,b);const read=await server(t,f),base='/v1/persons/'+a.person.id+'/letters',v=input('now'),key=randomUUID()

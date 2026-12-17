@@ -12,16 +12,28 @@ const managed = () => process.env.ELYNEAR_TEXT_POLICY_FILE !== undefined
 // Undefined selects the existing deployment policy. A configured but missing,
 // unreadable or stale heartbeat is a hard stop, even with legacy flags enabled.
 type BudgetPolicy = Pick<TextPolicy,'revision'|'dailyLimit'|'dailyTotal'|'activatedAt'>
+// The text worker supplies scope, revision and spending bounds only. Realtime
+// must also be explicitly enabled for this publication by Identity operators.
+function managedPurposeAllowed(policy:TextPolicy|null,accountId:string,purpose:string){
+ if(purpose!=='voice_call')return textAllowed(policy,accountId,purpose)
+ if(!policy||process.env.ELYNEAR_VOICE_CALL_REVISION!==policy.revision||
+    process.env.VOICE_CALLS_ENABLED!=='true'||process.env.MODEL_PRODUCTION_APPROVED!=='true'||
+    !configuredPurposeAllowed(purpose,false)||!textAllowed(policy,accountId,'text_reply'))return false
+ try{return modelAccountAllowed(accountId)}catch{return false}
+}
 function executionPolicy(accountId:string,purpose:string): BudgetPolicy | null | undefined {
  if (purpose === 'automatic_memory' && process.env.ELYNEAR_MEMORY_POLICY_FILE !== undefined) {
   const policy = readMemoryPolicy()
   return memoryAllowed(policy,accountId) ? policy : null
  }
  if (managed()) {
-  if (purpose !== 'text_reply') return null
   const policy = readTextPolicy()
-  return textAllowed(policy,accountId) ? policy : null
+  return managedPurposeAllowed(policy,accountId,purpose) ? policy : null
  }
+ // Losing the heartbeat setting must never turn an approved revision into
+ // unconditional, unmanaged permission.
+ if(purpose==='voice_call'&&(process.env.ELYNEAR_VOICE_CALL_REVISION!==undefined||
+    process.env.VOICE_CALLS_ENABLED!==undefined&&process.env.VOICE_CALLS_ENABLED!=='true'))return null
  return modelPurposeAllowed(purpose) && modelAccountAllowed(accountId) ? undefined : null
 }
 export function directChatModelAvailable(accountId: string) {
@@ -33,18 +45,28 @@ export function conversationModelAvailability(accountId:string,chatOnly:boolean)
   return chatOnly ? {directChatModelAvailable:directChatModelAvailable(accountId)} : {}
  }
  try {
-  const policy = executionPolicy(accountId,'text_reply')
+  const policy = managed() ? readTextPolicy() : undefined
+  const available = (purpose:string) => policy === undefined
+   ? executionPolicy(accountId,purpose) !== null
+   : managedPurposeAllowed(policy,accountId,purpose)
+  const directChatModelAvailable = available('text_reply')
   return {
-   directChatModelAvailable:policy !== null,
-   worldActionModelAvailable:executionPolicy(accountId,'world_action') !== null,
-   ...(policy ? {directChatModelActivatedAt:policy.activatedAt} : {}),
+   directChatModelAvailable,
+   worldActionModelAvailable:available('world_action'),
+   voiceCallModelAvailable:available('voice_call'),
+   letterReplyModelAvailable:available('letter_reply'),
+   offlineLifeModelAvailable:available('offline_life'),
+   ...(policy && directChatModelAvailable ? {directChatModelActivatedAt:policy.activatedAt} : {}),
   }
- } catch { return {directChatModelAvailable:false,worldActionModelAvailable:false} }
+ } catch { return {directChatModelAvailable:false,worldActionModelAvailable:false,voiceCallModelAvailable:false,letterReplyModelAvailable:false,offlineLifeModelAvailable:false} }
 }
 function modelPurposeAllowed(purpose: string) {
  if (managed()) return purpose === 'text_reply'
+ return configuredPurposeAllowed(purpose,true)
+}
+function configuredPurposeAllowed(purpose:string,defaultAllowed:boolean) {
  const configured = process.env.MODEL_ALLOWED_PURPOSES
- if (configured === undefined) return true
+ if (configured === undefined) return defaultAllowed
  const purposes = configured.split(',').map(value => value.trim()).filter(Boolean)
  return purposes.every(value => knownPurposes.has(value)) && purposes.includes(purpose)
 }
@@ -59,7 +81,7 @@ export class ModelExecutionStore{
  constructor(private readonly pool:Pool,private readonly consents:ConsentStore){}
  private valid(purpose:string,grants:Record<string,any>){
   const permissions = required[purpose]
-  const needsProductionGrant = process.env.NODE_ENV === 'production' ||
+  const needsProductionGrant = process.env.NODE_ENV === 'production' || (purpose==='voice_call'&&managed()) ||
    (purpose === 'automatic_memory' && process.env.ELYNEAR_MEMORY_POLICY_FILE !== undefined)
   if (!permissions || (needsProductionGrant && grants.productionModelExecution?.allowed !== true)) return false
   if (purpose === 'automatic_memory' && grants.aiTextProcessing?.automaticMemoryAllowed !== true) return false

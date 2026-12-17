@@ -26,7 +26,12 @@ export class OpenAIRealtimeVoice implements VoiceProvider{
   const base=process.env.MODEL_BASE_URL?.replace(/\/$/,'')
   if(base&&base!=='https://api.openai.com/v1')throw new Error('Live voice requires the authorized official OpenAI origin')
  }
- available(accountId:string){if(!this.config.enabled)throw new VoiceError(503,'VOICE_CALLS_DISABLED');if(!modelAccountAllowed(accountId))throw new VoiceError(403,'VOICE_CALL_PERMISSION_REQUIRED');if(!this.credential)throw new VoiceError(503,'MODEL_NOT_CONFIGURED')}
+ available(accountId:string){
+  const purposes=process.env.MODEL_ALLOWED_PURPOSES?.split(',').map(item=>item.trim())
+  if(!this.config.enabled||purposes&&!purposes.includes('voice_call'))throw new VoiceError(503,'VOICE_CALLS_DISABLED')
+  if(!modelAccountAllowed(accountId))throw new VoiceError(403,'VOICE_CALL_PERMISSION_REQUIRED')
+  if(!this.credential)throw new VoiceError(503,'MODEL_NOT_CONFIGURED')
+ }
  connect(input:{accountId:string;person:PersonContext},callbacks:VoiceCallbacks):VoiceTransport{
   this.available(input.accountId)
   const socket=this.open('wss://api.openai.com/v1/realtime?model='+encodeURIComponent(this.config.model),{headers:{Authorization:'Bearer '+this.credential,'OpenAI-Safety-Identifier':createHash('sha256').update(input.accountId).digest('hex')},handshakeTimeout:10000,maxPayload:1048576,perMessageDeflate:false,followRedirects:false})

@@ -19,6 +19,7 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
    if(current?.signal.aborted)return
    if(error instanceof StoryError&&error.status===412){setRevision(v=>v+1);setNotice(zh?'设置刚刚有变化，正在更新。请查看后再试一次。':'The settings changed. They are being refreshed; review them and try again.')}
    else if(error instanceof StoryError&&['STORAGE_PERMISSION_REQUIRED','AI_PERMISSION_REQUIRED','STORY_BRANCH_PERMISSION_REQUIRED','OFFLINE_LIFE_PERMISSION_REQUIRED','WORLD_ACTION_PERMISSION_REQUIRED'].includes(error.code))setNotice(zh?'请在「我 → 隐私与 AI 说明」核对这项功能的授权。填写的内容已保留。':'Check this feature in Me → Privacy & AI. Your entries are kept.')
+   else if(error instanceof StoryError&&error.code==='MODEL_EXECUTION_UNAVAILABLE')setNotice(zh?'独立生活暂时无法开启，原来的设置没有改变。请稍后再试。':'Daily life is unavailable right now. Your settings are unchanged. Please try again later.')
    else if(error instanceof StoryError&&error.status===400)setNotice(zh?'请检查故事线名称和所选设置，再试一次。':'Check the storyline name and selected settings, then try again.')
    else setNotice(zh?'这次操作还没收到结果，填写内容已保留。请再试一次。':'The result has not arrived yet. Your entries are kept; try again.')
   }finally{if(!current?.signal.aborted)setBusy(false)}

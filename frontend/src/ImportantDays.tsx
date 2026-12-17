@@ -3,6 +3,7 @@ import { useI18n, isZh } from './i18n'
 import type { Person } from './model'
 import { I, NightCtx, Switch, useStatusTone } from './ui'
 import { ContextSheet } from './mobile/ContextSheet'
+import { KeepsakeSheet } from './KeepsakeSheet'
 import { useBrowserBackStep } from './mobile/back'
 import { worldPreview } from './worlds'
 import { padDate, personKey, validMonthDay, type CustomDay, type DateOwner, type Occasion } from './importantDates'
@@ -25,16 +26,19 @@ function countdown(n: number, zh: boolean) {
 }
 
 type PageProps = {
+  sessionId?: string
   owner: DateOwner; people: Person[]; state: CalendarState; status: 'ready'|'loading'|'error'
   onBack: () => void; onSeek: () => void; onRetry: () => void; onTime: (id: number) => void
   onLetter: (id: number) => void; onVisit: (person: Person) => void
 }
 
-export function ImportantDays({ owner, people, state, status, onBack, onRetry, onSeek, onTime, onLetter, onVisit }: PageProps) {
+export function ImportantDays({ owner, sessionId, people, state, status, onBack, onRetry, onSeek, onTime, onLetter, onVisit }: PageProps) {
   const { lang, t } = useI18n()
   const zh = isZh(lang), night = useContext(NightCtx)
   const { items, settings, save } = state
   const [editing, setEditing] = useState<CustomDay | 'new'>()
+  const [sync, setSync] = useState(false)
+  const canSync = import.meta.env.VITE_XIJIE_KEEPSAKE_SYNC_ENABLED === 'true' && status === 'ready' && owner.accountId && sessionId
   const [selected, setSelected] = useState<string>()
   const [error, setError] = useState(false)
   const [result, setResult] = useState('')
@@ -59,7 +63,7 @@ export function ImportantDays({ owner, people, state, status, onBack, onRetry, o
   }
 
   return <section className="important-days" aria-label={title}>
-    <div className="dates-scroll scroll-quiet" inert={!!editing}>
+    <div className="dates-scroll scroll-quiet" inert={!!editing || !!canSync && sync}>
       <header className="dates-header">
         <button type="button" onClick={onBack} aria-label={t('common.back')}><I.Back /></button>
         <h1>{title}</h1>
@@ -111,7 +115,11 @@ export function ImportantDays({ owner, people, state, status, onBack, onRetry, o
         {(!settings || error) && <p className="dates-caption" role="alert">{zh ? '暂时无法保存到这台设备，请检查存储设置。' : 'Cannot save on this device. Check your storage settings.'}</p>}
         <p className="dates-caption">{zh ? '按设备所在时区排列。相见周年从在西界相认的那天算起。2 月 29 日只在闰年出现。' : 'Dates use device time. Anniversaries start on the day you met in Elynear. February 29 only appears in leap years.'}</p>
       </>}
+      {canSync && <div className="dates-sync"><button type="button" onClick={() => setSync(true)}>
+        {zh ? '在设备间传递日子和书签' : 'Transfer dates and bookmarks'}<I.Chevron /></button></div>}
     </div>
+    {canSync && sync && owner.accountId && sessionId && <KeepsakeSheet key={sessionId} accountId={owner.accountId}
+      sessionId={sessionId} active={new Set(candidates.map(p => p.serverId!))} onClose={() => setSync(false)} />}
     {editing && <DayEditor owner={owner} people={candidates} initial={editing} onClose={() => setEditing(undefined)} update={update} />}
   </section>
 }

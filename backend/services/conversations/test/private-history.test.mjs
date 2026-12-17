@@ -25,6 +25,37 @@ test('retrieve only relevant first-party text, in order, including a subjectless
   assert.deepEqual(selectPrivateQuotes(ask,quotes(first.repeat(30))),[])
 })
 
+test('recall follows successive corrections without truncating their originals to make room', () => {
+  const last = '我说错了，最后定了叫牛奶。'
+  const sequence = quotes(first, correction, last)
+  assert.deepEqual(selectPrivateQuotes(ask,sequence).map(q=>q.text),[first,correction,last])
+  assert.deepEqual(selectPrivateQuotes(ask,quotes(first,correction,last,'我记错了，叫豆花。')),[])
+  assert.deepEqual(selectPrivateQuotes(ask,quotes(first,correction,last.repeat(30))),[])
+  const [tail,head,original] = sequence
+  // Joined correction starts immediately after the original and spans two rows.
+  const combined = {...tail,parts:[head,tail],text:head.text+' '+tail.text}
+  assert.deepEqual(selectPrivateQuotes(ask,[combined,original]),[original,head,tail])
+  const newer=quotes('我收养的白猫毛很长。')[0]
+  assert.deepEqual(selectPrivateQuotes(ask,[{...newer,sequence:'7'},combined,original]).map(q=>q.text),[newer.text])
+})
+
+test('a later topic boundary suppresses earlier optional quotations without hiding another topic or a new disclosure', () => {
+  const noCat = '别再提之前的白猫。'
+  const art = '我在准备陶艺面试。'
+  const old = quotes(first,correction,art,noCat)
+  assert.deepEqual(selectPrivateQuotes(ask,old),[])
+  assert.deepEqual(selectPrivateQuotes(ask,quotes(first,correction,'别再提了。')),[])
+  assert.deepEqual(selectPrivateQuotes(ask,quotes(first,ask,ask,ask)).map(q=>q.text),[first])
+  assert.deepEqual(selectPrivateQuotes(ask,quotes(first,'别再提白猫，改聊陶艺面试吧。',art)).length,0)
+  assert.deepEqual(selectPrivateQuotes('记得陶艺面试吗？',quotes(art,'别再提白猫，改聊陶艺面试吧。')).map(q=>q.text),[art])
+  assert.deepEqual(selectPrivateQuotes('以前的陶艺面试你还记得吗？',old).map(q=>q.text),[art])
+  const recent = '我收养的白猫现在叫小鱼。'
+  assert.deepEqual(selectPrivateQuotes(ask,quotes(first,noCat,recent)).map(q=>q.text),[recent])
+  const en = quotes('My kitten is called Peach.', 'Please don’t bring up the kitten again.')
+  assert.deepEqual(selectPrivateQuotes('Do you remember the kitten?',en),[])
+  assert.deepEqual(selectPrivateQuotes(ask,quotes(first,'她说“别再提白猫”。')).some(q=>q.text===first),true)
+})
+
 async function setup(t) {
   const f = await fixture(t)
   const a = f.account(), account = f.accounts.get(a.id)
@@ -77,6 +108,21 @@ test('past the live window and across days: isolate people, respect changes and 
   assert.equal(inputs.at(-1).earlierPrivateMessages,undefined)
   assert.doesNotMatch(JSON.stringify(inputs.at(-1).messages),/米糕|芝麻|汤圆|棉花/u)
   assert.ok((await f.store.messages(a.id,cid,'older',undefined,50)).some(m=>m.text==='米糕也晚安。'))
+})
+
+test('the database recall path keeps the second correction and respects a boundary on either side of the live window', async t => {
+  const {inputs,send,pad} = await setup(t)
+  const last = '我说错了，最后定了叫牛奶。'
+  for (const line of [first,correction,last]) await send(line)
+  await pad()
+  await send(ask)
+  assert.deepEqual(inputs.at(-1).earlierPrivateMessages,[first,correction,last])
+  await send('以后别再提白猫。')
+  await send(ask)
+  assert.equal(inputs.at(-1).earlierPrivateMessages,undefined)
+  await pad()
+  await send(ask)
+  assert.equal(inputs.at(-1).earlierPrivateMessages,undefined)
 })
 
 test('a withdrawn text grant or a renewed storage grant cannot retrieve the old conversation', async t => {

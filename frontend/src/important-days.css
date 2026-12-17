@@ -14,6 +14,8 @@
 .dates-cover h2 { font:500 24px/1.55 var(--font-serif); margin:4px 0 13px; text-shadow:0 1px 10px #0a173b; overflow-wrap:anywhere; }
 .dates-actions { display:flex; flex-wrap:wrap; gap:0 24px; padding-top:3px; border-top:1px solid #ffffff42; font-size:14px; }
 .dates-detail { display:flex; justify-content:end; }
+.dates-sync button { display:inline-flex; align-items:center; gap:6px; min-height:44px; font-size:13px; color:var(--color-sky-deep); }
+.dates-sync svg { width:13px; height:13px; }
 .dates-detail button { font-size:13px; color:var(--color-sky-deep); }
 .dates-detail svg { width:13px; height:13px; }
 .dates-scroll h3 { font-size:13px; color:var(--color-ink-soft); margin:14px 0 5px; }
@@ -37,6 +39,11 @@
 .day-fields label { min-width:0; display:block; color:var(--color-ink-soft); font-size:14px; }
 .day-fields :is(select,input) { display:block; width:100%; font-size:16px; min-height:46px; margin-top:5px; border:1px solid var(--color-line); padding:8px 10px; background:var(--color-paper); color:var(--color-ink); border-radius:12px; }
 .day-fields button { min-height:46px; }
+.keepsake-fields button { border-radius:14px; padding:5px 10px; }
+@media (max-height:640px) {
+  .keepsake-fields { gap:8px; }
+  .keepsake-fields p { line-height:1.5; }
+}
 .important-days :is(button,input,select):focus-visible { outline:2px solid var(--color-sky-deep); outline-offset:-2px; }
 @media(max-width:355px) {
   .dates-scroll { padding-inline:14px; }

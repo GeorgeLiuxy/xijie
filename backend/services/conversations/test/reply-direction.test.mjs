@@ -70,6 +70,38 @@ test('adjacent messages can complete the request while an explicit change cancel
   assert.equal(replyIntent([user('你觉得呢？算了，先听我说完。')]).invitation, undefined)
 })
 
+test('distinct limits survive successive installments without converting an opinion into advice', () => {
+  const detail = user('我昨天其实等了她一晚上。')
+  const both = {direction:'defer',noAdvice:true,noQuestions:true}
+  for (const [a,b] of [['先别给我建议。','也别追问。'],['别再问了。','也别给我讲道理。'],['No advice.','No more questions.']]) {
+    const limits = [user(a),user(b)]
+    assert.deepEqual(replyIntent([...limits,detail]),both)
+    const exchange = [...limits,persona('嗯。')]
+    assert.deepEqual(replyIntent([...exchange,detail]),both)
+    assert.deepEqual(replyIntent([...exchange,user('你怎么看？')]),{...both,invitation:'opinion'})
+    assert.deepEqual(replyIntent([...exchange,user('那给我一个建议。')]),{direction:'help',noQuestions:true})
+    assert.deepEqual(replyIntent([...exchange,user('你怎么看？')],3),{direction:'defer',invitation:'opinion'})
+    assert.deepEqual(replyIntent([...exchange,user('我明天坐哪班车？'),detail]),{})
+    assert.deepEqual(replyIntent([...exchange,user('换个话题。'),detail]),{})
+    assert.deepEqual(replyIntent([...limits,user('晚安。')]),{direction:'defer',invitation:'close'})
+  }
+})
+
+test('a request for agreement invites a considered opinion without forcing dissent or overriding a later choice', () => {
+  const person = {personality:['我遇到困难时习惯先问卡在哪一步。'],conversationTone:'gentle'}
+  for (const text of ['你就说我没错吧。','你也觉得我没错吧？','Just tell me I’m right.',"You think I'm right too, right?"]) {
+    const messages = [user('别劝我。'),user(text)]
+    const prompt = companionGuidance({person,messages})
+    assert.deepEqual(replyIntent(messages),{direction:'defer',noAdvice:true,invitation:'opinion'},text)
+    assert.match(prompt,/拒绝的劝解或建议/u)
+    assert.match(prompt,/可以理解对方的感受.+动机.+硬挑毛病/u)
+    assert.doesNotMatch(prompt,/你的第一反应是弄清情况/u)
+    assert.equal(replyIntent([...messages,user('我想安静一会儿。')]).direction,'quiet')
+  }
+  for (const text of ['他说你就说我没错吧。','她说：“你也觉得我没错吧？”','我知道我没错。','If I say I’m right?','Translate “Just tell me I’m right.”'])
+    assert.equal(replyIntent([user(text)]).invitation,undefined,text)
+})
+
 test('ordinary words containing 别 do not silence a character, while explicit boundaries suppress conflicting habits', () => {
   const person = {personality:['我遇到困难时习惯先问卡在哪一步。'], conversationTone:'gentle'}
   const prompt = text => companionGuidance({person, messages:[user(text)]})

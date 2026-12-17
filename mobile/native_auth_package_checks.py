@@ -246,6 +246,18 @@ def verify_google_picker(plugin, picker, audience):
         assert set(re.findall(pattern, code)) == ({audience} if audience else set()), 'Wrong native Google OAuth audience.'
 
 
+def verify_no_advertising_id(data):
+    """Fail the package audit if a dependency introduces a known ad ID client or permission."""
+    for marker in (b'com.google.android.gms.permission.AD_ID',
+                   b'android.permission.ACCESS_ADSERVICES_AD_ID',
+                   b'com.google.android.gms.ads.identifier.AdvertisingIdClient',
+                   b'com/google/android/gms/ads/identifier/AdvertisingIdClient',
+                   b'androidx/ads/identifier/AdvertisingIdClient',
+                   b'android/adservices/adid/AdIdManager',
+                   b'androidx/privacysandbox/ads/adservices/adid/AdIdManager'):
+        assert marker not in data, 'Advertising ID reference detected. Review the Play declaration before distribution.'
+
+
 def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False, push=False, google_audience=None):
     assert not (push and offline_preview), 'Offline previews cannot register for push.'
     assert not any(name.lower().endswith('google-services.json') or 'firebase-adminsdk-' in name.lower()
@@ -260,6 +272,8 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
     defined = set()
     for name in names:
         data = package.read(name)
+        if application_id == 'app.elysium.xijie':
+            verify_no_advertising_id(data)
         assert b'BEGIN PRIVATE KEY' not in data and b'BEGIN RSA PRIVATE KEY' not in data, 'Private key material in DEX.'
         assert len(data) >= 112 and data[:4] == b'dex\n', 'Invalid packaged DEX header.'
         strings, strings_offset = struct.unpack_from('<II', data, 0x38)
@@ -326,5 +340,6 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
     for method in ('prepare', 'launch', 'getPending', 'resume', 'clear'):
         assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', code, re.M), 'Native auth method missing: ' + method
     return {'nativeAuthBridgeCompiled': True, 'officialWechatSdkClassesCompiled': True,
+            'advertisingIdMarkerScanDexCount': len(names) if application_id == 'app.elysium.xijie' else 'NOT_RUN',
             'nativeGoogleCapabilityCodeVerified': True, 'nativeWechatPrivateRecoveryCompiled': True,
             'realProviderAuthorization': 'NOT_RUN'}

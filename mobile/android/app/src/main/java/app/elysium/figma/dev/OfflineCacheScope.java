@@ -37,6 +37,45 @@ final class OfflineCacheScope {
         }
     }
 
+    // This is an eviction hint, not a new bridge kind or a different key.
+    // Image read grants, HMAC slots, authenticated data and clear() stay shared.
+    static boolean isThumbnail(Kind kind, String key) {
+        String prefix = "photo-v1:", suffix = ":thumb";
+        return kind == Kind.IMAGE && key != null && key.startsWith(prefix) && key.endsWith(suffix)
+            && key.length() > prefix.length() + suffix.length()
+            && key.indexOf(':', prefix.length()) == key.length() - suffix.length();
+    }
+
+    /** Consume metadata in thumbnail-first, most recently used order. The
+     * protected subset counts against the image total. Full images can use
+     * all space not currently occupied by thumbnails, including on upgrade. */
+    static final class Quota {
+        private final Kind kind;
+        private final long now;
+        private long remainingBytes, thumbnailBytes = 8L * MIB;
+        private int remainingRows, thumbnailRows = 128;
+
+        Quota(Kind kind, long now) {
+            this.kind = kind;
+            this.now = now;
+            this.remainingBytes = kind.budget;
+            this.remainingRows = kind.maxRows;
+        }
+
+        boolean keep(long written, long sealedBytes, boolean thumbnail) {
+            if (!kind.fresh(written, now) || sealedBytes <= 0 || sealedBytes > remainingBytes || remainingRows == 0)
+                return false;
+            if (thumbnail && kind == Kind.IMAGE) {
+                if (sealedBytes > thumbnailBytes || thumbnailRows == 0) return false;
+                thumbnailBytes -= sealedBytes;
+                thumbnailRows--;
+            }
+            remainingBytes -= sealedBytes;
+            remainingRows--;
+            return true;
+        }
+    }
+
     private OfflineHomeScope owner;
     private byte[] digest;
     private String namespace;

@@ -2,7 +2,7 @@ import {createCipheriv,createDecipheriv,createHash,randomBytes,randomUUID} from 
 import type {PoolClient} from 'pg'
 import {ConversationStore} from './store.js'
 import {VoiceError,standardVoice,type VoiceConfig,type StandardVoice} from './voice-provider.js'
-import type {SessionContext,PersonContext} from './dependencies.js'
+import type {SessionContext,PersonContext,AccountContext} from './dependencies.js'
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex')
 export type CallRow={id:string;account_id:string;conversation_id:string;person_id:string;session_id:string;state:string;version:number;person_version:number;person_access_version:number;account_access_version:number;storage_version:number;voice_version:number;production_version:number|null;max_seconds:number;model:string;voice:StandardVoice;provider_session_id:string|null;attempt_id:string|null;server_owner:string|null;lease_until:Date|null;created_at:Date;expires_at:Date;started_at:Date|null;ended_at:Date|null;failure_code:string|null;stop_reason:string|null}
 export function callDto(row:CallRow){return{id:row.id,conversationId:row.conversation_id,personId:row.person_id,mode:'voice' as const,state:row.state,version:row.version,createdAt:row.created_at.toISOString(),expiresAt:row.expires_at.toISOString(),startedAt:row.started_at?.toISOString()??null,endedAt:row.ended_at?.toISOString()??null,durationSeconds:row.started_at&&row.ended_at?Math.max(0,Math.floor((row.ended_at.getTime()-row.started_at.getTime())/1000)):null,maxSeconds:row.max_seconds,model:row.model,voice:row.voice,...(row.failure_code?{failure:{code:row.failure_code}}:{}),...(row.started_at?{endsBy:new Date(row.started_at.getTime()+row.max_seconds*1000).toISOString()}:{})}}
@@ -14,20 +14,27 @@ export class VoiceCallStore{
  private async tx<T>(run:(db:PoolClient)=>Promise<T>){const db=await this.store.pool.connect();try{await db.query('BEGIN');const result=await run(db);await db.query('COMMIT');return result}catch(e){await db.query('ROLLBACK');throw e}finally{db.release()}}
  private async fence(db:PoolClient,accountId:string){await db.query('INSERT INTO account_erasure_fences(account_id) VALUES($1) ON CONFLICT DO NOTHING',[accountId]);const row=(await db.query('SELECT erased_at FROM account_erasure_fences WHERE account_id=$1 FOR UPDATE',[accountId])).rows[0];if(row.erased_at)throw new VoiceError(403,'CONTEXT_REVOKED')}
  private permission(session:SessionContext){if(!session.storyStorage.allowed)throw new VoiceError(403,'STORAGE_PERMISSION_REQUIRED');if(!session.voiceCalls?.allowed||session.voiceCalls.authorizationVersion<1)throw new VoiceError(403,'VOICE_CALL_PERMISSION_REQUIRED')}
+ checkAccess(session:SessionContext,account:AccountContext){
+  if(account.accountId!==session.accountId||account.status!=='active')throw new VoiceError(403,'CONTEXT_REVOKED')
+  if(account.voiceCallModelAvailable===false||process.env.NODE_ENV==='production'&&account.voiceCallModelAvailable!==true)throw new VoiceError(503,'VOICE_CALLS_DISABLED')
+  this.permission(session)
+  const production=account.productionModelExecution
+  if(process.env.NODE_ENV==='production'&&(!production?.allowed||production.authorizationVersion<1))throw new VoiceError(403,'AI_PERMISSION_REQUIRED')
+  if(!account.storyStorage.allowed||account.storyStorage.authorizationVersion!==session.storyStorage.authorizationVersion||!account.voiceCalls?.allowed||account.voiceCalls.authorizationVersion!==session.voiceCalls!.authorizationVersion)throw new VoiceError(403,'VOICE_CALL_PERMISSION_REQUIRED')
+  return process.env.NODE_ENV==='production'?production!.authorizationVersion:null
+ }
  async create(cookie:string,expected:string|undefined,conversationId:string,key:string){
   const session=await this.store.dependencies.session(cookie,expected);this.permission(session)
   const [{conversation,person},account]=await Promise.all([this.store.visible(session.accountId,conversationId),this.store.dependencies.account(session.accountId)])
   if(conversation.kind!=='direct'||!person||person.status!=='active')throw new VoiceError(400,'VOICE_DIRECT_ONLY')
-  const production=(account as any).productionModelExecution
-  if(process.env.NODE_ENV==='production'&&production?.allowed!==true)throw new VoiceError(403,'AI_PERMISSION_REQUIRED')
-  if(!account.storyStorage.allowed||account.storyStorage.authorizationVersion!==session.storyStorage.authorizationVersion||!account.voiceCalls?.allowed||account.voiceCalls.authorizationVersion!==session.voiceCalls!.authorizationVersion)throw new VoiceError(403,'VOICE_CALL_PERMISSION_REQUIRED')
+  const productionVersion=this.checkAccess(session,account)
   return this.tx(async db=>{
    await this.fence(db,session.accountId);await db.query("SELECT pg_advisory_xact_lock(hashtextextended('voice-call:'||$1,0))",[session.accountId])
    const prior=(await db.query<CallRow>('SELECT * FROM call_sessions WHERE account_id=$1 AND idempotency_key=$2',[session.accountId,key])).rows[0]
    if(prior){if(prior.conversation_id!==conversationId||prior.session_id!==session.sessionId)throw new VoiceError(409,'IDEMPOTENCY_CONFLICT');return callDto(prior)}
    const recent=(await db.query("SELECT count(*)::integer AS n FROM call_sessions WHERE account_id=$1 AND created_at>clock_timestamp()-interval '1 minute'",[session.accountId])).rows[0];if(recent.n>=12)throw new VoiceError(429,'VOICE_RATE_LIMITED')
    const active=(await db.query('SELECT id FROM call_sessions WHERE account_id=$1 AND state IN(\'created\',\'connecting\',\'connected\',\'ending\')',[session.accountId])).rows[0];if(active)throw new VoiceError(409,'CALL_ALREADY_ACTIVE')
-   const row=(await db.query<CallRow>(`INSERT INTO call_sessions(id,account_id,conversation_id,person_id,session_id,person_version,person_access_version,account_access_version,storage_version,voice_version,production_version,idempotency_key,max_seconds,model,voice,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,clock_timestamp()+interval '60 seconds') RETURNING *`,[randomUUID(),session.accountId,conversationId,person.id,session.sessionId,person.version,person.accessVersion,account.accessVersion,session.storyStorage.authorizationVersion,session.voiceCalls!.authorizationVersion,process.env.NODE_ENV==='production'?production.authorizationVersion:null,key,this.config.maxSeconds,this.config.model,standardVoice(person)])).rows[0]
+   const row=(await db.query<CallRow>(`INSERT INTO call_sessions(id,account_id,conversation_id,person_id,session_id,person_version,person_access_version,account_access_version,storage_version,voice_version,production_version,idempotency_key,max_seconds,model,voice,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,clock_timestamp()+interval '60 seconds') RETURNING *`,[randomUUID(),session.accountId,conversationId,person.id,session.sessionId,person.version,person.accessVersion,account.accessVersion,session.storyStorage.authorizationVersion,session.voiceCalls!.authorizationVersion,productionVersion,key,this.config.maxSeconds,this.config.model,standardVoice(person)])).rows[0]
    return callDto(row)
   })
  }
@@ -36,7 +43,8 @@ export class VoiceCallStore{
   const session=await this.store.dependencies.session(cookie,row.session_id);this.permission(session)
   if(session.accountId!==row.account_id||session.storyStorage.authorizationVersion!==row.storage_version||session.voiceCalls!.authorizationVersion!==row.voice_version)throw new VoiceError(403,'VOICE_CALL_PERMISSION_REQUIRED')
   const [account,person]=await Promise.all([this.store.dependencies.account(row.account_id),this.store.dependencies.person(row.account_id,row.person_id)])
-  const production=(account as any).productionModelExecution
+  this.checkAccess(session,account)
+  const production=account.productionModelExecution
   if(account.accessVersion!==row.account_access_version||!account.storyStorage.allowed||account.storyStorage.authorizationVersion!==row.storage_version||!account.voiceCalls?.allowed||account.voiceCalls.authorizationVersion!==row.voice_version||row.production_version!==null&&(production?.allowed!==true||production.authorizationVersion!==row.production_version)||person.status!=='active'||person.version!==row.person_version||person.accessVersion!==row.person_access_version)throw new VoiceError(403,'VOICE_CONTEXT_CHANGED')
   return person
  }

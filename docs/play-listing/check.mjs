@@ -44,6 +44,11 @@ const sections = ['zh-CN','en-US'].map(locale => {
   const full = copy(locale+'/full.txt', 4000)
   const release = copy(locale+'/release.txt', 500)
   const alt = JSON.parse(read(locale+'/alt.json'))
+  // The free listing must remain accurate when scheduled AI replies are disabled.
+  const claims = [short, full, alt['04-letter.png'], read('feature.html')].join('\n')
+  assert.doesNotMatch(claims, /明早.*回信|回信.*明早|tomorrow morning|in the morning/i)
+  assert.match(full, zh ? /合成素材/ : /synthetic media/)
+  assert.match(full, zh ? /人工审核/ : /manual review/)
   assert.deepEqual(Object.keys(alt), ['feature.png', ...phones], 'Upload order or alt text differs')
   assert.deepEqual(readdirSync(path(locale+'/')).filter(n=>n.endsWith('.png')).sort(), [...phones,'feature.png'])
   const figure = name => {

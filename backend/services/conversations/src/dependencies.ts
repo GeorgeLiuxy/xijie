@@ -40,6 +40,9 @@ export type AccountContext = {
   directChatModelAvailable?: boolean
   directChatModelActivatedAt?: number
   worldActionModelAvailable?: boolean
+  voiceCallModelAvailable?: boolean
+  letterReplyModelAvailable?: boolean
+  offlineLifeModelAvailable?: boolean
   chatReplySpeech?:StorageContext
   productionModelExecution?:StorageContext
   voiceCalls?:StorageContext
@@ -235,6 +238,9 @@ export class Dependencies implements ContextProvider {
       value.accessVersion < 1 ||
       (value.directChatModelAvailable !== undefined && typeof value.directChatModelAvailable !== 'boolean') ||
       (value.worldActionModelAvailable !== undefined && typeof value.worldActionModelAvailable !== 'boolean') ||
+      (value.voiceCallModelAvailable !== undefined && typeof value.voiceCallModelAvailable !== 'boolean') ||
+      (value.letterReplyModelAvailable !== undefined && typeof value.letterReplyModelAvailable !== 'boolean') ||
+      (value.offlineLifeModelAvailable !== undefined && typeof value.offlineLifeModelAvailable !== 'boolean') ||
       (value.directChatModelActivatedAt !== undefined && (!Number.isSafeInteger(value.directChatModelActivatedAt) ||
         value.directChatModelActivatedAt < 1 || value.directChatModelAvailable !== true)) ||
       !storage(value.storyStorage) ||

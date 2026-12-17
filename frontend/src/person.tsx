@@ -240,6 +240,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const holdSession = useRef<{ input: DictationInput; pointerId?: number; finishing?: boolean } | null>(null)
   const canOpenCall = !serviceAccount || !!serviceConversation && !serviceConversation.storyBranchId
   const [call, setCall] = useState<null | 'voice' | 'video'>(canOpenCall ? startCall ?? null : null)
+  const [voicePrimer, setVoicePrimer] = useState<{ service: VoiceCallContext; reviewPermission: boolean }>()
   const [previewCallPhoto, setPreviewCallPhoto] = useState(false)
   const [overlayTarget, setOverlayTarget] = useState<HTMLDivElement | null>(null)
   useEffect(() => { setOverlayTarget(overlayRoot.current) }, [overlayRoot])
@@ -622,17 +623,27 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     { key: 'letter', icon: I.Mail, run: () => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onLetter() } },
     { key: 'keep', icon: I.Keep, run: () => { setPanel(false); memorySource.current = undefined; setKeep(true) } },
     ...(neighbors.length ? [{ key: 'gather', icon: I.Gather, run: () => { setPanel(false); onGather() } }] : []),
-    ...(serviceAccount ? (canOpenCall ? [{ key: 'reminders', icon: I.Phone, run: () => openCall('voice') }] : []) : [
+    ...(serviceAccount ? (canOpenCall ? [{ key: 'calls', icon: I.Phone, run: () => openCall('voice') }] : []) : [
       { key: 'voice', icon: I.Phone, run: () => openCall('voice') },
       { key: 'video', icon: I.Video, run: () => openCall('video') },
     ]),
   ]
-  const shortThread = thread.filter((m) => m.kind === 'me').length < 2
+  // Invitation phrases belong to the first exchange. Don't push the last
+  // reply up by a row as soon as the user clears the input or sends a message.
+  const showOpeners = !thread.some(m => m.kind === 'me') &&
+    (!serviceConversation || (!remote.loading && !remote.hasOlder && !remote.hasNewer &&
+      !remote.replyNotice && !remote.retryText && !serviceConversation.anchor && !serviceConversation.storyBranchId))
   const showSend = Boolean(displayedDraft.trim() && !voiceMode && !draftOnly)
+  const closeServiceCall = () => { setVoicePrimer(undefined); setPreviewCallPhoto(false); setCall(null) }
   const callOverlay = call && canOpenCall && (serviceAccount && serviceConversation
-    ? previewCallPhoto && !!person.avatar
+    ? call === 'voice' && voiceService && voicePrimer?.service.accountId === voiceService.accountId
+      && voicePrimer.service.sessionId === voiceService.sessionId && voicePrimer.service.personId === voiceService.personId
+      ? <CallOverlay person={person} mode="voice" serviceAccount voiceService={voiceService} reviewPermission={voicePrimer.reviewPermission}
+          onSwitchVoice={() => {}} onClose={closeServiceCall} onEnd={() => {}} onServiceFeedback={flash} />
+    : previewCallPhoto && !!person.avatar
       ? <CallOverlay person={person} mode="video" serviceAccount onSwitchVoice={() => { setPreviewCallPhoto(false); setCall('voice') }} onClose={() => setPreviewCallPhoto(false)} onEnd={() => {}} />
-      : <CallInterestSheet kind={call} context={serviceConversation} onSelectKind={setCall} onClose={() => setCall(null)}
+      : <CallInterestSheet kind={call} context={serviceConversation} onSelectKind={setCall} onClose={closeServiceCall}
+          voiceService={voiceService} onOpenVoice={voiceService ? reviewPermission => { setVoicePrimer({ service: voiceService, reviewPermission }); setCall('voice') } : undefined}
           onPhotoPreview={call === 'video' && !!person.avatar ? () => setPreviewCallPhoto(true) : undefined} />
     : <CallOverlay person={person} mode={call} onSwitchVoice={() => setCall('voice')} onClose={() => setCall(null)}
         onEnd={(secs) => { const mode = call; setCall(null); push({ kind: 'call', time: nowT(), mode, secs } as Msg); after(500, () => push({ kind: 'him', time: nowT(), text: callLines(lang).end } as Msg)) }} />)
@@ -741,8 +752,8 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
         )}
       </div>
 
-      {!panel && !voiceMode && !directVoice.active && shortThread && !displayedDraft && !remote.sending && (
-        <div className="px-3 pb-2 flex gap-2 overflow-x-auto scroll-quiet">
+      {!panel && !voiceMode && !directVoice.active && showOpeners && !displayedDraft && !remote.sending && (
+        <div className="chat-openers px-3 pb-2 flex gap-2 overflow-x-auto scroll-quiet">
           {quickReplies(lang).map((q) => <button key={q} onClick={() => insertDraft(q)} className="shrink-0 rounded-full glass-light text-ink-soft text-[13.5px] px-3.5 py-2 active:scale-95 transition-transform">{q}</button>)}
         </div>
       )}
@@ -809,7 +820,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             {actions.map((a, i) => (
               <button key={a.key} onClick={a.run} disabled={['photo', 'camera'].includes(a.key) && (remote.sending || remote.photoSending || !!remote.photoReviewCode && remote.photoReviewCode !== 'MEDIA_REVIEW_UNAVAILABLE')} className="flex min-w-0 flex-col items-center gap-1.5 rounded-[20px] active:scale-95 transition-transform rise-in disabled:opacity-50" style={{ animationDelay: `${i * 0.024}s` }}>
                 <span className="w-full max-w-[60px] aspect-square flex items-center justify-center rounded-[20px] bg-paper/80 ring-1 ring-paper text-ink shadow-[0_10px_24px_-16px_rgba(52,66,122,0.6)]"><a.icon className="h-[25px] w-[25px]" /></span>
-                <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'voiceMessage' ? t('talk.voiceMessage') : a.key === 'reminders' ? (isZh(lang) ? '通话提醒' : 'Call reminders')
+                <span className="max-w-full [overflow-wrap:anywhere] text-[11.5px] text-ink-soft">{a.key === 'voiceMessage' ? t('talk.voiceMessage') : a.key === 'calls' ? (isZh(lang) ? '通话' : 'Calls')
                   : t(`act.${a.key}`)}</span>
               </button>
             ))}
@@ -955,9 +966,12 @@ function Act({ icon: Icon, label, onClick, danger }: { icon: (p: { className?: s
 
 export function LetterCard({ l, person, onReadSource }: { l: Letter; person: Person; onReadSource?: () => void }) {
   const { t, lang } = useI18n()
+  const reports = useContentReports()
   const zh = isZh(lang)
   const servicePending = l.serverId && l.wantReply && !l.reply ? l.replyState === 'failed'
     ? (zh ? '回信暂未完成 · AI 撰写' : 'The reply could not be completed · Written by AI')
+    : l.replyFailure?.code === 'CONTENT_RESTRICTED'
+      ? (zh ? '这封 AI 回信已隐藏，原信仍在。' : 'This AI reply is hidden. Your original letter is still here.')
     : l.replyState === 'blocked' || l.replyState === 'canceled'
       ? (zh ? '本次回信已停止 · AI 撰写' : 'This reply has stopped · Written by AI')
       : l.replyAt && l.replyAt > Date.now()
@@ -979,6 +993,11 @@ export function LetterCard({ l, person, onReadSource }: { l: Letter; person: Per
           <div className="flex items-center gap-2 mb-1.5">
             <Lens world={person.world} avatar={person.avatar} name={person.name} size={24} />
             <span className="min-w-0 text-[13px] leading-relaxed text-sun-deep [overflow-wrap:anywhere]">{t('letter.replyFrom', { name: person.name })}</span>
+            {reports && l.serverId && l.serverReplyId && <button type="button"
+              className="ml-auto -my-2.5 min-h-11 shrink-0 px-1 text-[12px] text-ink-soft underline-offset-4 hover:underline"
+              onClick={event=>{event.stopPropagation();reports.open({subjectType:'message',subjectId:l.serverReplyId!},{at:l.replyCreatedAt,text:l.reply})}}>
+              {zh ? '举报回信' : 'Report reply'}
+            </button>}
             {l.replyNew && <span className="ml-auto h-2 w-2 shrink-0 rounded-full bg-sky-deep" role="img" aria-label={zh ? '未读' : 'Unread'} />}
           </div>
           <p data-reply-body className="font-serif text-[16px] leading-[1.9] text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{l.reply}</p>
@@ -1015,6 +1034,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
   currentDraft.current = draft
   const initialVersion = useRef(draft.version)
   const historyReady = service?.snapshot?.status === 'ready'
+  const repliesPaused = service?.snapshot?.replyAvailable === false && !service.pending()
   useEffect(() => {
     const current = currentDraft.current
     if (!historyReady || !service || current.version !== initialVersion.current || current.value.text || current.value.sourceMemory || service.pending()) return
@@ -1030,8 +1050,12 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
   const canInclude = !!excerpt && (!includesExcerpt || !!source && !alreadyLinked)
   const sealing = useRef(false)
   const active = useRef(true)
-  const submitting = useRef(false)
-  const [busy, setBusy] = useState(false)
+  const [resumed] = useState(() => {
+    const delivery = service?.inFlight?.()
+    return delivery && { service, ...delivery }
+  })
+  const submitting = useRef(!!resumed)
+  const [busy, setBusy] = useState(!!resumed)
   const locked = busy || !!service?.pending()
   const timers = useRef<number[]>([])
   const after = (ms: number, fn: () => void) => { timers.current.push(window.setTimeout(fn, ms)) }
@@ -1047,6 +1071,27 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
   }
   const [stage, setStage] = useState<'write' | 'fold' | 'fly' | 'done'>('write')
   const [notice, setNotice] = useState<string | null>(null)
+  useEffect(() => {
+    if (!resumed) return
+    const release = () => { submitting.current = false; setBusy(false) }
+    if (resumed.service !== service) { release(); return }
+    let present = true
+    // Follow the original submission through a close/reopen. Never infer a
+    // successful send from an empty pending slot or from matching text alone.
+    void resumed.result.then(saved => {
+      if (!present || !active.current) return
+      if (saved.clientLetterId !== resumed.key || currentDraft.current.version !== initialVersion.current) { release(); return }
+      sealing.current = true
+      setStage('done')
+      after(1400, onClose)
+    }, error => {
+      if (!present || !active.current) return
+      release()
+      setNotice(letterMessage(error, isZh(lang)))
+      after(4000, () => setNotice(null))
+    })
+    return () => { present = false }
+  }, [resumed, service])
   const letterBody = useRef<HTMLTextAreaElement>(null)
   const includeExcerpt = () => {
     if (!canInclude || locked) return
@@ -1107,7 +1152,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
           <button onClick={close} disabled={stage !== 'write'} aria-label={t('common.close')} className="h-11 w-11 flex items-center justify-center rounded-full glass-light text-ink-soft"><I.X className="h-5 w-5" /></button>
           <span className="font-mono text-[10px] tracking-[0.2em] text-muted">{fmtDate(lang)}</span>
         </div>
-        <div className="relative flex flex-col flex-[1_0_auto] mx-5 my-4">
+        <div className="letter-writing-area relative flex flex-col flex-[1_0_auto] mx-5 my-4">
           <div className="letter-paper relative flex flex-col flex-auto rounded-[24px] paper-fringe shadow-[0_30px_60px_-36px_rgba(52,66,122,0.6)] origin-center"
             style={{
               transition: 'transform .65s cubic-bezier(0.65,0,0.35,1), opacity .4s, border-radius .4s',
@@ -1140,14 +1185,17 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
           </div>
           {stage === 'fly' && <span className="absolute left-1/2 top-1/2 h-3 w-3 -ml-1.5 rounded-full dot-fly" style={{ background: '#fff7e6', boxShadow: '0 0 18px 6px rgba(235,201,149,0.85)', ['--dx' as string]: '0px', ['--dy' as string]: '-360px' } as React.CSSProperties} />}
         </div>
-        <div className={`shrink-0 px-5 pb-[max(36px,var(--app-safe-bottom))] transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0 pointer-events-none'}`}>
-          <div inert={locked} className="rounded-2xl glass-light overflow-hidden"><Switch on={wantReply} onToggle={() => updateDraft({ wantReply: !currentDraft.current.value.wantReply })} label={t('letter.reply')} desc={t('letter.reply.ai')} /></div>
+        <div className={`letter-controls shrink-0 px-5 pb-[max(36px,var(--app-safe-bottom))] transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0 pointer-events-none'}`}>
+          <div inert={locked} className="rounded-2xl glass-light overflow-hidden"><Switch on={wantReply} disabled={repliesPaused && !wantReply} onToggle={() => updateDraft({ wantReply: !currentDraft.current.value.wantReply })} label={t('letter.reply')}
+            desc={!repliesPaused ? t('letter.reply.ai') : wantReply
+              ? (isZh(lang) ? 'AI 回信暂不可用。关闭回信后，仍可将信存进信匣。' : 'AI replies are paused. Turn replies off to save your letter.')
+              : (isZh(lang) ? 'AI 回信暂不可用，仍可保存原信。' : 'AI replies are paused. You can still save your letter.')} /></div>
           {wantReply && (
             <div className="mt-2.5 flex gap-1 rounded-full bg-black/[0.04] p-1">
               {(['morning', 'now'] as const).map((k) => <button key={k} disabled={locked} onClick={() => updateDraft({ when: k })} aria-pressed={when === k} className={`flex-1 min-h-11 rounded-full px-1.5 py-1 text-[14px] transition-colors ${when === k ? 'bg-paper text-ink shadow-sm' : 'text-ink-soft'}`}>{t(k === 'morning' ? 'letter.when.morning' : 'letter.when.now')}</button>)}
             </div>
           )}
-          <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write'} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
+          <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write' || (repliesPaused && wantReply)} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
             {wantReply ? (isZh(lang) ? '寄出并请 TA 回信' : 'Send and request a reply') : (isZh(lang) ? '只保存到信匣' : 'Save to letterbox only')}
           </button>
         </div>
@@ -1160,7 +1208,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
 
 /* ================================ 通话 ================================ */
 type CallState = 'primer' | 'connecting' | 'listening' | 'thinking' | 'replying' | 'interrupted'
-export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,serviceAccount=false,voiceService,onServiceFeedback }: { serviceAccount?:boolean;voiceService?:VoiceCallContext;onServiceFeedback?:(message:string)=>void;person: Person; mode: 'voice' | 'video'; onSwitchVoice: () => void; onClose: () => void; onEnd: (secs: number) => void }) {
+export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,serviceAccount=false,voiceService,onServiceFeedback,reviewPermission }: { serviceAccount?:boolean;voiceService?:VoiceCallContext;reviewPermission?:boolean;onServiceFeedback?:(message:string)=>void;person: Person; mode: 'voice' | 'video'; onSwitchVoice: () => void; onClose: () => void; onEnd: (secs: number) => void }) {
   const { t, lang } = useI18n()
   const night = useContext(NightCtx)
   useStatusTone(night ? 'light' : 'dark')
@@ -1245,9 +1293,9 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
         {st === 'primer' ? (
           <div className="mt-4 text-center rise-in">
             <h2 className="font-serif text-[24px] tracking-[0.08em]">{video ? t('call.primer.video') : t('call.primer')}</h2>
-            <p className="call-secondary mt-2 text-[13.5px]">{preview?(zh?'仅预览资料照片，不使用麦克风或摄像头。':'Profile photo preview only. Microphone and camera are not used.'):t('call.primer.note')}</p>
+            <p className="call-secondary mt-2 text-[13.5px]">{preview?(zh?'仅预览资料照片，不使用麦克风或摄像头。':'Profile photo preview only. Microphone and camera are not used.'):realVoice?(zh?'连接后，OpenAI 会处理麦克风声音和必要的人物资料，用标准 AI 合成声音回应。不会开启摄像头。':'When connected, OpenAI processes your microphone audio and necessary character details to respond in a standard AI voice. Your camera stays off.'):t('call.primer.note')}</p>
             <button onClick={start} disabled={realVoice&&voice.busy} className="call-primary mt-5 min-h-14 px-9 py-2 rounded-full btn-light text-[16.5px] font-semibold tracking-[0.12em] active:scale-[0.98] transition-transform">{preview?(zh?'开始预览':'Start preview'):realVoice&&voice.busy?(zh?'正在准备…':'Preparing…'):t('call.connect')}</button>
-            {realVoice&&voiceService&&<details className="mt-3 text-left text-[12px]"><summary>{zh?'查看语音处理授权':'Voice processing permission'}</summary><VoiceCallsPermission sessionId={voiceService.sessionId} onUnauthorized={voiceService.onUnauthorized}/></details>}
+            {realVoice&&voiceService&&<details open={reviewPermission} className="mt-3 text-left text-[12px]"><summary>{zh?'查看语音处理授权':'Voice processing permission'}</summary><VoiceCallsPermission sessionId={voiceService.sessionId} onUnauthorized={voiceService.onUnauthorized}/></details>}
             {realVoice&&voice.error&&<p role="alert" className="call-secondary mt-3 text-[13px]">{voice.error}</p>}
           </div>
         ) : (
@@ -1259,6 +1307,11 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
       </div>
       </div>
 
+      {realVoice && voice.busy && !live && <div className="relative z-10 shrink-0 px-4 pb-6 text-center">
+        <button type="button" onClick={closeCall} className="call-surface min-h-12 rounded-full px-8 glass-dim">
+          {zh ? '取消连接' : 'Cancel call'}
+        </button>
+      </div>}
       {live && (
         <div className="relative z-10 shrink-0 px-4 pb-6 rise-in">
           <div className="flex justify-center mb-4">

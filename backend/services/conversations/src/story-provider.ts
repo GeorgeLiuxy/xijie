@@ -1,5 +1,6 @@
 import {configuredTextModel,executeModel,modelApiKey,modelAccountAllowed,personModelProfile,ModelExecutionError} from '../../../runtime/model-execution.mjs'
 import {generateText} from 'ai'
+import {companionModel,type CompanionCredentials} from './managed-companion-model.js'
 import {createOpenAICompatible} from '@ai-sdk/openai-compatible'
 import {uuid} from './contracts.js'
 import type {MemoryContext,PersonContext,StorageContext} from './dependencies.js'
@@ -51,8 +52,10 @@ export function storyOutput(value:unknown,input:Pick<StoryInput,'mode'|'messages
  const lifeContinuity=v.lifeContinuity&&ongoingLifeCues(v.lifeContinuity,v.memory)
  return{text:v.text,decision:'event' as const,action:{requestQuote:'授权内的每日虚拟生活',summary:v.summary,memory:v.memory},...(lifeContinuity?{lifeContinuity}:{}),...(interestEnd?{interestEnd}:{})}
 }
-export function createStoryProvider(options:{fetch?:Parameters<typeof createOpenAICompatible>[0]['fetch']}={}):StoryProvider{
- const base=process.env.MODEL_BASE_URL?.trim(),key=modelApiKey(),models={branch:configuredTextModel('story_branch'),offline:configuredTextModel('offline_life')}
+export function createStoryProvider(options:{managed?:CompanionCredentials;fetch?:Parameters<typeof createOpenAICompatible>[0]['fetch']}={}):StoryProvider{
+ const managed=companionModel(options.managed,'offline_life')
+ const base=managed?managed.baseURL:process.env.MODEL_BASE_URL?.trim(),key=managed?managed.apiKey:modelApiKey(),
+  models=managed?{branch:undefined,offline:managed.model}:{branch:configuredTextModel('story_branch'),offline:configuredTextModel('offline_life')}
  
  const endpoint=base?new URL(base):undefined
  if(endpoint&&(endpoint.username||endpoint.password||endpoint.search||endpoint.hash||endpoint.protocol!=='https:'&&!(process.env.NODE_ENV!=='production'&&endpoint.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(endpoint.hostname))))throw new Error('Invalid MODEL_BASE_URL')
@@ -62,7 +65,9 @@ export function createStoryProvider(options:{fetch?:Parameters<typeof createOpen
   const denied=input.mode==='branch'?'STORY_BRANCH_PERMISSION_REQUIRED':'OFFLINE_LIFE_PERMISSION_REQUIRED'
   if(input.permission?.allowed!==true||input.permission.authorizationVersion<1||input.permission.authorizationVersion!==input.authorizationVersion)throw new GenerationError(denied,false,true)
   if(input.aiTextProcessing?.allowed!==true||input.aiTextProcessing.authorizationVersion<1||input.aiTextProcessing.authorizationVersion!==input.aiAuthorizationVersion)throw new GenerationError('AI_PERMISSION_REQUIRED',false,true)
-  if(!modelAccountAllowed(input.accountId)||!endpoint||endpoint.protocol!=='https:'||endpoint.hostname!=='api.openai.com'||endpoint.port||endpoint.pathname.replace(/\/$/,'')!=='/v1')throw new GenerationError(denied,false,true)
+  if(managed&&input.mode!=='offline')throw new GenerationError(denied,false,true)
+  managed?.check(input.accountId)
+  if((!managed&&(process.env.ELYNEAR_TEXT_POLICY_FILE!==undefined||!modelAccountAllowed(input.accountId)))||!endpoint||endpoint.protocol!=='https:'||endpoint.hostname!=='api.openai.com'||endpoint.port||endpoint.pathname.replace(/\/$/,'')!=='/v1')throw new GenerationError(denied,false,true)
   if(!sdk||!model)throw new GenerationError('MODEL_NOT_CONFIGURED',true)
   if(input.person.accountId!==input.accountId||input.person.status!=='active'||!uuid.test(input.person.id)||!uuid.test(input.scene.world.id)||!Number.isSafeInteger(input.scene.worldVersion)||input.scene.worldVersion<1||input.events.length>32||input.memories.length>8||input.messages.length>20||input.events.some(e=>!valid(e.summary,600)||!valid(e.memory,600))||input.messages.some(m=>!valid(m.text,4000)))throw new GenerationError('CONTEXT_REVOKED',false,true)
   const lifeContinuity=input.mode==='offline'?projectLifeContinuity(input.events,{worldId:input.scene.world.id,worldVersion:input.scene.worldVersion}):undefined
@@ -77,8 +82,13 @@ export function createStoryProvider(options:{fetch?:Parameters<typeof createOpen
       + '今天做别的事可以不提原来的疑问，它会留在背景里。今天若确实弄清或主动放下当前 openInterest，记述是什么让自己改观，并给 event 增加 interestEnd 对象：previousInterest 逐字复制 openInterest.evidence，outcome 填 resolved 或 released，evidence 从今天的 memory 原样摘出说明结局的最多120字。收尾时不要再写 interestQuote。若还有悬念且发生实质进展，interestQuote 可改为眼下这个更具体的疑问。'
     : ''
    const opportunityRules=opportunity?'possibleDirections 是本次未发生的创作机会，不代表事实或授权。结合此人的具体习惯和眼前条件，选一个做得通的方向、另想一件不同的小事，或返回 none。动作可以试坏、改变主意或收尾，无须每次悟出道理。previousEpisode.did 是上次做过的动作，alreadyRecorded 是已经记下的结果。沿着真正未完的问题可以走一步，不能把已知结论换个措辞再发现一次。changeOfActionRequired 为 true 时，今天必须换主要动作，若找不到合适的就返回 none。summary 请用今天实际做的主要动作开头。interestQuote 只可填包含明确仍待回答的问题、未完的愿望或尝试的原话，不要给已经观察到的结论加这个标记。':''
-   const result=await executeModel(input,'conversations',input.mode==='branch'?'story_branch':'offline_life',()=>generateText({model:sdk.chatModel(model),maxRetries:0,maxOutputTokens:4000,timeout:30000,abortSignal:input.signal,include:{responseBody:true},instructions:rules+mode+continuityRules+opportunityRules,messages:[{role:'user',content:JSON.stringify({...context,...(opportunity?{opportunity}:{})})}]}),{provider:'openai',model})
+   const result=await executeModel(input,'conversations',input.mode==='branch'?'story_branch':'offline_life',()=>{
+    managed?.check(input.accountId)
+    return generateText({model:sdk.chatModel(model),maxRetries:0,maxOutputTokens:4000,timeout:30000,abortSignal:input.signal,include:{responseBody:true},instructions:rules+mode+continuityRules+opportunityRules,messages:[{role:'user',content:JSON.stringify({...context,...(opportunity?{opportunity}:{})})}]})
+   },{provider:'openai',model})
+   managed?.check(input.accountId)
    if(input.signal.aborted)throw new GenerationError('MODEL_TIMEOUT',true)
+   if(result.finishReason!=='stop')throw new GenerationError('MODEL_INVALID_OUTPUT',true)
    let parsed:unknown;try{parsed=JSON.parse(result.text)}catch{throw new GenerationError('MODEL_INVALID_OUTPUT',true)}
    const output=storyOutput(input.mode==='offline'?groundedModelAnnotations(parsed):parsed,input),responseId=(result.response.body as {id?:unknown}|undefined)?.id
    if(!valid(responseId,300)||responseId!==result.response.id||!valid(result.response.modelId||model,200))throw new GenerationError('MODEL_INVALID_OUTPUT',true)

@@ -365,6 +365,16 @@ test('a direct boundary outranks remembered preferences, conversation style and 
   const quiet = await rules([turn('Just sit with me.')])
   assert.match(quiet, /对方想安静一会儿/u)
   assert.doesNotMatch(quiet, ask)
+  const limits = [turn('先别给我建议。'),turn('也别追问。',1),turn('嗯。',2,'persona')]
+  const view = await rules([...limits,turn('你就说我没错吧。',3)])
+  assert.match(view,/拒绝的劝解或建议/u)
+  assert.match(view,/对方不想被追问/u)
+  assert.match(view,/邀请你表达自己的想法.+不替没在场的人断定动机/u)
+  assert.doesNotMatch(view,ask)
+  assert.doesNotMatch(view,/你就说我没错吧/u)
+  const newDay = await rules([...limits,turn('今天有点犯难。',1440)])
+  assert.doesNotMatch(newDay,/拒绝的劝解或建议|对方不想被追问/u)
+  assert.match(newDay,/用户曾明确表达.+具体问题/u)
   const old = { ...memory, body: '我希望你先听我说完。', userPreference: 'listen' }
   const usual = await rules([turn('今天遇到点困难。')], [old])
   assert.match(usual, /用户曾明确表达.+倾诉时先听完/u)
@@ -424,6 +434,28 @@ test('only grounded interaction preferences influence text and withdrawal during
   assert.equal(wires.length,before)
 })
 
+test('the text-only path distinguishes a full elapsed day without exposing timestamps or counting quotes and persona guesses', async t => {
+  const {managed,request} = fixture(t)
+  let wire
+  const provider = createGenerationProvider({managed,fetch: async (_url,init) => {
+    wire = JSON.parse(init.body).messages
+    return output('Offline response.')
+  }})
+  async function rules(after) {
+    const messages = [turn('我明天去摄影比赛。'),turn('我猜是明早。',1,'persona'),turn('I might go next Friday.',2),
+      turn('说起那次摄影比赛。',after)]
+    const older = '上周还没报名。'
+    await provider.generate({...request(messages),privateTextOnly:true,verifyPrivateInputs:async()=>true,earlierPrivateMessages:[older]})
+    const [system,...history] = wire
+    assert.deepEqual(history.map(m=>m.content),[older,...messages.map(m=>m.text)])
+    for (const m of messages) assert.ok(!system.content.includes(m.text) && !system.content.includes(m.createdAt))
+    return system.content
+  }
+  assert.doesNotMatch(await rules(1439),/距今至少一整天/u)
+  assert.match(await rules(1440),/近期对话第1条消息距今至少一整天/u)
+  assert.match(await rules(1442),/近期对话第1、3条消息距今至少一整天.+不推断已有结果/u)
+})
+
 test('a returning user can receive at most one grounded invitation to continue a pending topic', async t => {
   const {managed,request}=fixture(t)
   const wires=[]
@@ -456,6 +488,18 @@ test('a returning user can receive at most one grounded invitation to continue a
     assert.equal(data.automaticMemories[0].daysSinceUserSaidThis,days)
     assert.ok(!prompt.includes(fact.sourceCreatedAt))
   }
+  // The edited relative date refers to the new statement. Revealing the
+  // original source time or nudging based on that old plan would be wrong.
+  const edit = {...fact,body:'用户还在等摄影比赛明天的通知。',evidence:'',userCorrectedAt:at(5*1440)}
+  for (const [after,expected] of [[65,undefined],[2*1440,2]]) {
+    const prompt = await sent([topic,reply,turn(back.text,5*1440+after)],{automaticMemories:[edit]})
+    const data = JSON.parse(prompt.slice(prompt.indexOf('{"name"')))
+    assert.equal(data.automaticMemories[0].daysSinceUserSaidThis,expected)
+    assert.equal(data.automaticMemories[0].correctedByUser,true)
+    assert.match(prompt,/相对日期从更正时算/u)
+    assert.doesNotMatch(prompt,marker)
+    assert.ok(!prompt.includes(edit.userCorrectedAt) && !prompt.includes(edit.sourceCreatedAt))
+  }
   for(const entries of [[],[{...fact,sourceId:randomUUID()}],[{...fact,sourceVersion:2}],
     [{...fact,body:'用户的摄影比赛已经结束了。'}]]) {
     assert.doesNotMatch(await sent(resumed,{automaticMemories:entries}),marker)
@@ -468,6 +512,10 @@ test('a returning user can receive at most one grounded invitation to continue a
     [topic,turn('摄影比赛有消息了吗？',1,'persona'),back],
     [topic,reply,turn('不提那件事了。',2),turn(back.text,485)],
     [topic,reply,turn('摄影比赛改期了。',2),turn(back.text,485)],
+    [topic,reply,turn('改期了。',2),turn(back.text,485)],
+    [topic,reply,turn('后来我没参加。',2),turn(back.text,485)],
+    [topic,reply,turn('It was postponed.',2),turn(back.text,485)],
+    [topic,reply,turn('上次的摄影比赛又延期了。',485)],
     [...resumed,turn('欢迎回来。',482,'persona'),turn(back.text,1000)],
     [{...topic,sourceDomain:'virtual_action'},reply,back],
     [turn('我还在等摄影比赛报名体检的结果。'),reply,back],

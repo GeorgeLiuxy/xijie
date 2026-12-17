@@ -5,6 +5,7 @@ import type { ConversationConfig } from './config.js'
 import { invalid, notFound, ConversationError, uuid } from './contracts.js'
 import type { ContextProvider } from './dependencies.js'
 import {EncounterStore} from './encounter-store.js'
+import {visibleLetterReply} from './letters.js'
 
 export type ExportScope = 'interaction_data' | 'account_data'
 type RightsContext = { requestId: string; accountId: string; kind: 'export' | 'delete_account'; scope: ExportScope; status: string; accountStatus: string; accountAccessVersion: number }
@@ -67,7 +68,7 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
     const capturedAt = (await db.query<{ at: Date }>('SELECT transaction_timestamp() AS at')).rows[0].at.toISOString()
     const estimated = (await db.query<{ bytes: string }>(`SELECT COALESCE(sum(octet_length(to_jsonb(m)::text)+octet_length(COALESCE(j.world_context_ref::text,''))),0) AS bytes FROM messages m JOIN conversations c ON c.account_id=m.account_id AND c.id=m.conversation_id LEFT JOIN generation_jobs j ON m.author_kind='persona' AND j.account_id=m.account_id AND j.id=m.generation_job_id WHERE m.account_id=$1 AND c.person_id=ANY($2::uuid[]) AND m.removed_at IS NULL`, [accountId, visible])).rows[0].bytes
     if (Number(estimated) > LIMIT) throw new ConversationError(413, 'EXPORT_TOO_LARGE', 'The export exceeds the supported size.')
-    const letterEstimate=(await db.query<{bytes:string}>(`SELECT COALESCE(sum(octet_length(to_jsonb(l)::text)+COALESCE(octet_length(to_jsonb(j)::text),0)+COALESCE(octet_length(to_jsonb(r)::text),0)),0)::text AS bytes FROM letters l LEFT JOIN letter_reply_jobs j ON j.account_id=l.account_id AND j.letter_id=l.id LEFT JOIN letter_replies r ON r.account_id=l.account_id AND r.letter_id=l.id WHERE l.account_id=$1 AND l.person_id=ANY($2::uuid[]) AND l.removed_at IS NULL`,[accountId,visible])).rows[0].bytes
+    const letterEstimate=(await db.query<{bytes:string}>(`SELECT COALESCE(sum(octet_length(to_jsonb(l)::text)+COALESCE(octet_length(to_jsonb(j)::text),0)+COALESCE(octet_length(to_jsonb(r)::text),0)),0)::text AS bytes FROM letters l LEFT JOIN letter_reply_jobs j ON j.account_id=l.account_id AND j.letter_id=l.id LEFT JOIN letter_replies r ON r.account_id=l.account_id AND r.letter_id=l.id AND ${visibleLetterReply} WHERE l.account_id=$1 AND l.person_id=ANY($2::uuid[]) AND l.removed_at IS NULL`,[accountId,visible])).rows[0].bytes
     if(Number(estimated)+Number(letterEstimate)>LIMIT)throw new ConversationError(413,'EXPORT_TOO_LARGE','The export exceeds the supported size.')
     const gatherEstimate=(await db.query<{bytes:string}>(`SELECT COALESCE(sum(octet_length(to_jsonb(t)::text)),0)::text AS bytes FROM(SELECT to_jsonb(j) AS value FROM gather_reply_jobs j WHERE account_id=$1 UNION ALL SELECT to_jsonb(p) FROM gather_reply_participants p WHERE account_id=$1 UNION ALL SELECT to_jsonb(s) FROM gather_reply_slots s WHERE account_id=$1 UNION ALL SELECT to_jsonb(m) FROM messages m WHERE account_id=$1 AND conversation_kind='gather' AND removed_at IS NULL)t`,[accountId])).rows[0].bytes
     if(Number(estimated)+Number(letterEstimate)+Number(gatherEstimate)>LIMIT)throw new ConversationError(413,'EXPORT_TOO_LARGE','The export exceeds the supported size.')
@@ -90,7 +91,7 @@ export async function exportConversations(pool: Pool, dependencies: ContextProvi
     const messages=messageRows.map(({virtualWorld,...message})=>virtualWorld?{...message,virtualWorld}:message)
     const letters=(await db.query('SELECT * FROM letters WHERE account_id=$1 AND person_id=ANY($2::uuid[]) AND removed_at IS NULL ORDER BY id',[accountId,visible])).rows
     const letterIds=letters.map(row=>row.id)
-    const letterReplies=(await db.query('SELECT *,sequence::text FROM letter_replies WHERE account_id=$1 AND letter_id=ANY($2::uuid[]) ORDER BY id',[accountId,letterIds])).rows
+    const letterReplies=(await db.query(`SELECT r.*,r.sequence::text FROM letter_replies r WHERE r.account_id=$1 AND r.letter_id=ANY($2::uuid[]) AND ${visibleLetterReply} ORDER BY r.id`,[accountId,letterIds])).rows
     const letterReplyJobs=(await db.query('SELECT * FROM letter_reply_jobs WHERE account_id=$1 AND letter_id=ANY($2::uuid[]) ORDER BY id',[accountId,letterIds])).rows
     const letterReadCursors=(await db.query('SELECT *,last_sequence::text,last_read_sequence::text FROM letter_read_cursors WHERE account_id=$1 AND person_id=ANY($2::uuid[]) ORDER BY person_id',[accountId,visible])).rows
     const gatherReplyJobs=(await db.query('SELECT * FROM gather_reply_jobs WHERE account_id=$1 ORDER BY id',[accountId])).rows

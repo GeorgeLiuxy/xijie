@@ -18,6 +18,7 @@ export type Memory = {
 export type Gift = string
 export type Story = { id: number; title: string; text: string[]; imagined?: boolean }
 export type Letter = { id: number; date: string; text: string; wantReply?: boolean; replyAt?: number; reply?: string; replyNew?: boolean
+  serverReplyId?: string; replyCreatedAt?: number
   sourceMemory?: { id: string; version: number }
   serverId?: string; serverVersion?: number; timeZone?: string; replyState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'canceled'; replyFailure?: { code: string; retryable: boolean } }
 

@@ -12,6 +12,7 @@ import { eraseInput, erasePeople, exportPeople, rightsContext, rightsQuery, righ
 import {AutomaticSourceStore,automaticEventQuery,emptyAutomaticBody} from './automatic-sources.js'
 import {bindPhotos,photoRefs} from './photos.js'
 import {ReminderStore,reminderInput} from './reminders.js'
+import { readSnapshot, snapshotInput, writeSnapshot } from './keepsakes.js'
 import {bindVoice,voiceRefs} from './voices.js'
 
 const CONFIG = Symbol('PeopleConfig')
@@ -271,6 +272,25 @@ class PeopleController {
     if(!request.get('X-Xijie-Expected-Session')||Object.keys(request.query).length)throw invalid()
     const {session:s,key}=await this.writer(request,response,false)
     return single(response,await new ReminderStore(this.store.pool).update(s.accountId,identifier(id),s.storyStorage,key,expectedVersion(request),reminderInput(body)))
+  }
+
+  @Get('person-reminders/keepsakes')
+  async keepsakes(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    if (!this.config.keepsakeSync) throw notFound()
+    if (!request.get('X-Xijie-Expected-Session')) throw invalid()
+    const session = await this.session(request, response)
+    return single(response, { ...await readSnapshot(this.store.pool, session.accountId), canSave: session.storyStorage.allowed })
+  }
+
+  @Put('person-reminders/keepsakes')
+  async saveKeepsakes(@Req() request: Request, @Res({ passthrough: true }) response: Response, @Body() body: unknown) {
+    if (!this.config.keepsakeSync) throw notFound()
+    if (!request.get('X-Xijie-Expected-Session')) throw invalid()
+    const snapshot = snapshotInput(body)
+    // Revoking story storage must not prevent deletion of an existing copy.
+    const { session, key } = await this.writer(request, response, !!(snapshot.custom.length || snapshot.bookmarks.length))
+    const saved = await writeSnapshot(this.store.pool, session.accountId, key, expectedVersion(request), snapshot)
+    return single(response, { ...saved, canSave: session.storyStorage.allowed })
   }
 
   @Get('person-reminders')

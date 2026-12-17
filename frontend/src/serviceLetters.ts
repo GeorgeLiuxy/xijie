@@ -13,13 +13,15 @@ export type LetterDTO = {
 }
 export type LetterInput = { clientLetterId: string; body: string; replyMode: LetterDTO['replyMode']; timeZone?: string; sourceMemory?: LetterMemoryRef }
 export type LetterIntent = { key: string; body: LetterInput }
+type LetterDelivery = { key: string; result: Promise<LetterDTO> }
 export type LetterContext = { accountId: string; sessionId: string; personId: string; onUnauthorized: () => void; updates?: import('./conversationEvents').ChatEvents }
-export type LetterSnapshot = { status: 'loading' | 'ready' | 'error'; records: LetterDTO[]; error?: string; readError?: string }
+export type LetterSnapshot = { status: 'loading' | 'ready' | 'error'; records: LetterDTO[]; error?: string; readError?: string; replyAvailable?: boolean }
 export type LetterService = {
   snapshot: LetterSnapshot
   draft: () => LetterDraft
   saveDraft: (draft: LetterDraft) => void
   pending: () => LetterIntent | undefined
+  inFlight: () => LetterDelivery | undefined
   send: (draft: LetterDraft) => Promise<LetterDTO>
   refresh: (force?: boolean) => Promise<void>
   markRead: (snapshot: LetterSnapshot, seenReplyIds?: ReadonlySet<string>) => Promise<void>
@@ -54,7 +56,8 @@ export function validateLetter(value: LetterDTO, personId: string): LetterDTO {
     || value.replyJobId !== undefined && !uuid.test(value.replyJobId)
     || value.replyJobState !== undefined && !['queued','running','succeeded','failed','blocked','canceled'].includes(value.replyJobState)
     || value.failure !== undefined && (typeof value.failure.code !== 'string' || typeof value.failure.retryable !== 'boolean')
-    || value.reply !== undefined && (!uuid.test(value.reply.id) || !text(value.reply.body, 4000) || !/^[1-9]\d*$/.test(value.reply.sequence) || !instant(value.reply.createdAt) || value.reply.aiGenerated !== true)
+    || value.reply !== undefined && (!uuid.test(value.reply.id) || value.reply.id === value.id || value.reply.id === value.replyJobId ||
+      !text(value.reply.body, 4000) || !/^[1-9]\d*$/.test(value.reply.sequence) || !instant(value.reply.createdAt) || value.reply.aiGenerated !== true)
     || value.replyMode === 'none' && (!!value.reply || !!value.replyJobId || !!value.replyJobState || value.unread)
     || value.unread && !value.reply || value.replyJobState === 'succeeded' && !value.reply) throw invalid()
   return value
@@ -62,11 +65,14 @@ export function validateLetter(value: LetterDTO, personId: string): LetterDTO {
 const defaultDraft = (wantReply: boolean): LetterDraft => ({ text: '', wantReply, when: 'morning' })
 const validDraft = (value: LetterDraft) => value && typeof value.text === 'string' && typeof value.wantReply === 'boolean' && ['morning','now'].includes(value.when) && validRef(value.sourceMemory)
 const fromIntent = (value: LetterIntent): LetterDraft => ({ text: value.body.body, wantReply: value.body.replyMode !== 'none', when: value.body.replyMode === 'now' ? 'now' : 'morning', ...(value.body.sourceMemory ? { sourceMemory: { ...value.body.sourceMemory } } : {}) })
+const sameDraft = (draft: LetterDraft, input: LetterInput) =>
+  draft.text.trim() === input.body && sameRef(draft.sourceMemory, input.sourceMemory) &&
+  draft.wantReply === (input.replyMode !== 'none') && (!draft.wantReply || draft.when === (input.replyMode === 'now' ? 'now' : 'morning'))
 const code = (error: unknown) => error instanceof LetterError ? error.code : 'LETTER_REQUEST_FAILED'
 
 /** Requests are session-fenced; drafts and the last confirmed reply choice are scoped to the account and person. */
 export function createLetterService(context: LetterContext, onSnapshot: (value: LetterSnapshot) => void, isCurrent: () => boolean = () => true): LetterService {
-  let active = true, authority = 0, reading = 0, readRunning: Promise<void> | undefined, sending = false, acknowledging = false
+  let active = true, authority = 0, reading = 0, readRunning: Promise<void> | undefined, sending: LetterDelivery | undefined, acknowledging = false
   let snapshot: LetterSnapshot = { status: 'loading', records: [] }, intent: LetterIntent | undefined, draft: LetterDraft | undefined
   let lastSentWantsReply = true
   let readIntent: { key: string; throughReplyId: string } | undefined
@@ -86,7 +92,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
     if (read && uuid.test(read.key) && uuid.test(read.throughReplyId)) readIntent = read
   } catch { /* A malformed browser record cannot establish a server resource. */ }
   function emit(value: LetterSnapshot) { if (live()) { snapshot = value; onSnapshot(value) } }
-  async function request<T>(path: string, revision: number, init?: RequestInit, external?: AbortController): Promise<{ data: T; meta?: { nextCursor?: string | null } }> {
+  async function request<T>(path: string, revision: number, init?: RequestInit, external?: AbortController): Promise<{ data: T; meta?: { nextCursor?: string | null; replyAvailable?: boolean } }> {
     check(revision)
     const controller = external ?? new AbortController(); requests.add(controller)
     const timer = setTimeout(() => controller.abort(), 15000)
@@ -125,7 +131,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
             records.push(value)
           }
           cursor = result.meta.nextCursor
-          if (!cursor) return records
+          if (!cursor) return { records, replyAvailable: typeof result.meta.replyAvailable === 'boolean' ? result.meta.replyAvailable : undefined }
           if (cursors.has(cursor)) throw invalid(); cursors.add(cursor)
         }
         throw new LetterError(413, 'LETTER_HISTORY_TOO_LARGE')
@@ -142,10 +148,10 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
     const run = async () => {
       emit({ ...snapshot, status: 'loading', error: undefined })
       try {
-        const records = await completeList(revision, controller); check(revision)
+        const { records, replyAvailable } = await completeList(revision, controller); check(revision)
         if (version === reading) {
           if (records[0]) lastSentWantsReply = records[0].replyMode !== 'none'
-          emit({ status: 'ready', records })
+          emit({ status: 'ready', records, ...(replyAvailable === undefined ? {} : { replyAvailable }) })
         }
       } catch (error) {
         if (live() && revision === authority && version === reading) emit({ status: 'error', records: [], error: code(error) })
@@ -155,7 +161,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   }
   const service: LetterService = {
     get snapshot() { return snapshot },
-    draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(lastSentWantsReply),
+    draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(snapshot.replyAvailable !== false && lastSentWantsReply),
     saveDraft(value) {
       check()
       if (intent || sending || !validDraft(value)) return
@@ -163,35 +169,44 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
       remember('.draft', value.text ? draft : undefined)
     },
     pending: () => intent,
+    inFlight: () => live() && sending?.key === intent?.key ? sending : undefined,
     async send(value) {
       check(); if (sending) throw new LetterError(409, 'REQUEST_IN_PROGRESS')
       const revision = authority
       if (!intent) {
         if (!validDraft(value) || !text(value.text.trim(), 10000)) throw new LetterError(400, 'INVALID_ARGUMENT')
+        if (value.wantReply && snapshot.replyAvailable === false) throw new LetterError(409, 'MODEL_EXECUTION_UNAVAILABLE')
         const replyMode = !value.wantReply ? 'none' : value.when === 'now' ? 'now' : 'next_morning'
         const clientLetterId = crypto.randomUUID()
         intent = { key: clientLetterId, body: { clientLetterId, body: value.text.trim(), replyMode,
           ...(replyMode === 'next_morning' ? { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}), ...(value.sourceMemory ? { sourceMemory: { ...value.sourceMemory } } : {}) } }
         remember('.intent', intent)
       }
-      const submitted = intent; sending = true
-      try {
+      const submitted = intent
+      const deliver = async () => {
         const saved = validateLetter((await request<LetterDTO>(root, revision, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submitted.key }, body: JSON.stringify(submitted.body) })).data, context.personId)
         check(revision)
         if (saved.clientLetterId !== submitted.body.clientLetterId || saved.body !== submitted.body.body || saved.replyMode !== submitted.body.replyMode || !sameRef(saved.sourceMemory, submitted.body.sourceMemory) || canonicalZone(saved.timeZone) !== canonicalZone(submitted.body.timeZone)) throw invalid()
         lastSentWantsReply = saved.replyMode !== 'none'
         remember('.wantReply', lastSentWantsReply)
         intent = undefined; remember('.intent')
-        if (draft && draft.text.trim() === submitted.body.body && sameRef(draft.sourceMemory, submitted.body.sourceMemory) && draft.wantReply === lastSentWantsReply && (!draft.wantReply || draft.when === (submitted.body.replyMode === 'now' ? 'now' : 'morning'))) { draft = undefined; remember('.draft') }
+        if (draft && sameDraft(draft, submitted.body)) { draft = undefined; remember('.draft') }
         void refresh(true)
         return saved
-      } catch (error) {
+      }
+      // A composer may close and reopen while the original POST is active.
+      // Expose only its validated result. A restored intent alone is a retry.
+      sending = { key: submitted.key, result: deliver() }
+      try { return await sending.result } catch (error) {
         if (live() && revision === authority && error instanceof LetterError) {
-          if (error.status === 409 && error.code === 'LETTER_MEMORY_SOURCE_CHANGED') { draft = fromIntent(submitted); remember('.draft', draft); intent = undefined; remember('.intent') }
+          if (error.status === 409 && ['LETTER_MEMORY_SOURCE_CHANGED','MODEL_EXECUTION_UNAVAILABLE'].includes(error.code)) {
+            if (!draft) { draft = fromIntent(submitted); remember('.draft', draft) }
+            intent = undefined; remember('.intent')
+          }
           if (error.code === 'INVALID_ARGUMENT') { intent = undefined; remember('.intent') }
         }
         throw error
-      } finally { sending = false }
+      } finally { sending = undefined }
     },
     refresh,
     async markRead(shown, seenReplyIds) {
@@ -233,6 +248,7 @@ export function letterMessage(error: unknown, zh: boolean, mode: 'send' | 'read'
     if (value === 'NOT_FOUND') return zh ? '这位人物或信匣已无法打开，请返回后重新选择。' : 'This person or letterbox is unavailable. Go back and choose again.'
     return zh ? '信匣暂时没能打开，请稍后再试。' : 'The letterbox could not be opened. Try again shortly.'
   }
+  if (value === 'MODEL_EXECUTION_UNAVAILABLE') return zh ? '暂时收不到回信，信还在草稿里。可以稍后再寄，也可以关掉回信，只保存到信匣。' : 'Replies are unavailable. Your draft is here. Try again later or turn off replies to save it to your letterbox.'
   if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED' || value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请在「我 → 隐私与 AI 说明」查看「书信保存」和「书信回信」。' : 'Your letter is kept. Check Letter storage and Letter replies in Me → Privacy & AI.'
   if (value === 'LETTER_MEMORY_SOURCE_CHANGED') return zh ? '这段珍藏已变更或无法打开。信的内容已保留，可以重新选择原文或移除关联后再封存。' : 'This memory has changed or is unavailable. Your letter is kept. Choose the original again or remove the link before sealing.'
   if (value === 'INVALID_ARGUMENT') return zh ? '请检查信的内容（最多一万字）和送达时间，再试一次。' : 'Check the letter text (up to 10,000 characters) and delivery time, then try again.'
@@ -244,6 +260,7 @@ export function letterMessage(error: unknown, zh: boolean, mode: 'send' | 'read'
 export function letterView(value: LetterDTO, id: number, lang: Lang): Letter {
   return { id, serverId: value.id, serverVersion: value.version, date: fmtDate(lang, new Date(value.createdAt)), text: value.body,
     wantReply: value.replyMode !== 'none', replyAt: value.replyAt ? Date.parse(value.replyAt) : undefined, reply: value.reply?.body, replyNew: value.unread,
+    ...(value.reply ? {serverReplyId:value.reply.id,replyCreatedAt:Date.parse(value.reply.createdAt)} : {}),
     replyState: value.replyJobState, replyFailure: value.failure, timeZone: value.timeZone, ...(value.sourceMemory ? { sourceMemory: value.sourceMemory } : {}) }
 }
 export function useServiceLetters(context?: LetterContext) {
@@ -268,7 +285,8 @@ export function useServiceLetters(context?: LetterContext) {
     })
     refresh(); const timer = window.setInterval(() => { if (!context?.updates?.connected) refresh() }, 5000)
     window.addEventListener('online', refresh); window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', changed); document.addEventListener('visibilitychange', refresh)
-    return () => { stop?.(); if (trailing) window.clearTimeout(trailing); service.dispose(); window.clearInterval(timer); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
+    window.addEventListener('xijie:reported-message-hidden', changed)
+    return () => { stop?.(); if (trailing) window.clearTimeout(trailing); service.dispose(); window.clearInterval(timer); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); window.removeEventListener('xijie:reported-message-hidden', changed); document.removeEventListener('visibilitychange', refresh) }
   }, [service, context?.updates])
   const snapshot = view.key === key ? view.snapshot : { status: 'loading' as const, records: [] }
   return { service, snapshot, letters: (lang: Lang) => snapshot.records.map(value => {

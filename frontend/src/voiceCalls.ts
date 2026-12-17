@@ -9,7 +9,7 @@ class VoiceRequestError extends Error{constructor(readonly status:number,readonl
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i
 const terminal=(call:VoiceCall)=>['ended','failed','expired'].includes(call.state)
 const storageKey=(c:VoiceCallContext)=>'xijie.voice-call.intent.v1.'+c.accountId+'.'+c.sessionId+'.'+c.personId
-function intent(c:VoiceCallContext):Intent{try{const value=JSON.parse(sessionStorage.getItem(storageKey(c))??'null');if(value?.accountId===c.accountId&&value.sessionId===c.sessionId&&value.personId===c.personId&&['ensureKey','createKey','grantKey','endKey'].every(k=>uuid.test(value[k]))&&(!value.callId||uuid.test(value.callId)))return value}catch{}return{accountId:c.accountId,sessionId:c.sessionId,personId:c.personId,ensureKey:crypto.randomUUID(),createKey:crypto.randomUUID(),grantKey:crypto.randomUUID(),endKey:crypto.randomUUID()}}
+function intent(c:VoiceCallContext):Intent{try{const value=JSON.parse(sessionStorage.getItem(storageKey(c))??'null');if(value?.accountId===c.accountId&&value.sessionId===c.sessionId&&value.personId===c.personId&&['ensureKey','createKey','grantKey','endKey'].every(k=>uuid.test(value[k]))&&(!value.conversationId||uuid.test(value.conversationId))&&(!value.callId||uuid.test(value.callId)&&uuid.test(value.conversationId)))return value}catch{}return{accountId:c.accountId,sessionId:c.sessionId,personId:c.personId,ensureKey:crypto.randomUUID(),createKey:crypto.randomUUID(),grantKey:crypto.randomUUID(),endKey:crypto.randomUUID()}}
 function remember(c:VoiceCallContext,value?:Intent){try{if(value)sessionStorage.setItem(storageKey(c),JSON.stringify(value));else sessionStorage.removeItem(storageKey(c))}catch{}}
 function validCall(v:VoiceCall){return!!v&&uuid.test(v.id)&&uuid.test(v.conversationId)&&uuid.test(v.personId)&&v.mode==='voice'&&['marin','coral','cedar'].includes(v.voice)&&['created','connecting','connected','ending','ended','failed','expired'].includes(v.state)&&Number.isInteger(v.version)&&v.version>0&&Number.isFinite(Date.parse(v.createdAt))&&Number.isFinite(Date.parse(v.expiresAt))&&(v.startedAt===null||Number.isFinite(Date.parse(v.startedAt)))&&(v.endedAt===null||v.startedAt!==null&&Number.isFinite(Date.parse(v.endedAt)))&&(v.durationSeconds===null||v.startedAt!==null&&v.endedAt!==null&&v.durationSeconds===Math.floor((Date.parse(v.endedAt)-Date.parse(v.startedAt))/1000))}
 async function request<T>(c:VoiceCallContext,path:string,signal:AbortSignal,init:RequestInit={},envelope=false):Promise<T>{
@@ -20,15 +20,55 @@ async function request<T>(c:VoiceCallContext,path:string,signal:AbortSignal,init
  if(!response.ok){if(response.status===401)c.onUnauthorized();throw new VoiceRequestError(response.status,body?.error?.code??'VOICE_UNAVAILABLE')}
  if(body?.data===undefined)throw new VoiceRequestError(502,'INVALID_RESPONSE');return(envelope?body:body.data) as T
 }
+export type VoiceCapability = {voice:'ready';maxSeconds:number} | {voice:'permission'|'unavailable'|'unsupported'}
+export async function readVoiceCapability(service:VoiceCallContext,signal:AbortSignal):Promise<VoiceCapability>{
+ const data=await request<{voice:string;video:string;maxSeconds?:number}>(service,'/v1/call-sessions/capabilities',signal).catch(error=>{
+  // Older conversations servers route this GET through the UUID-only lookup.
+  if(error instanceof VoiceRequestError&&([404,405].includes(error.status)||error.status===400&&error.code==='INVALID_ARGUMENT'))return {voice:'unavailable',video:'unavailable',maxSeconds:undefined}
+  throw error
+ })
+ if(data?.video!=='unavailable'||!['ready','permission','unavailable'].includes(data.voice))throw new VoiceRequestError(502,'INVALID_RESPONSE')
+ if(data.voice==='unavailable')return {voice:'unavailable'}
+ if(!globalThis.isSecureContext||typeof navigator.mediaDevices?.getUserMedia!=='function'||typeof AudioContext!=='function'||typeof AudioWorkletNode!=='function'||typeof WebSocket!=='function')return {voice:'unsupported'}
+ if(data.voice==='permission')return {voice:'permission'}
+ const limit=data.maxSeconds
+ if(typeof limit!=='number'||!Number.isInteger(limit)||limit<1||limit>120)throw new VoiceRequestError(502,'INVALID_RESPONSE')
+ return {voice:'ready',maxSeconds:limit}
+}
 const captureCode=`class VoiceCapture extends AudioWorkletProcessor{constructor(){super();this.phase=0;this.buffer=[]}process(inputs){const channel=inputs[0]&&inputs[0][0];if(channel){const step=sampleRate/24000;for(let i=0;i<channel.length;i++){this.phase+=1;if(this.phase>=step){this.phase-=step;this.buffer.push(Math.max(-1,Math.min(1,channel[i])));if(this.buffer.length===2400){const bytes=new ArrayBuffer(4800),view=new DataView(bytes);for(let j=0;j<this.buffer.length;j++)view.setInt16(j*2,Math.round(this.buffer[j]*32767),true);this.port.postMessage(bytes,[bytes]);this.buffer=[]}}}}return true}}registerProcessor('xijie-voice-capture',VoiceCapture)`
 
 export function useVoiceCall(service:VoiceCallContext|undefined){
  const {lang}=useI18n(),zh=isZh(lang),[call,setCall]=useState<VoiceCall>(),[phase,setPhase]=useState<'primer'|'connecting'|'listening'|'thinking'|'replying'>('primer'),[error,setError]=useState(''),[caption,setCaption]=useState(''),[muted,setMutedState]=useState(false),[loud,setLoudState]=useState(true),[seconds,setSeconds]=useState(0),[busy,setBusy]=useState(false)
  const lifetime=useRef<AbortController|null>(null),socket=useRef<WebSocket|null>(null),microphone=useRef<MediaStream|null>(null),audio=useRef<AudioContext|null>(null),gain=useRef<GainNode|null>(null),processor=useRef<AudioWorkletNode|null>(null),sources=useRef(new Set<AudioBufferSourceNode>()),playAt=useRef(0),mutedRef=useRef(false),current=useRef<Intent|undefined>(undefined),record=useRef<VoiceCall|undefined>(undefined),captionId=useRef(''),working=useRef(false),scope=useRef(service);scope.current=service
- const revision=useRef(0)
+ const revision=useRef(0),dial=useRef<AbortController|null>(null),connectTimer=useRef<number|undefined>(undefined)
  const key=service?storageKey(service):''
  const clearPlayback=()=>{for(const source of sources.current){try{source.stop()}catch{}}sources.current.clear();playAt.current=0}
- const stopMedia=()=>{microphone.current?.getTracks().forEach(track=>track.stop());microphone.current=null;processor.current?.disconnect();processor.current=null;clearPlayback();if(audio.current)void audio.current.close().catch(()=>{});audio.current=null;gain.current=null;socket.current?.close(1000);socket.current=null}
+ const stopMedia=()=>{
+  dial.current?.abort();dial.current=null;working.current=false
+  if(connectTimer.current!==undefined)window.clearTimeout(connectTimer.current)
+  connectTimer.current=undefined
+  microphone.current?.getTracks().forEach(track=>{track.onended=null;track.stop()});microphone.current=null
+  if(processor.current){processor.current.port.onmessage=null;processor.current.disconnect();processor.current=null}
+  clearPlayback();if(audio.current)void audio.current.close().catch(()=>{});audio.current=null;gain.current=null
+  const ws=socket.current;socket.current=null
+  if(ws){ws.onmessage=ws.onerror=ws.onclose=null;ws.close(1000)}
+ }
+ // End on the original session only, even during navigation. A lost response is
+ // reconciled by the existing idempotent intent and server expiry on re-entry.
+ const release=()=>{
+  stopMedia()
+  const saved=current.current,prior=record.current
+  if(!service||!saved?.callId||!prior||terminal(prior))return
+  current.current=undefined;record.current=undefined
+  void fetch('/v1/call-sessions/'+saved.callId+'/end',{method:'POST',credentials:'same-origin',keepalive:true,redirect:'error',headers:{'Content-Type':'application/json','X-Xijie-Expected-Session':service.sessionId,'Idempotency-Key':saved.endKey},body:'{}'}).then(async response=>{
+   if(!response.ok)return
+   const value=(await response.json())?.data
+   if(validCall(value)&&value.id===saved.callId&&value.conversationId===prior.conversationId&&value.personId===service.personId&&(terminal(value)||value.state==='ending')){
+    if(intent(service).callId===saved.callId)remember(service)
+    window.dispatchEvent(new CustomEvent('xijie:call-records-changed',{detail:{conversationId:prior.conversationId}}))
+   }
+  }).catch(()=>{})
+ }
  const message=(problem:unknown)=>{
   if(problem instanceof DOMException&&problem.name==='NotAllowedError')return zh?'没有开启麦克风。请在设备设置中允许西界使用麦克风，再试一次。':'Microphone access is off. Allow Elynear to use it in your device settings, then retry.'
   if(problem instanceof DOMException&&['NotFoundError','NotReadableError'].includes(problem.name))return zh?'暂时无法使用麦克风，可以先发文字消息。':'The microphone is unavailable. You can send a text message instead.'
@@ -39,52 +79,129 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
   }
   return zh?'通话暂时未能完成，请再试一次。':'The call could not complete. Please try again.'
  }
- function accept(value:VoiceCall){if(!service||!validCall(value)||value.personId!==service.personId||current.current?.callId&&value.id!==current.current.callId)throw new VoiceRequestError(502,'INVALID_RESPONSE');record.current=value;setCall(value);if(terminal(value)){stopMedia();setBusy(false);setPhase('primer');remember(service);window.dispatchEvent(new CustomEvent('xijie:call-records-changed',{detail:{conversationId:value.conversationId}}))}}
+ function accept(value:VoiceCall){
+  if(!service||!validCall(value)||value.personId!==service.personId||
+   current.current?.conversationId&&value.conversationId!==current.current.conversationId||
+   current.current?.callId&&value.id!==current.current.callId)throw new VoiceRequestError(502,'INVALID_RESPONSE')
+  if(record.current?.id===value.id&&record.current.version>value.version)return
+  record.current=value;setCall(value)
+  if(terminal(value)){
+   if(value.state!=='ended')setError(message(null))
+   stopMedia();setBusy(false);setPhase('primer');setCaption('');remember(service)
+   window.dispatchEvent(new CustomEvent('xijie:call-records-changed',{detail:{conversationId:value.conversationId}}))
+  }
+ }
  useEffect(()=>{
   revision.current++;const controller=new AbortController();lifetime.current=controller;current.current=service?intent(service):undefined;record.current=undefined;setCall(undefined);setPhase('primer');setCaption('');setError('');setMutedState(false);mutedRef.current=false;setSeconds(0);working.current=false;setBusy(false)
   let polling=false
-  const read=async()=>{if(!service||!current.current?.callId||polling||controller.signal.aborted)return;polling=true;try{const wanted=current.current.callId,value=await request<VoiceCall>(service,'/v1/call-sessions/'+wanted,controller.signal);if(!controller.signal.aborted&&current.current?.callId===wanted){if(terminal(value)&&!record.current){remember(service);current.current=undefined;setCall(undefined)}else accept(value)}}catch(e){if(!controller.signal.aborted){setError(message(e));if(e instanceof VoiceRequestError&&[401,403,404].includes(e.status)){stopMedia();setPhase('primer')}}}finally{polling=false}}
-  void read();const timer=window.setInterval(()=>{void read()},1500)
-  const erased=(event:Event)=>{if((event as CustomEvent<{accountId?:string}>).detail?.accountId===service?.accountId){stopMedia();remember(service!);controller.abort()}}
+  const terminalRecord=()=>!!record.current&&terminal(record.current)
+  const read=async()=>{
+   // The live socket carries authoritative state. Only reconcile an interrupted
+   // intent here, never poll during a healthy call or revive an abandoned one.
+   const wanted=current.current?.callId,version=revision.current
+   if(!service||!wanted||polling||controller.signal.aborted||terminalRecord()||dial.current)return
+   const currentRead=()=>!controller.signal.aborted&&version===revision.current&&current.current?.callId===wanted
+   polling=true
+   try{
+    const value=await request<VoiceCall>(service,'/v1/call-sessions/'+wanted,controller.signal)
+    if(!currentRead())return
+    if(validCall(value)&&value.id===wanted&&value.personId===service.personId&&terminal(value)&&!record.current){
+     remember(service);current.current=undefined;setCall(undefined)
+    }else accept(value)
+   }catch(e){
+    if(currentRead()&&e instanceof VoiceRequestError&&[401,403,404].includes(e.status)){
+     setError(message(e));release();remember(service);current.current=undefined;setBusy(false);setPhase('primer')
+    }
+   }finally{polling=false}
+  }
+  void read();const timer=window.setInterval(()=>{void read()},3000)
+  const suspend=()=>{
+   if(!service||!dial.current)return
+   release();setBusy(false);setPhase('primer');setCall(undefined);setCaption('')
+   setError(zh?'已停止通话并关闭麦克风。准备好后可以重新连接。':'The call and microphone have stopped. Reconnect when ready.')
+  }
+  const hidden=()=>{if(document.visibilityState==='hidden')suspend()}
+  const erased=(event:Event)=>{if(service&&(event as CustomEvent<{accountId?:string}>).detail?.accountId===service.accountId){suspend();remember(service);controller.abort()}}
   window.addEventListener('xijie:private-drafts-erased',erased)
-  return()=>{controller.abort();window.clearInterval(timer);window.removeEventListener('xijie:private-drafts-erased',erased);stopMedia();const saved=current.current,prior=record.current;if(service&&saved?.callId&&prior&&!terminal(prior)){void fetch('/v1/call-sessions/'+saved.callId+'/end',{method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json','X-Xijie-Expected-Session':service.sessionId,'Idempotency-Key':saved.endKey},body:'{}'}).catch(()=>{})}}
+  window.addEventListener('offline',suspend)
+  window.addEventListener('pagehide',suspend)
+  document.addEventListener('visibilitychange',hidden)
+  return()=>{
+   controller.abort();window.clearInterval(timer)
+   window.removeEventListener('xijie:private-drafts-erased',erased)
+   window.removeEventListener('offline',suspend)
+   window.removeEventListener('pagehide',suspend)
+   document.removeEventListener('visibilitychange',hidden)
+   release()
+  }
  },[key])
  useEffect(()=>{if(!call?.startedAt||terminal(call)){setSeconds(call?.durationSeconds??0);return}const update=()=>setSeconds(Math.max(0,Math.min(call.maxSeconds,Math.floor((Date.now()-Date.parse(call.startedAt!))/1000))));update();const timer=window.setInterval(update,1000);return()=>window.clearInterval(timer)},[call?.id,call?.startedAt,call?.state,call?.durationSeconds])
  async function start(){
-  if(!service||working.current||!lifetime.current||lifetime.current.signal.aborted)return
-  working.current=true;setBusy(true);setError('');setCaption('');const attemptRevision=revision.current,signal=lifetime.current.signal,live=()=>!signal.aborted&&scope.current?.sessionId===service.sessionId&&scope.current?.personId===service.personId
+  if(!service||working.current||dial.current||!lifetime.current||lifetime.current.signal.aborted||document.visibilityState==='hidden')return
+  const attemptRevision=++revision.current,attempt=new AbortController()
+  dial.current=attempt;working.current=true;setBusy(true);setError('');setCaption('')
+  const signal=AbortSignal.any([lifetime.current.signal,attempt.signal])
+  const live=()=>!signal.aborted&&attemptRevision===revision.current&&scope.current&&storageKey(scope.current)===key
+  const fail=(problem:unknown)=>{if(live()){setError(message(problem));release();setBusy(false);setPhase('primer');setCall(undefined);setCaption('')}}
   try{
-   window.speechSynthesis?.cancel();stopMedia();if(record.current&&terminal(record.current)){current.current=undefined;remember(service)}const saved=current.current??intent(service);current.current=saved;remember(service,saved)
-   const context=new AudioContext({sampleRate:24000});audio.current=context;await context.resume();const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});if(!live()){stream.getTracks().forEach(t=>t.stop());return}microphone.current=stream
-   if(!saved.conversationId){const detail=await request<{id:string}>(service,'/v1/conversations',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.ensureKey},body:JSON.stringify({kind:'direct',personId:service.personId})});if(!live())return;if(!uuid.test(detail.id))throw new VoiceRequestError(502,'INVALID_RESPONSE');saved.conversationId=detail.id;remember(service,saved)}
+   window.speechSynthesis?.cancel()
+   if(record.current&&terminal(record.current)){current.current=undefined;remember(service)}
+   const saved=current.current??intent(service);current.current=saved
+   if(service.conversationId){
+    if(!uuid.test(service.conversationId)||saved.conversationId&&saved.conversationId!==service.conversationId)throw new VoiceRequestError(409,'INVALID_RESPONSE')
+    saved.conversationId=service.conversationId
+   }
+   remember(service,saved)
+   const context=new AudioContext({sampleRate:24000});audio.current=context
+   const [,capability]=await Promise.all([context.resume(),readVoiceCapability(service,signal)])
+   if(!live())return
+   if(capability.voice!=='ready')throw new VoiceRequestError(403,capability.voice==='permission'?'VOICE_CALL_PERMISSION_REQUIRED':'VOICE_CALLS_DISABLED')
+   const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})
+   if(!live()){stream.getTracks().forEach(t=>t.stop());return}
+   microphone.current=stream
+   for(const track of stream.getAudioTracks()){track.enabled=!mutedRef.current;track.onended=()=>fail(new DOMException('Microphone disconnected','NotReadableError'))}
+   if(!saved.conversationId){const detail=await request<{id:string;kind:string;personId:string}>(service,'/v1/conversations',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.ensureKey},body:JSON.stringify({kind:'direct',personId:service.personId})});if(!live())return;if(!uuid.test(detail.id)||detail.kind!=='direct'||detail.personId!==service.personId)throw new VoiceRequestError(502,'INVALID_RESPONSE');saved.conversationId=detail.id;remember(service,saved)}
    let value:VoiceCall
    if(saved.callId)value=await request<VoiceCall>(service,'/v1/call-sessions/'+saved.callId,signal)
-   else{value=await request<VoiceCall>(service,'/v1/conversations/'+saved.conversationId+'/call-sessions',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.createKey},body:JSON.stringify({mode:'voice'})});if(!live())return;if(!validCall(value))throw new VoiceRequestError(502,'INVALID_RESPONSE');saved.callId=value.id;remember(service,saved)}
-   if(!live())return;accept(value);if(value.state!=='created'||Date.parse(value.expiresAt)<=Date.now())throw new VoiceRequestError(409,'CALL_NOT_JOINABLE')
+   else{value=await request<VoiceCall>(service,'/v1/conversations/'+saved.conversationId+'/call-sessions',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.createKey},body:JSON.stringify({mode:'voice'})});if(!live())return;if(!validCall(value)||value.personId!==service.personId||value.conversationId!==saved.conversationId)throw new VoiceRequestError(502,'INVALID_RESPONSE');saved.callId=value.id;remember(service,saved)}
+   if(!live())return;accept(value);if(value.state!=='created'||value.maxSeconds!==capability.maxSeconds||Date.parse(value.expiresAt)<=Date.now())throw new VoiceRequestError(409,'CALL_NOT_JOINABLE')
    const access=await request<{url:string;token:string;expiresAt:string}>(service,'/v1/call-sessions/'+value.id+'/grants',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.grantKey},body:'{}'})
-   if(Number.isFinite(Date.parse(access.expiresAt))&&Date.parse(access.expiresAt)<=Date.now()){saved.grantKey=crypto.randomUUID();remember(service,saved);throw new VoiceRequestError(409,'CALL_GRANT_EXPIRED')}
+   if(!live())return
+   if(!Number.isFinite(Date.parse(access.expiresAt))||Date.parse(access.expiresAt)<=Date.now()){saved.grantKey=crypto.randomUUID();remember(service,saved);throw new VoiceRequestError(409,'CALL_GRANT_EXPIRED')}
    const url=new URL(access.url),origin=new URL(location.origin);origin.protocol=origin.protocol==='https:'?'wss:':'ws:'
-   if(url.origin!==origin.origin||url.pathname!=='/v1/call-sessions/'+value.id+'/stream'||url.search||url.hash||! /^[A-Za-z0-9_-]{43}$/.test(access.token)||Date.parse(access.expiresAt)<=Date.now())throw new VoiceRequestError(502,'INVALID_RESPONSE')
+   if(url.origin!==origin.origin||url.username||url.password||url.pathname!=='/v1/call-sessions/'+value.id+'/stream'||url.search||url.hash||! /^[A-Za-z0-9_-]{43}$/.test(access.token)||Date.parse(access.expiresAt)<=Date.now())throw new VoiceRequestError(502,'INVALID_RESPONSE')
    const blob=URL.createObjectURL(new Blob([captureCode],{type:'text/javascript'}));try{await context.audioWorklet.addModule(blob)}finally{URL.revokeObjectURL(blob)}if(!live())return
    const output=context.createGain();output.gain.value=loud?1:0;output.connect(context.destination);gain.current=output
    const ws=new WebSocket(url.href,['xijie.voice.v1','xijie.grant.'+access.token]);ws.binaryType='arraybuffer';socket.current=ws;setPhase('connecting')
+   connectTimer.current=window.setTimeout(()=>fail(null),20000)
    const capture=new AudioWorkletNode(context,'xijie-voice-capture');processor.current=capture;const silent=context.createGain();silent.gain.value=0;context.createMediaStreamSource(stream).connect(capture);capture.connect(silent).connect(context.destination)
    capture.port.onmessage=event=>{if(live()&&!mutedRef.current&&ws.readyState===WebSocket.OPEN&&record.current?.state==='connected'&&ws.bufferedAmount<24000)ws.send(event.data)}
    ws.onmessage=event=>{
     if(!live())return
     if(event.data instanceof ArrayBuffer){if(record.current?.state!=='connected'||event.data.byteLength%2)return;const raw=new DataView(event.data),buffer=context.createBuffer(1,event.data.byteLength/2,24000),channel=buffer.getChannelData(0);for(let i=0;i<channel.length;i++)channel[i]=raw.getInt16(i*2,true)/32768;if(playAt.current-context.currentTime>15){clearPlayback();ws.send(JSON.stringify({type:'interrupt'}));return}const source=context.createBufferSource();source.buffer=buffer;source.connect(output);sources.current.add(source);source.onended=()=>{sources.current.delete(source);if(!sources.current.size&&live())setPhase('listening')};const when=Math.max(context.currentTime+0.02,playAt.current);source.start(when);playAt.current=when+buffer.duration;setPhase('replying');return}
     let eventData:any;try{eventData=JSON.parse(event.data)}catch{return}
-    if(eventData.type==='state'){try{accept(eventData.call);if(eventData.call.state==='connected'){setPhase('listening');setBusy(false)}}catch{setError(message(null));stopMedia()}return}
+    if(eventData?.type==='state'){
+     try{
+      accept(eventData.call)
+      if(eventData.call.state==='connected'){
+       if(!eventData.call.startedAt||eventData.call.maxSeconds!==capability.maxSeconds)throw new VoiceRequestError(502,'INVALID_RESPONSE')
+       window.clearTimeout(connectTimer.current)
+       connectTimer.current=window.setTimeout(()=>fail(null),(capability.maxSeconds+3)*1000)
+       setPhase('listening');setBusy(false)
+      }
+     }catch{fail(null)}
+     return
+    }
+    if(!eventData||typeof eventData!=='object')return
     if(eventData.type==='caption'&&typeof eventData.delta==='string'){if(captionId.current!==eventData.responseId){captionId.current=eventData.responseId;setCaption('')}setCaption(prior=>(prior+eventData.delta).slice(-6000));return}
     if(eventData.type==='listening'||eventData.type==='thinking'){setPhase(eventData.type);if(eventData.type==='listening')clearPlayback();return}
     if(eventData.type==='interrupted'){clearPlayback();setPhase('listening');return}
-    if(eventData.type==='error'){setError(message(typeof eventData.code==='string'?new VoiceRequestError(503,eventData.code):null));stopMedia()}
+    if(eventData.type==='error')fail(typeof eventData.code==='string'?new VoiceRequestError(503,eventData.code):null)
    }
-   ws.onerror=()=>{if(live()){setError(message(null));stopMedia();setBusy(false)}}
-   ws.onclose=()=>{if(live()){microphone.current?.getTracks().forEach(t=>t.stop());microphone.current=null;clearPlayback();setBusy(false);setPhase('primer')}}
-  }catch(e){if(live()){setError(message(e));stopMedia();setBusy(false);setPhase('primer')}}finally{if(attemptRevision===revision.current)working.current=false}
+   ws.onerror=ws.onclose=()=>fail(null)
+  }catch(e){fail(e)}finally{if(attemptRevision===revision.current)working.current=false}
  }
- async function end(){if(!service||!current.current?.callId||!lifetime.current)return;stopMedia();setBusy(true);try{const value=await request<VoiceCall>(service,'/v1/call-sessions/'+current.current.callId+'/end',lifetime.current.signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':current.current.endKey},body:'{}'});accept(value)}catch(e){setError(message(e))}finally{setBusy(false)}}
+ async function end(){release();setBusy(false);setPhase('primer');setCaption('');setCall(undefined)}
  const mute=()=>{mutedRef.current=!mutedRef.current;setMutedState(mutedRef.current);microphone.current?.getAudioTracks().forEach(t=>t.enabled=!mutedRef.current);if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'mute',muted:mutedRef.current}))}
  const speaker=()=>{setLoudState(v=>{if(gain.current)gain.current.gain.value=v?0:1;return!v})}
  const interrupt=()=>{clearPlayback();setCaption('');if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'interrupt'}))}

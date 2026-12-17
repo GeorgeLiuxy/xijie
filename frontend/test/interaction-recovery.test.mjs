@@ -40,6 +40,7 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
       if (specifier === './encounter-review') return synthetic({ EncounterControls() {}, EncounterReview() {} })
       if (specifier.endsWith('serviceStoryControls')) return load('serviceStoryControls.ts')
       if (specifier.endsWith('serviceReports')) return load('serviceReports.ts')
+      if (specifier === './voiceCalls') return load('voiceCalls.ts')
       if (specifier.endsWith('/model')) return synthetic({ nid: () => 1 })
       throw Error('Unexpected import ' + specifier)
     })
@@ -184,17 +185,150 @@ test('call history idles, wakes when a call ends, and never revives records afte
   assert.equal(reads, 5); assert.equal(timers.size, 0)
 })
 
-test('microphone denial stops before a call is created; unavailable service releases the microphone', async () => {
-  for (const denied of [true, false]) {
-    let requests = 0, stopped = 0
+const ready = { voice: 'ready', video: 'unavailable', maxSeconds: 60 }
+const capabilityUrl = '/v1/call-sessions/capabilities'
+function voiceGlobals(getUserMedia, overrides = {}) {
+  return {
+    Blob, CustomEvent, isSecureContext: true, location: { origin: 'https://example.test' },
+    document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+    window: Object.assign(new EventTarget(), { setInterval: () => 1, clearInterval() {}, setTimeout: () => 2, clearTimeout() {} }),
+    AudioContext: class { async resume() {} async close() {} },
+    navigator: { mediaDevices: { getUserMedia } }, WebSocket: class {}, AudioWorkletNode: class {},
+    ...overrides,
+  }
+}
+
+test('voice and video sheets check availability without capture, and never present a simulated video session', async () => {
+  for (const voice of ['ready', 'permission', 'unavailable', 'unsupported', 'offline', 'legacy']) {
+    const actorContext = actor(), actions = [], requests = []
+    const h = await ui('CallInterestSheet.tsx', 'CallInterestSheet', {
+      imports: { './ui': { Sheet: 'Sheet' } },
+      fetch: async (path, init) => {
+        requests.push([path, init.method ?? 'GET', init.headers instanceof Headers ? init.headers.get('X-Xijie-Expected-Session') : init.headers['X-Xijie-Expected-Session']])
+        if (path !== capabilityUrl) return response({ voice: null, video: null, version: 1 })
+        if (voice === 'offline') throw new Error('unreachable')
+        if (voice === 'legacy') return new Response(JSON.stringify({error:{code:'INVALID_ARGUMENT'}}), {status:400})
+        return response({ ...ready, voice: voice === 'unsupported' ? 'ready' : voice })
+      },
+      globals: voiceGlobals(() => actions.push('mic'), { isSecureContext: voice !== 'unsupported' }),
+    })
+    const props = { context: actorContext, voiceService: actorContext, onOpenVoice: review => actions.push(review), onPhotoPreview: () => actions.push('photo') }
+    h.render({ ...props, kind: 'video' }); await settle()
+    assert.match(text(h.render()), /实时视频暂未开放/)
+    h.find('查看动态照片').props.onClick()
+    h.find('登记开通提醒')
+    if (voice === 'ready') h.find('改用语音通话').props.onClick()
+    h.render({ ...props, kind: 'voice' })
+    if (voice === 'permission') h.find('查看语音授权').props.onClick()
+    else if (voice === 'ready') h.find('准备语音通话')
+    else if (voice === 'unsupported') assert.match(text(h.tree), /这台设备/)
+    else if (voice === 'offline') h.find('重试语音服务')
+    else h.find('登记开通提醒')
+    assert.deepEqual(actions, voice === 'ready' ? ['photo', false] : voice === 'permission' ? ['photo', true] : ['photo'])
+    assert.equal(requests.length, 2)
+    assert(requests.every(([,method,id]) => method === 'GET' && id === actorContext.sessionId))
+    h.unmount()
+  }
+})
+
+test('denial, revoked agreement, missing or malformed voice service cannot create calls', async () => {
+  for (const result of [ready, { voice: 'permission', video: 'unavailable' }, { voice: 'unavailable', video: 'unavailable' }, { ...ready, maxSeconds: 0 }, null]) {
+    const requests = []
+    let permissionPrompts = 0, closed = 0
     const h = await ui('voiceCalls.ts', 'useVoiceCall', {
-      fetch: async () => { requests++; return new Response(JSON.stringify({ error: { code: 'VOICE_CALLS_DISABLED' } }), { status: 503 }) },
-      globals: { AudioContext: class { async resume() {} async close() {} }, navigator: { mediaDevices: { async getUserMedia() { if (denied) throw new DOMException('Denied', 'NotAllowedError'); return { getTracks: () => [{ stop() { stopped++ } }] } } } } },
+      fetch: async path => { requests.push(path); return response(result) },
+      globals: voiceGlobals(async () => { permissionPrompts++; throw new DOMException('Denied', 'NotAllowedError') },
+        { AudioContext: class { async resume() {} async close() { closed++ } } }),
     })
     h.render({ ...actor(), conversationId: randomUUID() }); await settle(); await h.tree.start(); const view = h.render()
+    assert.deepEqual(requests, [capabilityUrl])
     assert.equal(view.phase, 'primer'); assert.equal(view.call, undefined); assert.equal(view.seconds, 0)
-    if (denied) { assert.equal(requests, 0); assert(view.error.includes('麦克风')) }
-    else { assert.equal(requests, 1); assert(stopped > 0); assert(view.error.includes('暂时不可用')); assert(!view.error.includes('同意')) }
+    assert.equal(closed, 1); assert.equal(permissionPrompts, result === ready ? 1 : 0)
+    if (result === ready) assert.match(view.error, /麦克风/)
+    if (result?.voice === 'permission') assert.match(view.error, /同意/)
+    if (result?.voice === 'unavailable') assert.match(view.error, /暂时不可用/)
     h.unmount()
+  }
+})
+
+test('cancel, hide, connection loss, account change and unmount release a late microphone without creating a session', async () => {
+  for (const operation of ['end', 'hide', 'offline', 'switch', 'unmount']) {
+    let finish, stopped = 0
+    const requests = [], globals = voiceGlobals(() => new Promise(resolve => { finish = resolve }))
+    const h = await ui('voiceCalls.ts', 'useVoiceCall', { globals, fetch: async path => { requests.push(path); return response(ready) } })
+    const user = { ...actor(), conversationId: randomUUID() }
+    h.render(user)
+    const start = h.tree.start()
+    await settle()
+    if (operation === 'end') await h.tree.end()
+    if (operation === 'hide') { globals.document.visibilityState = 'hidden'; globals.document.dispatchEvent(new Event('visibilitychange')) }
+    if (operation === 'offline') globals.window.dispatchEvent(new Event('offline'))
+    if (operation === 'switch') h.render({ ...user, sessionId: randomUUID() })
+    if (operation === 'unmount') h.unmount()
+    finish({ getTracks: () => [{ stop() { stopped++ } }] })
+    await start
+    assert.equal(stopped, 1, operation)
+    assert.deepEqual(requests, [capabilityUrl])
+    if (operation !== 'unmount') { assert.equal(h.render().busy, false); h.unmount() }
+  }
+})
+
+test('verified voice connects only to the granted same-origin socket, passes audio after server acknowledgement and releases once', async () => {
+  for (const operation of ['end', 'offline', 'grant-expiry', 'grant-origin']) {
+    const user = { ...actor(), conversationId: randomUUID() }, id = randomUUID(), requests = [], sent = []
+    let micStops = 0, socket, capture, closed = 0
+    const track = { stop() { micStops++ } }
+    const created = { id, personId: user.personId, conversationId: user.conversationId, mode: 'voice', version: 1,
+      state: 'created', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(),
+      startedAt: null, endedAt: null, durationSeconds: null, maxSeconds: 60, voice: 'marin' }
+    const globals = voiceGlobals(async options => {
+      assert.equal(options.video, false)
+      return { getTracks: () => [track], getAudioTracks: () => [track] }
+    }, {
+      AudioContext: class {
+        async resume() {} async close() { closed++ }
+        audioWorklet = { async addModule() {} }
+        createGain() { return { gain: {}, connect() {} } }
+        createMediaStreamSource() { return { connect() {} } }
+      },
+      AudioWorkletNode: class { constructor() { capture = this } port = {}; connect(target) { return target } disconnect() {} },
+      WebSocket: class {
+        static OPEN = 1
+        constructor(url) { socket = this; this.url = url }
+        readyState = 1; bufferedAmount = 0
+        send(event) { sent.push(event) }
+        close() { this.readyState = 3 }
+      },
+    })
+    const h = await ui('voiceCalls.ts', 'useVoiceCall', { globals, fetch: async (path, init) => {
+      requests.push(path)
+      if (path === capabilityUrl) return response(ready)
+      if (path === '/v1/conversations/' + user.conversationId + '/call-sessions') return response(created)
+      if (path.endsWith('/grants')) return response({ url: 'wss://' + (operation === 'grant-origin' ? 'other.test' : 'example.test') + '/v1/call-sessions/' + id + '/stream',
+        token: 'a'.repeat(43), expiresAt: operation === 'grant-expiry' ? 'unknown' : created.expiresAt })
+      if (path === '/v1/call-sessions/' + id + '/end' && init.keepalive) return response({ ...created, state: 'ending' })
+      throw new Error(path)
+    } })
+    h.render(user); await h.tree.start()
+    if (operation.startsWith('grant-')) {
+      assert.equal(socket, undefined); assert(h.render().error)
+    } else {
+      assert.equal(h.render().phase, 'connecting')
+      capture.port.onmessage({ data: 'before' })
+      assert.equal(sent.length, 0)
+      socket.onmessage({ data: JSON.stringify({ type: 'state', call: { ...created, state: 'connected', version: 2, startedAt: created.createdAt } }) })
+      assert.equal(h.render().phase, 'listening')
+      capture.port.onmessage({ data: 'audio' }); h.tree.mute()
+      capture.port.onmessage({ data: 'muted' }); h.tree.interrupt()
+      assert.deepEqual(sent, ['audio', JSON.stringify({type:'mute',muted:true}), JSON.stringify({type:'interrupt'})])
+      if (operation === 'end') await h.tree.end()
+      else globals.window.dispatchEvent(new Event('offline'))
+      assert.equal(socket.readyState, 3)
+      assert.equal(capture.port.onmessage, null)
+    }
+    h.unmount(); await settle()
+    assert.equal(micStops, 1)
+    assert.equal(closed, 1)
+    assert.deepEqual(requests, [capabilityUrl, '/v1/conversations/' + user.conversationId + '/call-sessions', '/v1/call-sessions/' + id + '/grants', '/v1/call-sessions/' + id + '/end'])
   }
 })

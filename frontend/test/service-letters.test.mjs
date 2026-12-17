@@ -23,6 +23,27 @@ async function load(fetcher,storage=new Map()){
  return {api:module.namespace,storage,render(value){si=ri=ei=mi=0;const result=module.namespace.useServiceLetters(value);while(pending.length)pending.shift()();return result},dispatch(n){for(const f of listeners.get(n)??[])f()},strictReplay(){effects.forEach(e=>e.cleanup?.());effects.forEach(e=>e.cleanup=e.fn())},unmount(){effects.forEach(e=>e.cleanup?.())}}
 }
 
+test('a paused reply service is visible without losing a draft or silently changing its mode',async()=>{
+ const a=actor()
+ let replyAvailable=false
+ const h=await load(async()=>Response.json({data:[],meta:{nextCursor:null,replyAvailable}}))
+ const service=h.api.createLetterService(a,()=>{})
+ await service.refresh()
+ assert.equal(service.draft().wantReply,false)
+ const draft={text:'我还想把这封信留到明天',wantReply:true,when:'morning'}
+ service.saveDraft(draft)
+ await assert.rejects(service.send(draft),{code:'MODEL_EXECUTION_UNAVAILABLE'})
+ for(const flag of [false,true,undefined]){
+  replyAvailable=flag
+  await service.refresh(true)
+  assert.equal(service.snapshot.replyAvailable,flag)
+  assert.equal(service.draft().text,draft.text)
+  assert.equal(service.draft().wantReply,true)
+  assert.equal(service.pending(),undefined)
+ }
+ service.dispose()
+})
+
 test('none saves only the original letter; now and morning preserve the selected mode and IANA zone',async()=>{
  const a=actor(),requests=[]
  const h=await load(async(path,init)=>{requests.push({path,init});if(!init.method)return response([]);const input=JSON.parse(init.body);return response(letter(a.personId,{...input,...(input.replyMode!=='none'?{replyJobId:randomUUID(),replyJobState:'queued',replyAt:'2026-11-14T00:00:00Z'}:{})}))})
@@ -37,6 +58,81 @@ test('lost acceptance persists the full immutable intent across refresh and retr
  const h=await load(fetcher,storage),first=h.api.createLetterService(a,()=>{}),draft={text:'不应重复的合成原信',wantReply:true,when:'morning'};first.saveDraft(draft);await assert.rejects(first.send(draft));const intent=first.pending();assert(intent);first.dispose()
  const second=h.api.createLetterService(a,()=>{});assert.equal(second.draft().text,draft.text);second.saveDraft({text:'不能替换未知请求',wantReply:false,when:'now'});assert.equal(second.draft().text,draft.text)
  const result=await second.send({text:'新输入不能覆盖未知操作',wantReply:false,when:'now'});assert.equal(result.id,saved.id);assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);assert.equal(second.pending(),undefined);assert.equal(second.draft().text,'');assert(![...storage.keys()].some(k=>k.endsWith('.intent')));second.dispose()
+})
+
+test('a late receipt or definite rejection never overwrites a separately edited draft',async()=>{
+ for(const accepted of [true,false]){
+  const owner=actor(),gate=defer()
+  const h=await load(async(path,init)=>{
+   if(!init.method)return response([])
+   await gate.promise
+   return accepted?response(letter(owner.personId,JSON.parse(init.body))):error(409,'MODEL_EXECUTION_UNAVAILABLE')
+  })
+  const service=h.api.createLetterService(owner,()=>{})
+  const original={text:'原文',wantReply:true,when:'now'},edited={...original,text:'稍后想写的新内容'}
+  service.saveDraft(edited)
+  const pending=service.send(original)
+  gate.resolve()
+  if(accepted)await pending
+  else await assert.rejects(pending,{code:'MODEL_EXECUTION_UNAVAILABLE'})
+  assert.equal(service.draft().text,edited.text)
+  assert.equal(service.pending(),undefined)
+  service.dispose()
+ }
+})
+
+test('report identity on a letter card follows the AI reply, independent from the original letter',async()=>{
+ const h=await load(()=>{throw Error('Unexpected request')})
+ const original=letter(randomUUID(),{reply:reply(1),replyJobId:randomUUID(),replyMode:'now',replyJobState:'succeeded'})
+ const view=h.api.letterView(original,1,'zh-CN')
+ assert.equal(view.serverId,original.id)
+ assert.equal(view.serverReplyId,original.reply.id)
+ assert.equal(view.replyCreatedAt,Date.parse(original.reply.createdAt))
+ assert.notEqual(view.serverReplyId,original.replyJobId)
+ for(const id of [original.id,original.replyJobId])assert.throws(()=>h.api.validateLetter({...original,reply:{...original.reply,id}},original.personId))
+})
+
+test('a restriction notice invalidates a visible reply and refreshes the original immediately',async()=>{
+ const a=actor(),row=letter(a.personId,{reply:reply(1),replyJobId:randomUUID(),replyMode:'now',replyJobState:'succeeded'})
+ let restricted=false
+ const h=await load(async()=>response([restricted?{...row,reply:undefined,replyJobState:'blocked',failure:{code:'CONTENT_RESTRICTED',retryable:false}}:row]))
+ h.render(a);await settle()
+ assert.equal(h.render(a).letters('zh-CN')[0].serverReplyId,row.reply.id)
+ restricted=true
+ h.dispatch('xijie:reported-message-hidden')
+ assert.equal(h.render(a).letters('zh-CN').length,0)
+ await settle()
+ const original=h.render(a).letters('zh-CN')[0]
+ assert.equal(original.text,row.body)
+ assert.equal(original.reply,undefined)
+ assert.equal(original.replyFailure.code,'CONTENT_RESTRICTED')
+ h.unmount()
+})
+
+test('a definite reply outage restores editable text and allows a new save-only request', async () => {
+ const owner=actor(),submitted=[]
+ const h=await load(async(path,init)=>{
+  if(!init.method)return response([])
+  const input=JSON.parse(init.body)
+  submitted.push(input)
+  return input.replyMode==='none'?response(letter(owner.personId,input)):error(409,'MODEL_EXECUTION_UNAVAILABLE')
+ })
+ const api=h.api.createLetterService(owner,()=>{})
+ const draft={text:'还没寄出的信。',wantReply:true,when:'morning'}
+ api.saveDraft(draft)
+ await assert.rejects(api.send(draft),failure=>{
+  assert.match(h.api.letterMessage(failure,true),/草稿/)
+  assert.match(h.api.letterMessage(failure,false),/draft/)
+  return true
+ })
+ assert.equal(api.pending(),undefined)
+ assert.equal(api.draft().text,draft.text)
+ const saveOnly={...draft,wantReply:false}
+ api.saveDraft(saveOnly)
+ assert.equal((await api.send(saveOnly)).body,draft.text)
+ assert.deepEqual(submitted.map(body=>body.replyMode),['next_morning','none'])
+ assert.notEqual(submitted[0].clientLetterId,submitted[1].clientLetterId)
+ api.dispose()
 })
 
 test('only a confirmed send sets the next reply choice for the same account and recipient', async () => {

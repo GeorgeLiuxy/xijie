@@ -273,6 +273,12 @@ def capture(browser, origin, locale, out, inspect):
         expect(letter).to_be_visible()
         letter.fill("阿澄，这次我从最后一句唱起。\n\n那晚汽笛一响，我就笑得唱不下去了。你还跟着学了一声，吓得我差点把船票掉进海里。\n\n你猜怎么着？那张票还夹在我的歌谱里。" if zh else "Kai, this time I'll start with the last line.\n\nRemember how you copied the ferry horn? I laughed so hard I nearly dropped my ticket overboard.\n\nGuess what I found tucked inside my sheet music today.")
         letter.blur()
+        reply = page.get_by_role("switch").filter(visible=True)
+        expect(reply).to_have_count(1)
+        if reply.get_attribute("aria-checked") == "true":
+            reply.tap()
+        expect(reply).to_have_attribute("aria-checked", "false")
+        expect(page.locator(".letter-seal")).to_contain_text("只保存到信匣" if zh else "Save to letterbox only")
         assert letter.evaluate("e=>e.scrollHeight <= e.clientHeight + 1"), letter.evaluate("e=>[e.scrollHeight,e.clientHeight]")
         snap("letter")
     except Exception:

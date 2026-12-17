@@ -166,6 +166,8 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
     <article className="me-privacy-document" role="region" aria-label={sectionLabel} tabIndex={0}>
       {welcome ? <>
         <p>{zh ? '西界会在你的账号中保存人物资料、对话、珍藏和私人动态的文字。' : 'Your account saves text from profiles, chats, treasures and private posts.'}</p>
+        {snapshot?.directChatModelAvailable === false && !readFailed && !busy && !complete &&
+          <p>{zh ? '现在可以先写下人物的故事。保存文字不会开启 AI 回复。' : 'You can start with your character’s story. Saving text won’t turn on AI replies.'}</p>}
         {offerChat && <p>{zh ? '开启 AI 回复后，OpenAI 会使用当前人物的文字资料和本次授权期间你们的私聊文字生成回复。此选择适用于这个账号下的所有人物。' : 'For AI replies, OpenAI uses each character’s profile text and your private chats with them while enabled.'}</p>}
         <p>{zh ? '随时可在「我 → 隐私与 AI 说明」里调整或撤回。' : 'Change or withdraw in Me → Privacy & AI.'}</p>
       </> : scope === 'directChat' ? <>

@@ -155,6 +155,8 @@ Apple 的 Services ID、Team ID、Key ID 与私钥、WeChat Web 网站应用的 
 
 ## 有界 AI 语音部署
 
+采用运营中心受管文字服务的站点还需完成[独立语音审批与验收](managed-voice.md)。默认关闭。文字服务的可用状态、用户申请开通提醒、原声样本授权均不会启用实时语音。
+
 `model.env.example` 的 `VOICE_CALLS_ENABLED` 默认 false；启用 Conversations 前先迁移 Identity027/Conversations015，确认独立 voice grant、production v2 grant、共享中央日预算与并发限制。官方 key 仍从私有绝对文件读取；普通文字许可或原声样本保存许可不允许语音模型处理。`VOICE_MODEL` 默认 `gpt-realtime-2.1`，最大时长默认 60、上限 120 秒。
 
 允许 Conversations 服务器出站 TLS/WebSocket 至 `api.openai.com:443`，并为客户端到第一方 `/v1/call-sessions/*` 配置原生 WebSocket upgrade；Caddy 模板已匹配该路由。不要记录 WS 子协议／Cookie／消息 payload，不加跨域反代，不把提供方 key 或一次 grant 放 query。调用后端仍绑定原 verified session，失效、撤权、人物变更、超时或无法及时复核均停止音频。恢复介质中的 grants 一律删除；活跃通话隔离，不自动重拨。

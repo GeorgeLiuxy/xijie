@@ -16,6 +16,12 @@ class VoiceController{
  @Post('call-sessions/:id/grants')
  @HttpCode(200)
  async grants(@Req()r:Request,@Param('id')id:string,@Body()body:unknown){const key=this.key(r);this.empty(body);const grant=await this.hub.calls.grant(r.get('Cookie')??'',r.get('X-Xijie-Expected-Session'),this.id(id),key),url=new URL('/v1/call-sessions/'+this.id(id)+'/stream',this.hub.config.webOrigin);url.protocol=url.protocol==='https:'?'wss:':'ws:';return{data:{url:url.href,...grant}}}
+ @Get('call-sessions/capabilities')
+ async capabilities(@Req()r:Request){
+  const expected=r.get('X-Xijie-Expected-Session')
+  if(!expected||!uuid.test(expected)||Object.keys(r.query).length)throw new VoiceError(400,'INVALID_ARGUMENT')
+  return{data:await this.hub.capabilities(r.get('Cookie')??'',expected)}
+ }
  @Get('call-sessions/:id')
  async read(@Req()r:Request,@Param('id')id:string){if(Object.keys(r.query).length)throw new VoiceError(400,'INVALID_ARGUMENT');return{data:await this.hub.calls.read(r.get('Cookie')??'',r.get('X-Xijie-Expected-Session'),this.id(id))}}
  @Post('call-sessions/:id/end')

@@ -5,6 +5,14 @@ import {randomUUID} from 'node:crypto'
 import WebSocket,{WebSocketServer} from 'ws'
 import {OpenAIRealtimeVoice} from '../dist/voice-provider.js'
 
+test('an explicit conversations purpose restriction blocks live voice before connection',t=>{
+ const key='MODEL_ALLOWED_PURPOSES',prior=process.env[key]
+ t.after(()=>{if(prior===undefined)delete process.env[key];else process.env[key]=prior})
+ process.env[key]='text_reply,letter_reply'
+ const provider=new OpenAIRealtimeVoice({enabled:true,model:'synthetic',maxSeconds:60},()=>assert.fail('provider opened'))
+ assert.throws(()=>provider.available(randomUUID()),{code:'VOICE_CALLS_DISABLED'})
+})
+
 test('actual Realtime WebSocket wire uses an official private connection, waits for configuration authority and streams only audio/transient captions',async()=>{
  const vars=['NODE_ENV','MODEL_BASE_URL','MODEL_API_KEY','MODEL_EXECUTION_ENABLED','MODEL_ALLOWED_ACCOUNT_IDS','MODEL_API_KEY_FILE'],old=Object.fromEntries(vars.map(k=>[k,process.env[k]])),accountId=randomUUID(),peer=new WebSocketServer({host:'127.0.0.1',port:0}),requests=[],audio=[],captions=[],failures=[]
  const until=async predicate=>{for(let i=0;i<300;i++){if(predicate())return;await new Promise(r=>setTimeout(r,10))}throw Error('Expected wire event was not observed')};let initializing=false;let transport,upstream,release,readyResolve;const authority=new Promise(r=>release=r),ready=new Promise(r=>readyResolve=r)

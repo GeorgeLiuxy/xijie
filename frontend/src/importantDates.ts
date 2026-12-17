@@ -2,7 +2,40 @@ import type { Person } from './model'
 
 export type DateOwner = { accountId?: string; previewSession?: string }
 export type CustomDay = { id: string; person: string; label: string; monthDay: string }
-export type DaySettings = { showToday: boolean; custom: CustomDay[]; hiddenOn?: string }
+export type Idea = 'visit' | 'letter' | 'bookmark' | 'day'
+type Scores = Record<Exclude<Idea, 'day'>, number>
+type DailyIdeas = { date: string; types: Idea[] }
+export type DaySettings = { showToday: boolean; custom: CustomDay[]; hiddenOn?: string; ideas?: Scores; dailyIdeas?: DailyIdeas }
+const ideaTypes: Idea[] = ['day', 'bookmark', 'visit', 'letter']
+
+// On-device preferences have no person, topic or event history. One affirmative
+// choice outweighs a skip, and old habits fade as other options are opened.
+export function respondToIdea(settings: DaySettings, id: Idea, action: 'open'|'skip'|'hide', today: string): DaySettings {
+  if (action === 'hide') return { ...settings, hiddenOn: today }
+  // One local day, in fixed type order. No timestamps, people or action log.
+  const seen = settings.dailyIdeas?.date === today ? settings.dailyIdeas.types : []
+  const dailyIdeas = { date: today, types: ideaTypes.filter(type => type === id || seen.includes(type)) }
+  if (id === 'day') return { ...settings, dailyIdeas }
+  const ideas = { visit: 0, letter: 0, bookmark: 0, ...settings.ideas }
+  if (action === 'open') {
+    for (const other of ['visit','letter','bookmark'] as const)
+      if (other !== id) ideas[other] -= Math.sign(ideas[other])
+  }
+  ideas[id] = Math.min(4, Math.max(-3, ideas[id] + (action === 'open' ? 2 : -1)))
+  return action === 'open' ? { ...settings, ideas, dailyIdeas } : { ...settings, ideas }
+}
+
+export function preferredIdea(options: Idea[], settings: DaySettings | undefined, today: string) {
+  const seen = settings?.dailyIdeas?.date === today ? settings.dailyIdeas.types : []
+  // Only affect the automatic pick. The manual carousel still has every
+  // choice. Offset the +2 from opening so returning home offers a change.
+  const score = (id: Idea) => {
+    if (id === 'day') return seen.includes(id) ? -Infinity : 10
+    const preference = settings?.ideas?.[id] ?? 0
+    return seen.includes(id) ? preference - 3 : preference
+  }
+  return options.reduce((chosen, id) => score(id) > score(chosen) ? id : chosen)
+}
 export type Occasion = {
   person: Person; kind: 'birthday' | 'meeting' | 'custom'
   id: string; remaining: number; monthDay: string; years?: number; custom?: CustomDay
@@ -65,13 +98,20 @@ export function dateStorageKey(owner: DateOwner) {
 export function parseDates(raw: string | null): DaySettings | undefined {
   if (raw === null) return { custom: [], showToday: false }
   try {
-    const { custom, showToday, hiddenOn } = JSON.parse(raw)
+    const { custom, showToday, hiddenOn, ideas, dailyIdeas } = JSON.parse(raw)
     if (typeof showToday !== 'boolean' || !Array.isArray(custom) ||
       (hiddenOn !== undefined && (typeof hiddenOn !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(hiddenOn)))) return
     if (!custom.every((d: CustomDay) => d && typeof d.id === 'string' && uuid.test(d.id) &&
       typeof d.person === 'string' && uuid.test(d.person) && typeof d.monthDay === 'string' && validMonthDay(d.monthDay) &&
       typeof d.label === 'string' && d.label.trim() && d.label.length <= 32)) return
     if (new Set(custom.map(d => d.id)).size !== custom.length) return
-    return { custom, showToday, hiddenOn }
+    const settings: DaySettings = { custom, showToday, hiddenOn }
+    if (ideas && [ideas.visit, ideas.letter, ideas.bookmark].every(n => Number.isInteger(n) && n >= -3 && n <= 4))
+      settings.ideas = { visit: ideas.visit, letter: ideas.letter, bookmark: ideas.bookmark }
+    if (dailyIdeas && typeof dailyIdeas.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dailyIdeas.date) &&
+        Array.isArray(dailyIdeas.types) && dailyIdeas.types.length <= ideaTypes.length &&
+        dailyIdeas.types.every((type: Idea) => ideaTypes.includes(type)))
+      settings.dailyIdeas = { date: dailyIdeas.date, types: ideaTypes.filter(type => dailyIdeas.types.includes(type)) }
+    return settings
   } catch { return }
 }

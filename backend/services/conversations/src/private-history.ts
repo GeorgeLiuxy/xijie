@@ -66,6 +66,7 @@ export async function recentUserOriginals(db: Pool, job: JobRow, messages: reado
 
 // On-demand quotations, never extracted facts. No second model call or copied archive.
 type Quote = Pick<Message, 'id' | 'version' | 'sequence' | 'text'>
+type QuoteTurn = Quote & {parts?: Quote[]}
 const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' })
 const common = new Set((
   '我们 你们 他们 自己 我家 我们家 我的 你的 那只 这只 一只 那个 这个 一个 那次 这次 之前 上次 以前 后来 现在 最近 ' +
@@ -76,7 +77,12 @@ const common = new Set((
   'please just really feel felt sad happy hello thanks something anything news'
 ).split(' '))
 const recall = /记得|还记|那只|那次|之前|上回|上次|后来|提过|说过|叫什么|有结果了|还叫|\b(?:recall|remember|last time|mentioned|told you|used to|what was|what did)\b/iu
-const leaveAlone = /别再?提|不想(?:再)?(?:说|聊|提|回忆)|不要(?:再)?(?:提|说|聊|记)|忘(?:了它|掉|了吧)|\b(?:forget|don't (?:mention|bring up)|do not (?:mention|bring up))\b/iu
+const leaveAlone = /别再?提|不想(?:再)?(?:说|聊|提|回忆)|不要(?:再)?(?:提|说|聊|记)|忘(?:了它|掉|了吧)|\b(?:forget|don['’]t (?:mention|bring up)|do not (?:mention|bring up))\b/iu
+// Only an explicit request in the user's own voice can suppress optional
+// quotations. Do not treat "I forgot", reported speech or reminders as one.
+const stopRecall = /(?:^|[，,。.!！?？;；\n])\s*(?:请?你?(?:以后|先)?(?:别|不要|不用)再?(?:提(?!前|高|供|醒|交|议)|聊|说起|记住)|我不想再?(?:聊|提|说起|回忆)|请?忘掉|(?:please )?(?:(?:don['’]t|do not) (?:mention|bring up|talk about)|forget about|stop (?:bringing up|talking about))\b)/iu
+// An earlier question asking for the same missing information isn't evidence.
+const recallQuestion = /^(?:你?还?记得|(?:do you |can you )?(?:still )?(?:remember|recall)\b)[^。.!！?？\n]*(?:[吗么][。.]?|[?？])$/iu
 const correction = /^(?:(?:不对|其实|等等|抱歉|对了|后来)[，,。 ]*)?(?:更正|说错|我说错|记错|我记错|改口|改名|名字改|现在改叫|最后定了叫|应该是|不是.{1,24}而是|actually\b|correction\b|i meant\b|we renamed\b|i renamed\b|now (?:it's|called)\b)/iu
 
 export function conversationTopics(value: string) {
@@ -90,33 +96,67 @@ export function conversationTopics(value: string) {
   return terms
 }
 
-export function selectPrivateQuotes(query: string, newestFirst: readonly Quote[]): Quote[] {
-  if (leaveAlone.test(query)) return []
+export function selectPrivateQuotes(query: string, newestFirst: readonly QuoteTurn[], recent: readonly Message[] = []): Quote[] {
+  if (leaveAlone.test(query) || stopRecall.test(query)) return []
   const wanted = conversationTopics(query)
   if (!wanted.size) return []
   const explicit = recall.test(query)
-  const selected: Quote[] = []
-  for (let i = 0; i < newestFirst.length && selected.length < 3; i++) {
-    const row = newestFirst[i]
-    if (!row.text || row.text.length > 240 || needsCurrentSelfHarmSupport(row.text)) continue
-    let hits = 0
-    for (const term of conversationTopics(row.text)) if (wanted.has(term)) hits++
-    if (hits < (explicit ? 1 : 2)) continue
-    // An immediate correction can omit the subject. Never drop it to fit the budget.
-    const next = newestFirst[i - 1]
-    if (next && BigInt(next.sequence) - BigInt(row.sequence) <= 2n && correction.test(next.text.trim()) && !selected.includes(next)) {
-      if (selected.length > 1 || next.text.length > 240 || needsCurrentSelfHarmSupport(next.text)) continue
-      selected.push(next)
+  // Scan only the authorized history we already have. A newer refusal can
+  // block older quotations, never the user's subsequent words or live turns.
+  const withheld = new Set<string>()
+  const declined = new Set<string>()
+  let stopAfter: bigint | undefined
+  function rememberBoundary(row: QuoteTurn) {
+    const request = stopRecall.exec(row.text)
+    if (!request) return false
+    const subject = row.text.slice(request.index + request[0].length).split(/[，,。.!！?？;；\n]/u,1)[0].trim()
+    if (/^(?:了|了吧|这件事了?|那件事了?|it(?: again)?|that(?: again)?)?$/iu.test(subject)) {
+      stopAfter = BigInt(row.parts?.[0]?.sequence ?? row.sequence)
+    } else {
+      for (const term of conversationTopics(subject)) withheld.add(term)
     }
-    selected.push(row)
+    declined.add(row.id)
+    return true
   }
-  return selected.reverse()
+  for (const message of recent) if (message.author.kind === 'self') rememberBoundary(message)
+  const selected = new Set<QuoteTurn>()
+  let remaining = 3
+  for (let i = 0; i < newestFirst.length && remaining; i++) {
+    const row = newestFirst[i]
+    if (rememberBoundary(row)) continue
+    if (stopAfter !== undefined && stopAfter - BigInt(row.sequence) <= 2n) {
+      declined.add(row.id)
+      continue
+    }
+    if (recallQuestion.test(row.text.trim())) continue
+    let hits = 0
+    const terms = conversationTopics(row.text)
+    for (const term of terms) if (wanted.has(term)) hits++
+    if (hits < (explicit ? 1 : 2)) continue
+    // Follow successive subjectless corrections, even when one turn joined
+    // several messages. Count original messages, not synthetic joined turns.
+    // Never squeeze an obsolete name in by discarding the latest correction.
+    let start = i
+    while (start > 0) {
+      const next = newestFirst[start - 1]
+      if (BigInt(next.parts?.[0]?.sequence ?? next.sequence) - BigInt(newestFirst[start].sequence) > 2n ||
+          !correction.test(next.text.trim())) break
+      start--
+    }
+    const chain = newestFirst.slice(start, i + 1).filter(item => !selected.has(item))
+    const cost = chain.reduce((sum,item) => sum + (item.parts?.length ?? 1),0)
+    if (cost > remaining || chain.some(item => declined.has(item.id) || !item.text || item.text.length > 240 ||
+        needsCurrentSelfHarmSupport(item.text) || [...conversationTopics(item.text)].some(term => withheld.has(term)))) continue
+    for (const item of chain) selected.add(item)
+    remaining -= cost
+  }
+  return newestFirst.filter(item => selected.has(item)).reverse().flatMap(item => item.parts ?? [item])
 }
 
 export async function earlierPrivateText(pool: Pool, job: JobRow, messages: readonly Message[], query = messages.at(-1)?.text ?? '') {
   const first = messages[0], source = messages.at(-1)
   if (!job.direct_chat_only || !first || first.sequence === '1' || !source || source.id !== job.source_message_id ||
-      source.author.kind !== 'self' || leaveAlone.test(query) || !conversationTopics(query).size) return []
+      source.author.kind !== 'self' || leaveAlone.test(query) || stopRecall.test(query) || !conversationTopics(query).size) return []
   // Bound the indexed scan even on a very long thread. Only successful first-party
   // private turns can be recalled, never assistant guesses or photo captions.
   const result = await pool.query<Quote & {state: string; joined: string[] | null}>(
@@ -137,8 +177,7 @@ export async function earlierPrivateText(pool: Pool, job: JobRow, messages: read
   // Match a joined turn as a whole. Canceled rows can only be retrieved as
   // members of a successful turn. Send and revalidate every original ID.
   const rows = new Map(result.rows.map(item => [item.id,item]))
-  const originals = new Map<string, Quote[]>()
-  const turns: Quote[] = []
+  const turns: QuoteTurn[] = []
   for (const tail of result.rows) {
     if (tail.state !== 'succeeded') continue
     const prior = (tail.joined ?? []).flatMap(id=>{
@@ -147,13 +186,7 @@ export async function earlierPrivateText(pool: Pool, job: JobRow, messages: read
     })
     if (prior.length !== (tail.joined?.length ?? 0)) continue
     const parts = [...prior,tail]
-    originals.set(tail.id,parts)
-    turns.push({...tail,text:parts.map(item=>item.text).join(' ')})
+    turns.push({...tail,parts,text:parts.map(item=>item.text).join(' ')})
   }
-  const quotes: Quote[] = []
-  for (const turn of selectPrivateQuotes(query,turns).reverse()) {
-    const parts = originals.get(turn.id)!
-    if (quotes.length + parts.length <= 3) quotes.unshift(...parts)
-  }
-  return quotes
+  return selectPrivateQuotes(query,turns,messages)
 }

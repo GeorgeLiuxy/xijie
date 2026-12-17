@@ -185,6 +185,8 @@ def verify(browser, origin, choice, shots, fault=None):
         expect(primary).to_have_text("同意保存文字" if choice == "unavailable" else
                                      "Save text and enable AI replies" if english else "同意保存文字并开启 AI 回复")
         expect(welcome.locator(".me-secondary")).to_have_count(0 if choice == "unavailable" else 1)
+        if choice == "unavailable":
+            expect(welcome).to_contain_text("保存文字不会开启 AI 回复")
         expect(page.get_by_text("Explore first" if english else "先逛逛", exact=True)).to_be_visible()
         assert not welcome.evaluate("(el) => el.scrollWidth > el.clientWidth + 1")
         if shots:

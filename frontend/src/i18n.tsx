@@ -230,8 +230,8 @@ const ZH: Dict = {
   'mem.title': '珍藏这段记忆', 'mem.note': '珍藏后，{name}在之后的对话里也会记得。', 'mem.discard': '不保留', 'mem.edit': '修改', 'mem.editDone': '完成', 'mem.confirm': '珍藏',
   /* letter */
   'letter.to': '致 {name}', 'letter.ph': '写下想说的话…', 'letter.reply': '请 TA 回信', 'letter.reply.ai': 'AI 撰写',
-  'letter.when.morning': '明早回信', 'letter.when.now': '现在回信', 'letter.seal': '封存', 'letter.kept': '已收进你们的信匣',
-  'letter.pending': '回信将于{when}送达 · AI 撰写', 'letter.when.tomorrow': '明早 8:00', 'letter.when.today': '今早 8:00',
+  'letter.when.morning': '下一个早上 8 点', 'letter.when.now': '现在回信', 'letter.seal': '封存', 'letter.kept': '已收进你们的信匣',
+  'letter.pending': '已预约 {when} 开始回信 · AI 撰写', 'letter.when.tomorrow': '明早 8:00', 'letter.when.today': '今早 8:00',
   'letter.replyFrom': '{name}的回信 · AI 撰写', 'letter.mine': '{date} · 你写的信', 'letter.history': '往来信件',
   /* call */
   'call.primer': '用声音和 TA 说话', 'call.primer.video': '看看 TA 的动态照片', 'call.primer.note': '将使用麦克风，随时可挂断', 'call.connect': '接通',
@@ -360,8 +360,8 @@ const EN: Dict = {
   'keep.title': 'Keep a memory', 'keep.t.ph': 'Title, e.g. That summer', 'keep.b.ph': 'Write the memory', 'keep.save': 'Keep',
   'mem.title': 'Keep this memory', 'mem.note': 'Once kept, {name} will remember it in later talks.', 'mem.discard': 'Discard', 'mem.edit': 'Edit', 'mem.editDone': 'Done', 'mem.confirm': 'Keep',
   'letter.to': 'To {name}', 'letter.ph': 'Write what you want to say…', 'letter.reply': 'Ask for a reply', 'letter.reply.ai': 'Written by AI',
-  'letter.when.morning': 'Reply tomorrow morning', 'letter.when.now': 'Reply now', 'letter.seal': 'Seal', 'letter.kept': 'Kept in your letterbox',
-  'letter.pending': 'A reply arrives {when} · Written by AI', 'letter.when.tomorrow': 'tomorrow at 8:00', 'letter.when.today': 'today at 8:00',
+  'letter.when.morning': 'Next 8:00 AM', 'letter.when.now': 'Reply now', 'letter.seal': 'Seal', 'letter.kept': 'Kept in your letterbox',
+  'letter.pending': 'AI writing scheduled for {when}', 'letter.when.tomorrow': 'tomorrow at 8:00', 'letter.when.today': 'today at 8:00',
   'letter.replyFrom': 'Reply from {name} · Written by AI', 'letter.mine': '{date} · Your letter', 'letter.history': 'Letters',
   'call.primer': 'Talk with them by voice', 'call.primer.video': 'See their moving photo', 'call.primer.note': 'Uses your microphone; hang up anytime', 'call.connect': 'Connect',
   'call.connecting': 'Connecting', 'call.label': 'AI voice call · synthesized voice', 'call.video.label': 'Moving photo preview · AI generated',

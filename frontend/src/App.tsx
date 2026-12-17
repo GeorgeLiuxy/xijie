@@ -1513,7 +1513,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 onGift={openGift} onBack={backFromPersonalSpace} onPost={addPost} onRemove={removePost} readPhoto={serviceMode ? socialService?.readPhoto : undefined} onLike={toggleLike} onComment={addComment} onProfile={openProfile} onWorld={(w) => openWorld(w)} />
             )}
             {user && route.s === 'days' && (
-              <ImportantDays owner={dateOwner} people={people} status={peopleLoad} state={calendar}
+              <ImportantDays owner={dateOwner} sessionId={serviceSessionId} people={people} status={peopleLoad} state={calendar}
                 onRetry={retryPeople} onBack={() => backFrom(route)} onSeek={() => openSeek()}
                 onTime={id => setRoute({ s: 'profile', id, time: true, from: route })}
                 onLetter={openLetter} onVisit={person => openWorld(person.world, person.id)} />

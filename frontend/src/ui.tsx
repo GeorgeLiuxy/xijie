@@ -149,9 +149,9 @@ export function Toast({ text, dark, action }: { text: string; dark?: boolean; ac
   )
 }
 
-export function Switch({ on, onToggle, label, desc, dark }: { on: boolean; onToggle: () => void; label: string; desc?: string; dark?: boolean }) {
+export function Switch({ on, onToggle, label, desc, dark, disabled }: { on: boolean; onToggle: () => void; label: string; desc?: string; dark?: boolean; disabled?: boolean }) {
   return (
-    <button onClick={onToggle} role="switch" aria-checked={on} className={`w-full flex items-center gap-3 px-4 py-3.5 text-left ${dark ? 'active:bg-white/5' : 'active:bg-cloud/50'}`}>
+    <button onClick={onToggle} disabled={disabled} role="switch" aria-checked={on} className={`w-full flex items-center gap-3 px-4 py-3.5 text-left ${dark ? 'active:bg-white/5' : 'active:bg-cloud/50'}`}>
       <span className="flex-1 min-w-0">
         <span className={`block text-[15.5px] ${dark ? 'text-pearl' : 'text-ink'}`}>{label}</span>
         {desc && <span className={`block text-[12.5px] mt-0.5 ${dark ? 'text-pearl/55' : 'text-muted'}`}>{desc}</span>}

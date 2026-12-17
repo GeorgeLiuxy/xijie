@@ -491,6 +491,7 @@ MEM-01–07 与 FIND-01 已接入独立 `memories` 服务。原气泡「珍藏�
 
 | 编号与接口 | 输入和结果 | 后端执行、权限、并发及恢复 |
 | --- | --- | --- |
+| CALL-00 `GET /v1/call-sessions/capabilities` | 需要当前会话及 `X-Xijie-Expected-Session`，无查询参数。返回 `200`，`data.voice` 为 `ready`、`permission` 或 `unavailable`，仅就绪时返回 `data.maxSeconds`，`data.video` 固定为 `unavailable` | 禁止缓存。核查账号范围、独立用途与模型配置，不创建通话或令牌，不预占额度。实际接通仍需对话、授权、预算和提供方验证。 |
 | CALL-01 `POST /v1/conversations/{conversationId}/call-sessions` | `{mode:'voice'}`，返回 `201` 通话 DTO，初始 `state:'created'`；UUID 幂等键 | 只允许当前本人直聊。独立 `person_voice_calls` 和文字保存授权；生产还需当前 production v2 授权与显式运行审批。每账号最多一个活跃通话；创建不等于接通。`video` 返回 `VOICE_MODE_UNSUPPORTED`，原影像只作动态资料照片预览。 |
 | CALL-02 `POST /v1/call-sessions/{callSessionId}/grants` | 空对象，返回 `200 {url,token,expiresAt}`，不缓存 | 复核来源会话、人物和精确授权版本；10 秒、一次性、绑定同账号同会话。URL 没有 token；浏览器以 `xijie.voice.v1,xijie.grant.<token>` 子协议发送，响应仅回第一个协议。相同键返回原凭证；明确过期后用新键申请，不能让重放延长旧凭证。 |
 | CALL-03 `GET /v1/call-sessions/{callSessionId}` | 返回完整通话 DTO | 权威状态为 `created→connecting→connected→ending→ended/failed`，未加入过期为 `expired`。提供方 `session.updated` 验证且服务端连接成功后，DB 才写 `startedAt`。仅收到可信正常终止确认才写 `endedAt` 及两时间相减的整秒时长；异常或结果未知保留 null。 |

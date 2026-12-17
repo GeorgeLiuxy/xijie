@@ -502,7 +502,7 @@ class ConversationsController {
     const result=await this.store.letters.snapshot(session.accountId,id)
     if(position&&position.revision!==result.revision)throw new ConversationError(409,'SOURCE_CHANGED','The letters changed. Read the complete history again.')
     const offset=position?.offset??0,data=result.items.slice(offset,offset+limit)
-    return{data,meta:{nextCursor:offset+limit<result.items.length?this.sign(scope,{revision:result.revision,offset:offset+limit}):null}}
+    return{data,meta:{replyAvailable:result.replyAvailable,nextCursor:offset+limit<result.items.length?this.sign(scope,{revision:result.revision,offset:offset+limit}):null}}
   }
   @Get('persons/:personId/letters/:letterId')
   async letter(@Req()request:Request,@Res({passthrough:true})response:Response,@Param('personId')personId:string,@Param('letterId')letterId:string){if(Object.keys(request.query).length)throw invalid();return tagged(response,await this.store.letters.get((await this.session(request)).accountId,identifier(personId),identifier(letterId)))}

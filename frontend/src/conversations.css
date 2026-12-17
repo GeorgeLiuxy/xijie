@@ -37,6 +37,10 @@
   font: 600 30px/1.2 var(--font-sans);
   letter-spacing: .035em;
 }
+@media (max-width: 360px) {
+  .meet-heading, .meet-tools { gap: 3px; }
+  .meet-heading h1 { font-size: 26px; letter-spacing: normal; }
+}
 .meet-actions { position: relative; z-index: 2; }
 .meet-add, .meet-back, .meet-search-toggle {
   display: grid;
@@ -336,7 +340,7 @@
 .today-choice span { flex:1; min-width:0; }
 .today-choice small { display:flex; align-items:center; gap:6px; font-size:12.5px; }
 .today-choice small svg { width:14px; height:14px; flex:none; }
-.today-choice strong { display:block; font:500 16px/1.6 var(--font-serif); color:var(--color-ink); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.today-choice strong { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; font:500 16px/1.4 var(--font-serif); color:var(--color-ink); overflow:hidden; overflow-wrap:anywhere; text-wrap:balance; }
 @container meet-list (max-width:370px) {
   .today-suggestion { margin-inline:10px; }
   .today-suggestion .today-choice { gap:8px; }

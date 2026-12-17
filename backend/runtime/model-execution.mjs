@@ -106,7 +106,7 @@ export async function executeModel(input,service,purpose,operation,meter){
  const managed=process.env.ELYNEAR_TEXT_POLICY_FILE!==undefined
  const managedMemory = service==='memories' && purpose==='automatic_memory' && process.env.ELYNEAR_MEMORY_POLICY_FILE!==undefined
  const allowed = managedMemory ? memoryAllowed(readMemoryPolicy(), input.accountId)
-  : managed ? service==='conversations' && purpose==='text_reply' && textAllowed(readTextPolicy(),input.accountId)
+  : managed ? service==='conversations' && typeof purpose==='string' && textAllowed(readTextPolicy(),input.accountId,purpose)
   : modelAccountAllowed(input.accountId)
  if(!allowed)throw new ModelExecutionError('AI_PERMISSION_REQUIRED')
  if(!uuid.test(input.attemptId)||!uuid.test(input.jobId)||input.signal?.aborted)throw new ModelExecutionError('AI_PERMISSION_REQUIRED')

@@ -36,7 +36,7 @@ test('managed text is fail-closed, text-only, consent-checked and atomically lim
   const grant = async (id,purpose,decision='grant') => {
     await pool.query(`INSERT INTO consent_events(account_id,purpose,policy_id,policy_version,decision,authorization_version,idempotency_key,request_fingerprint,notice_authorization_version)
       SELECT $1,kind,id,version,$3,1+COALESCE((SELECT authorization_version FROM current_consents WHERE account_id=$1 AND purpose=$2),0),
-        $4,'synthetic',CASE WHEN kind='privacy_notice' THEN NULL ELSE 1 END
+        $4,'synthetic',CASE WHEN kind='privacy_notice' OR $3='revoke' THEN NULL ELSE 1 END
       FROM policy_versions WHERE kind=$2 ORDER BY version DESC LIMIT 1`,[id,purpose,decision,randomUUID()])
     await pool.query(`INSERT INTO current_consents(account_id,purpose,authorization_version,updated_at) VALUES($1,$2,1,clock_timestamp())
       ON CONFLICT(account_id,purpose) DO UPDATE SET authorization_version=current_consents.authorization_version+1,updated_at=clock_timestamp()`,[id,purpose])
@@ -59,7 +59,8 @@ test('managed text is fail-closed, text-only, consent-checked and atomically lim
   assert.equal(directChatModelAvailable(a),false)
   await publish({})
   assert.deepEqual(conversationModelAvailability(a,true),{directChatModelAvailable:true,
-    worldActionModelAvailable:false,directChatModelActivatedAt:active.activatedAt})
+    worldActionModelAvailable:false,voiceCallModelAvailable:false,letterReplyModelAvailable:false,
+    offlineLifeModelAvailable:false,directChatModelActivatedAt:active.activatedAt})
   assert.equal(directChatModelAvailable(b),false)
   await assert.rejects(claim(input(b)),unavailable)
   await assert.rejects(claim(input(a)),{code:'AI_PERMISSION_REQUIRED'})
@@ -160,5 +161,97 @@ test('managed text is fail-closed, text-only, consent-checked and atomically lim
     await assert.rejects(extract(c),unavailable)
     await assert.rejects(extract(b),exceeded)
     assert.deepEqual((await pool.query('SELECT attempts FROM model_memory_execution_days')).rows,[{attempts:3}])
+  })
+
+  await t.test('optional companion work shares the current direct chat budget and needs independent grants',async()=>{
+    const scope={accounts:[b],letterReplyRevision:active.revision,offlineLifeRevision:active.revision}
+    await publish({...scope,revision:randomUUID()})
+    await assert.rejects(claim(input(b,'letter_reply')),unavailable)
+    await assert.rejects(claim(input(b,'offline_life')),unavailable)
+    await publish(scope)
+    await assert.rejects(claim(input(a,'letter_reply')),unavailable)
+    await assert.rejects(claim(input(b,'world_action')),unavailable)
+    await assert.rejects(claim(input(b,'story_branch')),unavailable)
+    await assert.rejects(claim(input(b,'voice_call')),unavailable)
+    await assert.rejects(claim(input(b,'letter_reply')),{code:'AI_PERMISSION_REQUIRED'})
+    await assert.rejects(claim(input(b,'offline_life')),{code:'AI_PERMISSION_REQUIRED'})
+    for(const purpose of ['private_letter_storage','person_letter_replies','person_world_actions','person_offline_life'])
+      await grant(b,purpose)
+    const letter=await claim(input(b,'letter_reply'))
+    await publish({...scope,letterReplyRevision:null})
+    assert.deepEqual(await store.finish('conversations',letter.id,true),{allowed:false})
+    const life=await claim(input(b,'offline_life'))
+    assert.deepEqual(await store.finish('conversations',life.id,true),{allowed:true})
+    await assert.rejects(claim(input(b)),exceeded)
+    await publish({accounts:['*']})
+    await assert.rejects(claim(input(c)),exceeded)
+    assert.deepEqual((await pool.query('SELECT attempts FROM model_text_execution_days ORDER BY utc_day')).rows,[{attempts:3},{attempts:3}])
+  })
+  await t.test('managed voice needs explicit approval for this revision, current consent, dual scope and remaining shared limits',async t=>{
+    const approved={VOICE_CALLS_ENABLED:'true',ELYNEAR_VOICE_CALL_REVISION:active.revision,
+      MODEL_ALLOWED_ACCOUNT_IDS:[a,b].join(','),MODEL_ALLOWED_PURPOSES:'voice_call'}
+    const prior=Object.fromEntries(Object.keys(approved).map(k=>[k,process.env[k]]))
+    t.after(()=>{for(const [k,v] of Object.entries(prior))v===undefined?delete process.env[k]:process.env[k]=v})
+    const voice=id=>claim(input(id,'voice_call'))
+    const available=id=>conversationModelAvailability(id,true).voiceCallModelAvailable
+    const scope={accounts:[a,c]}
+    await publish(scope)
+    Object.assign(process.env,approved)
+    assert.equal(available(a),true)
+    for(const id of [b,c]){
+      assert.equal(available(id),false)
+      await assert.rejects(voice(id),unavailable)
+    }
+    for(const [key,value] of [
+      ['VOICE_CALLS_ENABLED','false'],['ELYNEAR_VOICE_CALL_REVISION',undefined],
+      ['ELYNEAR_VOICE_CALL_REVISION',randomUUID()],['MODEL_ALLOWED_PURPOSES',undefined],
+      ['MODEL_ALLOWED_PURPOSES','text_reply'],['MODEL_ALLOWED_PURPOSES','voice_call,invalid'],
+      ['MODEL_EXECUTION_ENABLED','false'],['MODEL_PRODUCTION_APPROVED','false'],
+      ['MODEL_ALLOWED_ACCOUNT_IDS',''],['MODEL_ALLOWED_ACCOUNT_IDS','invalid'],['ELYNEAR_TEXT_POLICY_FILE',undefined],
+    ]){
+      const original=process.env[key]
+      try{
+        if(value===undefined)delete process.env[key];else process.env[key]=value
+        assert.equal(available(a),false,key)
+        await assert.rejects(voice(a),unavailable)
+        if(key!=='ELYNEAR_TEXT_POLICY_FILE')assert.equal(directChatModelAvailable(a),true)
+      }finally{process.env[key]=original}
+    }
+    for(const overrides of [{revision:randomUUID()},{activatedAt:Date.now()-30000,timestamp:Date.now()-25000}]){
+      await publish({...scope,...overrides})
+      assert.equal(available(a),false)
+      await assert.rejects(voice(a),unavailable)
+    }
+    await publish(scope)
+    await assert.rejects(voice(a),{code:'AI_PERMISSION_REQUIRED'})
+    await grant(a,'person_voice_calls')
+    await grant(a,'production_model_execution','revoke')
+    await assert.rejects(voice(a),{code:'AI_PERMISSION_REQUIRED'})
+    await grant(a,'production_model_execution')
+    await grant(a,'private_story_storage','revoke')
+    await assert.rejects(voice(a),{code:'AI_PERMISSION_REQUIRED'})
+    await grant(a,'private_story_storage')
+    await assert.rejects(voice(a),exceeded)
+    // Move only the isolated fixture counters to earlier dates.
+    await pool.query('UPDATE model_text_execution_days SET utc_day=utc_day-10')
+    await pool.query('UPDATE model_execution_days SET utc_day=utc_day-10')
+    const first=await voice(a)
+    process.env.MODEL_MAX_CONCURRENT='1'
+    try{await assert.rejects(voice(a),exceeded)}finally{process.env.MODEL_MAX_CONCURRENT=settings.MODEL_MAX_CONCURRENT}
+    await publish({...scope,revision:randomUUID()})
+    assert.deepEqual(await store.finish('conversations',first.id,true),{allowed:false})
+    await publish(scope)
+    const second=await voice(a)
+    await grant(a,'person_voice_calls','revoke')
+    assert.deepEqual(await store.finish('conversations',second.id,true),{allowed:false})
+    await assert.rejects(voice(a),{code:'AI_PERMISSION_REQUIRED'})
+    await assert.rejects(claim(input(a)),exceeded)
+    assert.deepEqual((await pool.query('SELECT attempts FROM model_text_execution_days ORDER BY utc_day DESC LIMIT 1')).rows,[{attempts:2}])
+    await publish({accounts:['*']})
+    await grant(b,'person_voice_calls')
+    const text=await claim(input(c))
+    assert.deepEqual(await store.finish('conversations',text.id,true),{allowed:true})
+    await assert.rejects(voice(b),exceeded)
+    assert.deepEqual((await pool.query('SELECT attempts FROM model_text_execution_days ORDER BY utc_day DESC LIMIT 1')).rows,[{attempts:3}])
   })
 })

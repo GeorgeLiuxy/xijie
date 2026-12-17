@@ -6,6 +6,7 @@ import { I, NightCtx } from './ui'
 import { worldPreview } from './worlds'
 import { useLatestMemoryBookmark } from './MemoryBookmarks'
 import type { CalendarState } from './useImportantDays'
+import { preferredIdea, respondToIdea, type Idea } from './importantDates'
 
 type Props = {
   recent: Person
@@ -24,10 +25,10 @@ export function TodaySuggestion({ recent, state, onDays, onBookmarks, onLetter, 
   const night = useContext(NightCtx)
   const latest = useLatestMemoryBookmark()
   const { settings, items, today, save } = state
-  const [kind, setKind] = useState<string>()
+  const [selection, select] = useState<{ id: Idea; date: string }>()
   const [hiddenOn, setHiddenOn] = useState<string>()
   if (hiddenOn === today || settings?.hiddenOn === today) return null
-  const choices: { id: string; person: Person; icon: typeof I.Mail; label: string; title: string; run: () => void }[] = []
+  const choices: { id: Idea; person: Person; icon: typeof I.Mail; label: string; title: string; run: () => void }[] = []
   if (settings?.showToday && items[0]?.remaining === 0) choices.push({
     id: 'day', person: items[0].person, icon: I.Calendar,
     label: zh ? '今天' : 'Today',
@@ -48,16 +49,25 @@ export function TodaySuggestion({ recent, state, onDays, onBookmarks, onLetter, 
     label: zh ? '见字如面' : 'Letters', title: zh ? '给' + recent.name + '写封信' : 'Write to ' + recent.name,
     run: () => onLetter(recent.id),
   })
-  const index = Math.max(0, choices.findIndex(item => item.id === kind))
+  const kind = selection?.date === today && choices.some(item => item.id === selection.id)
+    ? selection.id : preferredIdea(choices.map(item => item.id), settings, today)
+  const index = choices.findIndex(item => item.id === kind)
   const current = choices[index]
   return <aside className="today-suggestion" aria-label={zh ? '今天的提议' : 'Ideas for today'}>
-    <button className="today-choice" onClick={current.run}>
+    <button className="today-choice" onClick={() => {
+      if (settings) save(respondToIdea(settings, current.id, 'open', today))
+      select(undefined)
+      current.run()
+    }}>
       <img src={worldPreview(current.person.world, night)} loading="lazy" alt="" />
       <span aria-live="polite"><small><current.icon />{current.label}</small><strong>{current.title}</strong></span>
     </button>
     <button type="button" aria-label={zh ? '换个提议' : 'Another idea'}
-      onClick={() => setKind(choices[(index + 1) % choices.length].id)}><ArrowsClockwise aria-hidden /></button>
+      onClick={() => {
+        select({ id: choices[(index + 1) % choices.length].id, date: today })
+        if (settings) save(respondToIdea(settings, current.id, 'skip', today))
+      }}><ArrowsClockwise aria-hidden /></button>
     <button type="button" aria-label={zh ? '今天收起提议' : 'Hide suggestions for today'}
-      onClick={() => { if (!settings || !save({ ...settings, hiddenOn: today })) setHiddenOn(today) }}><I.X /></button>
+      onClick={() => { if (!settings || !save(respondToIdea(settings, current.id, 'hide', today))) setHiddenOn(today) }}><I.X /></button>
   </aside>
 }

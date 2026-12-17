@@ -12,6 +12,15 @@ async function client(fetch,storage,actor){
 }
 const response=data=>new Response(JSON.stringify({data}))
 
+test('an unavailable daily life service does not leave an unconfirmed enable request on the device',async()=>{
+ const actor={accountId:randomUUID(),personId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}}
+ const storage=new Map()
+ const api=await client(async()=>new Response(JSON.stringify({error:{code:'MODEL_EXECUTION_UNAVAILABLE'}}),{status:409}),storage,actor)
+ await assert.rejects(api.setOffline(true,1,'UTC'),{code:'MODEL_EXECUTION_UNAVAILABLE'})
+ assert.equal(api.pending,undefined)
+ assert.equal(storage.size,0)
+})
+
 test('revisiting a shared event uses the last visible activity and drops it after withdrawal', async () => {
  const actor={accountId:randomUUID(),personId:randomUUID(),sessionId:randomUUID(),onUnauthorized(){}}
  const row={id:randomUUID(),world:'courtyard',activity:'lantern',role:'first',occurredAt:new Date().toISOString()}

@@ -1,7 +1,7 @@
 """Exercise the Play release boundary without a keystore, phone or network."""
 from unittest import TestCase, main
 
-from native_auth_package_checks import release_google_audience, verify_google_picker, verify_release_web_profile
+from native_auth_package_checks import release_google_audience, verify_google_picker, verify_release_web_profile, verify_no_advertising_id
 
 
 CLIENT = '1000-public_client.apps.googleusercontent.com'
@@ -25,6 +25,14 @@ def picker(client):
 
 
 class ReleaseProfile(TestCase):
+    def test_advertising_identifiers_are_detected_without_blocking_messaging(self):
+        verify_no_advertising_id(b'Lcom/google/firebase/messaging/FirebaseMessaging;')
+        for marker in (b'com.google.android.gms.permission.AD_ID', b'android.permission.ACCESS_ADSERVICES_AD_ID',
+                       b'Lcom/google/android/gms/ads/identifier/AdvertisingIdClient$Info;',
+                       b'com.google.android.gms.ads.identifier.AdvertisingIdClient', b'Landroid/adservices/adid/AdIdManager;'):
+            with self.subTest(marker=marker), self.assertRaisesRegex(AssertionError, 'Advertising ID'):
+                verify_no_advertising_id(b'dex\0' + marker + b'\0')
+
     def test_free_and_billing_global_releases_use_one_public_audience(self):
         self.assertEqual(audience(FREE), CLIENT)
         self.assertEqual(audience(PAID, billing=True), CLIENT)
