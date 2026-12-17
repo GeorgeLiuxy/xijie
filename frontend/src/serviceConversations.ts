@@ -63,6 +63,14 @@ type Job = {
   kind?: 'gather_reply' | 'photo_reply' | 'story_reply'; replyIds?: string[]
 }
 type Envelope<T> = { data: T; meta?: { nextCursor?: string | null; afterCursor?: string | null } }
+type Detail = { id: string; kind?: 'direct' | 'gather'; worldId?: string; personId?: string | null; canSend?: boolean; version?: number }
+const threadKey = (service: ServiceConversation, lang: string) =>
+  JSON.stringify([service.accountId, targetKey(service), service.sessionId, lang, service.anchor])
+const openRequest = (service: ServiceConversation, key: string) => ({
+  method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+  body: JSON.stringify(targetOf(service)),
+})
+const firstPagePath = (id: string) => '/v1/conversations/' + id + '/messages?direction=older&limit=50'
 type ReplyAvailability = {
   directChatModelAvailable?: boolean
   aiTextProcessing?: { allowed: boolean }
@@ -122,13 +130,62 @@ type RecentThread = {
   firstPage?: Scope['firstPage']
   older: string | null; after: string | null; verifiedAt: number; syncedAt: number
 }
+// A single explicit tap may precede the chat component by a code download.
+// These requests have no right to publish. The mounted chat must take both,
+// then verify the normal binding, revisions, and page before rendering a row.
+type Opening = {
+  key: string; hint: string; openKey: string; deadline: number; timer: number
+  binding: AbortController; preview: AbortController
+  detail: Promise<Envelope<Detail>>; page: Promise<Envelope<Message[]>>
+}
 export class RecentThreads {
   constructor(readonly updates?: ChatEvents) {}
   private windows = new Map<string, RecentThread>()
+  private opening?: Opening
   // Only the time of a confirmed empty result. Never keep letter or call bodies.
   readonly emptyChecks = new Map<string, number>()
   epoch = 0
-  clear() { this.windows.clear(); this.emptyChecks.clear(); this.epoch++ }
+  clear() { this.cancelOpening(); this.windows.clear(); this.emptyChecks.clear(); this.epoch++ }
+  cancelOpening() {
+    const pending = this.opening
+    if (!pending) return
+    this.opening = undefined
+    window.clearTimeout(pending.timer)
+    pending.binding.abort()
+    pending.preview.abort()
+  }
+  beginOpening(service: ServiceConversation, lang: string) {
+    const key = threadKey(service, lang), hint = service.historyHint, target = targetOf(service)
+    if (this.opening?.key === key && this.opening.hint === hint && Date.now() < this.opening.deadline) return
+    this.cancelOpening()
+    if (target.kind !== 'direct' || !hint || !uuid.test(hint) || !uuid.test(target.personId) ||
+        service.anchor || service.storyBranchId || document.visibilityState !== 'visible' ||
+        globalThis.navigator?.onLine === false || !service.expiresAt || Date.now() >= service.expiresAt ||
+        readIntent(service) || readChatPhotoIntent(service.accountId, target.personId) || this.get(key, service)) return
+    const openKey = crypto.randomUUID(), binding = new AbortController(), preview = new AbortController()
+    const timeout = AbortSignal.timeout(10_000)
+    const detail = read<Detail>('/v1/conversations', service.sessionId, AbortSignal.any([binding.signal, timeout]), openRequest(service, openKey))
+    const page = read<Message[]>(firstPagePath(hint), service.sessionId, AbortSignal.any([preview.signal, timeout]))
+    // Observe rejections even if the user leaves before the component mounts.
+    // The owner still awaits the original promises and handles each failure.
+    void Promise.allSettled([detail, page])
+    const timer = window.setTimeout(() => { if (this.opening?.openKey === openKey) this.cancelOpening() }, 2000)
+    this.opening = { key, hint, openKey, deadline: Math.min(service.expiresAt, Date.now() + 2000), timer, binding, preview, detail, page }
+  }
+  takeOpening(key: string, service: ServiceConversation) {
+    const pending = this.opening
+    if (!pending) return
+    if (pending.key !== key || pending.hint !== service.historyHint || Date.now() >= pending.deadline ||
+        document.visibilityState !== 'visible' || globalThis.navigator?.onLine === false ||
+        service.anchor || service.storyBranchId || !service.personId ||
+        readIntent(service) || readChatPhotoIntent(service.accountId, service.personId)) {
+      this.cancelOpening()
+      return
+    }
+    window.clearTimeout(pending.timer)
+    this.opening = undefined
+    return pending
+  }
   drop(key: string) { this.windows.delete(key) }
   get(key: string, service: ServiceConversation) {
     const item = this.windows.get(key)
@@ -387,7 +444,7 @@ function confirmsText(scope: Scope, intent: Intent) {
 export function useServiceConversation(service?: ServiceConversation, onNewReply?: (message: Msg, liveTurn: boolean) => void, onRecoveredText?: (text: string) => void) {
   const { lang } = useI18n()
   const zh = isZh(lang)
-  const key = service ? JSON.stringify([service.accountId, targetKey(service), service.sessionId, lang, service.anchor]) : ''
+  const key = service ? threadKey(service, lang) : ''
   const current = useRef<Scope | null>(null)
   const callbacks = useRef(service)
   callbacks.current = service
@@ -602,7 +659,6 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     scope.messages.set(message.id, message)
   }
 
-  type Detail = { id: string; kind?: 'direct' | 'gather'; worldId?: string; personId?: string | null; canSend?: boolean; version?: number }
   function acceptDetail(scope: Scope, detail: Detail) {
     const target = targetOf(scope.service)
     if (!uuid.test(detail.id) || target.kind === 'direct' && (detail.kind !== 'direct' || detail.personId !== target.personId)
@@ -610,7 +666,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       || detail.personId !== null || typeof detail.canSend !== 'boolean' || !Number.isSafeInteger(detail.version) || detail.version! < 1)) throw new ConversationError(502, 'INVALID_RESPONSE')
     scope.canSend = detail.canSend
   }
-  async function conversation(scope: Scope): Promise<string> {
+  async function conversation(scope: Scope, pending?: Opening): Promise<string> {
     if (scope.conversation) return scope.conversation
     if(scope.service.storyBranchId){
       if(!uuid.test(scope.service.storyBranchId))throw new ConversationError(400,'INVALID_ARGUMENT')
@@ -618,10 +674,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         .then(({data})=>{const target=targetOf(scope.service);if(data.id!==scope.service.storyBranchId||target.kind!=='direct'||data.personId!==target.personId||!uuid.test(data.conversationId)||typeof data.canSend!=='boolean')throw new ConversationError(502,'INVALID_RESPONSE');scope.conversation=data.conversationId;scope.canSend=data.canSend;return data.conversationId}).finally(()=>{scope.opening=undefined})
       return scope.opening
     }
-    if (!scope.opening) scope.opening = api<Detail>(scope, '/v1/conversations', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': scope.openKey },
-      body: JSON.stringify(targetOf(scope.service)),
-    }).then(result => {
+    if (!scope.opening) scope.opening = (pending?.detail ?? api<Detail>(scope, '/v1/conversations', openRequest(scope.service, scope.openKey))).then(result => {
       acceptDetail(scope, result.data)
       scope.conversation = result.data.id
       if (scope.anchor && scope.service.anchor?.conversationId !== result.data.id) {
@@ -640,9 +693,15 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     // The summary can start a read, but only the verified binding may select its result.
     const hint = loading && !scope.conversation && !scope.intent && !scope.anchor &&
       !scope.service.storyBranchId && !gathering(scope.service) ? scope.service.historyHint : undefined
-    const opening = conversation(scope)
-    const preview = hint && uuid.test(hint) ? new AbortController() : undefined
-    const firstPage = preview && api<Message[]>(scope, '/v1/conversations/' + hint + '/messages?direction=older&limit=50', undefined, preview)
+    const started = hint && !scope.opening ? scope.service.recentThreads?.takeOpening(scope.key, scope.service) : undefined
+    if (started) {
+      scope.openKey = started.openKey
+      scope.requests.add(started.binding)
+      scope.requests.add(started.preview)
+    }
+    const opening = conversation(scope, started)
+    const preview = started?.preview ?? (hint && uuid.test(hint) ? new AbortController() : undefined)
+    const firstPage = preview && hint && (started?.page ?? api<Message[]>(scope, firstPagePath(hint), undefined, preview))
       .then(page => ({ page }), (error: unknown) => ({ error }))
     let id: string
     try { id = await opening } catch (error) { preview?.abort(); throw error }

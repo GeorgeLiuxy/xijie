@@ -1,7 +1,11 @@
 """Exercise the Play release boundary without a keystore, phone or network."""
+from io import BytesIO
+import struct
 from unittest import TestCase, main
+from zipfile import ZipFile
 
-from native_auth_package_checks import release_google_audience, verify_google_picker, verify_release_web_profile, verify_no_advertising_id
+from native_auth_package_checks import (bundle_page_size, native_library_inventory, release_google_audience,
+                                       verify_google_picker, verify_release_web_profile, verify_no_advertising_id)
 
 
 CLIENT = '1000-public_client.apps.googleusercontent.com'
@@ -25,6 +29,39 @@ def picker(client):
 
 
 class ReleaseProfile(TestCase):
+    def test_play_alignment_is_read_from_the_native_libraries_setting(self):
+        def config(page):
+            # BundleConfig -> Optimizations -> UncompressNativeLibraries
+            return b'\x12\x06\x12\x04\x08\x01\x10' + bytes([page])
+
+        assert bundle_page_size(config(2)) == 16384
+        assert bundle_page_size(config(3)) == 65536
+        for invalid in (config(0), config(1), config(2)[:-1], config(1) + config(2),
+                        config(2).replace(b'\x12\x04', b'\x1a\x04')):
+            with self.assertRaises(AssertionError):
+                bundle_page_size(invalid)
+
+    def test_every_64_bit_load_segment_must_be_aligned_even_with_a_valid_zip(self):
+        def elf(alignment, address=16384):
+            header = bytearray(64)
+            header[:6] = b'\x7fELF\x02\x01'
+            struct.pack_into('<Q', header, 32, 64)
+            struct.pack_into('<HH', header, 54, 56, 2)
+            for base, align in [(0, 16384), (address, alignment)]:
+                header.extend(struct.pack('<IIQQQQQQ', 1, 5, 0, base, base, 64, 64, align))
+            return header
+
+        def inventory(data, bundle=False):
+            with ZipFile(BytesIO(), 'w') as z:
+                z.writestr(('base/' if bundle else '') + 'lib/arm64-v8a/libcounter.so', data)
+                return native_library_inventory(z, bundle)
+
+        self.assertEqual(inventory(elf(16384)), inventory(elf(16384), True))
+        self.assertNotEqual(inventory(elf(16384)), inventory(elf(65536, 65536)))
+        for invalid in (b'not ELF', elf(4096), elf(16384, 4096), elf(16384)[:-1], elf(24576, 24576)):
+            with self.assertRaises(AssertionError):
+                inventory(invalid)
+
     def test_advertising_identifiers_are_detected_without_blocking_messaging(self):
         verify_no_advertising_id(b'Lcom/google/firebase/messaging/FirebaseMessaging;')
         for marker in (b'com.google.android.gms.permission.AD_ID', b'android.permission.ACCESS_ADSERVICES_AD_ID',

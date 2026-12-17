@@ -462,6 +462,27 @@ body {
   background: url('./brand/glass.webp') center / cover;
   border-radius: 24%;
 }
+#entry-recovery {
+  height: 100%;
+}
+.app-launch.launch-recovery {
+  padding: 24px;
+  font-size: 16px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-align: center;
+}
+.launch-recovery p { max-width: 28ch; }
+.launch-recovery button {
+  border-radius: 999px;
+  background: #3457bd;
+  color: white;
+  font-weight: 600;
+}
+.launch-recovery button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
 @media (prefers-color-scheme: dark) {
   .app-launch { color: #d1dafa; background: #10162b; }
 }

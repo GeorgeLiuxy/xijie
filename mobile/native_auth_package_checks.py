@@ -1,5 +1,6 @@
 """Read packaged Android manifests and native capability code, without device access."""
 from pathlib import Path
+import hashlib
 import json
 import re
 import struct
@@ -69,6 +70,60 @@ def _fields(data):
         else:
             raise AssertionError('Unsupported protobuf field type.')
         yield number, wire, value
+
+
+def native_library_inventory(archive, bundle=False):
+    """Check ELF load alignment independently of zipalign's archive offsets."""
+    inventory = {}
+    for item in archive.infolist():
+        name = item.filename
+        if bundle:
+            # Play builds here have one base module. Do not silently skip a
+            # new module or ABI when comparing the APK to its bundle.
+            if not re.fullmatch(r'[^/]+/lib/[^/]+/[^/]+\.so', name):
+                continue
+            assert name.startswith('base/'), 'Unexpected module with native libraries: ' + name
+            name = name[5:]
+        if not re.fullmatch(r'lib/[^/]+/[^/]+\.so', name):
+            continue
+        assert name not in inventory, 'Duplicate library: ' + name
+        data = archive.read(item)
+        assert len(data) >= 52 and data[:4] == b'\x7fELF' and data[5] == 1, 'Invalid Android ELF: ' + name
+        abi = name.split('/')[1]
+        is64 = data[4] == 2
+        assert data[4] in (1, 2) and (('64' in abi) == is64), 'Unexpected ELF class: ' + name
+        inventory[name] = hashlib.sha256(data).hexdigest()
+        if not is64:
+            continue
+        assert len(data) >= 64, 'Truncated ELF header: ' + name
+        offset = struct.unpack_from('<Q', data, 32)[0]  # Elf64_Ehdr.e_phoff
+        size, count = struct.unpack_from('<HH', data, 54)
+        assert size >= 56 and offset + size * count <= len(data), 'Invalid ELF program table: ' + name
+        loads = 0
+        for index in range(count):
+            kind, _, start, address, _, file_bytes, _, alignment = struct.unpack_from('<IIQQQQQQ', data, offset + index * size)
+            if kind != 1:  # PT_LOAD
+                continue
+            loads += 1
+            assert start + file_bytes <= len(data), 'Truncated ELF segment: ' + name
+            assert (alignment >= 16384 and alignment & (alignment - 1) == 0 and
+                    (start - address) % alignment == 0), 'Unsupported 16 KB ELF alignment: ' + name
+        assert loads, 'No loadable ELF segments: ' + name
+    return inventory
+
+
+def bundle_page_size(data):
+    """bundletool config.proto, BundleConfig.optimizations.uncompress_native_libraries."""
+    def one(message, field, encoding):
+        values = [(wire, value) for tag, wire, value in _fields(message) if tag == field]
+        assert len(values) == 1 and values[0][0] == encoding, 'Missing or ambiguous AAB page alignment.'
+        return values[0][1]
+
+    libraries = one(one(data, 2, 2), 2, 2)
+    assert one(libraries, 1, 0) == 1, 'Expected Play to deliver uncompressed native libraries.'
+    page = {2: 16384, 3: 65536}.get(one(libraries, 2, 0))
+    assert page, 'AAB does not request 16 KB compatible alignment.'
+    return page
 
 
 def protobuf_manifest(data):

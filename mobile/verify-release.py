@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse,hashlib,json,os,re,subprocess,zipfile
 from urllib.parse import urlsplit
 from native_auth_package_checks import (aapt_manifest, protobuf_manifest, release_google_audience,
+                                       native_library_inventory, bundle_page_size,
                                        verify_auth_manifest, verify_auth_dex, verify_release_market, verify_release_web_profile)
 
 parser=argparse.ArgumentParser()
@@ -129,6 +130,7 @@ assert network_file, 'Actual network resource must be present after release reso
 network=run(aapt,'dump','xmltree',args.apk,'--file',network_file.group(1))
 assert '127.0.0.1' not in network and 'cleartextTrafficPermitted' in network and 'false' in network
 with zipfile.ZipFile(args.apk) as apk:
+ libraries=native_library_inventory(apk)
  config=json.loads(apk.read('assets/capacitor.config.json').decode('utf-8-sig'))
  assert config['appId']=='app.elysium.xijie' and config['server']['url']==args.origin.rstrip('/')
  audience=release_google_audience(config,args.market,args.play,json.loads((base/'android/internal-version.json').read_text(encoding='utf-8-sig'))['googleWebClientId'])
@@ -188,6 +190,8 @@ report.update(release_info)
 report.update({'market':args.market,'userAgentSuffix':config['android']['appendUserAgent'],
                'googleWebClientIdConfigured':bool(audience),'googleAudienceChecked':True,
                'apkZipAlignmentChecked':True,'native16KbDeviceTest':'NOT_RUN',
+               'nativeLibraries':sorted(libraries),
+               'elf16KbChecked64Bit':[name for name in sorted(libraries) if '64' in name.split('/')[1]],
                'billingEnabled':args.play,
                'expectedUploadCertificateMatched':True if expected_signer is not None else 'NOT_RUN'})
 report.update({'playVariant':args.play,'offlineRetryDeclared':True,'adaptiveAndMonochromeIcons':True})
@@ -197,6 +201,9 @@ report['networkStatePermissionDeclared']=True
 report['variantPermissionsVerified']=True
 if args.aab:
  with zipfile.ZipFile(args.aab) as bundle:
+  assert native_library_inventory(bundle,bundle=True)==libraries, 'Native libraries differ between bundle and APK.'
+  report['apkAabNativeLibrariesMatched']=True
+  if libraries:report['bundlePageAlignmentBytes']=bundle_page_size(bundle.read('BundleConfig.pb'))
   names=bundle.namelist();config=json.loads(bundle.read('base/assets/capacitor.config.json').decode('utf-8-sig'))
   assert config['appId']=='app.elysium.xijie' and config['server']['url']==args.origin.rstrip('/')
   assert config['android']['webContentsDebuggingEnabled'] is False and config['android']['allowMixedContent'] is False

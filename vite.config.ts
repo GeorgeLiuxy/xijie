@@ -99,6 +99,25 @@ export default defineConfig(({ mode, command }) => {
       cssTarget: 'chrome103',
       sourcemap: emitSourcemaps ? 'inline' : false,
       minify: !emitSourcemaps,
+      // WebView also resolves each hashed resource separately inside the APK.
+      // Keep the session owner independent of the larger, lazy screens. Keep
+      // the Play edition probe addressable by the deployment checks.
+      ...(authMode === 'service' && mode === 'production' ? {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              groups: [
+                { name: 'freePlay', test: /\/commerce\/freePlay\.ts$/, priority: 5 },
+                { name: 'runtime', test: /\/node_modules\/(react|react-dom|scheduler)\//, priority: 4 },
+                { name: 'entry', test: /\/(auth\/useIdentitySession|mobile\/launch|platform\/abortSignal|commerce\/checkoutReturn)\.ts$/, priority: 3 },
+                { name: 'shell', test: /\/src\/shell\.tsx$/, priority: 2 },
+                { name: 'world', test: /\/world\/GuestWorlds\.tsx$/, priority: 1 },
+                { name: 'inbox', test: /\/src\/(Conversations|moments|serviceConversations|serviceLetters|serviceGifts|serviceSocial|servicePersonPhotos|serviceReminders)\.tsx?$/ },
+              ],
+            },
+          },
+        },
+      } : {}),
     },
     plugins: [
       {

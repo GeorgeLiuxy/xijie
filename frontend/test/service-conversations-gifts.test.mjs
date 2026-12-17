@@ -209,6 +209,73 @@ test('direct history overlaps opening but only publishes pages bound to the veri
  })
 })
 
+test('an explicit tap overlaps page loading with one binding and one page, without publishing before verification',async()=>{
+ const f=fixture(),opening=defer(),calls=[]
+ const h=await harness(async(path,init)=>{
+  if(path.includes('/consents'))return response([])
+  calls.push({path,init})
+  return path==='/v1/conversations'?opening.promise:response([f.text])
+ })
+ const recentThreads=new h.api.RecentThreads(),ctx={...f.context,historyHint:f.conversationId,recentThreads,expiresAt:Date.now()+60000}
+ recentThreads.beginOpening(ctx,'zh-CN')
+ recentThreads.beginOpening(ctx,'zh-CN')
+ await settle()
+ assert.deepEqual(calls.map(x=>x.path),['/v1/conversations','/v1/conversations/'+f.conversationId+'/messages?direction=older&limit=50'])
+ for(const {init} of calls){
+  assert.equal(init.headers.get('X-Xijie-Expected-Session'),ctx.sessionId)
+  assert.equal(init.cache,'no-store')
+ }
+ assert.equal(calls[0].init.method,'POST')
+ assert.equal(JSON.parse(calls[0].init.body).personId,f.personId)
+ assert.ok(calls[0].init.headers.get('Idempotency-Key'))
+ h.render(ctx);await settle()
+ assert.equal(h.render(ctx).messages.length,0)
+ opening.resolve(response({kind:'direct',id:f.conversationId,personId:f.personId}))
+ await settle()
+ assert.equal(h.render(ctx).messages[0].serverId,f.text.id)
+ h.unmount()
+ recentThreads.beginOpening(ctx,'zh-CN')
+ assert.equal(calls.length,2,'cached reopen should make no requests')
+})
+
+test('discard a tapped conversation on a crossed or expired scope, and on loss of authority before mount',async t=>{
+ for(const mode of ['person','account','session','language','binding','hidden','offline','time','clear','leave'])await t.test(mode,async()=>{
+  const f=fixture(),signals=[],network={onLine:true},clock=new Map()
+  const h=await harness(async(path,init)=>{
+   if(path.includes('/consents'))return response([])
+   signals.push(init.signal)
+   return path==='/v1/conversations'?response({kind:'direct',id:f.conversationId,personId:f.personId}):response([f.text])
+  },new Map(),undefined,network,clock)
+  const recentThreads=new h.api.RecentThreads(),ctx={...f.context,recentThreads,historyHint:f.conversationId,expiresAt:Date.now()+60000}
+  recentThreads.beginOpening(ctx,mode==='language'?'en':'zh-CN')
+  await settle()
+  assert.equal(signals.length,2)
+  if(mode==='clear')recentThreads.clear()
+  if(mode==='leave')recentThreads.cancelOpening()
+  if(mode==='hidden')clock.setVisibility('hidden')
+  if(mode==='offline')network.onLine=false
+  if(mode==='time')clock.advance(2100)
+  if(mode==='binding')ctx.historyHint=randomUUID()
+  if(['session','account','person'].includes(mode))ctx[mode+'Id']=randomUUID()
+  h.render(ctx)
+  assert.ok(signals[0].aborted && signals[1].aborted)
+  assert.equal(signals.length,4,'a different scope must make an independent read')
+  h.unmount()
+ })
+})
+
+test('the tap optimization never runs for an absent binding, expired session, anchor, story, group or offline device',async()=>{
+ const f=fixture(),network={onLine:true},calls=[]
+ const h=await harness(async path=>{calls.push(path);return response([])},new Map(),undefined,network)
+ const c=new h.api.RecentThreads(),ctx={...f.context,historyHint:f.conversationId,expiresAt:Date.now()+60000}
+ for(const override of [{historyHint:undefined},{historyHint:'invalid'},{expiresAt:Date.now()-1},{anchor:{messageId:f.text.id,conversationId:f.conversationId}},
+  {storyBranchId:randomUUID()},{target:{kind:'gather',worldId:randomUUID()}}]) c.beginOpening({...ctx,...override},'zh-CN')
+ network.onLine=false
+ c.beginOpening(ctx,'zh-CN')
+ await settle()
+ assert.deepEqual(calls,[])
+})
+
 test('losing authority before the binding returns discards speculative history even if the page is valid',async()=>{
  const f=fixture(),opening=defer(),context={...f.context,historyHint:f.conversationId}
  let reads=0

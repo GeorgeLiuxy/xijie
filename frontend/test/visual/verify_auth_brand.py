@@ -94,24 +94,36 @@ def verify(browser, origin, locale, width, height):
         return result
 
     page.route("**/*", intercept)
-    # A cold start must paint the existing launch screen before the JS entry arrives.
+    # Hold the scripts in flight. Aborting them would exercise the independent
+    # reload screen instead of the moment before the first module arrives.
+    held = []
     def block_scripts(route):
-        if route.request.resource_type == "script":
-            return route.abort()
+        if route.request.resource_type == "script" and route.request.url.startswith(origin + '/assets/index-'):
+            held.append(route)
+            return
         return route.fallback()
 
     page.route("**/*", block_scripts)
-    page.goto(origin)
-    launch = page.locator("#root > .app-launch")
-    expect(launch).to_be_visible()
-    expect(launch).to_have_css("display", "grid")
-    expect(launch).to_have_text("ELYNEAR")
-    logo = launch.evaluate("el => getComputedStyle(el, '::before').backgroundImage")
-    assert logo.startswith('url("' + origin + '/assets/'), logo
-    logo_bytes = page.evaluate("url => performance.getEntriesByName(url)[0]?.encodedBodySize", logo[5:-2])
-    assert logo_bytes and logo_bytes <= 100 * 1024, ("unexpected launch image size", logo_bytes)
-    page.unroute("**/*", block_scripts)
-    page.reload()
+    try:
+        # Read the actual CSS image response. Resource Timing entries can be
+        # deferred until the navigation completes, which the held module blocks.
+        with page.expect_response(lambda r: r.request.resource_type == 'image'
+                                  and r.url.startswith(origin + '/assets/'), timeout=10000) as image:
+            page.goto(origin, wait_until="commit")
+            launch = page.locator("#root > .app-launch")
+            expect(launch).to_be_visible()
+            expect(launch).to_have_css("display", "grid")
+            expect(launch).to_have_text("ELYNEAR")
+            logo = launch.evaluate("el => getComputedStyle(el, '::before').backgroundImage")
+        assert image.value.ok and logo == f'url("{image.value.url}")', (logo, image.value.url)
+        logo_bytes = len(image.value.body())
+        assert 0 < logo_bytes <= 100 * 1024, ("unexpected launch image size", logo_bytes)
+    finally:
+        page.unroute("**/*", block_scripts)
+        for script in held:
+            script.continue_()
+    assert held
+    page.wait_for_load_state("domcontentloaded")
     get = page.locator
     back = get(".auth-root").get_by_role("button", name="返回" if zh else "Back", exact=True).first
     backgrounds = set()

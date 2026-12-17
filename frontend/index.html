@@ -4,6 +4,19 @@
     <!-- figma:head-start -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <script>
+      // A failed entry module never reaches React. Only the document's own
+      // module is essential here, not fonts, pictures or later route imports.
+      function entryError(event) {
+        if (!event.target?.matches?.('script[type="module"][src]')) return
+        window.removeEventListener('error', entryError, true)
+        const show = () => window.dispatchEvent(new Event('xijie:entry-unavailable'))
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show, { once: true })
+        else show()
+      }
+      window.addEventListener('error', entryError, true)
+      document.addEventListener('DOMContentLoaded', () => window.removeEventListener('error', entryError, true), { once: true })
+    </script>
     <title><!-- figma:title --></title>
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link id="app-fonts" rel="preload" as="style" fetchpriority="low"
@@ -31,6 +44,30 @@
         </div>
       </div>
     </div>
+    <div id="entry-recovery" hidden>
+      <div class="app-launch launch-recovery">
+        <p role="alert"></p>
+        <button type="button" style="min-height:44px;padding:0 24px"></button>
+      </div>
+    </div>
+    <script>
+      window.addEventListener('xijie:entry-unavailable', () => {
+        const panel = document.getElementById('entry-recovery')
+        if (!panel.hidden) return
+        let lang = navigator.language
+        try { lang = localStorage.getItem('elysium.lang.v1') || lang } catch { /* Optional preference. */ }
+        const zh = /^zh/i.test(lang)
+        panel.lang = zh ? 'zh-CN' : 'en'
+        panel.querySelector('p').textContent = zh ? '西界暂时没能打开，请检查网络后重试。' : 'Elynear couldn’t open. Check your connection and try again.'
+        const retry = panel.querySelector('button')
+        retry.textContent = zh ? '重新打开' : 'Reload'
+        retry.addEventListener('click', () => location.reload())
+        document.querySelector('body > .native-launch')?.remove()
+        document.getElementById('root').hidden = true
+        panel.hidden = false
+        retry.focus()
+      }, { once: true })
+    </script>
     <script type="module" src="/src/main.tsx"></script>
     <!-- figma:body-end -->
   </body>

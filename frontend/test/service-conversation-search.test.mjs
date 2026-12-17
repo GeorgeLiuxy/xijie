@@ -92,22 +92,43 @@ test('service rows merge metadata with message hits once per person and never se
  const rows=module.namespace.serviceConversationRows(people,chats,'合成人物',[match],t,'zh-CN');assert.equal(rows.length,1);assert.equal(rows[0].anchor.messageId,match.messageId);assert.equal(rows[0].preview,'我：合成人物提过的往事');assert.equal(rows[0].messageId,undefined)
 })
 
-test('the actual Home summary effect clears cached previews on server denial and fences a prior permission read',async()=>{
- const app=await readFile(new URL('../src/App.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('App.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let effect
- function visit(node){if(ts.isCallExpression(node)&&node.expression.getText(ast)==='useEffect'&&node.arguments[0]?.getText(ast).includes('void readConversationSummaries('))effect=node.arguments[0].getText(ast);ts.forEachChild(node,visit)}visit(ast);assert(effect)
+for(const overlap of [false,true])test('the actual Home summary effect clears cached previews on server denial and fences a prior permission read'+(overlap?' with an in-flight directory':''),async()=>{
+ const app=await readFile(new URL('../src/App.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('App.tsx',app,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX)
+ const effects=new Set()
+ function visit(node,owner){
+  if(ts.isCallExpression(node)&&node.expression.getText(ast)==='useEffect')owner=node.arguments[0]
+  if(owner&&ts.isCallExpression(node)&&node.expression.getText(ast)==='readConversationSummaries')effects.add(owner)
+  ts.forEachChild(node,child=>visit(child,owner))
+ }
+ visit(ast);assert.equal(effects.size,1)
+ const effect=[...effects][0].getText(ast)
  const compiled=ts.transpileModule('const effect = '+effect,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText
  let chats={synthetic:[{kind:'me',text:'旧私有摘要'}]},denied=true,gate=defer(),calls=0
  class ConversationError extends Error{constructor(status){super('denied');this.status=status}}
  const listeners=new Map(),add=(n,f)=>listeners.set(n,f),remove=n=>listeners.delete(n)
  const context=vm.createContext({AbortController,AbortSignal,offline:false,setSummaryStatus(){},Date,serviceSessionId:'synthetic',peopleLoad:'ready',route:{s:'home'},lang:'zh-CN',summariesRead:{current:null},peopleIds:{current:new Map()},readConversationSummaries:()=>{calls++;return denied?Promise.reject(new ConversationError(403)):gate.promise},readConversationWorlds:async()=>[],setConversationWorlds(){},setConversationSummaries(){},ConversationError,PeopleReadError:class extends Error{},setChats:value=>{chats=value},fmtTime:()=>'',nid:()=>1,refreshIdentity(){},isZh:()=>true,serviceNoticeTimer:{current:0},setServiceNotice(){},window:{setInterval:()=>1,clearInterval(){},setTimeout:()=>1,clearTimeout(){},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
  let ready=true,clears=0
+ context.accessDenied=false
+ context.firstInbox={current:undefined}
+ context.discardFirstInbox=()=>{context.firstInbox.current?.controller.abort();context.firstInbox.current=undefined}
+ context.identity={arrival:'return'}
+ context.peopleRead={current:new AbortController()}
  context.summaryClock={readAt:0,snapshot:''}
  context.recentThreads={clear(){},reconcile(){}}
  context.window.setTimeout=()=>1
  context.window.clearTimeout=()=>{}
  context.setSummariesReady=value=>{ready=value}
  context.home={clear(){clears++}}
- const cleanup=vm.runInContext(compiled+'\neffect()',context);await settle();assert.equal(Object.keys(chats).length,0)
+ vm.runInContext(compiled,context)
+ if(overlap){
+  context.peopleLoad='loading'
+  vm.runInContext('effect()',context);await settle()
+  assert.equal(calls,1);assert.equal(ready,true);assert.equal(clears,0)
+  assert.equal(chats.synthetic[0].text,'旧私有摘要')
+  context.peopleLoad='ready'
+ }
+ const cleanup=vm.runInContext('effect()',context);await settle();assert.equal(Object.keys(chats).length,0)
+ assert.equal(calls,1);assert.equal(context.firstInbox.current,undefined)
  assert.equal(ready,false);assert.equal(clears,1)
  denied=false;listeners.get('focus')();await settle();chats={synthetic:[{kind:'me',text:'旧摘要'}]};denied=true;listeners.get('xijie:consents-changed')();await settle();assert.equal(Object.keys(chats).length,0)
  gate.resolve([{personId:'synthetic',lastMessage:{id:randomUUID(),preview:'迟到旧摘要',createdAt:'2026-11-13T00:00:00Z'}}]);await settle();assert.equal(Object.keys(chats).length,0);assert.equal(calls,3);assert.equal(ready,false);assert.equal(clears,2);cleanup()
