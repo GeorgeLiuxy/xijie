@@ -1,5 +1,7 @@
 # Elynear · 免费首发核对单
 
+**12 月 18 日更新**　主站已更新并发布第 9 版隐私声明。移交签名包、继续 Google Play 验证和复查线上状态请从 [1.0.2 交接说明](play-handoff.md) 开始。下方按复核日期保留历史结果。
+
 ## 12 月 17 日体验复核与免费候选 1.0.2
 
 当前主包为 `app.elysium.xijie`，构建号 `20261218`。继续使用原上传证书。签名 AAB 的 SHA-256 为 `5bf1c8bd086bdaf7e550fe9b9a527d3ce71454be011f9968caf771afe48b7a68`。已在本地生成，未上传。Play 内部测试上次回读为 1.0.0，后台双语草稿仍是上一稿。本节以下的 1.0.1 记录留作历史对照。
@@ -51,7 +53,7 @@ python -B -X utf8 frontend/test/visual/verify_mobile_latency.py mobile/.tmp/rele
 - 4 KB 模拟器升级后的 Activity 冷启动为 2.438 秒，断网首次打开为 2.528 秒。前一项在命令返回 5.6 秒后尚未读到完整登录入口，9.8 秒时读到。无障碍树采样受模拟器负载影响。Pixel 8 上仍需分别测量冷启动、热启动和离线回读至可操作的时间。
 - Android 主页面和自带资源来自安装包。核对了 [WebView 路由](../mobile/vendor/capacitor-android/capacitor/src/main/java/com/getcapacitor/BundledWebAssets.java) 和 APK 内 107 份静态文件。主站继续提供账号、消息、法律页面及发布后的场景等在线数据。主站网页和安装包要分别更新。
 
-### 上线顺序
+### 12 月 17 日拟定的上线顺序（前两项中的服务部署和隐私更新已于次日完成）
 
 1. 先复核现网披露和审核账号。公开检查免费 7/8，连同未来计费 8/11。第 8 版缺少 Google 登录和 FCM 披露。第 9 版继续留作候选，未改用户同意范围或照片人工审核。计费版的身份服务和线上网页仍未识别标记。
 2. 获准后按服务依赖备份，先应用 People 013 再切换 People。更新匹配的 Identity、Conversations、受管 worker 和网页。回信及独立生活按[独立用途说明](../deploy/production/managed-companions.md)核对，语音按[语音审批说明](../deploy/production/managed-voice.md)核对。保留已受限回信的过滤规则。视频只有开通提醒，现有语音授权不允许摄像头传输。

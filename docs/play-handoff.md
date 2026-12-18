@@ -1,0 +1,75 @@
+# 换电脑继续 Google Play 验证
+
+目标是用 **Google Play 内部测试** 把同一台 Pixel 8 从 1.0.0 升级到 1.0.2。保留原应用、原测试名单和本机数据。只做控制台核查时，无需手机、Android SDK、服务器权限或签名私钥。
+
+## 1. 取得并核对候选包
+
+| 核对项 | 预期值 |
+| --- | --- |
+| 应用与主站 | Elynear · `app.elysium.xijie` · [主站](https://app.reunion.chat) |
+| 目标版本 | `1.0.2` · `versionCode 20261218` · target SDK 36 · 海外免费包 |
+| 构建源码 | [c22f035](https://github.com/GeorgeLiuxy/xijie/commit/c22f035b8b6d75792093aaf63cac13a11287a2a6) · 后续归档和交接文档不改变此安装包 |
+| 附件 | `xijie-20261218-signed.aab` · 23,706,102 字节 |
+| 文件 SHA-256 | `5bf1c8bd086bdaf7e550fe9b9a527d3ce71454be011f9968caf771afe48b7a68` |
+| 上传证书 SHA-256 | `dee72d029a030c852883e683d14c6f2665b2cca692375fc5000532a4493645f0` |
+
+在新电脑上克隆主分支。已有仓库时在干净的 `main` 上运行 `git pull --ff-only origin main` 即可。遇到本地改动或分叉先核对，保留已有工作。
+
+```sh
+git clone --branch main --single-branch https://github.com/GeorgeLiuxy/xijie.git
+cd xijie
+git rev-parse HEAD
+```
+
+用有仓库写权限的账号登录 GitHub CLI。以下命令只读取 GitHub，在本地校验附件。需要 Python 3 和 JDK 17 或更新版。无需安装前端依赖。
+
+```sh
+gh auth status --hostname github.com
+python -B mobile/verify_play_handoff.py --download --signature
+```
+
+没有 GitHub CLI 时，登录 [仓库 Releases](https://github.com/GeorgeLiuxy/xijie/releases)，打开标题含 **Elynear 1.0.2 (20261218)** 的 **Draft**，下载唯一的 AAB。保持草稿，勿点 Publish release。将以下命令中的路径改为下载文件的实际路径。
+
+```sh
+python -B mobile/verify_play_handoff.py "path/to/xijie-20261218-signed.aab" --signature
+```
+
+自动下载保存到被 Git 忽略的 `mobile/artifacts/`，已有文件不会被覆盖。复核已有文件请去掉 `--download`。没有 JDK 时可先去掉 `--signature` 核对完整文件摘要和包内配置。完整校验应显示 `Verified signed bundle entries: 680` 及正确版本。任何不匹配都应停止。已签名的 AAB 可直接用于 Play，不需要重新签名、复制密钥或重新下载 Firebase 配置。
+
+## 2. 回读控制台，避免重复提交
+
+2026 年 12 月 18 日 10:27（北京时间）最后一次回读为 **Internal testing 1.0.0（20261216）**，范围为原单人名单。当时未上传 20261218。后续以当前页面为准。
+
+1. 打开 [Play Console](https://play.google.com/console/)，选已有 Elynear，逐字核对包名。进入 **Test and release → Testing → Internal testing**。不要使用旧 USB 包、Google 试验包或 Internal app sharing。
+2. 先核对活动版本、草稿、待处理变更、App bundle explorer 中的版本号和测试范围。若 20261218 已生效，直接验收。若已有该包，从现有版本或库继续。若已有更高版本、不同草稿、测试范围变化或警告，记录差异后暂停，勿覆盖、降级或重复上传。
+3. 仅在本次操作已获授权且构建号未占用时，上传通过校验的 AAB。核对 Play 解析的版本、权限和警告。使用页面已支持的语言栏。保存草稿和向测试者推出是两个不同动作，按当次授权执行。不要新增测试者、切换轨道、送审其他内容、启用购买或公开发布。
+4. 记录控制台回读的轨道、版本、状态和时间。Google 登录沿用三组 Play 分发证书和原 Firebase 登记。上表的上传证书只用于 AAB 验签，不能拿它替换 Google 登录或网站关联所用的 Play 证书。
+
+版本说明建议稿如下，上传前按页面实际语言核对。
+
+```text
+<en-US>
+Open chats faster and keep typing while earlier messages load. Pick up interrupted conversations more easily, and retry when your connection drops. We also improved letter drafts and layouts on smaller screens.
+</en-US>
+<zh-CN>
+打开聊天更快，等历史消息加载时也能先打字。对话被打断后更容易接着聊，遇到网络问题可以重试。还改进了书信草稿和小屏幕上的阅读体验。
+</zh-CN>
+```
+
+## 3. 核对主站和真机
+
+主站已于 12 月 18 日更新身份、人物、会话服务、后台任务和网页。People 013 已应用，Identity 052 和 Conversations 028 已存在，无需重复迁移。已发布的[第 9 版声明](../deploy/production/play-v1/privacy-synthetic.md)补充 Google 登录和 Firebase 通知。四项用途仍限合成资料，照片保留人工审核。旧用户需自行重新确认并逐项选择。真实支付与纪念日、书签的手动云端传递仍关闭。
+
+通过 Node.js 22.15+ 或 24 在仓库根目录复查公开端点。此命令只发匿名 GET 请求。参数选择免费测试策略，不会开启封闭测试。
+
+```sh
+node --use-system-ca deploy/production/play-v1/check.mjs --closed-test
+```
+
+12 月 18 日复查为 8/8。仍需用商店实际分发的 1.0.2 完成以下验证。
+
+- **无损升级**　在原 Pixel 8 的 Google Play 中更新，保留聊天和设置。不要卸载、清数据或用 USB 覆盖。确认安装来源、版本和域名关联。
+- **登录与体验**　检查原生 Google 账号选择器、隐私选择、冷启动和热启动、断网读历史、重连、打字时加载历史及通知点击定位。账号、条款和系统权限由本人操作。勿代用户重置授权或向其他设备发测试推送。
+- **结果记录**　分别记录通过、失败及未测，避免在公开仓库留下账号、设备标识、聊天、令牌、授权截图或审核凭据。旧版真机结果和新版模拟器结果不能替代本次商店升级。
+
+后续独立事项见[体验与发布核对单](play-v1-review.md)及[双语商店素材](play-listing/README.md)。仍要回读商店文案和第 4 张图、审核访问、内容分级与数据安全等状态。封测招募、申请生产权限、商家和真实支付测试另行推进。
