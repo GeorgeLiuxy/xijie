@@ -6,6 +6,7 @@
 
 # Match the Android WebView bundle and HTTPS deployment across Windows and Linux.
 /frontend/index.html text eol=lf
+/mobile/release-offline.html text eol=lf
 /frontend/public/legal/*.txt text eol=lf
 /frontend/public/world-themes/builtin.json text eol=lf
 /frontend/public/experience/courtyard-v2.html text eol=lf
