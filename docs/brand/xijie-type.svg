@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">西界 · 西</title>
+  <rect id="ground" width="1024" height="1024" fill="#00615E"/>
+  <g id="xi" transform="translate(-5 -16)" fill="#FFFAE9">
+    <path id="horizon" d="M154 267 Q151 254 167 254 C307 262 682 228 805 177 Q839 165 860 193 C904 256 854 290 787 297 C646 316 389 332 248 353 Q171 364 154 267Z"/>
+    <path id="chat-frame" fill-rule="evenodd" d="M190 495 Q184 432 254 427 Q532 396 755 399 Q845 406 837 500 L814 755 Q807 837 729 826 Q561 813 443 826 C406 830 346 898 242 899 Q225 899 235 883 Q254 851 254 828 Q210 818 206 761Z M289 546 L301 723 Q302 745 326 742 Q503 722 699 733 Q723 736 725 710 L737 524 Q739 495 711 495 Q516 491 311 516 Q287 519 289 546Z"/>
+    <path id="left-stroke" d="M366 310 L467 298 L467 454 C468 572 401 658 279 669 L277 605 Q368 577 368 465Z"/>
+    <path id="right-stroke" d="M558 287 L660 270 L642 518 C638 589 682 584 751 555 L747 643 C606 678 542 632 549 524Z"/>
+  </g>
+</svg>

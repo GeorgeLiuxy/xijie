@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1254 1254" role="img" aria-labelledby="title">
+  <title id="title">西界 · 两岸相望</title>
+  <defs>
+    <radialGradient id="sky" cx="50%" cy="42%" r="70%">
+      <stop stop-color="#04272A"/>
+      <stop offset="1" stop-color="#001D24"/>
+    </radialGradient>
+    <linearGradient id="jade" x1="354" y1="209" x2="225" y2="955" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#DFFFE6"/>
+      <stop offset=".45" stop-color="#A3E2C2"/>
+      <stop offset="1" stop-color="#56A58C"/>
+    </linearGradient>
+    <radialGradient id="dawn" cx="561" cy="697" r="375" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF1D1"/>
+      <stop offset=".56" stop-color="#FFF1D1" stop-opacity=".55"/>
+      <stop offset="1" stop-color="#FFF1D1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="porcelain" x1="737" y1="176" x2="977" y2="962" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFF7E4"/>
+      <stop offset=".46" stop-color="#FFE7BC"/>
+      <stop offset=".8" stop-color="#FFCD8B"/>
+      <stop offset="1" stop-color="#FFAB53"/>
+    </linearGradient>
+    <linearGradient id="tide" x1="468" y1="962" x2="767" y2="1104" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#D6E9C0"/>
+      <stop offset=".55" stop-color="#9EBA92"/>
+      <stop offset="1" stop-color="#DEAB63"/>
+    </linearGradient>
+    <radialGradient id="aura">
+      <stop stop-color="#FFA629" stop-opacity=".95"/>
+      <stop offset=".26" stop-color="#F99724" stop-opacity=".55"/>
+      <stop offset=".43" stop-color="#E78323" stop-opacity=".24"/>
+      <stop offset=".7" stop-color="#E4882F" stop-opacity=".07"/>
+      <stop offset="1" stop-color="#D47E32" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x2=".86" y2="1">
+      <stop stop-color="#FFD16A"/>
+      <stop offset="1" stop-color="#FF9D1D"/>
+    </linearGradient>
+  </defs>
+  <rect id="night" width="1254" height="1254" fill="url(#sky)"/>
+  <g id="moon">
+    <path id="crossing" fill="url(#tide)" d="M355 997.2 C420 951 493 930 569 940 C684 925 782 962 853 1026.8 A461 461 0 0 1 355 997.2Z"/>
+    <path id="near-shore" fill="url(#jade)" d="M547 171 A461 461 0 0 0 355 997.2 C448 1023 514 973 569 940 C519 918 467 905 423 890 C357 867 311 821 326 783 C353 718 450 770 481 745 C504 727 483 699 500 680 Q515 660 498 652 Q524 641 513 621 C493 586 564 588 532 553 C505 524 478 505 479 459 C481 394 442 367 445 303 C447 246 483 202 547 171Z"/>
+    <path id="reflected-light" fill="url(#dawn)" d="M547 171 A461 461 0 0 0 355 997.2 C448 1023 514 973 569 940 C519 918 467 905 423 890 C357 867 311 821 326 783 C353 718 450 770 481 745 C504 727 483 699 500 680 Q515 660 498 652 Q524 641 513 621 C493 586 564 588 532 553 C505 524 478 505 479 459 C481 394 442 367 445 303 C447 246 483 202 547 171Z"/>
+    <path id="far-shore" fill="url(#porcelain)" d="M707 171 A461 461 0 0 1 853 1026.8 C729 1061 653 975 569 940 C649 894 716 871 798 864 C864 859 911 811 891 773 C864 721 803 777 771 741 C751 719 772 702 753 679 Q739 661 756 652 Q731 641 741 621 C761 586 690 588 722 553 C749 524 776 505 775 459 C773 394 810 367 806 303 C804 246 771 202 707 171Z"/>
+  </g>
+  <g id="memory">
+    <circle cx="627" cy="449" r="170" fill="url(#aura)"/>
+    <circle cx="627" cy="449" r="47" fill="url(#gold)"/>
+  </g>
+</svg>

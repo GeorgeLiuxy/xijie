@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<link rel="icon" href="data:,">
+<title>返回西界 · Elynear</title>
+<style>
+  :root{color-scheme:light;background:#f9f5ef;color:#253b53;font-family:system-ui,sans-serif}
+  body{display:grid;place-items:center;min-height:100svh;margin:0;padding:0 24px;background:radial-gradient(ellipse at 92% 8%,#dcedfa,transparent 52%),radial-gradient(ellipse at 0 100%,#ffe4d8,transparent 48%)}
+  main{box-sizing:border-box;width:min(100%,26rem);padding:32px 0}
+  h1{margin:0 0 24px;font-size:1.6rem;font-weight:650}
+  p{margin:6px 0;line-height:1.55}
+  p[lang=en]{color:#415977}
+  button{display:block;margin:26px 0 0;width:100%;padding:14px 18px;color:white;background:#364e80;border:0;border-radius:18px;font:600 1rem/1.35 system-ui,sans-serif;cursor:pointer}
+  button:focus-visible{outline:3px solid #6d4db5;outline-offset:3px}
+  [hidden]{display:none}
+</style>
+<main>
+  <h1>西界 <span lang="en">· Elynear</span></h1>
+  <p id="zh">请重新打开西界试验版，发起 Google 登录。</p>
+  <p id="en" lang="en">Reopen the Elynear trial app and start Google sign-in again.</p>
+  <button id="open" type="button" hidden>返回西界 <span lang="en">· Return to Elynear</span></button>
+</main>
+<script>
+  (() => {
+    const origin = 'https://trial.reunion.chat'
+    const path = '/native-auth/complete'
+    if (location.origin !== origin || location.pathname !== path) return
+    // The server generates v4 UUIDs and 32-byte base64url tickets, in this exact order.
+    const query = location.search
+    const valid = !location.href.includes('#') && /^\?attemptId=[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}&(?:ticket=[A-Za-z0-9_-]{43}|status=failed)$/.test(query)
+    history.replaceState(null, '', path)
+    if (!valid) return
+    const failed = query.endsWith('&status=failed')
+    document.getElementById('zh').textContent = failed ? '本次登录未完成。返回西界后可重新登录。' : '返回西界，完成这次登录。'
+    document.getElementById('en').textContent = failed ? 'Sign-in did not finish. Return to Elynear to try again.' : 'Return to Elynear to finish signing in.'
+    const button = document.getElementById('open')
+    button.hidden = false
+    button.addEventListener('click', event => {
+      if (!event.isTrusted || !navigator.userActivation?.isActive) return
+      // Keep the ticket out of HTML, the DOM, browser history entries and fallback URLs.
+      const fallback = encodeURIComponent(origin + path)
+      location.assign('intent://trial.reunion.chat' + path + query + '#Intent;scheme=https;package=app.elysium.xijie.googletrial;S.browser_fallback_url=' + fallback + ';end')
+    })
+  })()
+</script>
+</html>

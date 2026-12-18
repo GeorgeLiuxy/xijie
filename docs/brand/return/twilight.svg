@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">西界 · ELYSIUM</title>
+  <rect id="background" width="256" height="256" fill="#20233D"/>
+  <defs>
+    <linearGradient id="dusk" x1="0%" x2="0%" y1="0%" y2="100%">
+      <stop stop-color="#A397FF"/>
+      <stop offset="1" stop-color="#FFD2B8"/>
+    </linearGradient>
+  </defs>
+  <path id="door" fill="url(#dusk)" d="M65 162V105a66 66 0 0 1 132 0v19C154 112 111 124 65 162Z"/>
+  <circle id="sun" cx="131" cy="90" r="22" fill="#FFFBF1"/>
+  <path id="path" fill="#FFFBF1" d="M65 181C108 144 149 126 197 140V183C139 174 108 234 40 208C93 205 108 172 163 158C128 156 95 167 65 181Z"/>
+</svg>

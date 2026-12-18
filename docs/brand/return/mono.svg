@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">西界 · ELYSIUM</title>
+  <path id="door" fill="#1E1932" fill-rule="evenodd" d="M65 162V105a66 66 0 0 1 132 0v19C154 112 111 124 65 162Z M153 90a22 22 0 1 0-44 0a22 22 0 1 0 44 0Z"/>
+  <path id="path" fill="#1E1932" d="M65 181C108 144 149 126 197 140V183C139 174 108 234 40 208C93 205 108 172 163 158C128 156 95 167 65 181Z"/>
+</svg>

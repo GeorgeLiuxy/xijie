@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">西界 · ELYSIUM · 相见</title>
+  <rect id="background" width="256" height="256" fill="#465BF5"/>
+  <path id="listener" fill="#77ECFB" d="M220 91C173 74 183 159 122 183C72 203 26 165 30 115C35 34 160-6 220 91Z"/>
+  <path id="companion" fill="#FFC63D" d="M42 174C103 194 119 153 136 123C158 83 215 85 225 130C243 207 106 264 42 174Z"/>
+  <path id="embrace" fill="#77ECFB" d="M50 169C86 175 104 166 128 153C150 140 166 164 144 182C117 205 74 195 50 169Z"/>
+  <g id="attentive" fill="#1438A6" transform="rotate(29 100 104)"><ellipse cx="83" cy="106" rx="8" ry="13"/><ellipse cx="115" cy="106" rx="8" ry="13"/></g>
+  <g id="resting" stroke="#9C3C1B" stroke-width="9" stroke-linecap="round" fill="none" transform="rotate(22 172 148)"><path d="M149 140 C151 148 161 148 163 140 M182 140 C184 148 194 148 196 140"/></g>
+</svg>

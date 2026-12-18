@@ -1,0 +1,75 @@
+# Import alongside the existing site blocks. No production hostname is matched here.
+trial.reunion.chat {
+	log {
+		output discard
+	}
+	header Referrer-Policy no-referrer
+	header X-Robots-Tag "noindex, nofollow"
+	header Cache-Control "no-store"
+	route {
+		root * /srv/elynear-google-trial/web
+		@static {
+			method GET HEAD
+			path / /index.html /assets/* /legal/* /experience/* /world-themes/* /elynear.png /apple-touch-icon.png /robots.txt /.well-known/assetlinks.json
+		}
+		file_server @static
+		@launch {
+			method GET
+			path /v1/auth/providers /v1/auth/password-policy /v1/auth/native-launch/* /v1/auth/callback /v1/accounts/me /v1/accounts/me/authentication /v1/accounts/me/consents /v1/accounts/me/terms-receipts /v1/policies/current /v1/policies/* /v1/sessions/current
+		}
+		reverse_proxy @launch 127.0.0.1:33102
+		@nativeStart {
+			method POST
+			path /v1/auth/native-attempts /v1/auth/native-attempts/*/redeem /v1/auth/native-google/*/complete
+		}
+		reverse_proxy @nativeStart 127.0.0.1:33102
+		@exit {
+			method DELETE
+			path /v1/sessions/current /v1/auth/attempts/*
+		}
+		reverse_proxy @exit 127.0.0.1:33102
+		@completion {
+			method GET HEAD
+			path /native-auth/complete
+		}
+		handle @completion {
+			header Content-Security-Policy "default-src 'none'; img-src data:; script-src 'sha256-wU9XsOj3+LHDoT4/BQ5+WautkWf77DfI0T3A6EUpiVw='; style-src 'sha256-4lt3x5n5hto0+0XPOVObbLzNO+4MU0PrTdRMek1C9wY='; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+			header X-Content-Type-Options "nosniff"
+			rewrite * /native-return.html?
+			file_server
+		}
+		respond 404
+	}
+}
+
+auth-trial.reunion.chat {
+	log {
+		output discard
+	}
+	header Referrer-Policy no-referrer
+	header X-Robots-Tag "noindex, nofollow"
+	route {
+		@authStart {
+			method GET
+			path /oidc/auth
+			query client_id=elynear-google-trial
+		}
+		reverse_proxy @authStart 127.0.0.1:33101
+		@read {
+			method GET HEAD
+			path /oidc/.well-known/openid-configuration /oidc/jwks /oidc/me /oidc/auth/* /direct/social/google /callback/elynear-google /callback/social/elynear-google /social/link/elynear-google /social/landing/elynear-google /consent /sign-in /register /unknown-session /continue-to-app /assets/* /favicon.ico /api/.well-known/sign-in-exp /api/.well-known/phrases /api/experience/interaction /api/experience/interaction/direct-sign-in /api/interaction/consent
+		}
+		reverse_proxy @read 127.0.0.1:33101
+		@initialize {
+			method PUT
+			path /api/experience /api/experience/interaction-event
+		}
+		reverse_proxy @initialize 127.0.0.1:33101
+		@complete {
+			method POST
+			path /oidc/token /oidc/me /api/experience/verification/social/elynear-google/authorization-uri /api/experience/verification/social/elynear-google/verify /api/experience/identification /api/experience/submit /api/experience/abort /api/interaction/consent
+		}
+		reverse_proxy @complete 127.0.0.1:33101
+		respond 404
+	}
+}

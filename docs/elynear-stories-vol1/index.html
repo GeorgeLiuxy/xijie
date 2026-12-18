@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Elynear — 还想多坐一会儿</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#f7f4eb;--ink:#1e322d;--dim:#59655b;--red:#a0401f;--line:#cdd0c5;--serif:Georgia,'Times New Roman','Songti SC',SimSun,serif;--pad:clamp(24px,5.6vw,124px)}
+html{scroll-behavior:smooth}
+body{margin:0;color:var(--ink);background:var(--bg);font:16px/1.65 Arial,'Microsoft Yahei',sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p{margin:0} h1,h2,h3,.serif{font:normal 1em/1.2 var(--serif);text-wrap:balance}
+a,button{color:inherit;font:inherit;text-decoration:none}
+button{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;background:none;border:none;padding:0}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid #f7a65c;outline-offset:4px}
+a:hover{text-decoration:underline;text-underline-offset:5px}
+svg{width:21px;height:21px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.flex{display:flex;align-items:center;gap:20px}.between{justify-content:space-between}
+.kicker{font:normal 12px/1.5 Arial,'Microsoft Yahei',sans-serif;text-transform:uppercase;letter-spacing:.17em}
+.hero{background:#0d251e;isolation:isolate;position:relative;display:flex;flex-direction:column;min-height:max(565px,73svh);color:#fffcf3}
+#view,.shade,.layer{inset:0;height:100%;width:100%;position:absolute;z-index:-1;overflow:hidden}
+.layer{object-fit:cover;object-position:50% 57%;opacity:0;transition:opacity .65s;z-index:0}
+.layer.current{opacity:1}
+.shade{background:linear-gradient(90deg,rgba(7,21,21,.78),rgba(6,14,15,.62) 34%,transparent 53%),linear-gradient(0deg,rgba(6,15,13,.8),transparent 23%,transparent 79%,rgba(5,12,12,.72))}
+header,.lower{padding:0 var(--pad)}
+header{padding-top:24px;text-shadow:0 1px 5px #06141570}
+.brand{font:normal 38px/1.2 var(--serif);letter-spacing:-.055em}.edition{border-left:1px solid #ffffff80;padding-left:18px}
+header nav{font-size:14px} header button,.lower button{min-height:44px;gap:8px}
+#lang{padding:0 5px}#lang svg{width:17px}
+.caption{width:calc(var(--pad) + min(33vw,490px));padding:clamp(44px,7vh,108px) 0 30px var(--pad);margin:auto 0;text-shadow:0 1px 12px #0005}
+.indexmark{letter-spacing:.18em;font-size:12px;display:flex;align-items:center;gap:14px}
+.indexmark:after{content:"";width:52px;height:1px;background:#fff9}
+h1{margin:.3em 0 .46em;font-size:clamp(42px,5.4vw,94px);line-height:1.06;letter-spacing:-.045em}
+:lang(zh-CN) h1{letter-spacing:.015em;font-size:clamp(40px,5vw,88px)}
+#note{font:400 clamp(18px,1.42vw,24px)/1.55 var(--serif);min-height:6.2em;text-wrap:pretty}
+:lang(zh-CN) #note{font-family:var(--serif);line-height:1.85;min-height:5.55em}
+.lower{padding-bottom:26px;flex-wrap:wrap;font-size:14px;gap:12px}
+.switch{gap:23px}
+.switch button,.singleText{position:relative;opacity:.81;transition:opacity .25s}
+.switch button:after,.singleText:after{content:"";position:absolute;bottom:0;left:0;right:0;height:2px;transform:scaleX(0);transition:transform .25s;background:currentColor}
+.switch button[aria-pressed=true],.switch button:hover,.singleText:hover,.singleText[aria-pressed=true]{opacity:1}
+.switch button[aria-pressed=true]:after,.switch button:hover:after,.singleText:hover:after,.singleText[aria-pressed=true]:after{transform:scaleX(1)}
+#sound{gap:10px}#sound[aria-pressed=true] svg{color:#ffcd77}
+#sound[aria-pressed=true] path{animation:noise .85s alternate ease-in-out infinite;transform-origin:center}
+@keyframes noise{to{transform:scaleY(.5)}}
+.vert{width:1px;height:20px;background:#fffa}
+#chapters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(15px,2.4vw,46px);padding:25px var(--pad) 30px;border-bottom:1px solid var(--line)}
+.chapter{border-top:2px solid transparent;padding-top:14px;justify-content:flex-start;gap:clamp(10px,1.2vw,23px);text-align:left;transition:border-color .25s}
+.chapter[aria-pressed=true]{border-color:var(--red);color:var(--red)}.chapter:hover{border-color:currentColor}
+.thumb{display:block;width:35%;height:auto;aspect-ratio:1.38;overflow:hidden;flex-shrink:0}
+.thumb img{width:100%;height:100%;object-fit:cover;transition:transform .5s}
+.chapter:hover img{transform:scale(1.08)}
+.chapter .serif{display:block;margin-top:5px;font-size:clamp(17px,1.48vw,29px);letter-spacing:-.018em}
+.chapter .kicker{font-size:11px}
+.content{max-width:1550px;margin:auto;padding:0 var(--pad)}
+section{padding:clamp(54px,6vw,104px) 0;border-bottom:1px solid var(--line)}
+h2{font-size:clamp(34px,3.8vw,64px);letter-spacing:-.028em;max-width:19em;margin:13px 0 32px}
+h3{font-size:clamp(25px,2vw,36px);margin-bottom:18px}
+.sub{color:var(--dim);font-size:14px;margin:12px 0}
+.accent{color:var(--red)}
+.spread{display:grid;grid-template-columns:1fr 1.55fr;gap:clamp(45px,8vw,140px);align-items:start}
+label,.small{font-size:13px;color:var(--dim)}
+.assetPreview{position:relative;display:block;width:100%;margin-top:20px}
+.assetPreview img{display:block;width:100%;aspect-ratio:2/1;object-fit:cover}
+.assetPreview span{position:absolute;right:10px;bottom:10px;background:#102820bd;color:white;display:grid;place-items:center;height:38px;width:38px;border-radius:50%}
+.tools{font-size:14px;gap:24px;flex-wrap:wrap;margin:16px 0}.tools button,.tools a,footer a{display:inline-flex;align-items:center;gap:6px;border-bottom:1px solid currentColor;min-height:38px}
+.tools a:hover,footer a:hover{text-decoration:none;color:var(--red)}
+.tools svg{width:16px}
+.textline{display:grid;grid-template-columns:minmax(78px,19%) 1fr;gap:16px;padding:20px 0;border-bottom:1px solid var(--line)}
+.textline:last-child{border:none}.textline:first-child{padding-top:0}
+.textline p,.item p,.allcopy p{font:normal 20px/1.6 var(--serif);text-wrap:pretty}
+:lang(zh-CN) .textline p,:lang(zh-CN) .item p,:lang(zh-CN) .allcopy p{font-size:18px;line-height:1.86}
+.textline .small{padding-top:5px}
+.keep{width:108px;max-width:100%;display:block;margin-top:10px}
+.gifts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5vw}
+.item img{width:100%;height:clamp(128px,13vw,208px);object-fit:contain;margin:0 0 16px;transition:transform .38s}
+.item a:hover img{transform:translateY(-6px) rotate(-3deg)}.item p{margin-bottom:14px}
+details{border-top:1px solid var(--line);padding:20px 0}
+summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;font:normal clamp(21px,2vw,29px)/1.3 var(--serif);list-style:none}
+summary::-webkit-details-marker{display:none}summary:after{content:'+';font:26px/1 Arial}details[open] summary:after{content:'−'}
+.allcopy{padding-top:28px}.allcopy div{display:grid;grid-template-columns:23% 1fr;gap:30px;padding:12px 0}.allcopy p+p{margin-top:12px}
+.allcopy .small{padding-top:5px}
+footer{padding:28px 0 45px;flex-wrap:wrap}footer a{font-size:14px}
+dialog{border:0;background:#10211f;color:var(--bg);height:100dvh;width:100%;max-width:none;max-height:none;padding:0}
+dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+dialog::backdrop{background:#10211f}body:has(dialog[open]){overflow:hidden}
+#large{width:100%;height:100%;object-fit:contain}
+.dialogNav{padding:14px 4vw;flex-wrap:wrap;gap:10px}
+.dialogNav button{min-height:44px;gap:7px}.dialogNav a{display:inline-flex;align-items:center;gap:6px}
+#exit{width:44px}
+#warning{background:#683c25;color:white;text-align:center}
+@media(max-width:1050px){
+.caption{width:44vw} .shade{background:linear-gradient(90deg,#0b1617cf,#0b1617a8 39%,transparent 59%),linear-gradient(0deg,#041311bd,transparent 30%,transparent 73%,#020e0fb3)}
+#chapters{padding-left:4vw;padding-right:4vw;gap:1.5vw}.chapter .serif{font-size:17px}
+#note{font-size:18px}.spread{gap:5vw}.lower,.switch{gap:16px}
+}
+@media(max-width:765px){
+:root{--pad:22px}
+.hero{min-height:0;display:block}.layer{object-position:50% 63%}
+#view{height:clamp(355px,53svh,565px)}
+.shade{height:clamp(355px,53svh,565px);background:linear-gradient(0deg,#0d251e,transparent 26%,transparent 68%,#04100ed6)}
+header{padding-top:12px;gap:10px}.edition{display:none}.brand{font-size:33px}header nav{gap:14px!important}
+.caption{width:100%;padding:calc(clamp(355px,53svh,565px) - 95px) var(--pad) 0}
+h1,:lang(zh-CN) h1{font-size:clamp(36px,8.8vw,49px);margin:16px 0}
+#note,:lang(zh-CN) #note{min-height:0;font-size:18px;line-height:1.6}
+.lower{padding-top:12px;padding-bottom:18px;font-size:14px;gap:9px}
+.lower>div{width:100%;justify-content:space-between}
+.lower>div+div{border-top:1px solid #ffffff40;padding-top:7px}
+.switch{gap:18px}.lower button{min-height:40px}.lower svg{width:17px}
+#chapters{grid-template-columns:1fr 1fr;gap:12px 16px;padding:18px var(--pad) 24px}.chapter{gap:9px;padding-top:8px;align-items:stretch}
+.thumb{width:40%;aspect-ratio:auto;min-height:64px;position:relative}.thumb img{position:absolute;inset:0}
+.chapter .serif{font-size:16px}.chapter .kicker{font-size:10px}
+.chapter>span+span{align-self:center}
+.spread,.gifts{grid-template-columns:1fr;gap:30px}
+.gifts{gap:42px}.item img{width:145px;height:120px}
+.allcopy div{display:block}.allcopy .small{margin-bottom:10px}
+.textline{grid-template-columns:74px 1fr;gap:12px}
+.dialogNav{font-size:14px}.dialogNav .switch{gap:13px}
+.dialogNav:last-child{justify-content:center;gap:20px}
+.tools{gap:18px}
+}
+@media(max-width:365px){:root{--pad:15px}.switch,.lower>div{gap:12px}.lower button{gap:5px}.chapter .serif{font-size:15px}.chapter .thumb{width:32%}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<div id="warning" role="alert"></div>
+<main>
+<div class="hero" id="top">
+<div id="view"></div><div class="shade"></div>
+<header class="flex between">
+<div class="flex"><span class="brand">Elynear</span><span class="edition kicker" id="edition"></span></div>
+<nav class="flex"><a href="#library" id="liblink"></a><button id="lang"></button></nav>
+</header>
+<div class="caption" aria-live="polite">
+<div class="indexmark" id="chapterNumber"></div>
+<h1 id="title"></h1><p id="note"></p>
+</div>
+<div class="lower flex between">
+<div id="noteButtons" class="flex switch"></div>
+<div class="flex"><div id="timeButtons" class="flex switch"></div><span class="vert"></span><button id="sound"></button></div>
+</div>
+</div>
+<nav id="chapters"></nav>
+<div class="content">
+<section id="story" class="spread">
+<div><div class="kicker accent" id="caseLabel"></div>
+<h2 id="voice"></h2><p id="editorial" class="sub"></p>
+<button class="assetPreview" id="openView"></button>
+<div class="tools flex" id="assetTools"></div>
+<div class="small" id="tech"></div></div>
+<div id="case"></div>
+</section>
+<section id="keepsakes">
+<div class="kicker accent">Elynear &nbsp; / &nbsp; 02</div>
+<h2 id="giftTitle"></h2><div id="gifts" class="gifts"></div>
+</section>
+<section id="library">
+<div class="kicker accent">Elynear &nbsp; / &nbsp; 03</div>
+<h2 id="libtitle"></h2><div id="librarybody"></div>
+</section>
+<footer class="flex between"><span class="brand">Elynear</span><nav class="flex"><a download href="collection.json">JSON ↓</a><a href="#top" id="back"></a></nav></footer>
+</div>
+</main>
+<dialog id="viewer"><div class="dialogNav flex between"><span id="sceneName"></span><div id="mode" class="flex switch"></div><button id="exit" autofocus></button></div>
+<img id="large" alt="">
+<div class="dialogNav flex between"><span id="dimensions"></span><div class="flex switch" id="modalTime"></div><a download id="dl"></a></div></dialog>
+<audio id="audio" loop preload="none"></audio>
+<script id="material" type="application/json">{"title":["还想多坐一会儿","A Little Longer"],"volume":1,"pairOrder":["zh-CN","en"],"worlds":[{"slug":"rain","title":["往里坐一点","Room for One More"],"hotspot":[-13,-25],"object":["红凳","The red stool"],"sound":["棚布上的雨，瓷杯碰着碟子","Rain on canvas, a cup against a saucer"],"description":["雨越下越大。隔壁桌那人脚一勾，把最后一张干凳子推给了我。最妙的是，他的故事讲到一半，连停都没停。","The rain came down harder. A man at the next table nudged the last dry stool my way with his foot. The best part? He never stopped telling his story."],"alternates":[["后来我又来躲雨。这回，坐在干地方的是我。看见有人站在檐边收伞，我也伸了伸脚。","Another downpour. This time I had the dry spot. When someone stopped under the awning to shake out an umbrella, I knew just what to do with my foot."],["把杯子往左挪一点，刚好接住棚沿漏下的一滴雨。又一滴。","A little to the left and the cup catches a drop from the awning. There goes another."]],"voice":["互相照应的同事","Two colleagues looking out for each other"],"story":["第一次上夜班，休息时我端着托盘站了半天。Noor 把包从旁边的凳子上拿开，接着讲她那只会开冰箱的猫。","On my first night shift, I stood there holding my tray. Noor moved her bag off the stool beside her and went right on telling everyone how her cat had learnt to open the fridge."],"opening":["我今天也给人留了个位子。","I saved someone a seat today."],"memoryTitle":["她把包拿开了","When she moved her bag"],"memory":["后来我们成了朋友。我才敢说那天我有多紧张。她说：「怪不得你站得那么直，我还以为你是来检查厨房的。」","Once we were friends, I told her how nervous I’d been. “No wonder you stood so straight,” she said. “I thought you were here to inspect the kitchen.”"],"letter":["今天新来的那位也端着托盘，站在过道里。我把包拿开，差点顺口讲起你家那只猫。后来想想，我到现在还不知道它怎么把冰箱打开的。","The new guy stood in the aisle with his tray today. I moved my bag and nearly launched into the story of your cat. Then it hit me. I still don’t know how she got the fridge open."],"moment":["新同事问明天能不能还坐这桌。我说，当然。","The new guy asked if he could sit with us again tomorrow. Of course he can."],"gift":"paper-crane","inscription":["谢谢你那天没让我站起来做自我介绍。","Thanks for sparing me the whole “tell us about yourself” thing."],"images":{"day":"panorama/rain-day.webp","sunset":"panorama/rain-sunset.webp","night":"panorama/rain-night.webp"},"music":"audio/rain.mp3"},{"slug":"wash","title":["我押黄色","My Money’s on Yellow"],"hotspot":[-8,-20],"object":["条纹袜","The striped sock"],"sound":["滚筒低转，窗外偶尔驶过一辆车","A dryer turning, the occasional car outside"],"description":["我们打赌，看哪只袜子先啪地贴上烘干机的玻璃。你每次都押黄色。搬家那天我才知道，你有六双一模一样的。","We used to bet on which sock would slap against the dryer door first. You always picked yellow. The day we moved out, I found out you owned six identical pairs."],"alternates":[["隔了两年，收到一张照片。烘干机的玻璃上贴着一只蓝袜子，底下就两个字。「你赢。」","Two years later, a photo came through. A blue sock flattened against a glass door. Two words underneath. “You win.”"],["滚筒停了，衣服落成一堆。一只黄袜子还贴在上面。过了一会儿，它也下来了。","The drum stops. Everything falls in a heap except one yellow sock. It takes its time. Then down it comes."]],"voice":["合租过的朋友","Former flatmates"],"story":["跟 Sam 合租那年，我们每周都去楼下洗衣房。一缸衣服的工夫，刚好够我们一人讲完一件糗事。","When Sam and I shared a flat, we did our laundry downstairs every Sunday. One load gave us just enough time to trade embarrassing stories."],"opening":["今天这件糗事，你得坐稳了听。","You’ll need to sit down for this one."],"memoryTitle":["袜子联赛","The sock league"],"memory":["Sam 在洗衣票背面记比分，黄袜子赢了一整排。有一次停电，我们举着手机照着滚筒，好一会儿才想起来，烘干机也没电。","Sam kept score on the backs of laundry receipts. Yellow won every round. Once, in a power cut, we held up our phones to light the drum. Took us a minute to work out why it wasn’t spinning."],"letter":["我搬进新地方了，卧室小得只能从床尾爬上去。好消息是楼下就能洗衣服。更好的消息是，我买了七双蓝袜子。","I got the place! The bedroom’s so small I have to climb in at the foot of the bed. The good news is there’s a laundry room downstairs. The better news is I’ve bought seven pairs of blue socks."],"moment":["第一次在新家洗衣服。蓝队大获全胜。","First wash in the new place. A landslide for blue."],"gift":"postcard","inscription":["海很蓝。我的七双新袜子也是。再比一场？","The sea is blue. So are my seven new pairs of socks. Rematch?"],"images":{"day":"panorama/wash-day.webp","sunset":"panorama/wash-sunset.webp","night":"panorama/wash-night.webp"},"music":"audio/wash.mp3"},{"slug":"ferry","title":["再坐一程","The Ferry Back"],"hotspot":[-8,-32],"object":["长椅上的纸船","A paper boat on the bench"],"sound":["船尾的水声，风掠过甲板","Water in the wake and a breeze across the deck"],"description":["渡船开十二分钟。你花了十一分钟教我折一只船。为了让我也教你一遍，我们又买了两张回程票。","The crossing took twelve minutes. You spent eleven teaching me to fold a boat. We bought two tickets back so I could teach you."],"alternates":[["后来我一个人坐这班船，折到最后一步，手指自己找到了那道折痕。我一直以为我忘了。","Years later I took the ferry alone. My fingers found the last fold all by themselves. I could have sworn I’d forgotten."],["纸船留在长椅上，大船拐了个弯。两只船一起往南。","The paper boat stays on the bench. The ferry turns. Both boats head south."]],"voice":["不擅长说安慰话的手足","Siblings who rarely talk about feelings"],"story":["我没考过那天，哥带我去坐船。上船前他把两张旧收据仔仔细细地撕成了正方形。","The day I failed my exam, my brother took me out on the ferry. Before we boarded, he carefully tore two old receipts into squares."],"opening":["今天可以不聊考试吗？","Can we leave the exam out of it today?"],"memoryTitle":["第二张收据","The second receipt"],"memory":["第一张折坏了。他没拆开重折，把自己的那张推给我。「试试这张，这张比较听话。」","I made a mess of the first one. He slid his square across the bench. “Try this one,” he said. “It listens better.”"],"letter":["上回我没好意思告诉你，其实我还挺怕再试一次的。今天又报了名。回去的船上，我把口袋里那张超市小票折了。","I didn’t want to admit how scared I was to try again. Today I signed up. On the ferry home I folded the grocery receipt I found in my pocket."],"moment":["今天风很大。把一只小纸船装进口袋带回了家。","Windy out there. Brought a little paper boat home in my pocket."],"gift":"postcard","inscription":["我会折了。咱们还是坐个来回吧。","I know the folds now. Let’s still go there and back."],"images":{"day":"panorama/ferry-day.webp","sunset":"panorama/ferry-sunset.webp","night":"panorama/ferry-night.webp"},"music":"audio/ferry.mp3"},{"slug":"kitchen","title":["这边刚吃早饭","Breakfast at My End"],"hotspot":[-15,-23],"object":["剥了一半的橘子","The half-peeled tangerine"],"sound":["水将沸，碗碟轻响，窗外几声鸟鸣","A kettle warming, dishes and distant birds"],"description":["我刚吃上早饭，你在收晚饭的碗。能说的事都说完了。我慢慢剥完一只橘子，听你把勺子一把把放回抽屉。","I’d just sat down to breakfast. You were washing up after dinner. We ran out of news, so I peeled a tangerine and listened to you put the spoons back in the drawer, one by one."],"alternates":[["两边的钟怎么也对不上。后来我们干脆不说早安或晚安了。接通第一句都是「吃的什么？」","We could never get the time difference right. Eventually we gave up on good morning and good night. We’d just ask, “What are you having?”"],["第一瓣酸得眯起了眼。第二瓣也是。第三瓣吃完，我把剩下的都留给了自己。","The first piece made me squint. So did the second. By the third I’d decided to keep the rest for myself."]],"voice":["在不同地方生活的家人","Family living in different time zones"],"story":["小时候，爸剥橘子总先尝一瓣。酸的那只他自己吃，甜的就整个塞给我。","When I was little, Dad would try one piece of every tangerine he peeled. He kept the sour ones and handed me the sweet ones."],"opening":["今天我也先尝了一瓣。","I tried the first piece today, too."],"memoryTitle":["电话那头的抽屉","The drawer at the other end"],"memory":["搬远了以后，跟爸打电话，我最熟悉的声音是厨房里那个关不严的抽屉。得推两下。","After I moved away, the sound I knew best on our calls was the kitchen drawer back home. It always took two pushes to close."],"letter":["爸，今天有朋友来吃饭。我剥了个橘子，没想就先尝了一瓣。原来有些事，搬了这么远，也会跟着人走。","Dad, I had a friend over for dinner. I peeled a tangerine and tried a piece before I passed it over. I didn’t even think about it. Funny what comes with you when you move."],"moment":["这一袋橘子都很甜。","Every tangerine in this bag is sweet."],"gift":"family-letter","inscription":["好几天没什么新鲜事。倒是那只抽屉，后来修好了吗？","No news here this week. Did you ever fix that drawer?"],"images":{"day":"panorama/kitchen-day.webp","sunset":"panorama/kitchen-sunset.webp","night":"panorama/kitchen-night.webp"},"music":"audio/kitchen.mp3"}],"gifts":[{"id":"paper-crane","name":["纸鹤留言","Wish crane"],"art":"art/paper-crane.png","notes":[["那天没说出口的那声谢谢，今天折在这里。","I tucked a thank-you into this fold. I meant to say it that day."],["翅膀折歪了。你肯定一眼就看出来了。","One wing’s crooked. I bet you spotted it straight away."]]},{"id":"postcard","name":["手写明信片","Handwritten card"],"art":"art/postcard.png","notes":[["本来只想给你看海。仔细看，远处那条小船像不像一只鞋？","I meant to show you the sea. Now I can’t unsee that little boat shaped like a shoe."],["今天坐了慢船。沿途的岛，一个都叫不上名字。","Took the slow ferry today. Couldn’t name a single island."]]},{"id":"family-letter","name":["合写家书","Family letter"],"art":"art/family-letter.png","notes":[["我把咱们家的食谱抄下来了。「差不多」到底是多少？","I wrote down the family recipe. How much is “about right”?"],["搬进新家，先把碗放在了老地方。","First thing I did in the new place was put the bowls where we always kept them."]]}],"slots":{"seek.shortStory":[["写下一个小动作，或一句一听就知道是 TA 说的话。","A little gesture, or a phrase that sounds just like them."],["哪件小事让你想起了 TA？","What little thing brought them to mind?"],["就从你还记得的那一小段写起。","Start with the bit you remember."]],"quickReplies":[["跟你说个好消息。","I’ve got good news."],["这事你听了会笑。","You’d laugh at this."],["今天挺想你的。","I miss you today."],["先听我说说，好吗？","Could you just listen for a bit?"],["我还没想好怎么说。","I’m still finding the words."],["一起安静坐会儿吧。","Let’s sit quietly for a bit."]],"keep.t.ph":[["给这段回忆起个名","Give this memory a title"],["标题，比如「那张红凳子」","Title, for example “The red stool”"]],"keep.b.ph":[["写下你还记得的细节，哪怕只有一个声音。","Write down one detail you remember. It could be a sound."],["当时 TA 是怎么说的？记得大概的意思也行。","How did they put it? The gist is fine."],["有没有一个小习惯，是你跟 TA 学来的？","Did you pick up any little habits from them?"]],"letter.ph":[["如果只写一句，想让 TA 知道什么？","If you wrote just one line, what would you want them to know?"],["从一件想和 TA 分享的近况写起。","Start with something new you’d like to share."],["写下想说的话。写到一半也可以停。","Write as much as you like. It’s okay to leave a thought unfinished."],["今天，有什么小事想讲给 TA 听？","What’s one little thing you’d like to tell them today?"]],"moments.post.ph":[["今天有什么小事值得记一笔？","What’s one small thing worth noting today?"],["哪一刻让你笑了？","What made you smile?"],["照片里没拍到的事，也可以写在这里。","What happened just outside the frame?"]],"birthday":[["{name}的生日 · {date}","Birthday · {name} · {date}"]],"meeting_anniversary":[["和{name}在西界相见的纪念日 · {date}","Your Elynear anniversary with {name} · {date}"]]},"originalWorlds":[{"id":"courtyard","name":["日光庭院","Sunlit Courtyard"],"object":["一把壶，两种茶色","One pot, two shades of tea"],"line":["第一轮太阳落下去，茶刚好能喝。第二轮落下去之前，还够再添一杯。","By the time the first sun sets, the tea is cool enough to drink. There’s time for another cup before the second one goes."],"prompt":["你记得谁喝茶最慢吗？","Who took the longest to finish their tea?"]},{"id":"tide","name":["潮汐回廊","Tidal Arcade"],"object":["渡口的雨","Rain at the crossing"],"line":["水珠顺着伞骨往天上跑。有一颗舍不得走，挂在伞尖，把整座渡口倒过来装在里面。","Drops race up the umbrella ribs into the sky. One hangs on at the tip, the whole landing upside down inside it."],"prompt":["哪段路，你们走过很多遍？","Which route did you take together over and over?"]},{"id":"cabin","name":["灯下 · 船舱","By the cabin lantern"],"object":["信末","The postscript"],"line":["信末写着「就写到这儿」。翻过来，背面又写了满满一页。","The letter ends, “I’ll leave it there.” Turn it over. There’s another whole page."],"prompt":["还有哪一句，想写在信的背面？","What would you add on the back?"]},{"id":"isles","name":["折光星屿","Prism Isles"],"object":["光做的书签","A bookmark made of light"],"line":["有人把窗边的一小片光折进书里。翻开那一页，正好照亮了铅笔圈出的那一行。","Someone folded a little window light between the pages. Open the book and it falls exactly on the line circled in pencil."],"prompt":["有人说过哪句话，让你又试了一次？","What did someone say that made you try again?"]}],"regional":[{"key":"rain","label":["新加坡 · 本地英语","Singapore · Local English"],"variant":["下起雨，我钻进楼下的咖啡店。隔壁桌有人把红凳子往我这边一推，话都没停。","I ducked into the kopitiam downstairs. Someone at the next table nudged a red stool my way without pausing for breath."]},{"key":"wash","label":["美国 · 朋友","US · Roommates"],"variant":["跟 Sam 当室友那年，我们每周都去楼下洗衣房。衣服洗完，刚好一人讲完一件糗事。","When Sam and I were roommates, we’d head to the laundromat every Sunday. One load, one embarrassing story each."]},{"key":"wash","label":["英国 · 朋友","UK · Flatmates"],"variant":["跟 Sam 合租那年，我们每周日都去洗衣店。一缸衣服的工夫，刚好够我们一人讲件糗事。","When Sam and I were flatmates, we’d go to the launderette on Sundays. One wash gave us just enough time for an embarrassing story each."]},{"key":"ferry","label":["东南亚试读 · 水路通勤","Southeast Asia reader test · Ferry commute"],"variant":["你教我折船，总在快靠岸时折到最后一步。第二天又从头教，谁也没说昨天学过。","You always got to the last fold just as the ferry pulled in. The next day we’d start from scratch. Neither of us mentioned yesterday."]},{"key":"kitchen","label":["海外华人 · 双语家庭","Diaspora · A bilingual home"],"variant":["说到工作，我们不知不觉就换了英语。你一问「吃了没」，我答的又是家乡话。","Somewhere in the middle of talking about work we’d switched to English. Then you asked if I’d eaten, and I answered in the language we spoke at home."]},{"key":"kitchen","label":["异地朋友 · 无亲属称谓","Long-distance friends"],"variant":["你那边的碗洗完了，我这边粥还烫。我们把电话搁着，各忙各的。","You’d finished the dishes. My breakfast was still too hot to eat. We left the call on and got on with our day."]}],"writing":[{"intent":["报喜","Good news"],"lead":["我拿到了。车门都关上了，我还站在站台上反复看那封邮件。","I got it. I was still on the platform reading the email for the fourth time when the doors closed."],"prompt":["知道好消息的那一刻，你在哪儿？","Where were you when you heard?"]},{"intent":["说不清的累","Worn out"],"lead":["今天我在楼下坐了十分钟才上楼。我不想把整件事再讲一遍。","I sat downstairs for ten minutes before I went up. I don’t feel like going through the whole thing again."],"prompt":["只想写今天的一小段，也可以。","A small part of today is enough."]},{"intent":["不太好相处的家人","Mixed feelings"],"lead":["我想念我们一起修东西的下午。也有些话，到现在想起来我还是生气。这两件事我都想写下来。","I miss the afternoons we spent fixing things. I’m still angry about some of the things you said. I want to put both on the page."],"prompt":["有哪两种感受，你想一起留下？","Which feelings would you like to make room for, even if they don’t match?"]},{"intent":["明确提到离世后","After a death, if disclosed"],"lead":["你走后第一次听见那个笑话，我还是笑了。过了两条街，我才想起来，那本来就是你教我的。","The first time I heard that joke after you died, I still laughed. Two streets later I remembered who’d taught it to me."],"prompt":["如果愿意，可以从一件平常的事写起。","If you’d like, start with something ordinary."]},{"intent":["记不清原话","A hazy memory"],"lead":["我记得你在车上教过我一句话。字句都忘了，只记得你说到一半，先笑了。","You taught me a saying on the bus. I can’t remember the words. I do remember you laughing halfway through."],"prompt":["可以把不确定的地方留空。","Leave a gap wherever you’re unsure."]},{"intent":["选择的家人","Chosen family"],"lead":["搬家那天你带来一盏灯，坐在地上陪我吃饭。那张地板上的合照，是我在这座城的第一张全家福。","You brought a lamp on moving day and sat on the floor with me to eat. That picture of us on the floor is my first family photo in this city."],"prompt":["谁让一个陌生的地方有了家的感觉？","Who made a new place feel like home?"]},{"intent":["自己选的纪念日","A date of my own"],"lead":["日历上只画了一只歪歪扭扭的杯子。那年今天，我们把第一家店开起来了。","There’s a lopsided cup drawn on my calendar. This was the day we opened our first little shop."],"prompt":["有没有一个日子，只有你们知道它的意思？","Is there a date that means something just to you?"]},{"intent":["今天先到这里","Enough for today"],"lead":["本来还想讲讲路上那件事。算了，今天就写到这里。","I was going to tell you what happened on the way home. I think I’ll leave it here for today."],"prompt":["最后一句，停在你想停的地方。","End the letter wherever you like."]}]}</script>
+<script>
+const $=id=>document.getElementById(id)
+const data=JSON.parse($('material').textContent)
+const {worlds,gifts}=data
+const paths={
+day:'M17 12A5 5 0 1 1 7 12A5 5 0 0 1 17 12M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M5 19l1.5-1.5M17.5 6.5L19 5',
+sunset:'M2 17h20M6 21h12M6 17a6 6 0 1 1 12 0M12 4v3M4 8l2 2M20 8l-2 2',
+night:'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',
+sound:'M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4',
+expand:'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
+close:'M5 5l14 14M5 19L19 5',down:'M12 3v12M7 10l5 5 5-5M4 16v4h16v-4',
+globe:'M22 12A10 10 0 1 1 2 12A10 10 0 0 1 22 12M2 12h20M12 2C6 8 6 16 12 22C18 16 18 8 12 2'}
+const icon=k=>'<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>'
+let chapter=0,phase=0,note=0,lang=0,portrait=0
+const phases=['day','sunset','night'],times=[['白天','Day'],['黄昏','Dusk'],['夜晚','Night']]
+const notes=[['手记','Note'],['后来','Later'],['静景','Still life']]
+const modes=[['展开图','Panorama'],['竖屏试片','Mobile still']]
+const t=a=>a[lang],w=()=>worlds[chapter],n=i=>String(i+1).padStart(2,'0')
+const audio=$('audio')
+const on=(id,fn)=>$(id).addEventListener('click',fn)
+const label=(id,words)=>$(id).textContent=t(words)
+const value=(id,words)=>$(id).setAttribute('aria-label',t(words))
+function updateSound(){
+  const s=$('sound')
+  s.innerHTML=icon('sound')+t(audio.paused?['听一听','Listen']:['暂停','Pause'])
+  s.setAttribute('aria-pressed',String(!audio.paused))
+  s.title=t(w().sound)
+}
+function soundPath(){
+  audio.pause()
+  $('warning').textContent=''
+  audio.src=w().music
+  updateSound()
+}
+on('sound',async()=>{
+  $('warning').textContent=''
+  if(!audio.paused){audio.pause();return}
+  try {await audio.play()}catch(e){if(e.name!=='AbortError')label('warning',['声音暂时无法播放。请先解压完整素材包。','Can’t play this track. Check that the full collection is unzipped.'])}
+})
+for(const event of ['play','pause'])audio.addEventListener(event,updateSound)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)audio.pause()})
+function choose(id,items,active,select,html){
+  const parent=$(id)
+  items.forEach((item,i)=>{
+    let button=parent.children[i]
+    if(!button){
+      button=document.createElement('button')
+      button.addEventListener('click',()=>select(i))
+      parent.append(button)
+    }
+    button.setAttribute('aria-pressed',String(i===active))
+    button.innerHTML=html?html(item,i):t(item)
+  })
+}
+function updateNote(){
+  const a=w()
+  label('note',[a.description,...a.alternates][note])
+  choose('noteButtons',notes,note,i=>{note=i;updateNote()})
+}
+function timeSwitch(id){choose(id,times,phase,i=>{phase=i;updatePhoto()},(x,i)=>icon(phases[i])+t(x))}
+function updatePhoto(){
+  const a=w(),url=a.images[phases[phase]]
+  const view=$('view')
+  if(view.dataset.file!==url){
+    view.dataset.file=url
+    const img=new Image()
+    img.className='layer'
+    img.alt=t(a.object)
+    img.onload=()=>{
+      if(view.dataset.file!==url){img.remove();return}
+      view.querySelectorAll('img').forEach(old=>{if(img!==old){old.classList.remove('current');setTimeout(()=>old.remove(),700)}})
+      img.classList.add('current')
+    }
+    img.onerror=()=>label('warning',['图片未加载。请完整解压素材包。','Could not load the image. Please unzip the whole set.'])
+    view.append(img)
+    img.src=url
+  }else{view.querySelectorAll('img').forEach(img=>img.alt=t(a.object))}
+  timeSwitch('timeButtons')
+  $('openView').innerHTML='<img alt="" src="'+url+'"><span>'+icon('expand')+'</span>'
+  value('openView',['查看完整展开图','See full panorama'])
+  $('assetTools').innerHTML='<button id="showFlat">'+icon('expand')+t(modes[0])+'</button><button id="showPhone">'+t(modes[1])+' ↗</button><a download href="'+a.music+'">MP3 '+icon('down')+'</a>'
+  on('showFlat',()=>openModal(0))
+  on('showPhone',()=>openModal(1))
+  if($('viewer').open)modal()
+}
+function modal(){
+  const a=w()
+  label('sceneName',a.title)
+  value('viewer',a.title)
+  $('exit').innerHTML=icon('close')
+  value('exit',['关闭','Close'])
+  choose('mode',modes,portrait,i=>{portrait=i;modal()})
+  timeSwitch('modalTime')
+  $('dimensions').textContent=portrait?'390 × 844 · Chromium':'1774 × 887 · WebP'
+  const file=portrait?'preview/'+a.slug+'-'+phases[phase]+'.png':a.images[phases[phase]]
+  $('large').src=file
+  $('large').alt=t(a.object)+' · '+t(times[phase])
+  $('dl').href=file
+  $('dl').innerHTML=t(['保存此图','Download'])+icon('down')
+}
+function openModal(i){portrait=i;modal();$('viewer').showModal()}
+on('exit',()=>$('viewer').close())
+on('openView',()=>openModal(0))
+function updateChapter(){
+  const a=w()
+  label('title',a.title)
+  $('chapterNumber').textContent=n(chapter)+'  /  04      ·      '+t(a.object)
+  updateNote()
+  updatePhoto()
+  choose('chapters',worlds,chapter,i=>{
+    if(i!==chapter){chapter=i;note=0;soundPath();updateChapter()}
+    $('top').scrollIntoView()
+  },(b,i)=>'<span class="thumb"><img alt="" src="'+b.images.day+'"></span><span><span class="kicker">'+n(i)+'</span><span class="serif">'+t(b.title)+'</span></span>')
+  for(const b of $('chapters').children)b.className='chapter'
+  $('caseLabel').textContent='01   /   '+t(['人物故事选稿','Story study'])
+  label('voice',a.voice)
+  label('editorial',['另一段虚构故事，从同一处风景写进对话、记忆与信件。','A separate fictional story told through conversation, a memory and a letter.'])
+  $('tech').textContent=t(a.sound)+'  ·  52.8 s'
+  const g=gifts.find(x=>x.id===a.gift)
+  const row=(name,body)=>'<div class="textline"><div class="small">'+t(name)+'</div><p>'+body+'</p></div>'
+  $('case').innerHTML=row(['故事','Story'],t(a.story))+row(['开场','Opening'],t(a.opening))+row(['珍藏','Memory'],'<i>'+t(a.memoryTitle)+'</i><br>'+t(a.memory))+row(['写信','Letter'],t(a.letter))+row(['动态','Post'],t(a.moment))+row(g.name,t(a.inscription)+'<img class="keep" src="'+g.art+'" alt="">')
+}
+function language(){
+  document.documentElement.lang=data.pairOrder[lang]
+  document.title='Elynear — '+t(data.title)
+  $('edition').textContent='VOL. 01   ·   '+t(data.title)
+  $('lang').innerHTML=icon('globe')+t(['English','中文'])
+  label('liblink',['文案库 ↓','Copy library ↓'])
+  label('back',['回到开头 ↑','Back to top ↑'])
+  value('chapters',['选择场景','Select a scene'])
+  label('giftTitle',['随手捎上几句话','A few words to go with it'])
+  $('gifts').innerHTML=gifts.map(g=>'<article class="item"><a href="'+g.art+'" download aria-label="'+t(['保存','Download '])+t(g.name)+'"><img alt="" src="'+g.art+'"></a><h3>'+t(g.name)+'</h3>'+g.notes.map(x=>'<p>'+t(x)+'</p>').join('')+'<div class="tools flex"><a download href="'+g.art+'">PNG '+icon('down')+'</a></div></article>').join('')
+  label('libtitle',['再找一句合适的话','Finding the words'])
+  const names=[['故事提示','Story prompts'],['聊天开场','Openers'],['记忆标题','Memory title'],['记忆正文','Memory prompts'],['写信','Letters'],['动态','Posts'],['生日','Birthday'],['相见纪念','Anniversary']]
+  const bank=(k,v)=>'<div><span class="small">'+t(k)+'</span><article>'+v.map(x=>'<p>'+t(x)+'</p>').join('')+'</article></div>'
+  const open=Array.from($('librarybody').children).map(el=>el.open)
+  const groups=[
+    [['从相见到写信','From first words to letters'],Object.values(data.slots).map((v,i)=>bank(names[i],v)).join('')],
+    [['写信起笔 · 八段虚构示例与引导','Eight fictional letter openings and prompts'],data.writing.map(b=>bank(b.intent,[b.lead,b.prompt])).join('')],
+    [['同一件事，不同说法','Local voices'],data.regional.map(b=>bank(b.label,[b.variant])).join('')],
+    [['回到原来的世界','Back in the original worlds'],data.originalWorlds.map(b=>bank(b.name,[b.line,b.prompt])).join('')]]
+  $('librarybody').innerHTML=groups.map(([title,body],i)=>'<details '+((open[i]??(i===0))?'open':'')+'><summary>'+t(title)+'</summary><div class="allcopy">'+body+'</div></details>').join('')
+  updateChapter()
+  updateSound()
+}
+on('lang',()=>{lang=1-lang;language()})
+soundPath()
+language()
+</script></body></html>
