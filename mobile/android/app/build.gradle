@@ -101,6 +101,7 @@ if (releaseRequested) {
     }
     def origin = new URI(cap.server.url)
     if (origin.scheme != 'https' || origin.host == null || origin.userInfo != null || origin.query != null || origin.fragment != null || !(origin.path in ['', '/']) || cap.android.webContentsDebuggingEnabled != false || cap.android.allowMixedContent != false) throw new GradleException('Release requires an HTTPS first-party origin and disabled WebView debugging/mixed content.')
+    if (playCatalog && signingValues.any { it } && !push) throw new GradleException('Signing a Play release requires the matching XIJIE_FIREBASE_CONFIG.')
     if (signingValues.any { it } && !signingValues.every { it }) throw new GradleException('All four release signing environment settings are required together.')
 }
 android {

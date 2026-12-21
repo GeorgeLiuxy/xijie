@@ -190,7 +190,7 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 ```powershell
 $release = @{ VersionCode = [int](Read-Host '未使用的新构建号'); VersionName = '1.0.0'; Jdk = $env:JAVA_HOME }
-if ($release.VersionCode -le 20261216) { throw '该构建号不高于已上传的版本' }
+if ($release.VersionCode -le 20261218) { throw '该构建号已上传或预留给已归档候选，先核对 Play Console 与归档。' }
 $priorFirebase = $env:XIJIE_FIREBASE_CONFIG
 try {
     $env:XIJIE_FIREBASE_CONFIG = (Resolve-Path -LiteralPath "$env:LOCALAPPDATA\Elynear\Android\Play\google-services.json" -ErrorAction Stop).Path
@@ -201,7 +201,13 @@ try {
 }
 ```
 
-第一步生成和检验未签名 APK、AAB。第二步仅接受主站全球版，再次核对实际产物及暂存网页，随后单独签名并验证两包使用相同的预期上传证书。免费版产物是 `mobile/artifacts/xijie-<构建号>-signed.aab` 和同名 APK，报告是 `mobile/artifacts/release-verification.json`。两个脚本均不上传、不安装。后续启用 Billing 时两步都传 `-Play`。单独为推送包签名时保持构建时的环境变量或传 `-Push`。
+第一步生成和检验未签名 APK、AAB。第二步仅接受主站全球版，再次核对实际产物及暂存网页，随后单独签名并验证两包使用相同的预期上传证书。免费版产物是 `mobile/artifacts/xijie-<构建号>-signed.aab` 和同名 APK，报告是 `mobile/artifacts/release-verification.json`。两个脚本均不上传、不安装。计费候选构建时传 `-Play -Unsigned`，签名时传 `-Play -Push`。签名脚本、Gradle 和验包器都要求计费发行包包含 FCM。缺少正式 Firebase 配置时只允许无签名结构检查，这类产物不能用于发行。
+
+macOS 可用 PowerShell 7、Python 3、JDK、Android SDK 36 和命令行工具进行同样的无签名检查。先在当前进程指定 `JAVA_HOME`、`ANDROID_HOME` 和仓库外已有的 `XIJIE_FIREBASE_CONFIG`，再运行以下命令。示例版本仅用于本地核验。签名前再次核对 Play 和已归档的构建号，在原 Windows 用户下从同一提交重建并验签。
+
+```sh
+pwsh -NoProfile -File mobile/build-release.ps1 -Origin https://app.reunion.chat -VersionCode 20261221 -VersionName 1.0.3 -Play -Unsigned
+```
 
 上传密钥存放在 `%LOCALAPPDATA%\Elynear\AndroidUpload`，仅限创建它的 Windows 用户。随机口令由当前用户的 DPAPI 保护，只进入独立的 JDK 签名子进程。该目录下只有公钥证书 `upload.pem` 可对外提供。仅在确认是首次初始化并取得授权后，才使用 `play-upload.ps1 -Initialize`。已有目录会拒绝覆盖。更换机器或 Windows 账号前先核对密钥恢复安排，单独复制密文无法在另一账号上解锁。上传证书和 Google Play 分发证书用途不同，正式安装与升级请从 Play 测试轨道验证。
 

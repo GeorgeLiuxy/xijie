@@ -13,6 +13,14 @@ export type OrderView = {
   refund: { refundId: string; status: 'reserved' | 'pending' | 'refunded' | 'failed' | 'review'; failureCode: string | null } | null
   createdAt: string; updatedAt: string; version: number
 }
+export function orderProductName(order: OrderView, zh: boolean) {
+  const product = order.productSnapshot
+  // Only translate the known, fixed Play item. Keep all other historical
+  // product names exactly as recorded by the seller.
+  if (!zh && order.channel === 'google-play' && product.id === 'postage-40'
+    && product.version === 1 && product.units === 40 && product.name === '40 邮资') return '40 postage units'
+  return product.name
+}
 export function playOrderNote(v: OrderView, copy: (cn: string, en: string) => string) {
   switch(v.playStatus) {
     case 'partial': return copy('Google Play 已部分退款', 'Partially refunded by Google Play')

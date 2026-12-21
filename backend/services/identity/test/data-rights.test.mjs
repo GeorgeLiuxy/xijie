@@ -20,6 +20,7 @@ import {NestFactory} from '@nestjs/core'
 import {captureSecurityReplay,replaySecurity} from '../../../../deploy/recovery/security-replay.mjs'
 import {termsReceipts} from '../dist/service-terms.js'
 import {capture as recoveryCapture,quarantine} from '../../../../deploy/recovery/policy.mjs'
+import {checkExternalIdentities} from '../../../../deploy/production/rights-ready.mjs'
 const connectionString=process.env.XIJIE_TEST_DATABASE_URL
 if(!connectionString)throw new Error('Set XIJIE_TEST_DATABASE_URL to an isolated integration fixture')
 const sha=value=>createHash('sha256').update(value).digest('hex')
@@ -114,6 +115,21 @@ test('governance HTTP scopes, session enforcement, appeal and erasure use one ac
  await f.engine.run(f.dispatches[0])
  assert.equal((await f.store.row(deletion.id)).status,'completed')
  for(const name of ['governance_actions','governance_events'])assert.equal((await f.pool.query('SELECT * FROM '+name)).rowCount,0)
+})
+
+test('deployment accepts native Google but still checks Logto and unknown identities on a linked account', async t => {
+  const f = await fixture(t), actor = await f.login()
+  const env = {OIDC_ISSUER: f.config.issuer.href}
+  await f.pool.query('UPDATE auth_identities SET issuer=$1 WHERE account_id=$2',
+    ['https://accounts.google.com', actor.accountId])
+  await checkExternalIdentities(f.pool, env)
+  await f.pool.query(`INSERT INTO auth_identities(account_id,issuer,subject,created_at,verified_at)
+    VALUES ($1,$2,$3,now(),now())`, [actor.accountId, env.OIDC_ISSUER, randomUUID()])
+  await assert.rejects(checkExternalIdentities(f.pool, env), /provider deletion/)
+  Object.assign(env, {LOGTO_MANAGEMENT_DELETE_USERS:'true', LOGTO_MANAGEMENT_CLIENT_ID:'test', LOGTO_MANAGEMENT_CLIENT_SECRET:'test'})
+  await checkExternalIdentities(f.pool, env)
+  await f.pool.query("UPDATE auth_identities SET issuer='https://accounts.google.com.invalid' WHERE issuer=$1", [env.OIDC_ISSUER])
+  await assert.rejects(checkExternalIdentities(f.pool, env), /Unsupported external/)
 })
 
 test('native-only Google deletion removes the local binding without requesting a Logto user deletion',async t=>{
@@ -583,6 +599,117 @@ test('source adapter independently verifies returned content digests and enforce
  await assert.rejects(bad.snapshot('people',row),e=>e.code==='DEPENDENCY_UNAVAILABLE')
  const oversized=new RightsDependencies(f.config,async()=>new Response(new ReadableStream({start(controller){for(let i=0;i<22;i++)controller.enqueue(new Uint8Array(1024*1024));controller.close()}})))
  await assert.rejects(oversized.snapshot('people',row),e=>e.code==='EXPORT_TOO_LARGE')
+})
+
+async function openDeletion(f) {
+  const actor = await f.login(randomUUID())
+  await f.recent(actor)
+  const receipt = randomUUID(), proof = randomBytes(32).toString('base64url')
+  const {id} = await f.store.create(actor.hash, actor.id, randomUUID(),
+    {kind:'delete_account', scope:'account_data', deletionReceiptId:receipt, statusProof:proof}, randomUUID())
+  return {id, actor, receipt, proof, dispatch:f.dispatches.at(-1)}
+}
+
+async function ageFailure(f, id, minutes) {
+  await f.pool.query(`UPDATE data_requests SET requested_at=now()-interval '8 days',
+    started_at=now()-interval '7 days', finished_at=now()-$2::int*interval '1 minute'
+    WHERE id=$1 AND status='failed'`, [id, minutes])
+}
+
+test('expired proofs stay unusable while the worker retries financial preflight with backoff and fencing', async t => {
+  const f = await fixture(t)
+  f.config.giftsUrl = new URL('http://127.0.0.1:3107')
+  let settled = false, checks = 0
+  f.dependencies.financialPreflight = async () => {
+    checks++
+    if (!settled) throw new RightsError(409, 'FINANCIAL_RECONCILIATION_REQUIRED')
+    return {checkedAt:new Date().toISOString(), financialRetention:{status:'none'}}
+  }
+  const {id, receipt, proof, actor, dispatch} = await openDeletion(f)
+  await f.engine.run(dispatch)
+  assert.equal(await f.identity.current(actor.hash), null)
+  assert.deepEqual(await f.store.recoverFailedDeletions(), {failed:1, blocked:0, expired:0, queued:0})
+  await f.pool.query(`UPDATE data_request_receipts SET created_at=now()-interval '8 days',
+    expires_at=now()-interval '1 day' WHERE request_id=$1`, [id])
+  await ageFailure(f, id, 6)
+  await assert.rejects(f.store.retryReceipt(receipt, proof, randomUUID()), {status:404})
+  const results = await Promise.all([f.store.recoverFailedDeletions(), f.store.recoverFailedDeletions()])
+  assert.equal(results[0].queued + results[1].queued, 1)
+  assert.equal(results[0].expired, 1)
+  assert.equal(f.dispatches.length, 2)
+  assert.equal(f.dispatches[1].dispatchGeneration, 2)
+  await f.engine.run(dispatch)
+  await f.engine.run(f.dispatches[1])
+  assert.equal(checks, 2)
+  assert.deepEqual(f.erasures, [])
+  await ageFailure(f, id, 7)
+  assert.deepEqual(await f.store.recoverFailedDeletions(), {failed:1, blocked:0, expired:1, queued:0})
+  settled = true
+  await ageFailure(f, id, 16)
+  assert.equal((await f.store.recoverFailedDeletions()).queued, 1)
+  await Promise.all([f.engine.run(f.dispatches[2]), f.engine.run(f.dispatches[2])])
+  assert.equal(checks, 3)
+  assert.equal((await f.store.row(id)).status, 'completed')
+  assert.deepEqual(f.erasures, ['people','conversations','memories','gifts'].map(domain => [domain,id]))
+  const audit = await f.pool.query(`SELECT idempotency_key FROM data_rights_commands
+    WHERE target=$1 AND operation='worker_retry:FINANCIAL_RECONCILIATION_REQUIRED'`, [id])
+  assert.deepEqual(audit.rows.map(r => r.idempotency_key).sort(), f.dispatches.slice(0,2).map(d => d.dispatchId).sort())
+  await assert.rejects(f.store.readReceipt(receipt, proof), {status:404})
+  assert.deepEqual(await f.store.recoverFailedDeletions(), {failed:0, blocked:0, expired:0, queued:0})
+})
+
+test('a deletion attempt expiring just before the queue sweep can still be retried', async t => {
+  const f = await fixture(t)
+  const {id, dispatch} = await openDeletion(f)
+  const stale = await f.store.claim(dispatch)
+  await f.pool.query("UPDATE data_requests SET lease_until=now()-interval '1 second' WHERE id=$1", [id])
+  await assert.rejects(f.store.progress(stale, 'people', {}), {code:'ATTEMPT_EXPIRED'})
+  await f.store.fail(stale, 'ATTEMPT_EXPIRED')
+  await ageFailure(f, id, 6)
+  assert.equal((await f.store.recoverFailedDeletions()).queued, 1)
+  await f.engine.run(f.dispatches.at(-1))
+  await f.store.fail(stale, 'ATTEMPT_EXPIRED')
+  assert.equal((await f.store.row(id)).status, 'completed')
+})
+
+test('deletion recovery rolls back failed enqueue, races safely with explicit retry and keeps completed steps', async t => {
+  const f = await fixture(t)
+  const {id, dispatch, receipt, proof} = await openDeletion(f)
+  f.providerFailure(true)
+  await f.engine.run(dispatch)
+  assert.equal(f.erasures.length, 3)
+  await ageFailure(f, id, 6)
+  const broken = new RightsStore(f.pool, f.identity, f.config, {async send(){throw Error('queue unavailable')}})
+  await assert.rejects(broken.recoverFailedDeletions(), /queue unavailable/)
+  assert.equal((await f.store.row(id)).status, 'failed')
+  assert.equal((await f.pool.query('SELECT * FROM data_rights_commands WHERE target=$1', [id])).rowCount, 0)
+  const retry = () => f.store.retryReceipt(receipt, proof, dispatch.dispatchId)
+  await Promise.all([retry(), f.store.recoverFailedDeletions()])
+  await retry()
+  assert.equal(f.dispatches.length, 2)
+  f.providerFailure(false)
+  await f.engine.run(f.dispatches.at(-1))
+  assert.equal(f.erasures.length, 3)
+  assert.equal((await f.store.readReceipt(receipt, proof)).status, 'completed')
+})
+
+test('recovery excludes exports, review fences, changed plans and quarantined requests without receipts', async t => {
+  const f = await fixture(t)
+  const actor = await f.login()
+  await f.recent(actor)
+  const exported = await f.store.create(actor.hash, actor.id, randomUUID(), {kind:'export', scope:'account_data'}, randomUUID())
+  await f.store.fail(await f.store.claim(f.dispatches[0]), 'DEPENDENCY_UNAVAILABLE')
+  await ageFailure(f, exported.id, 10)
+  for (const code of ['RESTORE_REVIEW_REQUIRED','DELETION_INCOMPLETE','UNSUPPORTED_IDENTITY_PROVIDER','DEPENDENCY_UNAVAILABLE']) {
+    const {id, dispatch} = await openDeletion(f)
+    await f.store.fail(await f.store.claim(dispatch), code)
+    await ageFailure(f, id, 10)
+    if (code === 'DEPENDENCY_UNAVAILABLE')
+      await f.pool.query('DELETE FROM data_request_receipts WHERE request_id=$1', [id])
+  }
+  assert.deepEqual(await f.store.recoverFailedDeletions(), {failed:4, blocked:4, expired:0, queued:0})
+  assert.equal(f.dispatches.length, 5)
+  assert.deepEqual(f.erasures, [])
 })
 
 test('financial preflight blocks every domain erasure before private data is touched and retries recheck before continuing',async t=>{

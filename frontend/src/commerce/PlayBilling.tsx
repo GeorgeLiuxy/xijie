@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { playStore } from './playCatalog'
 import { isFreePlayRelease } from './freePlay'
 import { PurchaseProvider } from './PurchaseEntry'
@@ -23,7 +23,9 @@ export function PlayBilling({ context, onChanged, children }: {
       store, () => latest.current.onChanged())
   }, [context?.accountId, context?.sessionId])
 
-  useEffect(() => {
+  // Retire a session synchronously on replacement, before a prepared Play
+  // purchase can resume from an asynchronous native response.
+  useLayoutEffect(() => {
     if (!client) return
     client.activate()
     let timer: number | undefined
@@ -31,6 +33,10 @@ export function PlayBilling({ context, onChanged, children }: {
     function sync() {
       window.clearTimeout(timer)
       if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void client?.sync()
+    }
+    function erased(event: Event) {
+      if ((event as CustomEvent<{ accountId?: string }>).detail?.accountId === context?.accountId)
+        client?.erase()
     }
     const unsubscribe = client.subscribe(() => {
       const { phase, busy } = client.snapshot()
@@ -47,6 +53,7 @@ export function PlayBilling({ context, onChanged, children }: {
     document.addEventListener('visibilitychange', sync)
     window.addEventListener('online', sync)
     window.addEventListener('elynearPlayChanged', sync)
+    window.addEventListener('xijie:private-drafts-erased', erased)
     sync()
     return () => {
       unsubscribe()
@@ -54,6 +61,7 @@ export function PlayBilling({ context, onChanged, children }: {
       document.removeEventListener('visibilitychange', sync)
       window.removeEventListener('online', sync)
       window.removeEventListener('elynearPlayChanged', sync)
+      window.removeEventListener('xijie:private-drafts-erased', erased)
       client.dispose()
     }
   }, [client])

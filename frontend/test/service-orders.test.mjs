@@ -69,6 +69,7 @@ test('original order list separates loading and failure from a real empty result
  let state=[],index=0;const scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[state[index++]??v,()=>{}],createOrdersClient:()=>({}),playOrderNote:(await harness()).playOrderNote,OrderServiceError:class extends Error{},ContextSheet:'ContextSheet',CaretRight:'CaretRight',Check:'Check',Clock:'Clock',Receipt:'Receipt',WarningCircle:'WarningCircle',X:'X'}
  let availability='open'
  scope.usePurchaseEntry=()=>({status:availability})
+ scope.orderProductName=(await harness()).orderProductName
  scope.usePlayBilling=()=>({client:null,state:{phase:'idle',busy:false}})
  scope.orderIndicator=value=>value.status
  scope.OrderStatusIcon='OrderStatusIcon'
@@ -91,6 +92,15 @@ test('original order list separates loading and failure from a real empty result
  assert.match(plain(rows[1]), /73 邮资/)
  assert.equal(nodes(detail).filter(n=>n.type==='button'&&plain(n)==='查询订单进度').length,1)
  Object.assign(a,{status:'fulfilled',paymentState:'paid',paidAmount:a.price});const paid=plain(tree([[a],null,true,a.orderId,a,false,false]));assert.match(paid,/付款已确认/);assert.doesNotMatch(paid,/邮资已到账|邮资已发放/)
+ scope.isZh=()=>false
+ scope.useI18n=()=>({lang:'en'})
+ a.channel='google-play'
+ Object.assign(a.productSnapshot,{id:'postage-40',channel:a.channel,name:'40 邮资'})
+ for (const id of [null,a.orderId]) {
+  const english=plain(tree([[a],null,true,id,a,false,false]))
+  assert.match(english,/40 postage units/)
+  assert.doesNotMatch(english,/邮资/)
+ }
 })
 
 test('Play catalogue is read-only and carries the verified session, independent of hosted products',async()=>{
@@ -120,4 +130,16 @@ test('Play order notices distinguish review, partial reversal and final refund a
  }
  v.playStatus='unknown'
  assert.throws(()=>api.validateOrder(v),e=>e.code==='INVALID_RESPONSE')
+})
+
+test('Play item names are localized for display without changing historical snapshots', async () => {
+ const api=await harness(),v=order()
+ Object.assign(v.productSnapshot,{id:'postage-40',name:'40 邮资'})
+ assert.equal(api.orderProductName(v,false),'40 邮资')
+ v.channel=v.productSnapshot.channel='google-play'
+ assert.equal(api.orderProductName(v,false),'40 postage units')
+ assert.equal(api.orderProductName(v,true),'40 邮资')
+ assert.equal(v.productSnapshot.name,'40 邮资')
+ v.productSnapshot.name='历史名称'
+ assert.equal(api.orderProductName(v,false),'历史名称')
 })

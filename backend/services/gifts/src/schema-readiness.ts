@@ -5,13 +5,14 @@ import type { Pool } from 'pg'
 export async function requireGiftsSchema(pool: Pool) {
   try {
     await pool.query(`
-      SELECT jobs.*, lots.reserved_units, awards.*, receipts.*, albums.*, reconciliation.*
+      SELECT jobs.*, lots.reserved_units, entries.recaptured_units, awards.*, receipts.*, albums.*, reconciliation.*
       FROM gifts_jobs jobs, asset_lots lots, referral_reward_awards awards,
-        referral_reward_receipts receipts, album_reward_receipts albums,
+        ledger_entries entries, referral_reward_receipts receipts, album_reward_receipts albums,
         commerce_reconciliation_jobs reconciliation LIMIT 0
     `)
     await pool.query(`
-      SELECT env.recovery_blocked, accounts.binding, intents.sku_id,
+      SELECT env.recovery_blocked, accounts.binding, accounts.archive_id, accounts.retention_request_id,
+        accounts.retention_policy_version, accounts.retention_days, accounts.retention_started_at, intents.sku_id,
         purchases.order_id, purchases.status, commands.purchase_id,
         messages.message_id, actions.reviewer, scan.worker_at
       FROM play_environment env, play_accounts accounts, play_intents intents,
@@ -19,12 +20,14 @@ export async function requireGiftsSchema(pool: Pool) {
         play_actions actions, play_scan scan LIMIT 0
     `)
     const result = await pool.query(
-      "SELECT 1 FROM gifts_schema_migrations WHERE name = '009_play_payments.sql'",
+      `SELECT 1 FROM gifts_schema_migrations WHERE name IN ('009_play_payments.sql','010_play_retention.sql')
+        AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='play_accounts'::regclass
+          AND tgname='play_retention_plan_immutable' AND tgenabled IN ('O','A'))`,
     )
-    if (result.rowCount === 1) return
+    if (result.rowCount === 2) return
   } catch (error) {
     if (!['42P01', '42703'].includes((error as {code?: string}).code ?? '')) throw error
   }
-  console.error('Incomplete Gifts schema. Check migrations through 009_play_payments.sql and restore integrity before startup.')
+  console.error('Incomplete Gifts schema. Check migrations through 010_play_retention.sql and restore integrity before startup.')
   throw new Error('Incomplete Gifts schema')
 }

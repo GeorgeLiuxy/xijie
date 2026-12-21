@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import struct
 import subprocess
@@ -264,6 +265,10 @@ FREE_RELEASE = 'ElynearRelease/free-v1'
 BILLING_RELEASE = 'ElynearRelease/play-v1'
 
 
+def verify_release_push(play, signed, push):
+    assert not (play and signed and not push), 'Signed Play releases require FCM. Verify with --push or XIJIE_FIREBASE_CONFIG.'
+
+
 def verify_release_market(market, play):
     assert market in ('global', 'mainland'), 'Unknown release market.'
     assert not play or market == 'global', 'Google Play Billing requires the global market.'
@@ -348,14 +353,15 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
     if not offline_preview:
         reject_preview_models(package.namelist(), defined)
     assert all(value in defined for value in descriptors), 'Official SDK/native private callback classes are not defined in DEX.'
-    for cls in (b'Lapp/elysium/figma/dev/PlayCatalogPlugin;', b'Lcom/android/billingclient/api/BillingClient;'):
+    for cls in (b'Lapp/elysium/figma/dev/PlayCatalogPlugin;', b'Lapp/elysium/figma/dev/PlayLaunchPermit;',
+                b'Lcom/android/billingclient/api/BillingClient;'):
         assert (cls in defined) == play, 'Play catalog SDK and native bridge must match the selected distribution.'
     # Other Google libraries can contain Firebase encoders even without messaging.
     for cls in (b'Lapp/elysium/figma/dev/ChatPushService;', b'Lapp/elysium/figma/dev/ChatPushState;',
                 b'Lapp/elysium/figma/dev/ChatPushStore;', b'Lcom/google/firebase/messaging/FirebaseMessaging;',
                 b'Lcom/google/firebase/messaging/FirebaseMessagingService;', b'Lcom/google/firebase/iid/FirebaseInstanceIdReceiver;'):
         assert (cls in defined) == push, 'FCM SDK and native receiver must match the selected distribution.'
-    analyzer = Path(sdk) / 'cmdline-tools/latest/bin/apkanalyzer.bat'
+    analyzer = Path(sdk) / 'cmdline-tools/latest/bin' / ('apkanalyzer.bat' if os.name == 'nt' else 'apkanalyzer')
     assert analyzer.is_file(), 'The installed Android SDK apkanalyzer is required for native capability verification.'
     with tempfile.TemporaryDirectory(prefix='xijie-native-dex-') as temp:
         # AAB DEX has a base/dex prefix; the official tool accepts a DEX-only APK container.
@@ -382,7 +388,7 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
             result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.PlayCatalogPlugin', str(target)], capture_output=True)
             assert result.returncode == 0, 'Cannot inspect Play bridge.'
             bridge = result.stdout.decode('utf-8', errors='strict')
-            for method in ('lookup', 'buy', 'owned'):
+            for method in ('lookup', 'prepare', 'buy', 'owned'):
                 assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', bridge, re.M), 'Missing Play bridge method: ' + method
             for marker in ('launchBillingFlow', 'setObfuscatedAccountId', 'queryPurchasesAsync', 'enablePendingPurchases', 'enableAutoServiceReconnection'):
                 assert marker in bridge, 'Play bridge missing ' + marker

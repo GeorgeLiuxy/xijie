@@ -78,6 +78,7 @@ test('Play coordinator → Gifts HTTP → PostgreSQL → wallet/orders → appro
     totalPaid: { currencyCode: 'SGD', units: '2', nanos: 990000000 } }
   let launches = 0, consumes = 0, refunds = 0, refreshes = 0
   const publisher = {
+    async voided() { return { items: [] } },
     async inspect(value) { assert.equal(value, token); return { ...evidence } },
     async consume(value) { assert.equal(value, token); consumes++; evidence.consumption = 'consumed' },
     async refund(id) { assert.equal(id, evidence.storeOrderId); refunds++; evidence.state = 'refunded' },
@@ -90,6 +91,7 @@ test('Play coordinator → Gifts HTTP → PostgreSQL → wallet/orders → appro
     provider: { packageName, productId, mode: 'test' } }, publisher)
   await play.initialize()
   await play.heartbeat()
+  await play.scan()
   app = await createGiftsApp({ webOrigin, playCatalog: [{ id: 'postage-40', productId, units: 40,
     version: 1, purchasable: false }] }, gifts, new CommerceStore(gifts), play)
   await app.listen(0, '127.0.0.1')
@@ -109,19 +111,23 @@ test('Play coordinator → Gifts HTTP → PostgreSQL → wallet/orders → appro
     const { data } = await res.json()
     return data.balances.filter(b => b.source === 'paid' && b.assetType === 'postage').reduce((n, b) => n + b.availableUnits, 0)
   }
+  const launchId = uuid()
   const bridge = {
     getPlatform: () => 'android', isNativePlatform: () => true, isPluginAvailable: p => p === 'PlayCatalog',
     async nativePromise(plugin, method, data) {
       assert.equal(plugin, 'PlayCatalog')
       assert.equal(data.productId, productId)
       if (method === 'lookup') return { productId, priceMicros: '2990000', formattedPrice: 'S$2.99', currency: 'SGD' }
+      if (method === 'prepare') return { launchId }
       if (method === 'buy') {
+        assert.equal(data.launchId, launchId)
+        assert.match(paths.at(-1), /^\/v1\/play\/intents\/[a-f0-9-]{36}$/)
         assert.equal(data.priceMicros, '2990000')
         assert.notEqual(data.obfuscatedAccountId, accountId)
         evidence.obfuscatedAccountId = data.obfuscatedAccountId
         launches++
       } else assert.equal(method, 'owned')
-      return { purchases: launches && !consumes ? [{ purchaseToken: token, pending: evidence.state === 'pending' }] : [] }
+      return { preparePurchase:true, purchases: launches && !consumes ? [{ purchaseToken: token, pending: evidence.state === 'pending' }] : [] }
     },
   }
   const values = new Map(), storage = { setItem: (key, value) => values.set(key, value),

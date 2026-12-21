@@ -4,7 +4,7 @@ import argparse,hashlib,json,os,re,subprocess,zipfile
 from urllib.parse import urlsplit
 from native_auth_package_checks import (aapt_manifest, protobuf_manifest, release_google_audience,
                                        native_library_inventory, bundle_page_size,
-                                       verify_auth_manifest, verify_auth_dex, verify_release_market, verify_release_web_profile)
+                                       verify_auth_manifest, verify_auth_dex, verify_release_market, verify_release_push, verify_release_web_profile)
 
 parser=argparse.ArgumentParser()
 parser.add_argument('apk',type=Path)
@@ -24,6 +24,7 @@ if not __debug__:
  parser.error('Release verification must run with Python assertions enabled.')
 try:
  verify_release_market(args.market,args.play)
+ verify_release_push(args.play,args.signed,push)
 except AssertionError as error:
  parser.error(str(error))
 origin=urlsplit(args.origin)
@@ -39,7 +40,9 @@ if args.signed:
  if check.returncode or check.stdout.strip()!=args.origin.rstrip('/'):
   parser.error('Signed releases require the canonical public HTTPS origin used for App Links.')
 sdk=Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT') or Path(os.environ['LOCALAPPDATA'])/'Android'/'Sdk')
-aapt=sdk/'build-tools/36.0.0/aapt2.exe'
+def tool(name, suffix='.exe'):
+ return name+suffix if os.name=='nt' else name
+aapt=sdk/'build-tools/36.0.0'/tool('aapt2')
 def run(*cmd):
  p=subprocess.run([str(x) for x in cmd],capture_output=True);text=p.stdout.decode('utf-8',errors='replace')+p.stderr.decode('utf-8',errors='replace')
  if p.returncode:raise RuntimeError(text)
@@ -108,7 +111,7 @@ def camera_query_declared(xmltree):
   elif 'android.media.action.IMAGE_CAPTURE' in line:
    if [name for _,name in elements][-3:]==['queries','intent','action']:return True
  return False
-run(aapt.with_name('zipalign.exe'),'-c','-P','16','4',args.apk)
+run(aapt.with_name(tool('zipalign')),'-c','-P','16','4',args.apk)
 badging=run(aapt,'dump','badging',args.apk)
 assert "package: name='app.elysium.xijie'" in badging
 assert 'application-debuggable' not in badging
@@ -165,7 +168,7 @@ with zipfile.ZipFile(args.apk) as apk:
  for marker in ('elysium.auth.preview.', '登录演示', '使用本机账号', '演示验证码', '购买演示', '购买邮资（演示）', '示例人物与礼物', 'local demo login'):
   assert marker.encode('utf-8') not in bundled, 'Test-only login or checkout found in release assets.'
  if args.play:
-  assert all(marker in bundled for marker in [b'/v1/play/products', b'PlayCatalog', b'elynearPlayChanged', b'obfuscatedAccountId', b'purchaseToken', b'GOOGLE_PLAY_ACCOUNT_MISMATCH']), 'Play checkout or recovery client is missing.'
+  assert all(marker in bundled for marker in [b'/v1/play/products', b'PlayCatalog', b'preparePurchase', b'launchId', b'elynearPlayChanged', b'obfuscatedAccountId', b'purchaseToken', b'GOOGLE_PLAY_ACCOUNT_MISMATCH']), 'Play checkout or recovery client is missing.'
  assert b'xijie.voice.v1' in bundled and b'xijie-voice-capture' in bundled
  assert b'xijie.album.review.' in bundled and b'REVIEW_RESULT_UNKNOWN' in bundled
  assert any(b'NativeAuthPlugin' in apk.read(name) and b'AndroidKeyStore' in apk.read(name) for name in apk.namelist() if name.endswith('.dex'))
@@ -176,7 +179,7 @@ with zipfile.ZipFile(args.apk) as apk:
 gradle=(Path(__file__).resolve().parent/'android/app/build.gradle').read_text(encoding='utf-8')
 assert "implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'" in gradle,'The official SDK dependency must remain pinned.'
 if args.signed:
- signature=run(sdk/'build-tools/36.0.0/apksigner.bat','verify','--verbose','--print-certs',args.apk)
+ signature=run(aapt.with_name(tool('apksigner','.bat')),'verify','--verbose','--print-certs',args.apk)
  assert 'Verifies' in signature
  assert not re.search(r'^Signer #\d+ certificate DN: .*CN=Android Debug\b',signature,re.M|re.I), 'Debug certificates cannot sign an upload.'
  certs=re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([\da-fA-F]{64})\s*$',signature,re.M)
@@ -228,7 +231,7 @@ if args.aab:
   signing_certificates=any(name.upper().startswith('META-INF/') and name.lower().endswith(('.rsa','.dsa','.ec')) for name in names)
   assert args.signed==signing_certificates, 'AAB signing state does not match the requested build.'
  if args.signed:
-  java=Path(os.environ['JAVA_HOME'])/'bin/java.exe' if os.environ.get('JAVA_HOME') else 'java'
+  java=Path(os.environ['JAVA_HOME'])/'bin'/tool('java') if os.environ.get('JAVA_HOME') else 'java'
   run(java,base/'android/VerifyBundleSignature.java',args.aab,certs[0])
  report.update({'aabSignatureVerified':args.signed,'apkAabWebAssetsMatched':True})
  report.update({'aab':str(args.aab.resolve()),'aabSha256':hashlib.sha256(args.aab.read_bytes()).hexdigest(),'aabBundledFrontend':'service build with voice and shared goal reviews','aabJarSigningCertificatesPresent':signing_certificates})

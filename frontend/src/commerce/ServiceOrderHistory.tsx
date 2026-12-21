@@ -6,7 +6,7 @@ import { playProgressMessage } from './PlayPostage'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { ContextSheet } from '../mobile/ContextSheet'
-import { createOrdersClient, playOrderNote, OrderServiceError, type OrderServiceContext, type OrderView } from './serviceOrders'
+import { createOrdersClient, orderProductName, playOrderNote, OrderServiceError, type OrderServiceContext, type OrderView } from './serviceOrders'
 
 export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect }: { context: OrderServiceContext; onClose: () => void; onUnavailable: () => void; onSelect?: (order: OrderView) => void }) {
   const { lang } = useI18n(), zh = isZh(lang), copy = (cn: string, en: string) => zh ? cn : en
@@ -80,7 +80,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
         {play.phase !== 'idle' && <p className="text-sm text-ink-soft" role="status">{playProgressMessage(play.phase, zh)}</p>}
       </>}
       {!id && !!orders.length && <ul className="checkout-order-list">{orders.map(item => <li key={item.orderId}><button type="button" onClick={() => onSelect ? onSelect(item) : setId(item.orderId)}>
-        <div><strong>{item.productSnapshot.name}</strong><small>{copy(`${item.productSnapshot.units} 邮资`, `${item.productSnapshot.units} postage units`)} · {new Date(item.createdAt).toLocaleDateString(lang)}</small></div>
+        <div><strong>{orderProductName(item, zh)}</strong><small>{copy(`${item.productSnapshot.units} 邮资`, `${item.productSnapshot.units} postage units`)} · {new Date(item.createdAt).toLocaleDateString(lang)}</small></div>
         <div className="checkout-order-end"><strong>{amount(item.price)}</strong><small>{label(item)}</small></div><CaretRight size={16} aria-hidden />
       </button></li>)}</ul>}
       {!id && ready && !busy && !error && !orders.length && <div className="checkout-empty"><span className="checkout-symbol"><Receipt weight="duotone" size={28} aria-hidden /></span>
@@ -94,7 +94,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
             : order.status === 'closed' ? copy('这笔订单已关闭。', 'This order is closed.') : copy('这笔订单尚未付款。', 'This order has not been paid.')}</p></div>
         </section>
         <dl className="checkout-receipt">
-          <div><dt>{copy('商品', 'Item')}</dt><dd>{order.productSnapshot.name}</dd></div>
+          <div><dt>{copy('商品', 'Item')}</dt><dd>{orderProductName(order, zh)}</dd></div>
           <div><dt>{copy('商品所含邮资', 'Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div>
           <div><dt>{copy('付款方式', 'Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付', 'Online checkout')}</dd></div>
           <div><dt>{copy('订单金额', 'Order total')}</dt><dd>{amount(order.price)}</dd></div>

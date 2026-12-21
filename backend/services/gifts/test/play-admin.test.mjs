@@ -139,6 +139,12 @@ test('PostgreSQL operator search, scan alerts, stable pagination, masked evidenc
   await pool.query(`INSERT INTO play_purchases(id,mode,package_name,fingerprint,encrypted_token,product_id,status,created_at)
     SELECT gen_random_uuid(),'test','app.elysium.xijie',repeat(md5(i::text),2),'private-secret','postage_40','pending',now() FROM generate_series(1,30) i`)
   await pool.query("INSERT INTO play_messages(subscription,message_id,kind) VALUES('sub','1','refund_review')")
+  assert.equal((await store.list({})).health.error,'SCAN_PENDING')
+  await pool.query("UPDATE play_scan SET through_at=now()")
+  await pool.query("UPDATE play_purchases SET next_at=now()-interval '3 minutes' WHERE id=$1",[id])
+  const blocked=await store.list({})
+  assert.equal(blocked.health.error,'SETTLEMENT_OVERDUE')
+  assert.ok(blocked.health.oldestDueAt)
   await pool.query("UPDATE play_scan SET last_error='SCAN_FAILED'")
   const first=await store.list({}),second=await store.list({cursor:first.next})
   assert.equal(first.items.length,30)
@@ -165,7 +171,12 @@ test('PostgreSQL operator search, scan alerts, stable pagination, masked evidenc
   await store.operate(retry)
   assert.equal((await store.detail({id},operator)).history.length,1)
   await assert.rejects(store.operate({...retry,reasonCode:'delivery_check.FIN-1234'}),{code:'IDEMPOTENCY_CONFLICT'})
-  const resolve=validateCommand(command(id,'resolve','shortfall_reconciled'),operator)
+  const data=command(id,'resolve','shortfall_reconciled')
+  for(const expectedShortfall of [undefined,0,-1,41,1.5,'5']) {
+    assert.throws(()=>validateCommand({...data,expectedShortfall},operator),{code:'VALIDATION_FAILED'})
+  }
+  const resolve=validateCommand({...data,expectedShortfall:detail.shortfall},operator)
+  await assert.rejects(store.operate({...resolve,expectedShortfall:6}),{code:'PLAY_STATE_CHANGED'})
   await store.operate(resolve)
   const result=await store.detail({id},operator)
   assert.deepEqual(result.allowed,[])
@@ -200,6 +211,7 @@ async function paidFixture(t) {
   let consumption='available'
   const platform={state:'purchased',refundCount:0}
   const provider={
+    voided:async()=>({items:[]}),
     inspect:async value=>({
       mode:'test',storeOrderId:'GPA.1111-2222-3333-44444',productId:'postage_40',state:platform.state,consumption,
       obfuscatedAccountId:intent.obfuscatedAccountId,purchaseFingerprint:hash(config.provider.packageName+'\0'+value),
@@ -211,6 +223,7 @@ async function paidFixture(t) {
   const play=new PlayStore(gifts,config,provider)
   await play.initialize()
   await play.heartbeat()
+  await play.scan()
   const intent=await play.intent(account,randomUUID(),{skuId:'postage-40',version:1})
   const {purchaseId:id}=await play.purchase(account,randomUUID(),{purchaseToken:token,intentId:intent.intentId})
   const store=new PlayAdminStore(play)

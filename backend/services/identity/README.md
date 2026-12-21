@@ -57,13 +57,21 @@ ORDER BY 1, 2, 3, 4;
 | `GET .../{id}/content?grant=UUID` | 再验会话、重验时效、授权／资源当前摘要，输出禁止缓存的 JSON 附件。已知本会话 grant 过期为 `410 DOWNLOAD_GRANT_EXPIRED`；文件过期为 `410 EXPORT_EXPIRED`；内容变化为 `409 EXPORT_STALE` |
 | `GET /v1/data-request-receipts/{receiptId}`、`POST .../{receiptId}/retry` | `X-Data-Request-Proof` 只授权该注销单进度与显式重试，不授权原文或下载。证明摘要有效 7 天；按收据和来源地址限制每分钟 120 次，重试另需精确 Origin 与 UUID 幂等键 |
 
-内部 `GET /internal/v1/data-requests/{id}/context` 仅允许 People／Conversations／Memories 的既有服务凭据读取申请、账号状态及访问版本。编排使用另一个独立的 `XIJIE_DATA_RIGHTS_SERVICE_TOKEN` 调三个数据域的快照与擦除接口；不访问其他数据库。
+内部 `GET /internal/v1/data-requests/{id}/context` 允许已配置的业务服务凭各自的服务凭据读取申请、账号状态及访问版本。生产环境的六个业务域为 People、Conversations、Memories、Social、Media 和 Gifts。编排使用独立的 `XIJIE_DATA_RIGHTS_SERVICE_TOKEN` 调用各域的快照与擦除接口。
 
-申请、注销冻结、访问版本推进和 pg-boss 入队同一个 Identity 事务。独立 Worker 使用 `identity_rights_queue` schema 和 `data-rights.process.v1`，队列载荷仅含申请／派发 ID 和派发代次。业务有当前尝试、90 秒租约、四次有界恢复及显式失败重试，旧尝试不能提交；长期 accepted 且物理派发不再有效会归并可恢复失败。三个域擦除进度分别持久化，重复投递沿同一个 requestId 去重。
+申请、注销冻结、访问版本推进和 pg-boss 入队同一个 Identity 事务。独立 Worker 使用 `identity_rights_queue` schema 和 `data-rights.process.v1`，队列载荷仅含申请／派发 ID 和派发代次。任务租约为 90 秒，单轮最多尝试四次，旧尝试不能提交。长期 accepted 且物理派发不再有效会标记失败。各域擦除进度分别持久化，重复投递沿同一个 requestId 去重。
 
-导出包括四个域各自的快照时间和 SHA-256，不声称跨库全局时点。适配器重算每个域的 `JSON.stringify(data)` 摘要，流式读取每域最大 21 MiB（20 MiB 内容及 envelope 余量）；汇总文件最大 64 MiB，超出明确失败而不截断。文件由独立 256 位 key 采用 AES-256-GCM 存在本库，AAD 绑定 requestId，下载前验证密文与正文摘要，申请起最长 24 小时有效，Worker 清理过期件。Outbox 和幂等命令不存正文。
+导出包括各域的快照时间和 SHA-256，不声称跨库全局时点。适配器重算每个域的 `JSON.stringify(data)` 摘要，流式读取每域最大 21 MiB（20 MiB 内容及 envelope 余量）；汇总文件最大 64 MiB，超出明确失败而不截断。文件由独立 256 位 key 采用 AES-256-GCM 存在本库，AAD 绑定 requestId，下载前验证密文与正文摘要，申请起最长 24 小时有效，Worker 清理过期件。Outbox 和幂等命令不存正文。
 
-注销受理即 `deletion_pending` 并递增账号访问版本，旧会话和生成上下文立即不可用。只有 People、Conversations、Memories、提供方四项进度全部成功，才清理本域私人记录并标 `deleted/completed`；失败不解冻。保留禁用的最小主体映射，旧 `issuer+sub` 不会自动重建原账号。Logto 用户删除只在明确自有租户配置开启时执行；缺配置、其他提供方或供应方失败均不可假报完成。使用官方 [M2M 管理 API](https://docs.logto.io/integrate-logto/interact-with-management-api) 的 `client_credentials` 和 [DELETE /api/users/{userId}](https://openapi.logto.io/operation/operation-deleteuser)，OSS resource 为 `https://default.logto.app/api`；受控 URL 禁止重定向。
+注销受理即 `deletion_pending` 并递增账号访问版本，旧会话和生成上下文立即不可用。只有财务预检、全部业务域和提供方清理成功，才清理本域私人记录并标 `deleted/completed`。失败时保持冻结。保留禁用的最小主体映射，旧 `issuer+sub` 不会自动重建原账号。西界账号和原生 Google 绑定在本地清理。若同一账号还关联 Logto，须在自有租户明确启用用户删除并核实结果。使用官方 [M2M 管理 API](https://docs.logto.io/integrate-logto/interact-with-management-api) 的 `client_credentials` 和 [DELETE /api/users/{userId}](https://openapi.logto.io/operation/operation-deleteuser)，OSS resource 为 `https://default.logto.app/api`，受控 URL 禁止重定向。
+
+### 注销失败后的续办与告警
+
+用户的查询和重试凭证仍在 7 天后失效。已受理的申请继续由 `rights-worker` 处理。部署新版 worker 前，先在受限环境核对历史待办、财务留存配置、各域连接和备份状态。启动时和每 5 分钟扫描一次，每批最多 50 单。无需新增数据库迁移。
+
+- 仅自动续办仍冻结且有原始受理回执的注销单。未结交易、留存配置缺失、依赖中断、处理超时、身份服务删除失败或未配置、队列丢单和租约恢复耗尽可重试。按原派发代次从上次失败起至少等待 5 分钟、15 分钟、1 小时，之后每次至少 6 小时。每次重新核验原注销范围与财务状态，保留已完成的擦除进度。入队与 `data_rights_commands` 中的 `worker_retry:<失败码>` 记录一并提交，使用前次派发 ID 去重。
+- 将 `Data rights deletion backlog` 与 `Data rights deletion retry scan failed.` 接入值班日志告警。前者只输出本轮扫描的失败数 `failed`、其中不能自动续办的数量 `blocked`、回执已过期仍未办结的数量 `expired` 和本批重新派发数 `queued`。扫描失败、存在阻断或超期时应人工核查。仅重新派发不能证明注销完成。
+- 对账或依赖恢复后确认同一申请变为 `completed`、账号变为 `deleted`，并复核各域清理与留存。若缺少受理回执、恢复副本被隔离、身份来源未知或计划不一致，须核对原受理证据和当前授权边界并升级处理。不得伪造回执、放宽身份校验、跳过财务检查或直接修改完成状态。失败的导出不自动重试。
 
 额外服务端配置（密钥只放本机 ignored env）：
 

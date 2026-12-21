@@ -1,6 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {randomBytes} from 'node:crypto'
+import {readFile} from 'node:fs/promises'
 import {validateRightsDeployment, checkDatabase, checkRoutes, prepareQueue} from './rights-ready.mjs'
 
 const fixture = () => {
@@ -91,6 +92,45 @@ test('database probes roll back read-only checks and cannot waive undeleted exte
   owner=false
   await assert.rejects(checkDatabase(db,env,true),/non-superuser/)
   assert.equal(sql.filter(s=>s==='BEGIN READ ONLY').length,sql.filter(s=>s==='ROLLBACK').length)
+})
+
+test('grant template and read-only preflight cover erasure helpers, triggers, slot locks and exports', async()=>{
+  const source=await readFile(new URL('./rights-grants.sql',import.meta.url),'utf8')
+  const statements=source.replace(/--[^\n]*/g,'').split(';').map(s=>s.trim()).filter(Boolean)
+  assert.equal(statements.shift(),'BEGIN')
+  assert.equal(statements.shift(),'GRANT USAGE ON SCHEMA public TO xijie_identity_app')
+  assert.equal(statements.pop(),'COMMIT')
+  const grants=[]
+  for(const statement of statements){
+    const [,ops,names]=statement.match(/^GRANT (.+) ON ([\s\S]+) TO xijie_identity_app$/)
+    for(const table of names.split(/,\s*/)){
+      assert.match(table,/^public\.[a-z_]+$/)
+      if(table==='public.app_session_slots')assert.equal(ops,'SELECT, UPDATE (updated_at)')
+      for(const op of ops.split(', '))grants.push(table.slice(7)+'.'+op.replace(' (updated_at)',''))
+    }
+  }
+  const env=fixture()[1].env
+  let withheld
+  const db={async query(sql,params){
+    if(sql.includes('pg_namespace'))return {rows:[{safe:true}]}
+    if(sql.includes('jsonb_to_recordset')){
+      assert.match(sql,/WHEN name='app_session_slots' AND op='UPDATE'\s+THEN has_any_column_privilege/)
+      const checks=JSON.parse(params[0])
+      assert.deepEqual(checks.map(({name,op})=>name+'.'+op).sort(),grants.slice().sort())
+      const rows=checks.filter(({name,op})=>name+'.'+op===withheld)
+      return {rows,rowCount:rows.length}
+    }
+    if(sql.includes('auth_identities'))return {rows:[{n:0,unknown:0}]}
+    assert.ok(['BEGIN READ ONLY','ROLLBACK'].includes(sql))
+  }}
+  await checkDatabase(db,env,true)
+  const erasures=['model_memory_account_days','account_google_emails','content_reports','governance_actions',
+    'referral_attributions','referral_join_intents','referral_reward_receipts','referral_commands','referral_links']
+  for(withheld of ['service_terms_documents.SELECT','app_session_slots.UPDATE',
+    ...erasures.flatMap(name=>[name+'.SELECT',name+'.DELETE'])]){
+    await assert.rejects(checkDatabase(db,env,true),{message:'Missing Identity privileges: '+withheld})
+    await assert.rejects(checkDatabase(db,env),{message:'Missing Identity privileges: '+withheld})
+  }
 })
 
 test('queue bootstrap never requests CREATE SCHEMA or dispatches work',async()=>{

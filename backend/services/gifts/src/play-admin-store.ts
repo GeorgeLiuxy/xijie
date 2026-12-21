@@ -1,3 +1,4 @@
+import { playHealthError } from "./play-health.js"
 import type { Pool } from 'pg'
 import { GiftsError, identifier, invalid, missing, object, uuid } from './contracts.js'
 
@@ -6,13 +7,13 @@ export const adminReasons = {
   refund: { customer_request: '已核实用户申请', fulfillment_failed: '无法履约', duplicate_purchase: '重复购买' },
   reject: { request_withdrawn: '用户已撤回', not_eligible: '审核未通过' },
   clear_review: { platform_declined: 'Google Play 已明确确认未退款，工单已留证' },
-  resolve: { shortfall_reconciled: '邮资差额已线下核对处理', partial_reconciled: '部分退款已线下对账处理', chargeback_reconciled:'拒付已核实并对账' },
+  resolve: { shortfall_reconciled: '邮资差额已线下核对处理', chargeback_shortfall_reconciled: '拒付和邮资差额均已核实并对账', partial_reconciled: '部分退款已线下对账处理', chargeback_reconciled:'拒付已核实并对账' },
 } as const
 
 type Action = keyof typeof adminReasons
 export type AdminRole = 'viewer' | 'support' | 'finance'
 export type Operator = { reviewer: string; role: AdminRole }
-export type AdminCommand = { id: string; purchaseId: string; reviewer: string; action: Action; reasonCode: string; expectedRequestedAt?: string | null }
+export type AdminCommand = { id: string; purchaseId: string; reviewer: string; action: Action; reasonCode: string; expectedRequestedAt?: string | null; expectedShortfall?: number }
 type PlayOperations = {
   gifts: { pool: Pool }
   operate(input: AdminCommand): Promise<{ id: string; purchaseId: string; action: string }>
@@ -20,7 +21,7 @@ type PlayOperations = {
 const may = (role: AdminRole, action: Action) => role === 'finance' || role === 'support' && action === 'retry'
 
 export function validateCommand(body: unknown, operator: Operator): AdminCommand {
-  const input = object(body, ['id', 'purchaseId', 'action', 'reason', 'ticket', 'confirmation','expectedRequestedAt'])
+  const input = object(body, ['id', 'purchaseId', 'action', 'reason', 'ticket', 'confirmation','expectedRequestedAt','expectedShortfall'])
   const action = input.action
   if (typeof action !== 'string' || !Object.hasOwn(adminReasons, action)) throw invalid()
   const name = action as Action
@@ -37,10 +38,15 @@ export function validateCommand(body: unknown, operator: Operator): AdminCommand
       || new Date(snapshot).toISOString() !== snapshot)) throw invalid()
     if (name === 'reject' && snapshot === null) throw invalid()
   } else if (snapshot !== undefined) throw invalid()
+  const units = input.expectedShortfall
+  if (input.reason === 'shortfall_reconciled' || input.reason === 'chargeback_shortfall_reconciled') {
+    if (typeof units !== 'number' || !Number.isInteger(units) || units < 1 || units > 40) throw invalid()
+  } else if (units !== undefined) throw invalid()
   return {
     id: identifier(input.id), purchaseId, action: name, reviewer: operator.reviewer,
     reasonCode: input.reason + (ticket ? '.' + ticket : ''),
     ...(checkingRequest ? { expectedRequestedAt:snapshot as string|null } : {}),
+    ...(typeof units === 'number' ? { expectedShortfall:units } : {}),
   }
 }
 
@@ -63,6 +69,7 @@ const columns = `
  p.refund_requested_at AS "requestedAt", p.refund_approved_at AS "approvedAt", p.refund_sent_at AS "sentAt",
  p.review_resolution AS "resolution", p.shortfall_units AS "shortfall",p.review_action_id AS "reviewActionId",
  p.next_at AS "nextAt", p.lease_id IS NOT NULL AS busy, p.void_hint IS NOT NULL AS "voidSeen",
+ COALESCE(p.void_hint='chargeback',false) AS chargeback,
  COALESCE(p.void_hint='refund_review' OR p.last_error='REFUND_REVIEW',false) AS "platformReview",
  p.attempts, CASE WHEN p.last_error ~ '^[A-Z][A-Z_0-9]{1,59}$' THEN p.last_error
    WHEN p.last_error IS NOT NULL THEN 'PROVIDER_ERROR' END AS error,
@@ -126,11 +133,11 @@ export class PlayAdminStore {
     const rows = result.rows.slice(0,pageSize)
     const last = rows.at(-1)
     const health = (await this.play.gifts.pool.query(`SELECT through_at AS "throughAt",worker_at AS "workerAt",
-      CASE WHEN last_error ~ '^[A-Z][A-Z_0-9]{1,59}$' THEN last_error
-        WHEN last_error IS NOT NULL THEN 'SCAN_FAILED' END AS error,
+      ${playHealthError} AS error,
+      (SELECT min(next_at) FROM play_purchases WHERE next_at<=statement_timestamp()) AS "oldestDueAt",
       (SELECT count(*)::int FROM play_messages WHERE purchase_id IS NULL AND kind='refund_review') AS unmatched,
       (SELECT count(*)::int FROM play_purchases p WHERE p.erased_at IS NULL AND ${queues.platform}) AS "awaitingReview"
-      FROM play_scan WHERE singleton`)).rows[0]
+      FROM play_scan s WHERE singleton`)).rows[0]
     return {
       health,
       items: rows.map(({ created, ...row }) => row),

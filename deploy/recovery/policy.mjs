@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { playColumns } from './play-commerce.mjs'
+import { checkKeepsakes } from './people-keepsakes.mjs'
 
 const DOMAINS = new Set(['identity', 'people', 'conversations', 'memories', 'social', 'media', 'gifts', 'logto'])
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -8,6 +9,9 @@ const literal = value => "'" + String(value).replaceAll("'", "''") + "'"
 const qualified = (schema, name) => ident(schema) + '.' + ident(name)
 // These are provider session stores verified in the deployed Logto schema, not user profiles.
 const logtoSessionTables = new Set(['oidc_model_instances','oidc_session_extensions','idp_initiated_saml_sso_sessions','saml_application_sessions'])
+// These rows are tied to a live session or worker. Delete child rows first
+// so quarantine also works without relying on a cascading trigger.
+export const chatPushTables = Object.freeze(['chat_push_deliveries','chat_push_commands','chat_push_bindings','chat_push_worker'])
 const states = new Set(['active','restricted','deletion_pending','deleted','disabled','removed','pending','completed','cancelled','expired','preparing','ready','verifying','failed','queued','running','succeeded','blocked','canceled','consumed','withdrawn','superseded','awaiting_upload','rejected','revoked','in_transit','arrived','delivery_failed'])
 const stable = value => value === null || typeof value !== 'object' ? JSON.stringify(value)
   : Array.isArray(value) ? '[' + value.map(stable).join(',') + ']'
@@ -135,6 +139,7 @@ function securityMetadata(domain, rowsByTable) {
   operational.add('media_moderation_cases')
   operational.add('person_photo_updates')
   operational.add('play_environment')
+  if(domain==='conversations')for(const name of chatPushTables)operational.add(name)
   const resourceKinds = { shared_albums:'shared_album',shared_album_contributions:'shared_album_contribution',shared_album_commands:'shared_album_command',shared_album_decisions:'shared_album_decision',shared_album_adoptions:'shared_album_adoption',shared_album_rewards:'shared_album_reward',shared_album_source_cleanup:'shared_album_source_cleanup',shared_memory_receipts:'shared_memory_receipt', referral_links:'referral_link',referral_commands:'referral_command',referral_join_intents:'referral_join_intent',referral_auth_bindings:'referral_auth_binding',referral_attributions:'referral_attribution',referral_reward_awards:'referral_reward_award',referral_reward_receipts:'referral_reward_receipt',album_reward_receipts:'album_reward_receipt',commerce_quotes:'commerce_quote',commerce_orders:'commerce_order',commerce_payment_attempts:'commerce_payment_attempt',commerce_refunds:'commerce_refund',commerce_refund_reservations:'commerce_refund_reservation',commerce_verified_evidence:'commerce_verified_evidence',commerce_commands:'commerce_command',commerce_reconciliation_jobs:'commerce_reconciliation_job',story_branches:'story_branch',story_messages:'story_message',story_jobs:'story_job',story_events:'story_event',offline_life_plans:'offline_life_plan',offline_life_runs:'offline_life_run', person_world_events:'person_world_event',persons:'person',person_drafts:'person_draft',person_world_movements:'person_world_movement',messages:'message',memories:'memory',memory_candidates:'memory_candidate',generation_jobs:'generation_job',memory_generation_jobs:'memory_generation_job',automatic_memory_sources:'automatic_memory_source',automatic_memory_entries:'automatic_memory_entry',automatic_memory_jobs:'automatic_memory_job',automatic_memory_receipts:'automatic_memory_receipt',data_requests:'data_request',auth_identities:'identity',account_erasure_fences:'erasure',memory_account_write_gates:'erasure',memory_erasure_receipts:'erasure_receipt',posts:'post',post_comments:'post_comment',post_reactions:'post_reaction',social_person_sync:'social_person_sync',social_account_write_gates:'erasure',social_generation_jobs:'social_generation_job',social_memory_sources:'social_memory_source',social_memory_receipts:'social_memory_receipt',social_memory_event_acks:'social_memory_event_ack' }
   Object.assign(resourceKinds,{call_sessions:'voice_call',call_grants:'voice_call_grant',person_draft_voice:'person_voice_binding',person_draft_voice_epochs:'person_voice_epoch',person_voice_assets:'person_voice',person_voice_jobs:'person_voice_job',person_voice_upload_slots:'person_voice_upload_slot',person_voice_grants:'person_voice_grant',person_voice_commands:'person_voice_command',memory_import_batches:'memory_import_batch',memory_import_items:'memory_import_item',account_profile_commands:'account_profile_command',model_execution_days:'model_execution_day',model_memory_account_days:'model_memory_account_day',model_executions:'model_execution',content_reports:'content_report',content_report_commands:'content_report_command',content_report_audit:'content_report_audit',person_reminder_settings:'person_reminder_setting',person_reminder_notifications:'person_reminder_notification',person_reminder_commands:'person_reminder_command',commerce_operator_commands:'commerce_operator_command',financial_retention_records:'financial_retention',social_commands:'social_command'})
   Object.assign(resourceKinds,{governance_actions:'governance_action'})
@@ -235,6 +240,12 @@ export async function capture(runtime, target) {
     if(target.domain==='people'&&t.name==='person_photo_updates'){
       row="jsonb_build_object('account_id',r.account_id,'draft_id',r.draft_id,'photo_version',r.photo_version,'state',r.state,'next_check',r.next_check,'digest',encode(sha256(convert_to((to_jsonb(r)-'next_check')::text,'UTF8')),'hex'))"
     }
+    // Keep private keepsakes, device tokens and session identifiers inside
+    // PostgreSQL while still comparing every column of the restored dump.
+    if((target.domain==='people'&&t.name==='person_keepsakes')||
+       (target.domain==='conversations'&&chatPushTables.includes(t.name))){
+      row="jsonb_build_object('digest',encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex'))"
+    }
     // Appeal notes and reviewer identities stay inside PostgreSQL.
     if(target.domain==='identity'&&['governance_actions','governance_events'].includes(t.name)){
       const identity=t.name==='governance_actions'?"'id',r.id,'account_id',r.account_id":"'action_id',r.action_id"
@@ -322,6 +333,10 @@ export async function quarantine(runtime, target) {
     const reportTables=['content_reports','content_report_commands','content_report_audit'];if(reportTables.some(n=>available.has('public.'+n))){required(reportTables);commands.push("UPDATE public.content_reports SET recovery_blocked=true,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state='reviewing' AND NOT recovery_blocked")}
   } else if(target.domain==='conversations') {
     required(['generation_jobs','messages','conversations'])
+    if(chatPushTables.some(name=>available.has('public.'+name))||before.migrations.some(m=>m.name==='028_chat_push.sql')){
+      required(chatPushTables)
+      for(const name of chatPushTables)commands.push('DELETE FROM public.'+name)
+    }
     const calls=['call_sessions','call_grants'];if(calls.some(n=>available.has('public.'+n))){required(calls);commands.push('DELETE FROM public.call_grants',"UPDATE public.call_sessions SET state='failed',failure_code='RESTORE_RECONCILIATION_REQUIRED',version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state IN('created','connecting','connected','ending')",'UPDATE public.call_sessions SET provider_session_id=NULL,attempt_id=NULL,server_owner=NULL,lease_until=NULL WHERE provider_session_id IS NOT NULL OR attempt_id IS NOT NULL OR server_owner IS NOT NULL OR lease_until IS NOT NULL')}
     commands.push("UPDATE public.generation_jobs SET state='blocked',lease_until=NULL,attempt_id=NULL,failure_code='RESTORE_REVIEW_REQUIRED',retryable=false,version=version+1,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state IN ('queued','running','failed')")
     if(available.has('public.chat_reply_speech'))commands.push("UPDATE public.chat_reply_speech SET recovery_blocked=true WHERE NOT recovery_blocked")
@@ -415,6 +430,8 @@ export async function quarantine(runtime, target) {
   }
   else if(target.domain==='people'){
     required(['persons','person_drafts'])
+    if(before.migrations.some(m=>m.name==='013_person_keepsakes.sql'))required(['person_keepsakes'])
+    if(available.has('public.person_keepsakes'))await checkKeepsakes(runtime,target,true)
     const voices=['person_draft_voice','person_draft_voice_epochs']
     if(voices.some(n=>available.has('public.'+n)))required(voices)
     const reminderTables=['person_reminder_settings','person_reminder_notifications','person_reminder_commands']
@@ -473,6 +490,12 @@ export async function quarantine(runtime, target) {
     const pending=names.map(name=>`(SELECT count(*) FROM public.${name} WHERE state IN ('queued','running') OR (state='failed' AND retryable))`).join('+')
     const rows=await runtime.query(target,`SELECT (${pending})::text AS executable_jobs`)
     Object.assign(counts,rows[0]);assertions.noExecutableGeneration=rows[0].executable_jobs==='0'||rows[0].executable_jobs===0
+  }
+  if(target.domain==='conversations'&&available.has('public.chat_push_bindings')){
+    const pending=chatPushTables.map(name=>'(SELECT count(*) FROM public.'+name+')').join('+')
+    const [row]=await runtime.query(target,'SELECT ('+pending+')::text AS restored_chat_push_rows')
+    Object.assign(counts,row)
+    assertions.chatPushCleared=String(row?.restored_chat_push_rows)==='0'
   }
   if(target.domain==='conversations'&&available.has('public.letter_reply_jobs')){
     const rows=await runtime.query(target,"SELECT count(*)::text AS executable_letter_jobs FROM public.letter_reply_jobs WHERE state IN ('queued','running','failed') OR attempt_id IS NOT NULL OR lease_until IS NOT NULL")

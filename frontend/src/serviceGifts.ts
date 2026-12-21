@@ -25,21 +25,47 @@ type CatalogItem = GiftDefinition & { unitPostage: number; acceptsVoucher: boole
 type Wallet = { version: number; asOf: string; balances: { assetType: 'postage' | 'inventory' | 'voucher'; assetId: string; source: string; availableUnits: number; nearestExpiryAt: string | null }[] }
 export type GiftLedgerTransaction = {
   transactionId: string; reason: string; sourceId: string; createdAt: string; policyVersion: string; originalTransactionId: string | null
-  entries: { assetType: 'postage' | 'inventory' | 'voucher'; assetId: string; source: string; direction: 'debit' | 'credit'; units: number; lotId: string }[]
+  entries: { assetType: 'postage' | 'inventory' | 'voucher'; assetId: string; source: string; direction: 'debit' | 'credit'; units: number; lotId: string; recapturedUnits?: number | null }[]
 }
 export function giftLedgerUsage(ledger: GiftLedgerTransaction[], receipts: GiftReceipt[]) {
+  // Older responses may omit the per-lot net adjustment. Only a Play debit
+  // explicitly linked to this reversal and lot can prove a recapture. A
+  // purchase refund on the same lot at a different time proves nothing here.
+  const recaptures = new Map<string, number>()
+  for (const tx of ledger) {
+    if (tx.reason !== 'purchase_refund' || tx.policyVersion !== 'play-refund-recapture-v1') continue
+    const [refund, reversal, extra] = tx.sourceId.split(':')
+    if (!uuid.test(refund) || !uuid.test(reversal) || extra !== undefined) continue
+    for (const entry of tx.entries) {
+      if (entry.direction !== 'debit' || entry.assetType !== 'postage' || entry.assetId !== 'postage' || entry.source !== 'paid') continue
+      const key = reversal + ':' + entry.lotId
+      recaptures.set(key, (recaptures.get(key) ?? 0) + entry.units)
+    }
+  }
   return ledger.filter(transaction => ['gift_debit', 'gift_reversal'].includes(transaction.reason)).flatMap(transaction => {
-    const receiptId = transaction.reason === 'gift_reversal' ? transaction.sourceId.replace(/^gift_reversal:/, '') : transaction.sourceId
-    const receipt = receipts.find(value => value.id === receiptId || value.debitTransactionId === transaction.transactionId)
-    const amounts = new Map<string, { assetType: 'postage' | 'inventory' | 'voucher'; units: number }>()
+    const reversed = transaction.reason === 'gift_reversal'
+    const receiptId = reversed ? transaction.sourceId.replace(/^gift_reversal:/, '') : transaction.sourceId
+    const debitId = reversed ? transaction.originalTransactionId : transaction.transactionId
+    const receipt = receipts.find(value => value.id === receiptId && (!debitId || value.debitTransactionId === debitId))
+    const amounts = new Map<string, { assetType: 'postage' | 'inventory' | 'voucher'; units: number | null; recapturedUnits: number }>()
     for (const entry of transaction.entries) {
       const key = JSON.stringify([entry.assetType, entry.assetId, entry.source])
-      const amount = amounts.get(key) ?? { assetType: entry.assetType, units: 0 }
-      amount.units += entry.direction === 'credit' ? entry.units : -entry.units
+      const amount = amounts.get(key) ?? { assetType: entry.assetType, units: 0, recapturedUnits: 0 }
+      if (reversed && entry.assetType === 'postage' && entry.source === 'paid') {
+        const linked = recaptures.get(transaction.transactionId + ':' + entry.lotId)
+        const removed = entry.recapturedUnits ?? linked
+        if (removed == null || !count(removed) || removed > entry.units
+          || linked !== undefined && (linked !== removed || linked !== entry.units)) {
+          amount.units = null
+        } else {
+          amount.recapturedUnits += removed
+          if (amount.units !== null) amount.units += entry.units - removed
+        }
+      } else if (amount.units !== null) amount.units += entry.direction === 'credit' ? entry.units : -entry.units
       amounts.set(key, amount)
     }
     return [...amounts].map(([key, amount]) => ({ id: transaction.transactionId + ':' + key, createdAt: transaction.createdAt,
-      returned: transaction.reason === 'gift_reversal', receipt, ...amount }))
+      returned: reversed && amount.units !== null && amount.units > 0, receipt, ...amount }))
   })
 }
 type Body = { personId: string; giftId: string; catalogVersion: number; quantity: number; source: 'trial' | 'inventory' | 'voucher'; note: string }
@@ -286,7 +312,11 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         if (withAssets && (ledger.some(value => !uuid.test(value.transactionId) || typeof value.reason !== 'string' || typeof value.sourceId !== 'string' || !instant(value.createdAt)
           || typeof value.policyVersion !== 'string' || value.originalTransactionId !== null && !uuid.test(value.originalTransactionId) || !Array.isArray(value.entries)
           || value.entries.some(entry => !['postage','inventory','voucher'].includes(entry.assetType) || typeof entry.assetId !== 'string' || typeof entry.source !== 'string'
-            || !['debit','credit'].includes(entry.direction) || !count(entry.units) || entry.units < 1 || !uuid.test(entry.lotId)))
+            || !['debit','credit'].includes(entry.direction) || !count(entry.units) || entry.units < 1 || !uuid.test(entry.lotId)
+            || value.reason === 'gift_reversal' && entry.direction !== 'credit'
+            || value.reason === 'gift_debit' && entry.direction !== 'debit'
+            || entry.recapturedUnits != null && (value.reason !== 'gift_reversal' || !count(entry.recapturedUnits)
+              || entry.recapturedUnits > entry.units || entry.recapturedUnits > 0 && (entry.source !== 'paid' || entry.assetType !== 'postage' || entry.assetId !== 'postage'))))
           || new Set(ledger.map(value => value.transactionId)).size !== ledger.length)) throw invalid()
         scope.catalog = catalog; scope.wallet = wallet; scope.deliveries = deliveries
         const snapshot = await state(); check(); if (revision !== scope.reading) return

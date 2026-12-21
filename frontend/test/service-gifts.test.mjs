@@ -267,6 +267,59 @@ test('real wallet usage follows debit and reversal entries even when the origina
  const malformed={...debit,entries:[entry(lotA,'debit',-3)]};ledger=[malformed];await service.refresh();assert.equal(h.render(ctx,[]).status,'error');h.unmount()
 })
 
+test('gift reversals show only net returned postage by lot, even when the refund is on another page', async () => {
+ const f=fixture(),ctx=context(),id=randomUUID(),lotA=randomUUID(),lotB=randomUUID()
+ const entry=(lotId,units,recapturedUnits)=>({assetType:'postage',assetId:'postage',source:'paid',lotId,direction:'credit',units,recapturedUnits})
+ const reversal={transactionId:id,createdAt:f.delivery.createdAt,reason:'gift_reversal',policyVersion:'gift-trial-v1',
+  originalTransactionId:f.delivery.debitTransactionId,sourceId:'gift_reversal:'+f.delivery.id,entries:[entry(lotA,3,3),entry(lotB,4,0)]}
+ let ledger=[reversal]
+ const h=await harness(transport(f,{ledger:()=>ledger}))
+ const view=()=>h.render(ctx,[f.person])
+ await view().refresh()
+ assert.equal(view().status,'ready')
+ const usage=(rows=ledger)=>h.api.giftLedgerUsage(rows,[f.delivery])
+ const [partial]=usage(view().ledger)
+ assert.equal(partial.receipt.id,f.delivery.id)
+ assert.equal(partial.units,4)
+ assert.equal(partial.recapturedUnits,3)
+ assert.equal(partial.returned,true)
+ const recapture={...reversal,reason:'purchase_refund',transactionId:randomUUID(),policyVersion:'play-refund-recapture-v1',
+  sourceId:randomUUID()+':'+id,entries:[{...entry(lotA,3),direction:'debit'}]}
+ for(const rows of [[recapture,reversal],[reversal,recapture]]) {
+  const result=usage(rows)
+  assert.equal(result.length,1)
+  assert.equal(result[0].units,4)
+ }
+ const fullySpent={...reversal,entries:[entry(lotA,40,40)]}
+ const [all]=usage([fullySpent])
+ assert.equal(all.units,0)
+ assert.equal(all.returned,false)
+ assert.equal(all.recapturedUnits,40)
+ const normal={...reversal,entries:[entry(lotA,3,0)]}
+ const ordinaryRefund={...recapture,policyVersion:'other-refund',sourceId:randomUUID()}
+ assert.equal(usage([ordinaryRefund,normal])[0].units,3)
+ assert.equal(usage([recapture,normal])[0].units,null)
+ const historical={...reversal,entries:[entry(lotA,3)]}
+ assert.equal(usage([recapture,historical])[0].units,0)
+ for (const refund of [ordinaryRefund,{...recapture,sourceId:randomUUID()+':'+randomUUID()},
+  {...recapture,entries:[{...entry(lotB,3),direction:'debit'}]}, {...recapture,entries:[{...entry(lotA,2),direction:'debit'}]}]) {
+  const [unknown]=usage([historical,refund])
+  assert.equal(unknown.units,null)
+  assert.equal(unknown.returned,false)
+ }
+ const mixed={...historical,entries:[entry(lotA,3),entry(lotB,4,0),{...entry(randomUUID(),2),source:'trial'}]}
+ const [unverified,trial]=usage([mixed])
+ assert.equal(unverified.units,null)
+ assert.equal(trial.units,2)
+ assert.equal(trial.returned,true)
+ for (const invalid of [-1,4,0.5,'3']) {
+  ledger=[{...reversal,entries:[entry(lotA,3,invalid)]}]
+  await view().refresh()
+  assert.equal(view().status,'error')
+ }
+ h.unmount()
+})
+
 test('authorization and missing-session responses after possible commit retain the original key and full intent',async()=>{
  for(const [status,code] of [[409,'AUTHORIZATION_CHANGED'],[403,'GIFT_STORAGE_PERMISSION_REQUIRED'],[403,'FORBIDDEN'],[401,'UNAUTHORIZED'],[404,'NOT_FOUND']]){
   const f=fixture(),ctx=context(),calls=[];let first=true

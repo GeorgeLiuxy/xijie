@@ -116,7 +116,8 @@ export const jsonWrite = (body: unknown, key: string): RequestInit => ({ method:
 export function clearPrivateOperationDrafts(accountId:string){
  if(!uuid.test(accountId))return
  const owner='account.'+accountId,prefixes=['xijie.voice-call.intent.v1.','xijie.content-report.','xijie.person-voice.intent.','xijie.person-voice.delete.','xijie.person-reminders.','xijie.memory.bookmark.v1.','xijie.days.v1.','xijie.memory-import.','xijie.chat.intent.','xijie.chat-photo.intent.','xijie.letter.','xijie.story.controls.','xijie.memory.intent.','xijie.memory.candidate.job.','xijie.social.intent.','xijie.gift.intent.','xijie.gift.mutation.','xijie.gift-photo.intent.','xijie.media.intent.','xijie.album.review.','xijie.album.create.','xijie.album.adopt.','xijie.album.close.','xijie.album.submit.account.','xijie.album.withdraw.account.'],singletons=['xijie.account-profile.'+accountId,'xijie.referral.create.'+accountId,exportKey(accountId),'elysium.account.v1.'+owner,'elysium.gifts.v1.'+owner]
- singletons.push('elynear.activity.consent.v1.'+accountId)
+ // Play keeps recoverable progress IDs here. The store and server own the receipts.
+ singletons.push('elynear.activity.consent.v1.'+accountId,'xijie.play.progress.v1.'+accountId)
  const revoke=(raw:string|null)=>{if(!raw)return;try{const todo:unknown[]=[JSON.parse(raw)];while(todo.length){const item=todo.pop();if(typeof item==='string'&&item.startsWith('blob:')&&typeof URL!=='undefined'&&typeof URL.revokeObjectURL==='function')URL.revokeObjectURL(item);else if(Array.isArray(item))todo.push(...item);else if(item&&typeof item==='object')todo.push(...Object.values(item))}}catch{/* Malformed private drafts are still removed by their verified account key. */}}
  for(const kind of ['localStorage','sessionStorage'] as const){try{
   const storage=window[kind],keys:string[]=[]

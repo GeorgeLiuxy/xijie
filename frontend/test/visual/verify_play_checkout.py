@@ -49,21 +49,28 @@ createRoot(document.getElementById('root')).render(<LangProvider><App /></LangPr
 def verify(browser, origin):
     page = browser.new_page(user_agent="Android ElynearMarket/global ElynearRelease/play-v1", locale="zh-CN", viewport={"width": 360, "height": 720}, has_touch=True,
                             is_mobile=True, reduced_motion="reduce")
-    errors, posts = [], []
+    errors, posts, checks = [], [], []
     page.on("pageerror", lambda error: errors.append(str(error)))
     account, session, intent, receipt, order, refund = [str(uuid4()) for _ in range(6)]
     ctx = {"accountId": account, "sessionId": session}
     page.add_init_script("window.ctx=" + json.dumps(ctx) + ";" + """
       window.credits = 0
       window.launches = 0
+      window.quotes = 0
       window.Capacitor = {
         getPlatform: () => 'android', isNativePlatform: () => true, isPluginAvailable: p => p === 'PlayCatalog',
         nativePromise: async (plugin, method, data) => {
           if (plugin !== 'PlayCatalog' || data.productId !== 'postage_40') throw Error('invalid product')
-          if (method === 'owned') return {purchases: []}
+          if (method === 'owned') return {purchases: [], preparePurchase: true}
           if (method === 'lookup') return {...data, currency: 'SGD', priceMicros: '3900000', formattedPrice: 'S$3.90'}
-          if (method !== 'buy' || data.priceMicros !== '3900000' || data.obfuscatedAccountId !== 'a'.repeat(43))
+          if (data.priceMicros !== '3900000' || data.obfuscatedAccountId !== 'a'.repeat(43))
             throw Error('invalid billing flow')
+          if (method === 'prepare') {
+            window.quote = crypto.randomUUID()
+            if (++window.quotes === 1) await new Promise(resolve => { window.releaseQuote = resolve })
+            return {launchId: window.quote}
+          }
+          if (method !== 'buy' || data.launchId !== window.quote) throw Error('missing prepared quote')
           window.launches++
           return {purchases: [{purchaseToken: 'fixture-receipt', pending: true}]}
         }
@@ -97,8 +104,12 @@ def verify(browser, origin):
             assert req.headers["idempotency-key"]
         if path == "/v1/play/products":
             data = [sku]
-        elif path == "/v1/play/intents":
-            assert req.post_data_json == dict(skuId=sku["id"], version=1)
+        elif path in ("/v1/play/intents", "/v1/play/intents/" + intent):
+            if path.endswith("/" + intent):
+                assert req.method == "GET" and not req.post_data
+                checks.append(path)
+            else:
+                assert req.post_data_json == dict(skuId=sku["id"], version=1)
             data = dict(status="created", intentId=intent, productId="postage_40", amount=390, currency="SGD",
                         obfuscatedAccountId="a" * 43)
         elif path == "/v1/play/purchases":
@@ -125,8 +136,17 @@ def verify(browser, origin):
     button = lambda label: page.get_by_role("button", name=label, exact=True)
     expect(page.locator(".checkout-product")).to_contain_text("S$3.90")
     button("通过 Google Play 购买").tap()
+    page.wait_for_function("typeof window.releaseQuote === 'function'")
+    button("关闭").tap()
+    page.evaluate("window.releaseQuote()")
+    button("Reopen").tap()
+    expect(button("通过 Google Play 购买")).to_be_enabled()
+    assert page.evaluate("window.launches === 0")
+    assert checks == []
+    button("通过 Google Play 购买").tap()
     expect(page.locator(".play-checkout")).to_contain_text("正在等待付款")
     assert page.evaluate("window.credits === 0 && window.launches === 1")
+    assert checks == ["/v1/play/intents/" + intent]
     button("关闭").tap()
     progress.update(status="consumed", orderId=order)
     page.evaluate("window.dispatchEvent(new Event('elynearPlayChanged'))")
@@ -180,7 +200,7 @@ def verify(browser, origin):
     expect(page.locator(".checkout-order-list button")).to_be_visible()
     expect(page.locator(".checkout-scroll")).to_contain_text("购买暂未开放")
     assert page.evaluate("window.launches === 1 && !JSON.stringify([localStorage,sessionStorage]).includes('fixture-receipt')")
-    assert posts == ["/v1/play/intents", "/v1/play/purchases", "/v1/orders/" + order + "/refunds"]
+    assert posts == ["/v1/play/intents", "/v1/play/intents", "/v1/play/purchases", "/v1/orders/" + order + "/refunds"]
     assert not errors, errors
     page.close()
 

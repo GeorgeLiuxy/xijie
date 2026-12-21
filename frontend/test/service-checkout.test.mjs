@@ -188,6 +188,7 @@ test('the original purchase layout distinguishes unavailable/loading and opens o
  const compiled=ts.transpileModule(fn,{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React}}).outputText
  let state=[],index=0,hostedCheckoutAvailable=true;const opened=[],h=await harness(async()=>envelope(order())),scope={React:{createElement:element},useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,useRef:v=>({current:v}),useMemo:fn=>fn(),useCallback:fn=>fn,useEffect(){},useLayoutEffect(){},useState:v=>[index<state.length?state[index++]:((index++),v),()=>{}],createCheckoutClient:()=>({hostedCheckoutAvailable}),playOrderNote:h.orders.playOrderNote,OrderServiceError:h.orders.OrderServiceError,validateCheckoutLaunch:h.orders.validateCheckoutLaunch,ContextSheet:'ContextSheet',ServiceOrderHistory:'ServiceOrderHistory',PlayPostage:'PlayPostage',Check:'Check',Clock:'Clock',Stamp:'Stamp',Wallet:'Wallet',WarningCircle:'WarningCircle',X:'X',window:{open:(...args)=>opened.push(args)}}
  scope.usePlayBilling=()=>({client:null,state:{phase:'idle',busy:false}})
+ scope.orderProductName=h.orders.orderProductName
  scope.useRefreshAfterCheckout=()=>{}
  scope.isFreePlayRelease=()=>false
  scope.orderIndicator=value=>value.status

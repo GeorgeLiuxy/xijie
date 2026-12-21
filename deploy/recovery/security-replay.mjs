@@ -1,5 +1,7 @@
 import {createHash} from 'node:crypto'
 import {verifyFinancialOperations} from './financial-operations.mjs'
+import {chatPushTables} from './policy.mjs'
+import {checkKeepsakes,guardKeepsakes,pruneKeepsakes} from './people-keepsakes.mjs'
 import {isModelAttemptUsage} from '../../backend/runtime/model-execution.mjs'
 
 const ident=s=>'"'+String(s).replaceAll('"','""')+'"',lit=s=>"'"+String(s).replaceAll("'","''")+"'",table=t=>ident(t.schema)+'.'+ident(t.name)
@@ -10,6 +12,7 @@ const tokenStores=new Set(['oidc_model_instances','oidc_session_extensions','idp
 const transientIdentity=new Set(['account_auth_receipts','account_email_challenges','account_rate_limits','auth_sms_challenges','native_auth_handoffs','native_wechat_transactions','auth_password_challenges','auth_password_logins'])
 const fences=new Set(['account_erasure_fences','memory_account_write_gates','memory_erasure_receipts','social_account_write_gates','media_account_write_gates','media_erase_receipts','gifts_account_write_gates','gifts_erase_receipts'])
 const isMemoryIndex=(domain,t)=>domain==='memories'&&t.schema==='public'&&t.name==='memory_semantic_index'
+const isChatPush=(domain,t)=>domain==='conversations'&&t.schema==='public'&&chatPushTables.includes(t.name)
 const safeColumns=new Set(['account_id','request_id','version','created_at','updated_at','erased_at','completed_at','state','financial_retention'])
 const accountColumns=new Set(['id','registration_id','status','display_name','locale','version','access_version','memory_confirmation_seq','registered_at','updated_at','deletion_requested_at','deleted_at','credential_fenced_at','credential_password_pending','call_interest_version','voice_call_interest_at','video_call_interest_at'])
 const credentialColumns=new Set(['issuer','subject','fenced_at','password_pending'])
@@ -32,16 +35,18 @@ const playActionColumns=new Set('id purchase_id action reviewer reason_code crea
 // before a checkpoint may authorize deletion or carry safe metadata from it.
 const knownTables=Object.fromEntries(Object.entries({
  identity:'account_auth_receipts account_credentials account_login_aliases account_google_emails account_email_challenges account_rate_limits account_profile_commands accounts app_session_slots app_sessions auth_attempts auth_identities auth_sms_challenges auth_credential_fences auth_password_challenges auth_password_logins consent_events content_report_audit content_report_commands content_reports governance_actions governance_events current_consents data_export_grants data_exports data_request_receipts data_requests data_rights_commands login_policy_head login_policy_versions model_execution_days model_text_execution_days model_memory_account_days model_memory_execution_days model_executions native_auth_handoffs native_wechat_transactions outbox_events policy_versions referral_attributions referral_auth_bindings referral_commands referral_join_intents referral_links referral_reward_receipts service_terms_documents account_terms_receipts',
- people:'account_erasure_fences automatic_memory_event_acks outbox_events person_draft_commands person_draft_media person_draft_voice person_draft_voice_epochs person_drafts person_photo_updates person_previews person_reminder_commands person_reminder_notifications person_reminder_settings person_world_movements persons worlds',
+ people:'account_erasure_fences automatic_memory_event_acks outbox_events person_draft_commands person_draft_media person_draft_voice person_draft_voice_epochs person_drafts person_keepsakes person_photo_updates person_previews person_reminder_commands person_reminder_notifications person_reminder_settings person_world_movements persons worlds',
  conversations:'encounter_plans encounter_events account_erasure_fences automatic_memory_event_acks call_sessions call_grants chat_reply_speech conversation_commands conversation_voice_messages conversations gather_reply_jobs gather_reply_participants gather_reply_slots generation_jobs letter_read_cursors letter_replies letter_reply_jobs letters message_media messages offline_life_plans offline_life_runs outbox_events person_world_events photo_reply_jobs story_branches story_events story_jobs story_messages',
  memories:'memory_semantic_index automatic_memory_entries automatic_memory_jobs automatic_memory_receipts automatic_memory_sources candidate_commands memories memory_account_cursors memory_account_write_gates memory_candidates memory_commands memory_erasure_receipts memory_generation_jobs memory_import_batches memory_import_items outbox_events shared_memory_receipts social_memory_event_acks',
  social:'outbox_events post_comments post_media post_reactions posts shared_album_adoptions shared_album_commands shared_album_contributions shared_album_decisions shared_album_rewards shared_album_source_cleanup shared_albums social_account_write_gates social_commands social_generation_jobs social_memory_receipts social_memory_sources social_person_sync',
  media:'media_account_write_gates media_commands media_conversation_grants media_erase_receipts media_gift_grants media_jobs media_moderation_audit media_moderation_cases media_moderation_commands media_objects media_person_grants media_upload_slots media_use_grants person_voice_assets person_voice_upload_slots person_voice_jobs person_voice_grants person_voice_commands',
  gifts:'album_reward_receipts asset_lots commerce_commands commerce_operator_commands commerce_orders commerce_payment_attempts commerce_quotes commerce_reconciliation_jobs commerce_refund_reservations commerce_refunds commerce_verified_evidence financial_retention_records gift_catalog_items gift_deliveries gift_delivery_photos gift_mutation_receipts gift_notifications gift_photo_commands gift_received_projection_jobs gift_return_jobs gifts_account_write_gates gifts_erase_receipts gifts_jobs ledger_entries ledger_transactions outbox_events received_gifts referral_reward_awards referral_reward_receipts play_environment play_accounts play_intents play_purchases play_commands play_messages play_actions play_scan',
 }).map(([domain,list])=>[domain,new Set([...list.split(' '),domain+'_schema_migrations'])]))
+for(const name of chatPushTables)knownTables.conversations.add(name)
 const scalar=v=>v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number'&&Number.isSafeInteger(v)
 function validateSafe(t,r){
  if(t.name==='person_photo_updates')fail('cannot import a private photo selection')
+ if(t.name==='person_keepsakes')fail('cannot import private keepsakes')
  if(t.name==='play_actions'){
   if(!r||Object.keys(r).some(k=>!playActionColumns.has(k)||!scalar(r[k]))||!uuid.test(r.id)||!uuid.test(r.purchase_id)
    ||!['retry','refund','reject','resolve','clear_review'].includes(r.action)||!Number.isFinite(Date.parse(r.created_at))
@@ -95,8 +100,14 @@ export async function captureSecurityReplay(runtime,target){
   if(d.kind!=='r')fail('does not support partitioned tables')
   const t={schema:d.schema,name:d.name,pk:d.pk,columns:d.columns,foreignKeys:d.foreignKeys,skip:target.domain==='logto'&&tokenStores.has(d.name),rows:[],safeRows:[]}
   if(!Array.isArray(t.pk)||!Array.isArray(t.columns)||!Array.isArray(t.foreignKeys))fail('catalog differs')
+  if(target.domain==='people'&&t.name==='person_keepsakes'){
+   if(t.pk.length!==1||t.pk[0]!=='account_id')fail('keepsake key differs')
+   await checkKeepsakes(runtime,target)
+  }
   // Embeddings are derived from permissioned source versions and rebuilt on demand.
-  if(!t.skip&&!isMemoryIndex(target.domain,t)){
+  // A push command's primary key includes a session ID. No push row can
+  // survive restore, so omit even its key from security checkpoints.
+  if(!t.skip&&!isMemoryIndex(target.domain,t)&&!isChatPush(target.domain,t)){
    if(!t.pk.length){if((await runtime.query(target,'SELECT 1 FROM '+table(t)+' LIMIT 1')).length)fail('nonempty table has no primary key')}
    else{
     const owner=target.domain==='logto'?'NULL::text':t.columns.some(c=>c.name==='account_id')?'r.account_id::text':target.domain==='identity'&&t.name==='accounts'?'r.id::text':target.domain==='identity'&&t.name==='governance_events'?'(SELECT g.account_id::text FROM '+ident(t.schema)+'.governance_actions g WHERE g.id=r.action_id)':target.domain==='identity'&&t.name==='account_google_emails'?'(SELECT i.account_id::text FROM '+ident(t.schema)+'.auth_identities i WHERE i.id=r.identity_id)':target.domain==='identity'&&t.name==='auth_credential_fences'?'(SELECT i.account_id::text FROM '+ident(t.schema)+'.auth_identities i WHERE i.issuer=r.issuer AND i.subject=r.subject LIMIT 1)':'NULL::text'
@@ -119,6 +130,13 @@ export function validateReplayDomain(d){
  if(!d||typeof d.domain!=='string'||!digest.test(d.schemaHash)||!Array.isArray(d.tables)||d.tables.length>1000||!Array.isArray(d.revocations))fail('metadata is invalid')
  const names=new Set()
  for(const t of d.tables){const name=t.schema+'.'+t.name;if(names.has(name)||typeof t.schema!=='string'||typeof t.name!=='string'||!Array.isArray(t.pk)||!Array.isArray(t.columns)||!Array.isArray(t.foreignKeys)||!Array.isArray(t.rows)||!Array.isArray(t.safeRows)||typeof t.skip!=='boolean')fail('table metadata is invalid');names.add(name);if(isMemoryIndex(d.domain,t)&&(t.rows.length||t.safeRows.length||t.skip))fail('derived memory index cannot carry rows');const keys=new Set();for(const r of t.rows){if(!Array.isArray(r.key)||!t.pk.length||r.key.length!==t.pk.length||r.key.some(k=>typeof k!=='string'||k.length>4096)||!digest.test(r.hash)||r.accountId!=null&&!uuid.test(r.accountId)||keys.has(key(r)))fail('row metadata is invalid');keys.add(key(r))}for(const r of t.safeRows)validateSafe(t,r);if(t.skip&&(d.domain!=='logto'||!tokenStores.has(t.name)||t.rows.length||t.safeRows.length))fail('table skip is unsupported')}
+ const push=d.tables.filter(t=>isChatPush(d.domain,t))
+ const keepsakes=d.domain==='people'&&d.tables.find(t=>t.name==='person_keepsakes')
+ if(keepsakes&&(keepsakes.skip||keepsakes.pk.length!==1||keepsakes.pk[0]!=='account_id'||
+    keepsakes.rows.some(r=>!uuid.test(r.accountId)||r.key[0]!==r.accountId)))
+  fail('invalid keepsake owner metadata')
+ if(push.length&&push.length!==chatPushTables.length)fail('chat push schema is incomplete')
+ if(push.some(t=>t.rows.length||t.safeRows.length))fail('chat push checkpoint cannot carry rows')
  if(shape(d.domain,d.tables)!==d.schemaHash)fail('schema metadata authentication differs')
  for(const t of d.tables)for(const fk of t.foreignKeys)if(!names.has(fk.parentSchema+'.'+fk.parentTable)||!['s','f'].includes(fk.match)||!Array.isArray(fk.columns)||!fk.columns.length||!Array.isArray(fk.parentColumns)||fk.columns.length!==fk.parentColumns.length)fail('foreign reference closure is unsupported')
  for(const r of d.revocations){validateSafe({name:'consent_events'},r.event);validateSafe({name:'current_consents'},r.current);if(r.current.account_id!==r.event.account_id||r.current.purpose!==r.event.purpose||r.current.authorization_version!==r.event.authorization_version)fail('revocation reference differs')}
@@ -176,8 +194,10 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
   }
  }
  const commands=['BEGIN',"SET LOCAL session_replication_role='replica'"],expected=new Map()
+ const keepsakes=target.domain==='people'&&before.tables.find(t=>t.name==='person_keepsakes')
+ if(keepsakes)commands.push(guardKeepsakes(false))
  for(const t of before.tables){const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name),allowed=new Map(next.rows.map(r=>[key(r),r]));expected.set(t.schema+'.'+t.name,allowed)
-  if(isMemoryIndex(target.domain,t)){commands.push('DELETE FROM '+table(t));continue}
+  if(isMemoryIndex(target.domain,t)||isChatPush(target.domain,t)){commands.push('DELETE FROM '+table(t));continue}
   if(t.skip||!t.pk.length)continue
   const invalid=t.rows.filter(r=>{const v=allowed.get(key(r));return target.domain==='identity'&&transientIdentity.has(t.name)||!v||v.hash!==r.hash||r.accountId&&removed.has(r.accountId)&&!fences.has(t.name)&&t.name!=='financial_retention_records'&&t.name!=='accounts'})
   if(t.name==='financial_retention_records'&&invalid.some(r=>allowed.has(key(r))))fail('retained financial archive changed')
@@ -205,8 +225,28 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  // Thus a separately confirmed unchanged memory survives deletion of a chat.
  const deletes=[];for(const t of before.tables)if(!t.skip)for(const fk of t.foreignKeys)deletes.push('DELETE FROM '+table(t)+' r WHERE '+dangling(t,fk))
  commands.push('DO $replay$ DECLARE changed bigint; n bigint; rounds integer:=0; BEGIN LOOP changed:=0;'+deletes.map(sql=>sql+';GET DIAGNOSTICS n=ROW_COUNT;changed:=changed+n;').join('')+'EXIT WHEN changed=0;rounds:=rounds+1;IF rounds>1000 THEN RAISE EXCEPTION \'Security replay reference closure exceeded bound\';END IF;END LOOP;END $replay$')
- commands.push('COMMIT');await runtime.sql(target,commands.join(';\n')+';')
+ const reductions=new Map()
+ if(keepsakes){
+  commands.push(pruneKeepsakes,guardKeepsakes(true),'COMMIT')
+  const rows=await runtime.json(target,commands.join(';\n')+';')
+  const allowed=expected.get('public.person_keepsakes'),prior=new Map(keepsakes.rows.map(r=>[key(r),r]))
+  if(!Array.isArray(rows)||rows.length>prior.size)fail('invalid keepsake reduction count')
+  for(const {account,previous,expected:next} of rows){
+   const k=stable([account]),source=prior.get(k),checkpoint=allowed.get(k)
+   if(!uuid.test(account)||removed.has(account)||reductions.has(k)||!digest.test(previous)||!digest.test(next)||next===previous||
+      source?.hash!==previous||checkpoint?.hash!==previous||source.accountId!==account||checkpoint.accountId!==account)
+    fail('keepsake reduction lacks an unchanged owner and source')
+   reductions.set(k,next)
+   allowed.set(k,{...checkpoint,hash:next})
+  }
+ }else{
+  commands.push('COMMIT');await runtime.sql(target,commands.join(';\n')+';')
+ }
  const after=await captureSecurityReplay(runtime,target),kept=new Map(after.tables.map(t=>[t.schema+'.'+t.name,t]));let invalidated=0,preserved=0
+ if(keepsakes){
+  const actual=new Map(kept.get('public.person_keepsakes').rows.map(r=>[key(r),r.hash]))
+  for(const [k,proof] of reductions)if(actual.get(k)!==proof)fail('keepsake reduction differs after replay')
+ }
  if(target.domain==='identity')for(const t of latest.tables)if(t.name==='login_policy_head'||t.name==='login_policy_versions'){
   if(stable(t.rows)!==stable(kept.get(t.schema+'.'+t.name)?.rows))fail('login policy changed during replay')
  }
@@ -228,6 +268,7 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  for(const t of before.tables){const got=kept.get(t.schema+'.'+t.name),allowed=expected.get(t.schema+'.'+t.name),previous=new Map(t.rows.map(r=>[key(r),r])),current=new Map(got.rows.map(r=>[key(r),r]));for(const r of got.rows){const a=allowed.get(key(r));if(!a||a.hash!==r.hash)fail('old or untrusted row survived');if(r.accountId&&removed.has(r.accountId)&&!fences.has(t.name)&&!['financial_retention_records','accounts'].includes(t.name))fail('deleted account private row survived');if(previous.has(key(r)))preserved++}invalidated+=t.rows.filter(r=>current.get(key(r))?.hash!==r.hash).length}
  const index=before.tables.find(t=>isMemoryIndex(target.domain,t))
  if(index&&(await runtime.query(target,'SELECT 1 AS stale FROM '+table(index)+' LIMIT 1')).length)fail('derived memory index survived replay')
+ for(const t of before.tables)if(isChatPush(target.domain,t)&&(await runtime.query(target,'SELECT 1 AS stale FROM '+table(t)+' LIMIT 1')).length)fail('chat push state survived replay')
  const foreign=before.tables.flatMap(t=>t.skip?[]:t.foreignKeys.map(fk=>'(SELECT count(*) FROM '+table(t)+' r WHERE '+dangling(t,fk)+')')).join('+')||'0'
  const count=(await runtime.query(target,'SELECT ('+foreign+')::text AS dangling_references'))[0];if(!count||String(count.dangling_references)!=='0')fail('foreign reference closure is incomplete')
  return{applied:true,releaseReady:false,scope:'invalidate_old_versions_only',invalidatedRows:invalidated,preservedRows:preserved,deletedAccountCount:removed.size,revocationsCaptured:latest.revocations.length,foreignReferencesClosed:true}

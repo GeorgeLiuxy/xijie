@@ -12,6 +12,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($Play -and $Market -ne 'global') { throw 'Google Play Billing requires -Market global.' }
+if ($Play -and [string]::IsNullOrWhiteSpace($env:XIJIE_FIREBASE_CONFIG)) {
+    if (-not $Unsigned) { throw 'Signing a Play release requires XIJIE_FIREBASE_CONFIG for app.elysium.xijie.' }
+    Write-Warning 'No Firebase configuration. This unsigned Play build is for local checks only and cannot be signed for distribution.'
+}
 if ($WechatAppId -and $WechatAppId -cnotmatch '^wx[0-9a-fA-F]{16}$') { throw 'WechatAppId must be the approved public WeChat mobile AppID or empty.' }
 $appOrigin = [Uri]$Origin
 if (-not $appOrigin.IsAbsoluteUri -or $appOrigin.Scheme -ne 'https' -or $appOrigin.UserInfo -or $appOrigin.Query -or $appOrigin.Fragment -or $appOrigin.AbsolutePath -ne '/' -or $appOrigin.IsLoopback) { throw 'Origin must be the public first-party HTTPS app origin, without a path or credentials.' }
@@ -40,8 +44,12 @@ if (-not $Unsigned) {
 }
 if (-not $Jdk) { throw 'Pass -Jdk with JDK 21.' }
 if (-not $Sdk) { $Sdk = $env:ANDROID_SDK_ROOT }
-if (-not $Sdk) { $Sdk = Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
-foreach ($required in @("$Jdk/bin/java.exe", "$Sdk/platforms/android-36/android.jar")) { if (-not (Test-Path -LiteralPath $required)) { throw "Required local build input missing: $required" } }
+if (-not $Sdk -and $IsWindows) { $Sdk = Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
+if (-not $Sdk) { throw 'Pass -Sdk or set ANDROID_HOME.' }
+$java = if ($IsWindows) { 'java.exe' } else { 'java' }
+$gradle = if ($IsWindows) { './gradlew.bat' } else { './gradlew' }
+$python = if ($IsWindows) { 'python' } else { 'python3' }
+foreach ($required in @("$Jdk/bin/$java", "$Sdk/platforms/android-36/android.jar")) { if (-not (Test-Path -LiteralPath $required)) { throw "Required local build input missing: $required" } }
 if (-not $Unsigned) { foreach ($key in @('XIJIE_ANDROID_KEYSTORE','XIJIE_ANDROID_KEY_ALIAS','XIJIE_ANDROID_STORE_PASSWORD','XIJIE_ANDROID_KEY_PASSWORD')) { if (-not [Environment]::GetEnvironmentVariable($key,'Process')) { throw "Set $key privately or use -Unsigned for verification." } } }
 $assets = Join-Path $mobileRoot '.tmp/release-assets'
 $webOutput = Join-Path $mobileRoot '.tmp/release-web'
@@ -81,10 +89,12 @@ try {
     try {
         $buildArgs=@('--no-daemon','--console=plain','--max-workers=2','-PxijieRelease=true',"-PxijieVersionCode=$VersionCode","-PxijieVersionName=$VersionName","-PxijieReleaseAssetsDir=$($assets.Replace('\','/'))",':app:assembleRelease',':app:bundleRelease')
         $buildArgs=@("-PxijieGoogleWebClientId=$googleWebClientId")+$buildArgs
-        if ($Play) { $buildArgs=@('-PxijiePlay=true')+$buildArgs }
+        # The bundled AGP 8.13 lint reader cannot parse Google ID 1.2.1 Kotlin 2.4 metadata.
+        # Keep the build plugin and runtime SDKs pinned, and run the compatible lint reader.
+        if ($Play) { $buildArgs=@('-PxijiePlay=true','-Pandroid.experimental.lint.version=9.2.0')+$buildArgs }
         if ($WechatAppId) { $buildArgs=@("-PxijieWechatAppId=$WechatAppId")+$buildArgs }
         if ($Offline) { $buildArgs=@('--offline')+$buildArgs }
-        & ./gradlew.bat @buildArgs 2>&1 | Tee-Object -FilePath (Join-Path $mobileRoot 'artifacts/build-release.log')
+        & $gradle @buildArgs 2>&1 | Tee-Object -FilePath (Join-Path $mobileRoot 'artifacts/build-release.log')
         if ($LASTEXITCODE -ne 0) { throw 'Android release compilation failed.' }
     } finally { Pop-Location }
     $apkName=if($Unsigned){'app-release-unsigned.apk'}else{'app-release.apk'}
@@ -102,7 +112,7 @@ try {
         $checks += '--signed'
         if ($env:XIJIE_ANDROID_UPLOAD_CERT_SHA256) { $checks += @('--upload-cert-sha256', $env:XIJIE_ANDROID_UPLOAD_CERT_SHA256) }
     }
-    & python -B -X utf8 (Join-Path $mobileRoot 'verify-release.py') @checks
+    & $python -B -X utf8 (Join-Path $mobileRoot 'verify-release.py') @checks
     if ($LASTEXITCODE -ne 0) { throw 'Release package verification failed. Do not distribute these files.' }
     Get-FileHash -LiteralPath $apk,$aab -Algorithm SHA256
     Write-Output "Release package built ($label). HTTPS service reachability, real device paths and distribution signatures require separate verification."

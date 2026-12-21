@@ -16,14 +16,25 @@ const operations=new FinancialOperations(store,commerce);
 const play=config.play?new PlayStore(store,config.play):undefined;
 let processing:Promise<void>|undefined,scanning:Promise<void>|undefined;
 let paymentsTimer:NodeJS.Timeout|undefined,scanTimer:NodeJS.Timeout|undefined;
+let nextHeartbeat=0;
 function pollPayments(){
     if(stopped||processing||!play)return;
-    processing=(async()=>{for(let i=0;i<10&&!stopped;i++)if(!await play.tick())break})()
+    processing=(async()=>{
+        for(let i=0;i<10&&!stopped;i++){
+            const worked=await play.tick();
+            // A separate scan can keep running while settlement is stalled.
+            if(!stopped && performance.now()>=nextHeartbeat){
+                await play.heartbeat();
+                nextHeartbeat=performance.now()+15000;
+            }
+            if(!worked)break;
+        }
+    })()
       .catch(()=>{console.error('Play settlement interrupted. Lease will expire.')}).finally(()=>{processing=undefined});
 }
 function scanPayments(){
     if(stopped||scanning||!play)return;
-    scanning=play.heartbeat().then(()=>play.scan()).catch(()=>{console.error('Play reconciliation delayed.')}).finally(()=>{scanning=undefined});
+    scanning=play.scan().catch(()=>{console.error('Play reconciliation delayed.')}).finally(()=>{scanning=undefined});
 }
 let stopped = false, active: Promise<void> | undefined, timer: NodeJS.Timeout | undefined, referralTimer:NodeJS.Timeout|undefined, activeReferrals:Promise<void>|undefined,retentionTimer:NodeJS.Timeout|undefined,activeRetention:Promise<void>|undefined;
 async function sweepRetention(){if(stopped||activeRetention)return;activeRetention=operations.purgeDue().then(()=>{}).catch(()=>{console.error('Financial retention cleanup will retry.')});try{await activeRetention}finally{activeRetention=undefined}}

@@ -2,7 +2,7 @@ export type Store = {
   isNativePlatform?(): boolean
   getPlatform?(): string
   isPluginAvailable?(name: string): boolean
-  nativePromise?(plugin: string, method: string, data: { productId: string; obfuscatedAccountId?: string; priceMicros?: string }): Promise<unknown>
+  nativePromise?(plugin: string, method: string, data: { productId: string; obfuscatedAccountId?: string; priceMicros?: string; launchId?: string }): Promise<unknown>
 }
 export type StorePrice = { formattedPrice: string; currency: string; units: number; priceMicros?: string }
 

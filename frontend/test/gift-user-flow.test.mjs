@@ -125,6 +125,35 @@ test('wallet loading and failure are not presented as an empty bag or zero usage
   assert.equal(nodes(view).filter(node => node.props?.className === 'asset-empty').length, 1); assert(!text(view).includes('—'))
 })
 
+test('wallet usage distinguishes full, partial and unconfirmed returns in both languages', async () => {
+  const code = await functions('../src/gifts/AssetWallet.tsx', ['AssetWallet'])
+  for (const zh of [true, false]) {
+    const h = hooks(), state = empty(), rows = []
+    h.state.push('usage')
+    const render = vm.runInNewContext(code + '\nAssetWallet', { React: { createElement: element }, ...h,
+      useI18n: () => ({ lang: zh ? 'zh-CN' : 'en' }), isZh: () => zh, useGiftState: () => state,
+      useGiftService: () => ({status:'ready'}), giftLedgerUsage: () => rows, AccountPage: 'AccountPage' })
+    const row = (units, recapturedUnits) => {
+      rows[0] = { id: 'paid', assetType: 'postage', createdAt: new Date().toISOString(), units, recapturedUnits, returned: units > 0 }
+      h.reset()
+      return text(nodes(render({owner:'current'})).find(node => node.props?.className === 'asset-row'))
+    }
+    const all = row(0, 3)
+    assert(all.includes(zh ? '已随退款收回' : 'Removed after refund'))
+    assert(all.includes(zh ? '邮资 0' : 'Postage 0'))
+    assert(!all.includes('+'))
+    const partial = row(4, 3)
+    assert(partial.includes(zh ? '部分退回' : 'Partially returned'))
+    assert(partial.includes(zh ? '邮资 +4' : 'Postage +4'))
+    const unknown = row(null, 0)
+    assert(unknown.includes(zh ? '未送达' : 'Not delivered'))
+    assert(unknown.includes('—'))
+    assert(!unknown.includes('+'))
+    assert(row(3, 0).includes(zh ? '退回' : 'Returned'))
+    assert(row(-5, 0).includes('−5'))
+  }
+})
+
 test('notice inbox only reports no notices after both notification sources have loaded', async () => {
   const h = hooks(), service = { notificationsStatus: 'ready', notifications: [] }, reminders = { snapshot: { status: 'loading', notices: [] } }
   const code = await functions('../src/gifts/SystemInbox.tsx', ['SystemInbox'])

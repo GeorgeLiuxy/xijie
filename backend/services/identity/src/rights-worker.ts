@@ -24,6 +24,24 @@ const store = new RightsStore(pool, new IdentityStore(pool), config, queue),
 await store.recover()
 const running=new Set<Promise<void>>()
 await queue.work((value) => {const operation=engine.run(value);running.add(operation);void operation.finally(()=>running.delete(operation)).catch(()=>{});return operation})
+let reviewing = false
+function reviewDeletions() {
+  if (reviewing) return
+  reviewing = true
+  const task = store.recoverFailedDeletions()
+    .then(summary => {
+      if (summary.failed || summary.expired)
+        console.warn("Data rights deletion backlog", summary)
+    })
+    .catch(() => console.error("Data rights deletion retry scan failed."))
+    .finally(() => {
+      reviewing = false
+      running.delete(task)
+    })
+  running.add(task)
+}
+reviewDeletions()
+const deletionReview = setInterval(reviewDeletions, 5 * 60_000).unref()
 let recovering = false
 const recovery = setInterval(() => {
   if (recovering) return
@@ -40,6 +58,7 @@ const stop = () => {
   if (stopping) return
   stopping = true
   clearInterval(recovery)
+  clearInterval(deletionReview)
   engine.stop()
   void Promise.allSettled([...running])
     .then(()=>queue.stop())

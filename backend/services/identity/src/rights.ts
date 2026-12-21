@@ -97,6 +97,20 @@ export const publicRequest = (row: RightsRow) => ({
 
 const notFound = () => new RightsError(404, "NOT_FOUND")
 
+// Only retry failures that can clear without changing what the user authorized.
+// A restore fence, changed identity or incomplete deletion plan requires review.
+const retryableDeletions = [
+  "FINANCIAL_RECONCILIATION_REQUIRED",
+  "FINANCIAL_RETENTION_POLICY_REQUIRED",
+  "DEPENDENCY_UNAVAILABLE",
+  "PROCESSING_TIMEOUT",
+  "ATTEMPT_EXPIRED",
+  "IDENTITY_PROVIDER_DELETE_FAILED",
+  "IDENTITY_PROVIDER_DELETE_NOT_CONFIGURED",
+  "QUEUE_DISPATCH_LOST",
+  "WORKER_RECOVERY_EXHAUSTED",
+]
+
 type Principal = { issuer: string; subject: string }
 
 // Keep the accepted scope stable across worker restarts, configuration changes
@@ -397,41 +411,67 @@ export class RightsStore {
     return publicRequest(await this.receipt(id, proof))
   }
 
-  private async retry(db: PoolClient, row: RightsRow, key: string) {
+  private async retry(db: PoolClient, row: RightsRow, key: string, operation = "retry") {
     const previous = (
       await db.query(
-        "SELECT result_id FROM data_rights_commands WHERE account_id=$1 AND operation='retry' AND target=$2 AND idempotency_key=$3",
-        [row.account_id, row.id, key],
+        "SELECT result_id FROM data_rights_commands WHERE account_id=$1 AND operation=$4 AND target=$2 AND idempotency_key=$3",
+        [row.account_id, row.id, key, operation],
       )
     ).rows[0]
     if (previous) return publicRequest(row)
 
-    if (row.status === "failed")
+    if (row.status === "failed") {
       row = (
         await db.query<RightsRow>(
           "UPDATE data_requests SET status='accepted',version=version+1,updated_at=clock_timestamp(),finished_at=NULL,attempt_id=NULL,lease_until=NULL,failure_code=NULL,dispatch_id=$2,dispatch_generation=dispatch_generation+1,attempt_count=0 WHERE id=$1 RETURNING *",
           [row.id, randomUUID()],
         )
       ).rows[0]
-    else {
-      await db.query(
-        "INSERT INTO data_rights_commands(account_id,operation,target,idempotency_key,request_hash,result_id) VALUES($1,'retry',$2,$3,'empty',$2)",
-        [row.account_id, row.id, key],
-      )
-      return publicRequest(row)
+      await this.queue.send(db, {
+        requestId: row.id,
+        dispatchId: row.dispatch_id,
+        dispatchGeneration: row.dispatch_generation,
+      })
     }
 
-    await this.queue.send(db, {
-      requestId: row.id,
-      dispatchId: row.dispatch_id,
-      dispatchGeneration: row.dispatch_generation,
-    })
-
     await db.query(
-      "INSERT INTO data_rights_commands(account_id,operation,target,idempotency_key,request_hash,result_id) VALUES($1,'retry',$2,$3,'empty',$2)",
-      [row.account_id, row.id, key],
+      "INSERT INTO data_rights_commands(account_id,operation,target,idempotency_key,request_hash,result_id) VALUES($1,$4,$2,$3,'empty',$2)",
+      [row.account_id, row.id, key, operation],
     )
     return publicRequest(row)
+  }
+
+  // Worker only. The seven-day proof authorizes user access, not the lifetime
+  // of an accepted erasure. Quarantined restores deliberately lack receipts.
+  async recoverFailedDeletions() {
+    this.enabled()
+    return this.tx(async db => {
+      const {rows: [totals]} = await db.query<{failed: number; blocked: number; expired: number}>(`
+        SELECT count(*) FILTER (WHERE r.status='failed')::int AS failed,
+               count(*) FILTER (WHERE r.status='failed' AND
+                 (p.request_id IS NULL OR (r.failure_code=ANY($1::text[])) IS NOT TRUE))::int AS blocked,
+               count(*) FILTER (WHERE p.expires_at<=statement_timestamp())::int AS expired
+        FROM data_requests r JOIN accounts a ON a.id=r.account_id
+        LEFT JOIN data_request_receipts p ON p.request_id=r.id
+        WHERE r.kind='delete_account' AND a.status='deletion_pending' AND r.status<>'completed'
+      `, [retryableDeletions])
+      const {rows} = await db.query<RightsRow>(`
+        SELECT r.* FROM data_requests r JOIN accounts a ON a.id=r.account_id
+        JOIN data_request_receipts p ON p.request_id=r.id
+        WHERE r.kind='delete_account' AND a.status='deletion_pending' AND r.status='failed'
+          AND r.failure_code=ANY($1::text[])
+          AND r.finished_at<=statement_timestamp() - CASE r.dispatch_generation
+            WHEN 1 THEN interval '5 minutes' WHEN 2 THEN interval '15 minutes'
+            WHEN 3 THEN interval '1 hour' ELSE interval '6 hours' END
+        ORDER BY r.finished_at, r.id LIMIT 50 FOR UPDATE OF a, r SKIP LOCKED
+      `, [retryableDeletions])
+      // Lock the account and request against receipt retries. The prior dispatch
+      // identifies this worker command, separately from client idempotency keys.
+      for (const row of rows) {
+        await this.retry(db, row, row.dispatch_id, "worker_retry:" + row.failure_code)
+      }
+      return {...totals, queued: rows.length}
+    })
   }
 
   async retryAccount(

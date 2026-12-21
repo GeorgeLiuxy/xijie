@@ -209,7 +209,7 @@ async function loadPage(target,stack) {
     const h=data.health
     if(h){
       const alert=h.unmatched+h.awaitingReview
-      note('health','工作进程上次心跳 '+time(h.workerAt)+' · 撤销清单核对至 '+time(h.throughAt)+(h.error?' · '+h.error:'')+
+      note('health','工作进程上次心跳 '+time(h.workerAt)+' · 撤销清单核对至 '+time(h.throughAt)+(h.oldestDueAt?' · 最早到期任务 '+time(h.oldestDueAt):'')+(h.error?' · '+h.error:'')+
         (alert?' · 平台退款待处理 '+h.awaitingReview+' 笔，未匹配通知 '+h.unmatched+' 条。请在通知后 24 小时内到 Google Play 处理。':''),!!h.error||!!alert)
     }else note('health','未找到撤销清单扫描记录，请核查补偿任务。',true)
     renderList(data.items)
@@ -234,6 +234,7 @@ function label(action) {
 function renderDetail(d) {
   row=d
   $('facts').replaceChildren()
+  if(d.chargeback)$('facts').append(el('p','平台记录为拒付，请一并核对拒付记录和邮资差额。','bad'))
   if(d.reviewActionId)$('facts').append(el('p','复查已受理，尚未确认最终结果。请以平台复查结果和原批次预留量为准。'))
   else if(d.platformReview&&d.status!=='refunded'&&d.status!=='cancelled')$('facts').append(el('p','请在通知后 24 小时内前往 Google Play 处理平台退款审核。','bad'))
   if(!d.reviewActionId&&!d.resolution&&d.status==='review'&&['REFUND_REVIEW','REFUND_CHECK_REQUIRED','PARTIAL_REFUND'].includes(d.error)){
@@ -280,6 +281,7 @@ async function inspect(id,message='') {
 function begin(action){
   command={action,purchaseId:row.id,id:crypto.randomUUID()}
   if(action==='refund'||action==='reject')command.expectedRequestedAt=row.requestedAt
+  if(action==='resolve'&&row.error==='REFUND_SHORTFALL')command.expectedShortfall=row.shortfall
   $('operations').hidden=true
   $('command').hidden=false
   $('command').reset()
@@ -294,7 +296,7 @@ function begin(action){
   const select=$('reason')
   select.replaceChildren(new Option('选择处理依据',''))
   for(const [value,text] of Object.entries(reasons[action])) {
-    if(action==='resolve'&&value!==({PARTIAL_REFUND:'partial_reconciled',CHARGEBACK:'chargeback_reconciled',REFUND_SHORTFALL:'shortfall_reconciled'})[row.error])continue
+    if(action==='resolve'&&value!==({PARTIAL_REFUND:'partial_reconciled',CHARGEBACK:'chargeback_reconciled',REFUND_SHORTFALL:row.chargeback?'chargeback_shortfall_reconciled':'shortfall_reconciled'})[row.error])continue
     select.add(new Option(text,value))
   }
   $('ticket').required=action!=='retry'

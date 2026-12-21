@@ -86,11 +86,27 @@ const permissions = {
   'SELECT INSERT':['data_request_receipts','data_rights_commands'],
   'INSERT':['outbox_events'],
   'SELECT INSERT DELETE':['data_exports','data_export_grants'],
-  'SELECT UPDATE':['accounts','auth_identities','auth_attempts','app_sessions'],
-  'SELECT':['app_session_slots'],
+  'SELECT UPDATE':['accounts','auth_identities','auth_attempts','app_sessions','app_session_slots'],
+  'SELECT':['service_terms_documents'],
   'SELECT DELETE':['account_credentials','account_auth_receipts','account_terms_receipts','auth_sms_challenges',
     'auth_password_challenges','auth_password_logins','auth_credential_fences','native_auth_handoffs',
-    'current_consents','consent_events','account_profile_commands','model_executions','model_execution_days']
+    'current_consents','consent_events','account_profile_commands','model_executions','model_execution_days',
+    'model_memory_account_days','content_reports','governance_actions','referral_attributions',
+    'referral_join_intents','referral_reward_receipts','referral_commands','referral_links',
+    // clear_disabled_google_identity runs with the caller's rights on every disabled identity.
+    'account_google_emails']
+}
+// Match RightsEngine: a native Google binding is removed in Identity. A
+// separate Logto identity on the same account still requires provider deletion.
+export async function checkExternalIdentities(db, env) {
+  const counts = await db.query(`SELECT count(*)::int AS n,
+     count(*) FILTER (WHERE rtrim(i.issuer,'/') <> rtrim($1::text,'/'))::int AS unknown
+     FROM auth_identities i JOIN accounts a ON a.id=i.account_id
+     WHERE a.status <> 'deleted' AND i.issuer NOT IN ('urn:elynear:account', 'https://accounts.google.com')`,[env.OIDC_ISSUER ?? ''])
+  const {n,unknown} = counts.rows[0]
+  check(unknown===0,'Unsupported external identity issuer on an undeleted account')
+  check(!n || (env.LOGTO_MANAGEMENT_DELETE_USERS==='true' && env.LOGTO_MANAGEMENT_CLIENT_ID?.trim() &&
+    env.LOGTO_MANAGEMENT_CLIENT_SECRET?.trim()), 'External identities require verified provider deletion on the worker')
 }
 export async function checkDatabase(db, env, bootstrap=false) {
   credentials(env)
@@ -101,17 +117,14 @@ export async function checkDatabase(db, env, bootstrap=false) {
       FROM pg_namespace n JOIN pg_roles r ON r.rolname=current_user WHERE n.nspname=$1`,[schema])
     check(result.rows[0]?.safe,'Pre-create the dedicated schema owned by the non-superuser runtime role')
     const required = Object.entries(permissions).flatMap(([ops,names])=>names.flatMap(name=>ops.split(' ').map(op=>({name,op}))))
+    // withLockedSession takes FOR UPDATE on the slot without changing it. PostgreSQL
+    // accepts UPDATE on any one column for that lock. Other updates write data.
     const missing = await db.query(`SELECT name,op FROM jsonb_to_recordset($1::jsonb) AS req(name text,op text)
-      WHERE has_table_privilege(current_user, to_regclass('public.' || name), op) IS NOT TRUE`,[JSON.stringify(required)])
+      WHERE (CASE WHEN name='app_session_slots' AND op='UPDATE'
+        THEN has_any_column_privilege(current_user, to_regclass('public.' || name), op)
+        ELSE has_table_privilege(current_user, to_regclass('public.' || name), op) END) IS NOT TRUE`,[JSON.stringify(required)])
     check(!missing.rowCount, 'Missing Identity privileges: '+missing.rows.map(r=>r.name+'.'+r.op).join(', '))
-    const counts = await db.query(`SELECT count(*)::int AS n,
-       count(*) FILTER (WHERE rtrim(i.issuer,'/') <> rtrim($1::text,'/'))::int AS unknown
-       FROM auth_identities i JOIN accounts a ON a.id=i.account_id
-       WHERE a.status <> 'deleted' AND i.issuer <> 'urn:elynear:account'`,[env.OIDC_ISSUER ?? ''])
-    const {n,unknown} = counts.rows[0]
-    check(unknown===0,'Unsupported external identity issuer on an undeleted account')
-    check(!n || (env.LOGTO_MANAGEMENT_DELETE_USERS==='true' && env.LOGTO_MANAGEMENT_CLIENT_ID?.trim() &&
-      env.LOGTO_MANAGEMENT_CLIENT_SECRET?.trim()), 'External identities require verified provider deletion on the worker')
+    await checkExternalIdentities(db,env)
     if (!bootstrap) {
       // Schema name is validated and lower-case. No user-controlled query text.
       const q = await db.query(`SELECT 1 FROM "${schema}".queue WHERE name='data-rights.process.v1'`)

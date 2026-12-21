@@ -233,6 +233,75 @@ export async function reversePlay(db: PoolClient, gifts: GiftsStore, p: Row) {
   return reservation.done ? p.shortfall_units : reservation.shortfall
 }
 
+// A platform refund can be verified while gifts are still in transit. Their
+// later failure must reverse each original debit, but the returned postage
+// belongs to the refund. Both movements commit under the same account gate.
+export async function recapturePlayReturns(
+  db: PoolClient,
+  gifts: GiftsStore,
+  account: string,
+  reversal: string,
+) {
+  const returned = await db.query(
+    `SELECT p.*,l.id AS lot_id,l.issuance_transaction_id,l.balance_units,l.reserved_units,x.units,x.recaptured_units,
+      r.id AS refund_id,v.evidence_hash
+    FROM ledger_entries x
+    JOIN asset_lots l ON (l.account_id,l.id)=(x.account_id,x.lot_id)
+    JOIN commerce_orders o ON (o.account_id,o.credit_transaction_id)=(l.account_id,l.issuance_transaction_id)
+    JOIN play_purchases p ON (p.account_id,p.order_id)=(o.account_id,o.id)
+    LEFT JOIN commerce_refunds r ON r.order_id=o.id AND r.state='refunded'
+    LEFT JOIN commerce_verified_evidence v ON v.refund_id=r.id AND v.outcome='refunded'
+      AND v.provider='google-play' AND v.transaction_id=p.store_order_id
+    WHERE x.account_id=$1 AND x.transaction_id=$2 AND x.direction='credit'
+      AND (p.shortfall_units>0 OR r.id IS NOT NULL)
+    ORDER BY p.id FOR UPDATE OF p,l`,
+    [account, reversal],
+  )
+  for (const p of returned.rows) {
+    if (p.shortfall_units < p.units || p.recaptured_units !== p.units || p.balance_units !== p.units || p.reserved_units)
+      throw new GiftsError(409, "REFUND_RESERVATION_CHANGED")
+    const shortfall = p.shortfall_units - p.units
+    if (!p.refund_id) {
+      // A fully spent purchase previously had no units to capture. Its first
+      // return now allows the ordinary single refund and evidence to be posted.
+      if (p.shortfall_units !== 40 || (await reversePlay(db, gifts, p)) !== shortfall)
+        throw new GiftsError(409, "REFUND_RESERVATION_CHANGED")
+    } else {
+      if (!p.evidence_hash) throw new GiftsError(409, "GOOGLE_PLAY_EVIDENCE_INVALID")
+      // Never rewrite a captured reservation, refund, or original ledger entry.
+      // A distinct source per refund/reversal also handles multi-lot gifts.
+      const tx = randomUUID(), sourceId = p.refund_id + ":" + reversal
+      await db.query(
+        `INSERT INTO ledger_transactions(id,account_id,reason,source_id,request_hash,policy_version,original_transaction_id)
+         VALUES($1,$2,'purchase_refund',$3,$4,'play-refund-recapture-v1',$5)`,
+        [tx, account, sourceId, p.evidence_hash, p.issuance_transaction_id],
+      )
+      await db.query(
+        "UPDATE asset_lots SET balance_units=balance_units-$2,updated_at=clock_timestamp() WHERE id=$1",
+        [p.lot_id, p.units],
+      )
+      await db.query(
+        "INSERT INTO ledger_entries(account_id,transaction_id,line_no,lot_id,direction,units) VALUES($1,$2,1,$3,'debit',$4)",
+        [account, tx, p.lot_id, p.units],
+      )
+      await gifts.event(db, account, "AssetLedgerCommitted.v1", tx, 1, {
+        transactionId: tx, walletVersion: await gifts.bump(db, account),
+        reason: "purchase_refund", sourceId,
+      })
+    }
+    // A prior review covered a different amount. Recheck the provider after
+    // the last return so chargebacks still receive their own review.
+    await db.query(
+      `UPDATE play_purchases SET shortfall_units=$2,review_resolution=NULL,
+        last_error=CASE WHEN $2=0 THEN 'REFUND_CONFIRMING' ELSE last_error END,
+        next_at=CASE WHEN $2=0 THEN clock_timestamp() ELSE next_at END,
+        dirty=dirty OR lease_id IS NOT NULL,updated_at=clock_timestamp()
+       WHERE id=$1`,
+      [p.id, shortfall],
+    )
+  }
+}
+
 // A local rejection or an independently reconciled denial is not a refund payment.
 export async function releasePlay(db: PoolClient, gifts: GiftsStore, p: Row) {
   const refund = (

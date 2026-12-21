@@ -13,6 +13,8 @@ import { PlayStore } from "../dist/play-store.js"
 import { sgdMinor } from "../dist/play-ledger.js"
 import { validateGiftCommerceReferences } from "../../../../deploy/recovery/gifts-commerce.mjs"
 import { readPlayConfig } from "../dist/play-config.js"
+import { financialSnapshotDigest } from "../dist/financial-rights.js"
+import { verifyFinancialOperations } from "../../../../deploy/recovery/financial-operations.mjs"
 
 const sku = { skuId: "postage-40", version: 1 }
 const action = (
@@ -27,7 +29,7 @@ const action = (
   reviewer: "operator-1",
   reasonCode,
 })
-async function fixture(t) {
+async function fixture(t, { legacy = false } = {}) {
   const connectionString = process.env.XIJIE_TEST_DATABASE_URL
   assert(connectionString)
   const schema = "gift_play_" + uuid().replaceAll("-", ""),
@@ -45,6 +47,7 @@ async function fixture(t) {
   })
   for (const name of (await readdir(new URL("../db/", import.meta.url)))
     .filter((n) => /^\d+.*\.sql$/.test(n))
+    .filter((n) => !legacy || Number(n.split("_")[0]) <= 9)
     .sort())
     await pool.query(
       await readFile(new URL("../db/" + name, import.meta.url), "utf8"),
@@ -136,6 +139,7 @@ async function fixture(t) {
   const play = new PlayStore(gifts, config, provider)
   await play.initialize()
   await play.heartbeat()
+  await play.scan()
   const intent = async () => play.intent(account, uuid(), sku)
   const evidence = (i, extra = {}) => {
     const token = "synthetic-token-" + uuid()
@@ -195,16 +199,16 @@ async function fixture(t) {
       subscription: "fixture",
       messageId,
     })
-  const send = () =>
+  const send = (giftId = "flowers", quantity = 1) =>
     gifts.send(account, uuid(), {
       personId,
-      giftId: "flowers",
+      giftId,
       catalogVersion: 1,
-      quantity: 1,
+      quantity,
       source: "trial",
       note: "Test",
     })
-  const verify = () =>
+  const verify = (intercept = (_sql, rows) => rows) =>
     validateGiftCommerceReferences(
       {
         query: async (_target, sql) => {
@@ -223,7 +227,7 @@ async function fixture(t) {
               "table_schema='" + schema + "'",
             )
             .replaceAll("public.", schema + ".")
-          return JSON.parse(JSON.stringify((await pool.query(scoped)).rows))
+          return intercept(sql, JSON.parse(JSON.stringify((await pool.query(scoped)).rows)))
         },
       },
       [{ domain: "gifts" }, { domain: "identity" }],
@@ -521,6 +525,7 @@ test("Play RTDN-first, voided overlap, spent lot and review cannot take unrelate
       nextPageToken: page ? undefined : "page-2",
     }
   }
+  await f.pool.query("UPDATE play_scan SET next_at=clock_timestamp()")
   await play.scan()
   assert.equal(calls.length, 2)
   const r = await f.tick(purchaseId)
@@ -529,7 +534,7 @@ test("Play RTDN-first, voided overlap, spent lot and review cannot take unrelate
   assert.equal(r.shortfall_units, 40 - left)
   assert.equal(await f.balance(), 40)
   assert.equal(f.calls.refund, 0)
-  await play.operate(action(r.id, "resolve", "shortfall_reconciled.PAY-20"))
+  await play.operate({ ...action(r.id, "resolve", "chargeback_shortfall_reconciled.PAY-20"), expectedShortfall: r.shortfall_units })
   assert.equal(await f.balance(), 40)
   await f.pool.query("UPDATE play_scan SET next_at=clock_timestamp()")
   await play.scan()
@@ -578,6 +583,71 @@ test("Play pending deletion stops at reconciliation; erasure strips secrets, lat
   ).rows[0].payload
   assert.ok(!JSON.stringify(archive).includes(token))
   assert.equal((await f.verify()).playOrderCount, 0)
+})
+
+test("Play gates new checkout on complete scans and timely settlement, without blocking recovery", async (t) => {
+  const f = await fixture(t)
+  const { pool, play, account } = f
+  const { purchaseId } = await f.submit()
+  await pool.query("UPDATE play_scan SET through_at=NULL,next_at=now()")
+  await play.heartbeat()
+  await assert.rejects(f.intent(), { code: "GOOGLE_PLAY_UNAVAILABLE" })
+  await play.scan()
+  assert.equal(await play.available(account), true)
+  await pool.query("UPDATE play_scan SET through_at=now()-interval '21 minutes',next_at=now()")
+  assert.equal(await play.available(account), false)
+  await play.scan()
+  await pool.query("UPDATE play_purchases SET next_at=now()-interval '3 minutes' WHERE id=$1", [purchaseId])
+  await play.heartbeat()
+  await assert.rejects(f.intent(), { code: "GOOGLE_PLAY_UNAVAILABLE" })
+  assert.equal((await f.tick(purchaseId)).status, "credited")
+  assert.equal((await f.tick(purchaseId)).status, "consumed")
+  assert.equal(await play.available(account), true)
+})
+test("Play repeated consume failures stop new orders during backoff and review until recovery", async (t) => {
+  const f = await fixture(t)
+  const { play, account, provider, pool } = f
+  const { purchaseId } = await f.submit()
+  assert.equal((await f.tick(purchaseId)).status, "credited")
+  const consume = provider.consume
+  provider.consume = async () => { throw Error("offline") }
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await f.due(purchaseId)
+    const p = await f.tick(purchaseId)
+    assert.equal(p.status, "credited")
+    assert.equal(await play.available(account), attempt < 3)
+  }
+  await pool.query("UPDATE play_purchases SET attempts=15,next_at=now() WHERE id=$1", [purchaseId])
+  const held = await f.tick(purchaseId)
+  assert.equal(held.status, "review")
+  assert.equal(held.next_at, null)
+  await assert.rejects(f.intent(), { code: "GOOGLE_PLAY_UNAVAILABLE" })
+  provider.consume = consume
+  await play.operate(action(purchaseId, "retry", "provider_recheck.PAY-102"))
+  assert.equal((await f.tick(purchaseId)).status, "consumed")
+  assert.equal(await play.available(account), true)
+  assert.equal(await f.balance(), 40)
+})
+
+test("Play keeps an unreconciled void history gap visible across failed and healthy scans", async (t) => {
+  const { pool, play, provider, account } = await fixture(t)
+  const due = () => pool.query("UPDATE play_scan SET next_at=now()")
+  await pool.query("UPDATE play_scan SET through_at=now()-interval '31 days',next_at=now()")
+  await play.scan()
+  assert.equal(await play.available(account), false)
+  const voided = provider.voided
+  provider.voided = async () => { throw Error("offline") }
+  await due()
+  await assert.rejects(play.scan(), { code: "GOOGLE_PLAY_UNAVAILABLE" })
+  provider.voided = voided
+  await due()
+  await play.scan()
+  assert.equal((await pool.query("SELECT last_error FROM play_scan")).rows[0].last_error, "SCAN_GAP")
+  assert.equal(await play.available(account), false)
+  await pool.query("UPDATE play_scan SET last_error='SCAN_RECHECK_REQUIRED',next_at=now() WHERE last_error='SCAN_GAP' AND lease_id IS NULL")
+  assert.equal(await play.available(account), false)
+  await play.scan()
+  assert.equal(await play.available(account), true)
 })
 
 test("Play declines new checkout without a worker or approved test account and still reconciles earlier tokens", async (t) => {
@@ -631,15 +701,28 @@ test("Play partial review superseded by a full reversal reopens a new shortfall 
   await f.notify(token, "partial")
   assert.equal((await f.tick(p.id)).last_error, "PARTIAL_REFUND")
   await play.operate(action(p.id, "resolve", "partial_reconciled.PAY-4"))
+  const progress = () => play.readPurchase(f.account, p.id)
+  assert.equal((await progress()).reviewResolved, undefined)
   assert.equal(await f.balance(), 0)
   assert.equal(
     (await f.tick(p.id)).review_resolution,
     "partial_reconciled.PAY-4",
   )
   assert.equal(await f.balance(), 40)
+  const reviewed = await progress()
+  assert.deepEqual(reviewed, {
+    purchaseId:p.id, intentId:p.intent_id, orderId:p.order_id,
+    status:"review", reviewResolved:true,
+  })
+  assert.equal((await play.readIntent(f.account, p.intent_id)).reviewResolved, true)
+  assert.deepEqual(await play.purchase(f.account, uuid(), { purchaseToken:token }), reviewed)
   await f.send()
   e.state = "refunded"
   await f.notify(token, "voided")
+  // Even before the worker observes the new outcome, a notification has
+  // re-opened the case and the previous resolution can no longer clear it.
+  assert.equal((await progress()).reviewResolved, undefined)
+  assert.equal((await play.readIntent(f.account, p.intent_id)).reviewResolved, undefined)
   const updated = await f.tick(p.id)
   assert.equal(updated.last_error, "REFUND_SHORTFALL")
   assert.equal(updated.review_resolution, null)
@@ -663,11 +746,22 @@ test("Play delayed chargeback after ordinary void preserves the stronger reason 
       },
     ],
   })
+  await f.pool.query("UPDATE play_scan SET next_at=clock_timestamp()")
   await f.play.scan()
   await f.notify(token, "voided")
   const r = await f.tick(p.id)
   assert.equal(r.status, "review")
   assert.equal(r.last_error, "CHARGEBACK")
+  await f.play.notification("fixture", {
+    subscription: "fixture", messageId: uuid(), kind: "refund_review",
+    storeOrderId: e.storeOrderId, pendingRefundToken: "late-review",
+  })
+  const late = await f.tick(p.id)
+  assert.equal(late.status, "review")
+  assert.equal(late.last_error, "CHARGEBACK")
+  assert.equal(late.void_hint, "chargeback")
+  await f.play.operate(action(p.id, "resolve", "chargeback_reconciled.PAY-32"))
+  assert.equal((await f.play.readPurchase(f.account, p.id)).reviewResolved, true)
   assert.equal(await f.count("ledger_transactions"), 2)
 })
 test("Play worker cannot publish a partial credit on an injected asset or outbox failure", async (t) => {
@@ -712,3 +806,205 @@ test("Play closed account stays bound for an audited refund without issuing a ne
   assert.equal(f.calls.refund, 1)
   assert.equal(await f.count("asset_lots"), 0)
 })
+
+async function dueDeliveries(f) {
+  await f.pool.query("UPDATE gift_deliveries SET scheduled_arrival_at=created_at")
+  await f.pool.query(`UPDATE gifts_jobs SET retry_at=CASE WHEN kind='deliver' THEN clock_timestamp()-interval '1 second'
+    ELSE clock_timestamp()+interval '1 hour' END`)
+}
+
+test("Migration refuses an existing refunded lot with a spendable balance", async t => {
+  const f = await fixture(t, { legacy: true })
+  const { p, e, token } = await f.pay()
+  await f.send()
+  e.state = "refunded"
+  await f.notify(token, "voided")
+  await f.tick(p.id)
+  await f.pool.query("UPDATE asset_lots SET balance_units=3")
+  const migration = await readFile(new URL("../db/010_play_retention.sql", import.meta.url), "utf8")
+  await assert.rejects(f.pool.query(migration), {code:"23514"})
+  assert.equal(await f.count("commerce_verified_evidence"), 2)
+})
+
+test("Legacy immutable archive with a stale digest cannot erase newer Play evidence", async t => {
+  const f = await fixture(t)
+  const { p, e, token } = await f.pay()
+  const rights = new GiftsDataRights(f.gifts)
+  const previous = {schemaVersion:1}
+  await f.pool.query(`INSERT INTO financial_retention_records
+    (id,account_id,request_id,policy_version,retention_days,retain_until,payload,payload_hash)
+    VALUES($1,$2,$3,'legacy',10,clock_timestamp()+interval '10 days',$4,$5)`,
+    [uuid(),f.account,f.requestId,previous,financialSnapshotDigest(previous)])
+  e.state = "refunded"
+  await f.notify(token,"voided")
+  await f.tick(p.id)
+  await assert.rejects(rights.preflight(f.account,f.requestId), {code:"FINANCIAL_RECONCILIATION_REQUIRED"})
+  await assert.rejects(rights.erase(f.account,f.requestId), {code:"FINANCIAL_RECONCILIATION_REQUIRED"})
+  assert.equal(await f.count("commerce_verified_evidence"), 2)
+  assert.equal(await f.count("gifts_erase_receipts"), 0)
+  assert.deepEqual((await f.pool.query("SELECT payload FROM financial_retention_records")).rows[0].payload, previous)
+})
+
+for (const refundFirst of [true, false]) {
+  test(`Delivery failure ${refundFirst ? "after" : "before"} a full Play refund never revives postage`, async t => {
+    const f = await fixture(t)
+    const { p, token, e } = await f.pay()
+    await f.send()
+    await dueDeliveries(f)
+    const job = await f.gifts.claim()
+    assert.equal(job.kind, "deliver")
+    assert.equal(await f.balance(), 37)
+    const refund = async () => {
+      e.state = "refunded"
+      const message = uuid()
+      await Promise.all([f.notify(token, "voided", message), f.notify(token, "voided", message)])
+      await f.tick(p.id)
+      assert.equal(await f.balance(), 0)
+    }
+    if (refundFirst) await refund()
+    f.gifts.dependencies.person = async () => { throw new GiftsError(404, "NOT_FOUND") }
+    await Promise.all([f.gifts.run(job), f.gifts.run(job)])
+    assert.equal((await f.pool.query("SELECT status FROM gift_deliveries")).rows[0].status, "delivery_failed")
+    assert.equal(await f.balance(), refundFirst ? 0 : 40)
+    if (!refundFirst) await refund()
+    await f.notify(token, "voided")
+    await f.play.tick()
+    assert.equal((await f.read(p.id)).status, "refunded")
+    assert.equal(await f.balance(), 0)
+    const reversal = (await f.gifts.ledger(f.account,20)).find(t => t.reason === "gift_reversal")
+    assert.equal(reversal.entries[0].recapturedUnits,refundFirst ? 3 : 0)
+    assert.equal(await f.count("commerce_refunds"), 1)
+    assert.equal(await f.count("commerce_verified_evidence"), 2)
+    assert.equal((await f.verify()).playShortfallUnits, 0)
+    const rights = new GiftsDataRights(f.gifts)
+    await rights.erase(f.account, f.requestId)
+    assert.equal((await f.verify()).financialOperations.retainedFinancialArchiveCount, 1)
+    if (refundFirst) {
+      const record = (await f.pool.query("SELECT * FROM financial_retention_records")).rows[0]
+      const tx = record.payload.transactions.find(r => r.policy_version === "play-refund-recapture-v1")
+      assert.ok(tx)
+      record.payload.entries.find(row => row.transaction_id === tx.id).units++
+      record.payload_hash = financialSnapshotDigest(record.payload)
+      assert.throws(() => verifyFinancialOperations({ financial_retention_records:[record] }), /differs/)
+    }
+  })
+}
+
+test("Concurrent failures recover a fully spent Play refund only once without touching a second lot", async t => {
+  const f = await fixture(t)
+  const { p, token, e } = await f.pay()
+  await f.send("star-lamp", 15)
+  await f.send("star-lamp", 5)
+  assert.equal(await f.balance(), 0)
+  await f.pay()
+  e.state = "refunded"
+  await f.notify(token, "voided")
+  assert.equal((await f.tick(p.id)).shortfall_units, 40)
+  await dueDeliveries(f)
+  const jobs = await Promise.all([f.gifts.claim(),f.gifts.claim()])
+  await Promise.all(jobs.map(j => f.gifts.settle(j,true)))
+  await f.notify(token, "voided")
+  assert.equal((await f.tick(p.id)).status, "refunded")
+  assert.equal(await f.balance(), 40)
+  assert.equal(await f.count("commerce_refunds"), 1)
+  assert.equal(await f.count("commerce_verified_evidence"), 3)
+  assert.equal((await f.verify()).playShortfallUnits, 0)
+  assert.equal(f.calls.refund, 0)
+})
+
+test("Concurrent spend and failed delivery cannot reuse fully refunded postage", async t => {
+  const f = await fixture(t)
+  const { p, token, e } = await f.pay()
+  await f.send()
+  e.state = "refunded"
+  await f.notify(token, "voided")
+  await f.tick(p.id)
+  await dueDeliveries(f)
+  const job = await f.gifts.claim()
+  await Promise.all([
+    f.gifts.settle(job, true),
+    assert.rejects(f.send(), {code:"INSUFFICIENT_ASSET"}),
+  ])
+  await assert.rejects(f.send(), {code:"INSUFFICIENT_ASSET"})
+  assert.equal(await f.balance(), 0)
+  assert.equal((await f.verify()).playShortfallUnits, 0)
+})
+
+test("A smaller shortfall revokes an old resolution and requires a refreshed review", async t => {
+  const f = await fixture(t)
+  const {p,token,e} = await f.pay()
+  await f.send()
+  await f.send()
+  await dueDeliveries(f)
+  e.state = "refunded"
+  await f.notify(token,"voided")
+  const previous = await f.tick(p.id)
+  const resolve = { ...action(p.id,"resolve","shortfall_reconciled.PAY-15"),expectedShortfall:previous.shortfall_units }
+  assert.equal(resolve.expectedShortfall,6)
+  await f.play.operate(resolve)
+  assert.equal((await f.play.readPurchase(f.account, p.id)).reviewResolved, true)
+  await f.gifts.settle(await f.gifts.claim(),true)
+  assert.equal((await f.play.readPurchase(f.account, p.id)).reviewResolved, undefined)
+  const current = await f.read(p.id)
+  assert.equal(current.review_resolution,null)
+  assert.equal(current.shortfall_units,3)
+  await assert.rejects(f.play.operate({...resolve,id:uuid()}),{code:"PLAY_STATE_CHANGED"})
+  await f.play.operate({...resolve,id:uuid(),expectedShortfall:3})
+  assert.equal((await f.verify()).playShortfallUnits,3)
+  f.provider.voided = async () => ({
+    items: [{purchaseToken:token,storeOrderId:p.store_order_id,voidedAt:1234,reason:7,source:1}],
+  })
+  await f.pool.query("UPDATE play_scan SET next_at=clock_timestamp()")
+  await f.play.scan()
+  const reopened = await f.tick(p.id)
+  assert.equal(reopened.review_resolution,null)
+  assert.equal(reopened.void_hint,"chargeback")
+  const approval = { ...resolve,id:uuid(),expectedShortfall:3 }
+  await assert.rejects(f.play.operate(approval),{code:"PLAY_STATE_CHANGED"})
+  await f.play.operate({...approval,reasonCode:"chargeback_shortfall_reconciled.PAY-17"})
+  assert.equal((await f.verify()).playShortfallUnits,3)
+})
+
+for (const preflightFirst of [true, false]) {
+  test(`Refund ${preflightFirst ? "after" : "before"} preflight survives deletion and policy changes`, async t => {
+    const f = await fixture(t)
+    const { p, token, e } = await f.pay()
+    const rights = new GiftsDataRights(f.gifts)
+    const preflight = () => rights.preflight(f.account, f.requestId)
+    const before = preflightFirst ? await preflight() : null
+    e.state = "refunded"
+    await f.notify(token,"voided")
+    await assert.rejects(rights.erase(f.account,f.requestId), {code:"FINANCIAL_RECONCILIATION_REQUIRED"})
+    assert.equal((await f.tick(p.id)).status, "refunded")
+    const plan = (await preflight()).financialRetention
+    if (before) assert.deepEqual(before.financialRetention,plan)
+    await assert.rejects(f.pool.query("UPDATE play_accounts SET retention_days=100"), {code:"42501"})
+    f.gifts.options.financialRetention = undefined
+    const receipts = await Promise.all([rights.erase(f.account,f.requestId),rights.erase(f.account,f.requestId)])
+    assert.ok(receipts.some(r => r.alreadyErased))
+    for (const result of receipts) assert.deepEqual(result.financialRetention, plan)
+    assert.equal(await f.count("commerce_verified_evidence"), 0)
+    const archive = (await f.pool.query("SELECT * FROM financial_retention_records")).rows[0]
+    assert.equal(archive.payload_hash, financialSnapshotDigest(archive.payload))
+    assert.equal(archive.id,plan.archiveId)
+    assert.equal(archive.retain_until.toISOString(),plan.retainUntil)
+    assert.deepEqual(archive.payload.evidence.map(x => x.outcome).sort(),["paid","refunded"])
+    assert.equal(archive.payload.refunds.length, 1)
+    assert.equal(archive.payload.lots[0].balance_units, 0)
+    assert.equal((await f.verify()).financialOperations.retainedFinancialArchiveCount, 1)
+    await assert.rejects(f.verify((sql, rows) => {
+      if (sql.endsWith("FROM public.financial_retention_records")) {
+        const [record] = rows
+        const data = record.payload
+        const debit = data.refunds[0].debit_transaction_id
+        data.refunds = []
+        data.evidence = data.evidence.filter(e => e.outcome === "paid")
+        data.transactions = data.transactions.filter(t => t.id !== debit)
+        data.entries = data.entries.filter(e => e.transaction_id !== debit)
+        data.lots[0].balance_units = 40
+        record.payload_hash = financialSnapshotDigest(data)
+      }
+      return rows
+    }), /differs/)
+  })
+}

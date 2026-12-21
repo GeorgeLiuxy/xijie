@@ -7,7 +7,7 @@ const binding = /^[A-Za-z0-9_-]{22,64}$/
 const statuses = ['created', 'verifying', 'pending', 'credited', 'consumed', 'cancelled', 'refunded', 'review'] as const
 type Status = typeof statuses[number]
 type Ref = { intentId?: string; purchaseId?: string }
-type Progress = Ref & { status: Status; orderId?: string; productId?: string; obfuscatedAccountId?: string; currency?: string; amount?: number }
+type Progress = Ref & { status: Status; reviewResolved?: boolean; orderId?: string; productId?: string; obfuscatedAccountId?: string; currency?: string; amount?: number }
 type Phase = Exclude<Status, 'created'> | 'idle' | 'clear' | 'opening' | 'retry' | 'unavailable' | 'changed' | 'mismatch'
 export type PlayState = { phase: Phase; orderId?: string; busy: boolean }
 const product = { productId: 'postage_40' }
@@ -19,6 +19,8 @@ function readProgress(raw: unknown, request: Ref): Progress {
   if (!item || !statuses.includes(item.status)
     || item.intentId != null && !validId(item.intentId) || item.purchaseId != null && !validId(item.purchaseId)
     || item.orderId != null && !validId(item.orderId)
+    || item.reviewResolved !== undefined && (typeof item.reviewResolved !== 'boolean'
+      || item.reviewResolved && (item.status !== 'review' || !validId(item.purchaseId)))
     || request.intentId && item.intentId !== request.intentId || request.purchaseId && item.purchaseId !== request.purchaseId
     || ['credited', 'consumed'].includes(item.status) && !validId(item.orderId)) throw invalid()
   return item
@@ -49,6 +51,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
                                    storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>) {
   if (!validId(context.accountId) || !validId(context.sessionId) || !store.nativePromise) throw invalid()
   const key = 'xijie.play.progress.v1.' + context.accountId
+  const erasedKey = 'xijie.private-drafts-erased.' + context.accountId
   let state: PlayState = { phase: 'idle', busy: false }
   let epoch = 0, active = false, locked = false, queued = false
   let ref: Ref = {}, intentKey: string | undefined
@@ -69,16 +72,37 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       else target.removeItem(key)
     } catch { /* Play's unconsumed queue and server orders remain authoritative. */ }
   }
+  function dispose() {
+    active = false; epoch++; locked = false; queued = false
+    requests.forEach(controller => controller.abort())
+    requests.clear()
+  }
+  function erase() {
+    dispose()
+    remember({})
+    intentKey = undefined
+    lastCredit = ''
+    emit('unavailable')
+  }
+  function erased() {
+    try { return (storage ?? localStorage).getItem(erasedKey) === '1' }
+    catch { return false }
+  }
   async function execute(price?: StorePrice, explicit = false, launchSignal?: AbortSignal, poll = false) {
     if (!active) return
+    if (erased()) return erase()
     if (locked) { if (!price) queued = true; return }
     if (price && (!price.priceMicros || !/^[1-9]\d{0,15}$/.test(price.priceMicros)
       || price.currency !== 'SGD' || price.units !== 40 || ['review','pending','credited','verifying','mismatch','retry'].includes(state.phase))) return
     const owner = epoch
-    const check = () => { if (!active || epoch !== owner) throw new DOMException('Canceled', 'AbortError') }
+    const check = () => {
+      // An erasure in a different WebView can beat the storage event.
+      if (active && epoch === owner && erased()) erase()
+      if (!active || epoch !== owner) throw new DOMException('Canceled', 'AbortError')
+    }
     locked = true
-    const interactive = !!price || explicit || !!ref.purchaseId || !!ref.intentId
-    if (interactive) emit(price ? 'opening' : state.phase, state.orderId)
+    // A background check locks the same purchase button as an explicit one.
+    emit(price ? 'opening' : state.phase, state.orderId)
     async function request(path: string, body?: object, id?: string) {
       check()
       const controller = new AbortController()
@@ -123,6 +147,8 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
     }
     let found = false
     let confirmed = false
+    let reviewed: Progress | undefined
+    let preparing = false, launchRequested = false
     try {
       // Always re-query before charging. A dropped callback can leave a paid
       // item in Play even if the previous WebView never saved an intent ID.
@@ -131,22 +157,34 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
         const path = ref.purchaseId ? 'purchases/' + ref.purchaseId : 'intents/' + ref.intentId
         try {
           const progress = readProgress(await request(path), target)
-          apply(progress)
-          confirmed = ['credited', 'consumed', 'refunded', 'cancelled'].includes(progress.status)
-          // Regular polling only needs the accepted server receipt. On app
-          // resume or reconnect, also check Play for updates or missing items.
-          if (progress.status !== 'created' && (price || poll || progress.status === 'review')) return
+          if (progress.reviewResolved) reviewed = progress
+          else {
+            apply(progress)
+            confirmed = ['credited', 'consumed', 'refunded', 'cancelled'].includes(progress.status)
+            // Regular polling only needs the accepted server receipt. On app
+            // resume or reconnect, also check Play for updates or missing items.
+            if (progress.status !== 'created' && (price || poll || progress.status === 'review')) return
+          }
         } catch (error) {
           if (error instanceof OrderServiceError && error.status === 404) remember({})
           else throw error
         }
       }
       check()
-      const existing = receipts(await store.nativePromise!('PlayCatalog', 'owned', product))
+      const owned = await store.nativePromise!('PlayCatalog', 'owned', product)
+      const existing = receipts(owned)
       check()
       if (existing.length) {
         found = true
         for (const value of existing) await submit(value)
+        return
+      }
+      // A resolved case can be a partial refund. Clear only after Play also
+      // reports no outstanding receipts. A new purchase needs a fresh tap.
+      if (reviewed) {
+        remember({})
+        emit(explicit ? 'clear' : 'idle', reviewed.orderId)
+        if (reviewed.orderId) onChanged()
         return
       }
       if (!price || launchSignal?.aborted) {
@@ -166,11 +204,35 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       if (intent.currency !== 'SGD' || !Number.isSafeInteger(intent.amount) || String(Number(intent.amount) * 10_000) !== price.priceMicros) {
         remember({}); emit('changed'); return
       }
-      remember(intent)
+      const args = { ...product, priceMicros: price.priceMicros, obfuscatedAccountId: intent.obfuscatedAccountId }
       if (launchSignal?.aborted) { emit('idle'); return }
-      const purchased = receipts(await store.nativePromise!('PlayCatalog', 'buy', {
-        ...product, priceMicros: price.priceMicros, obfuscatedAccountId: intent.obfuscatedAccountId,
-      }))
+      // Older bridges perform the price check inside buy. New bridges prepare
+      // without opening Play, allowing a closed sheet or a retired session to
+      // stop here. Never fall back to a second buy after a failed preparation.
+      let launchId: string | undefined
+      if ((owned as { preparePurchase?: boolean }).preparePurchase === true) {
+        preparing = true
+        const prepared = await store.nativePromise!('PlayCatalog', 'prepare', args) as { launchId?: unknown }
+        check()
+        if (launchSignal?.aborted) { emit('idle'); return }
+        if (!validId(prepared?.launchId)) throw invalid()
+        // A revoked server session can still have the same local cookie.
+        // Re-read this intent with the expected session before spending the
+        // native permit. Never launch if another device already used it.
+        const fresh = readProgress(await request('intents/' + intent.intentId), { intentId: intent.intentId })
+        check()
+        if (launchSignal?.aborted) { emit('idle'); return }
+        if (fresh.productId !== intent.productId || fresh.obfuscatedAccountId !== intent.obfuscatedAccountId) throw invalid()
+        if (fresh.status !== 'created') { apply(fresh); return }
+        if (fresh.purchaseId || fresh.orderId) throw invalid()
+        if (fresh.currency !== intent.currency || fresh.amount !== intent.amount) {
+          remember({}); emit('changed'); return
+        }
+        launchId = prepared.launchId
+      }
+      remember(intent)
+      launchRequested = true
+      const purchased = receipts(await store.nativePromise!('PlayCatalog', 'buy', launchId ? { ...args, launchId } : args))
       check()
       if (purchased.length !== 1) throw invalid()
       found = true
@@ -183,6 +245,8 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       else if (code === 'PLAY_PRICE_CHANGED') { remember({}); emit('changed') }
       else if (code === 'GOOGLE_PLAY_ACCOUNT_MISMATCH') { remember({}); emit('mismatch') }
       else if (code === 'PLAY_OWNED') { emit('retry'); queued = true }
+      else if (code === 'PLAY_LAUNCH_UNAVAILABLE') { remember({}); emit('unavailable') }
+      else if (!found && !launchRequested && (preparing || (code === 'PLAY_UNAVAILABLE' && !ref.intentId && !ref.purchaseId))) emit('unavailable')
       else if (!found && !ref.purchaseId && (code === 'PURCHASE_UNAVAILABLE' || code === 'GOOGLE_PLAY_UNAVAILABLE')) emit('unavailable')
       else emit('retry', state.orderId)
     } finally {
@@ -197,17 +261,15 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
     snapshot: () => state,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     activate() {
+      if (erased()) return erase()
       active = true
       try {
         const saved = JSON.parse((storage ?? localStorage).getItem(key) ?? '{}')
         ref = { intentId: validId(saved?.intentId) ? saved.intentId : undefined, purchaseId: validId(saved?.purchaseId) ? saved.purchaseId : undefined }
       } catch { ref = {} }
     },
-    dispose() {
-      active = false; epoch++; locked = false; queued = false
-      requests.forEach(controller => controller.abort())
-      requests.clear()
-    },
+    dispose,
+    erase,
     buy: (price: StorePrice, launchSignal?: AbortSignal) => execute(price, false, launchSignal),
     sync: (explicit = false) => execute(undefined, explicit),
     poll: () => execute(undefined, false, undefined, true),

@@ -45,9 +45,49 @@ function exactPrice(money) {
   return Number(money.units) * 100 + money.nanos / 1e7
 }
 
+// Supplemental debits keep the platform refund and its captured reservation
+// immutable. They must trace back to a single failed-gift credit in that lot.
+// A minimized archive only retains the ledger reference, not the gift itself.
+export function verifyPlayRecaptures(f, retained = false) {
+  const totals = new Map(), sources = new Set(), ids = new Set()
+  const txs = f.transactions.filter(t => t.policy_version === 'play-refund-recapture-v1')
+  if (!txs.length) return {totals,ids}
+  const entries = indexBy(f.entries, 'transaction_id')
+  const transactions = unique(f.transactions,'id'), lots = unique(f.lots,'id')
+  const refunds = unique(retained ? f.refunds : f.commerce_refunds,'id')
+  const orders = unique(retained ? f.orders : f.commerce_orders,'id')
+  const proofs = indexBy(retained ? f.evidence : f.commerce_verified_evidence,'refund_id')
+  for (const tx of txs) {
+    const parts = tx.source_id?.split(':') ?? []
+    const [refundId, reversalId] = parts
+    if (tx.reason !== 'purchase_refund' || parts.length !== 2 || sources.has(tx.source_id)
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(reversalId)) fail()
+    const refund = refunds.get(refundId), order = orders.get(refund?.order_id)
+    const proof = proofs.get(refundId) ?? [], lines = entries.get(tx.id) ?? []
+    const line = lines[0], lot = lots.get(line?.lot_id)
+    if (!order || !refund || refund.provider !== channel || refund.state !== 'refunded'
+      || refund.debit_transaction_id === tx.id || tx.original_transaction_id !== order.credit_transaction_id
+      || proof.length !== 1 || proof[0].outcome !== 'refunded' || proof[0].provider !== channel
+      || proof[0].evidence_hash !== (retained ? tx.evidence_hash : tx.request_hash)
+      || lines.length !== 1 || line.line_no !== 1 || line.direction !== 'debit' || !positive(line.units)
+      || !lot || lot.issuance_transaction_id !== order.credit_transaction_id || lot.balance_units !== 0) fail()
+    if (!retained) {
+      const reversal = transactions.get(reversalId)
+      const credits = (entries.get(reversalId) ?? []).filter(e => e.lot_id === line.lot_id)
+      if (reversal?.reason !== 'gift_reversal' || credits.length !== 1
+        || credits[0].direction !== 'credit' || credits[0].units !== line.units || credits[0].recaptured_units !== line.units
+        || [tx, line, lot, reversal, credits[0]].some(v => v.account_id !== order.account_id)) fail()
+    }
+    ids.add(tx.id)
+    sources.add(tx.source_id)
+    totals.set(refundId,(totals.get(refundId) ?? 0) + line.units)
+  }
+  return {totals,ids}
+}
+
 // Security checkpoints validate a minimized archive on its own. During the
 // final database audit also require the original Play receipt or erasure fence.
-export function verifyRetainedPlay(f, accountId, archive) {
+export function verifyRetainedPlay(f, accountId, archive, recaptured) {
   const units = new Map()
   for (const order of archive.orders) {
     const paid = archive.evidence.find(e => e.order_id === order.id && e.outcome === 'paid')
@@ -70,15 +110,18 @@ export function verifyRetainedPlay(f, accountId, archive) {
     }
     const debit = reversed[0]?.debit_transaction_id
     const captured = debit ? archive.entries.filter(e => e.transaction_id === debit).reduce((n,e) => n+e.units,0) : 0
-    if (captured > order.issued_units || reversed.length && !positive(captured)) fail()
+    const total = captured + (recaptured.get(reversed[0]?.id) ?? 0)
+    if (total > order.issued_units || reversed.length && (!positive(captured)
+      || archive.lots.some(l => l.issuance_transaction_id === order.credit_transaction_id && l.balance_units !== 0))) fail()
     if (f.play_purchases) {
       const p = f.play_purchases.find(row => row.fingerprint === fp)
       if (!p || !p.erased_at && (p.order_id !== order.id || p.account_id !== accountId || p.store_order_id !== paid.transaction_id)
         || attempt?.provider_binding !== digest({ packageName:p.package_name,mode:p.mode })) fail()
       const history = f.play_actions.filter(a => a.purchase_id === p.id)
+      if (p.status === 'refunded' && !reversed.length || reversed.length && !['review','refunded'].includes(p.status)) fail()
       checkReleases(history,rejection)
       if (p.shortfall_units && (!p.review_resolution || !history.some(a => a.action === 'resolve' && a.reason_code === p.review_resolution))) fail()
-      if ((reversed.length || p.shortfall_units) && captured + p.shortfall_units !== order.issued_units) fail()
+      if ((reversed.length || p.shortfall_units) && total + p.shortfall_units !== order.issued_units) fail()
     }
     if (reversed.length) units.set(order.id,captured)
   }

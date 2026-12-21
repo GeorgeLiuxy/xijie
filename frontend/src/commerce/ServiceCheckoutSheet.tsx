@@ -9,7 +9,7 @@ import { usePlayBilling } from './PlayBilling'
 import { useRefreshAfterCheckout } from './PurchaseEntry'
 import { isFreePlayRelease } from './freePlay'
 import { createCheckoutClient, type CheckoutProduct } from './serviceCheckout'
-import { playOrderNote, OrderServiceError, validateCheckoutLaunch, type OrderServiceContext, type OrderView } from './serviceOrders'
+import { orderProductName, playOrderNote, OrderServiceError, validateCheckoutLaunch, type OrderServiceContext, type OrderView } from './serviceOrders'
 
 type View = { kind: 'purchase' | 'orders' } | { kind: 'detail'; id: string; fromOrders?: boolean }
 export function ServiceCheckout({ context, initialView, onClose, onChanged }: { context: OrderServiceContext; initialView: 'purchase' | 'orders'; onClose: () => void; onChanged?: () => void }) {
@@ -164,7 +164,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       <div ref={scroll} className="checkout-scroll scroll-quiet">
         <section className="checkout-status" data-status="cancelled">
           <span className="checkout-symbol"><WarningCircle weight="duotone" size={28} aria-hidden /></span>
-          <div><h3>{order.productSnapshot.name}</h3><p>{copy(
+          <div><h3>{orderProductName(order, zh)}</h3><p>{copy(
             `申请后，这笔订单的 ${order.productSnapshot.units} 邮资可能暂时无法使用。退款成功后将收回相应邮资。`,
             `The ${order.productSnapshot.units} postage units from this order may be held during review and will be removed if refunded.`
           )}</p></div>
@@ -198,7 +198,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       {view.kind === 'purchase' && client.hostedCheckoutAvailable && ready && !product && <div className="checkout-empty"><span className="checkout-symbol"><Stamp weight="duotone" size={28} aria-hidden /></span><h3>{copy('购买暂未开放','Purchasing is not available yet')}</h3><p>{copy('已有订单仍可在订单记录中查看。','Your existing orders remain available in order history.')}</p></div>}
       {view.kind === 'detail' && order && <>
         <section className="checkout-status" data-status={orderIndicator(order)} role="status"><OrderStatusIcon order={order} /><div><h3>{label(order)}</h3><p>{detailMessage(order)}</p></div></section>
-        <dl className="checkout-receipt"><div><dt>{copy('商品','Item')}</dt><dd>{order.productSnapshot.name}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div></dl>
+        <dl className="checkout-receipt"><div><dt>{copy('商品','Item')}</dt><dd>{orderProductName(order, zh)}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div></dl>
       </>}
       {view.kind === 'detail' && pendingElsewhere && <div className="checkout-error" role="status">
         {copy('另有一笔操作的结果还没有确认。', 'Another transaction still needs to be checked.')}

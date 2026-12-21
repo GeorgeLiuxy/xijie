@@ -1,4 +1,4 @@
-import {playColumns,verifyPlayCommerce} from './play-commerce.mjs'
+import {playColumns,verifyPlayCommerce,verifyPlayRecaptures} from './play-commerce.mjs'
 import {createHash} from 'node:crypto'
 import {verifyFinancialOperations} from './financial-operations.mjs'
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
@@ -39,13 +39,24 @@ export function verifyGiftCommerceFacts(f){
    if(!e||o.fulfillment_state!=='fulfilled'||!o.paid_at)fail();const issued=[...lots.values()].filter(l=>l.issuance_transaction_id===o.credit_transaction_id);if(issued.length!==1)fail();const {t,l}=credit({account_id:o.account_id,transaction_id:o.credit_transaction_id,lot_id:issued[0].id},'purchase_credit',o.id,'commerce-core-v1',q.product_snapshot.units);if(l.source!=='paid'||l.asset_type!==q.product_snapshot.assetType||l.asset_id!==q.product_snapshot.assetId||t.request_hash!==e.evidence_hash||attempts.get(e.payment_attempt_id)?.state!=='succeeded')fail()
   }else if(e||o.credit_transaction_id!=null||o.fulfillment_state!=='not_eligible'||o.paid_at!=null)fail();if((o.payment_state==='closed')!==(o.closed_at!=null))fail()}
  const {playByOrder,playRejects,report}=verifyPlayCommerce(f,{orders,quotes,attempts,refunds,paidByOrder,refundEvidence})
+ const recaptured=verifyPlayRecaptures(f)
+ for(const id of recaptured.ids)claimed.add(id)
+ const refundedOrders=new Set([...refunds.values()].filter(r=>r.state==='refunded').map(r=>r.order_id))
+ for(const line of f.entries){
+  if(line.recaptured_units==null)continue
+  const t=txs.get(line.transaction_id),lot=lots.get(line.lot_id)
+  if(t?.reason!=='gift_reversal'||line.direction!=='credit'||![0,line.units].includes(line.recaptured_units))fail()
+  if(!line.recaptured_units)continue
+  const order=orders.get(txs.get(lot?.issuance_transaction_id)?.source_id)
+  if(!order||!playByOrder.has(order.id)||lot.balance_units!==0||lot.account_id!==line.account_id||!refundedOrders.has(order.id))fail()
+ }
  for(const r of f.commerce_refund_reservations??[]){const refund=refunds.get(r.refund_id),l=lots.get(r.lot_id),o=refund&&orders.get(refund.order_id);if(!refund||!l||!o||l.account_id!==r.account_id||refund.account_id!==r.account_id||l.issuance_transaction_id!==o.credit_transaction_id||!positive(r.units)||!['held','released','captured'].includes(r.state))fail();if(r.state==='held')reservations.set(l.id,(reservations.get(l.id)??0)+r.units)}
  for(const r of refunds.values()){const o=orders.get(r.order_id),q=o&&quotes.get(o.quote_id),e=refundEvidence.get(r.id),rs=(f.commerce_refund_reservations??[]).filter(v=>v.refund_id===r.id);if(!o||!q||o.account_id!==r.account_id||o.payment_state!=='paid'||r.request_hash!==digest({orderId:o.id})||r.amount!==q.price_amount||r.currency!==q.currency||!['reserved','pending','refunded','failed','review'].includes(r.state))fail()
   if(r.provider_binding!=null&&!/^[a-f0-9]{64}$/.test(r.provider_binding)||Object.hasOwn(r,'provider_binding')&&['jeepay','hyperswitch'].includes(r.provider)&&r.provider_binding==null)fail();const paidAttempt=attempts.get(paidByOrder.get(o.id)?.payment_attempt_id);if(paidAttempt&&(paidAttempt.provider!==r.provider||(paidAttempt.provider_binding??null)!==(r.provider_binding??null)))fail()
   if(r.state==='review'){if(rs.length||r.failure_code!=='REFUND_REQUIRES_REVIEW'||e||r.debit_transaction_id!=null)fail();continue}
   if(r.state==='failed'&&r.failure_code==='OPERATOR_REFUND_REJECTED'){if(rs.length||e||r.debit_transaction_id!=null||!(f.commerce_operator_commands??[]).some(c=>c.account_id===r.account_id&&c.resource_id===r.id&&c.kind==='refund'&&c.action==='refund_reject'&&c.state==='succeeded'&&c.result_code==='REFUND_REVIEW_REJECTED'))fail();continue}
   const shortfall=r.state==='refunded'?(playByOrder.get(o.id)?.shortfall_units??0):0
-  if(!rs.length||rs.reduce((n,v)=>n+v.units,0)!==q.product_snapshot.units-shortfall||rs.some(v=>v.state!==(r.state==='refunded'?'captured':r.state==='failed'?'released':'held')))fail()
+  if(!rs.length||rs.reduce((n,v)=>n+v.units,0)+(recaptured.totals.get(r.id)??0)!==q.product_snapshot.units-shortfall||rs.some(v=>v.state!==(r.state==='refunded'?'captured':r.state==='failed'?'released':'held')))fail()
   if(playRejects.has(r.id))continue
   if(r.state==='refunded'){const t=txs.get(r.debit_transaction_id),es=t&&byEntries.get(t.id);if(!e||e.outcome!=='refunded'||!t||t.reason!=='purchase_refund'||t.account_id!==r.account_id||t.source_id!==r.id||t.original_transaction_id!==o.credit_transaction_id||t.request_hash!==e.evidence_hash||!es||es.length!==rs.length||es.some(v=>v.direction!=='debit'||!rs.some(x=>x.lot_id===v.lot_id&&x.units===v.units))||claimed.has(t.id))fail();claimed.add(t.id)}else if(r.debit_transaction_id!=null||r.state==='failed'&&e?.outcome!=='refund_failed'||['reserved','pending'].includes(r.state)&&e)fail()
  }

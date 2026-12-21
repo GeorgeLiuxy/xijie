@@ -44,7 +44,7 @@
 | [登录会话](../frontend/src/auth/useIdentitySession.ts) · [开关模板](../deploy/production/social-login.env.example) | 已有 Logto 与原生回流逻辑，模板默认关闭 Google 和原生回流 | 真实 OAuth、域名和 Play 签名证书验证。先跑通无手机号的新用户登录、重验与删除 |
 | [文字回复](../backend/services/conversations/src/provider.ts) · [世界行动](../backend/services/conversations/src/world-action-provider.ts) | 当前限制模型主机，相关记忆任务也有独立校验 | 先接经确认的文字模型适配器，逐项核对实际开放的调用方、告知、审计和预算。禁止仅替换地址或放开任意主机 |
 | [钱包](../frontend/src/gifts/AssetWallet.tsx) · [购买服务](../frontend/src/commerce/playPayments.ts) · [收银台](../frontend/src/commerce/ServiceCheckoutSheet.tsx) | 复用原钱包、订单、退款入口，按商店本地价格展示。原生端隔离网页支付，支持补交、查单及异常进度 | 在测试轨道实测跨端恢复、取消、退款及再次购买 |
-| [支付服务](../backend/services/gifts/src/play-store.ts) · [共用入账事务](../backend/services/gifts/src/commerce-settlement.ts) · [数据库](../backend/services/gifts/db/009_play_payments.sql) | 已实现凭证加密收件、双重查单、原账本入账、消费确认、通知、退款冲正、补偿及留存 | 用许可测试订单核对商店、钱包和账本，演练故障停购 |
+| [支付服务](../backend/services/gifts/src/play-store.ts) · [共用入账事务](../backend/services/gifts/src/commerce-settlement.ts) · [支付表](../backend/services/gifts/db/009_play_payments.sql) · [留存迁移](../backend/services/gifts/db/010_play_retention.sql) | 已实现凭证加密收件、双重查单、原账本入账、消费确认、通知、退款冲正、补偿及留存 | 用许可测试订单核对商店、钱包和账本，演练故障停购 |
 | [运营台与对账](../backend/services/gifts/PLAY-ADMIN.md) | 本地受限运营台支持分权查单、审批、异常复核与审计。命令行支持规范化销售明细比对 | 部署独立操作员身份和告警，核对平台实报、拒付及银行回单 |
 
 ## 四、按批实施
@@ -95,7 +95,7 @@ P0、P1 的本地验证和支付入口隔离可以并行。P1 先以免费邀请
 
 ### 联调部署与停购
 
-1. 为测试和实付分别准备数据库、凭据与密钥。在 Gifts 目录构建后按原迁移流程执行 `node dist/migrate.js`，核对已应用 [009](../backend/services/gifts/db/009_play_payments.sql)。即使不开通支付，订单查询等代码也依赖新表。首次启动会绑定环境、包名与加密密钥指纹，禁止混库或直接换钥。脱敏灾备副本禁止执行交易。
+1. 为测试和实付分别准备数据库、凭据与密钥。在 Gifts 目录构建，备份并暂停写入，执行 `node dist/migrate.js`，核对已应用 [009](../backend/services/gifts/db/009_play_payments.sql) 和 [010](../backend/services/gifts/db/010_play_retention.sql)，再统一升级 API 和工作进程。发现已退款批次仍有余额时，010 会中止，须先核对订单、投递冲正和流水。即使不开通支付，订单查询等代码也依赖新表。首次启动会绑定环境、包名与加密密钥指纹，禁止混库或直接换钥。脱敏灾备副本禁止执行交易。
 2. 以 [Gifts 环境模板](../backend/services/gifts/.env.example) 配置私有文件。下列缩写均加 `GIFTS_GOOGLE_PLAY_` 前缀。设置 `CATALOG_ENABLED=true`，确认包名、商品 ID 与唯一购买选项。按批准的含税新加坡元价格填入整数分 `PRICE_MINOR`。保持 `GIFTS_COMMERCE_ENABLED=false`。另须明确 `GIFTS_FINANCIAL_RETENTION_POLICY_VERSION` 和 `GIFTS_FINANCIAL_RETENTION_DAYS`。
 3. `SERVICE_ACCOUNT_FILE` 指向专用 Publisher 服务账号 JSON，`ENCRYPTION_KEY_FILE` 指向独立、安全随机生成的 32 字节密钥文件，内容为 64 个十六进制字符。使用私有绝对路径，限制文件权限，密钥和数据库分开备份。配置 `PUSH_EMAIL` 为推送服务账号，`PUSH_AUDIENCE` 与订阅中 HTTPS 受众完全一致，`SUBSCRIPTION` 使用完整的 `projects/…/subscriptions/…`。回调路径见上表。
 4. 测试环境先设 `VERIFICATION_MODE=test`、`PAYMENTS_ENABLED=true`、`PURCHASES_ENABLED=false`、`LIVE_APPROVED=false`。在[运行配置](../deploy/production/runtime.json.example)启用 `gifts-settlement-worker`，与 API 共用同一份私有 Gifts 配置。执行[部署预检](../deploy/production/README.md)，启动后核对心跳、首轮撤销扫描、推送测试及运营台。仅在确认 Play 设备账号属于许可测试名单后，把对应西界账号 UUID 以逗号分隔填入 `TEST_ACCOUNTS`，再开启 `PURCHASES_ENABLED`。两个名单分别核对。

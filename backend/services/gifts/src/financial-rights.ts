@@ -18,11 +18,45 @@ export async function assertSettledFinancialState(db:PoolClient,account:string){
  if((await db.query("SELECT 1 FROM commerce_payment_attempts WHERE account_id=$1 AND state IN('preparing','pending') UNION ALL SELECT 1 FROM commerce_refunds WHERE account_id=$1 AND state IN('reserved','pending','review') LIMIT 1",[account])).rowCount)throw new GiftsError(409,'FINANCIAL_RECONCILIATION_REQUIRED')
 }
 const retention=(r:any):FinancialRetention=>({status:'retained',archiveId:r.id,policyVersion:r.policy_version,retainUntil:r.retain_until.toISOString()})
-export async function financialRetentionPlan(db:PoolClient,account:string,request:string,policy?:FinancialRetentionPolicy):Promise<FinancialRetention>{
+export async function financialRetentionPlan(db:PoolClient,account:string,request:string,policy?:FinancialRetentionPolicy,phase:'preflight'|'erase'='preflight'):Promise<FinancialRetention>{
+ // The caller holds the account gate. RTDN and the voided-purchase scanner
+ // lock only the purchase, so also fence their wake-ups before checking it.
+ await db.query('SELECT id FROM play_purchases WHERE account_id=$1 ORDER BY id FOR UPDATE',[account])
  await assertSettledFinancialState(db,account)
- const old=(await db.query('SELECT id,request_id,policy_version,retain_until,recovery_blocked FROM financial_retention_records WHERE account_id=$1',[account])).rows[0]
- if(old){if(old.recovery_blocked)throw new GiftsError(409,'RESTORE_REVIEW_REQUIRED');if(old.request_id!==request)throw new GiftsError(409,'IDEMPOTENCY_CONFLICT');return retention(old)}
- if(!(await db.query("SELECT 1 FROM commerce_verified_evidence WHERE account_id=$1 AND outcome='paid' LIMIT 1",[account])).rowCount)return{status:'none'}
+ const old=(await db.query('SELECT id,request_id,policy_version,retain_until,recovery_blocked,payload_hash FROM financial_retention_records WHERE account_id=$1 FOR UPDATE',[account])).rows[0]
+ if(old){
+   if(old.recovery_blocked)throw new GiftsError(409,'RESTORE_REVIEW_REQUIRED')
+   if(old.request_id!==request)throw new GiftsError(409,'IDEMPOTENCY_CONFLICT')
+   // Never overwrite a pre-010 archive or destroy the only copy of a later refund.
+   if(old.payload_hash!==financialSnapshotDigest(await financialSnapshot(db,account)))
+     throw new GiftsError(409,'FINANCIAL_RECONCILIATION_REQUIRED')
+   return retention(old)
+ }
+ const paid=await db.query("SELECT DISTINCT provider FROM commerce_verified_evidence WHERE account_id=$1 AND outcome='paid'",[account])
+ if(!paid.rowCount)return{status:'none'}
+ if(paid.rows.some(r=>r.provider==='google-play')){
+   if(!(await db.query("SELECT 1 FROM play_environment WHERE singleton AND NOT recovery_blocked")).rowCount)
+     throw new GiftsError(409,'RESTORE_REVIEW_REQUIRED')
+   // A platform refund may settle while Identity is erasing other domains.
+   // Pin only the metadata now and snapshot under the final deletion lock.
+   if(policy)await db.query(`UPDATE play_accounts SET archive_id=$2,retention_request_id=$3,
+       retention_policy_version=$4,retention_days=$5,retention_started_at=clock_timestamp()
+     WHERE account_id=$1 AND archive_id IS NULL`,[account,randomUUID(),request,policy.version,policy.days])
+   const plan=(await db.query(`SELECT archive_id AS id,retention_request_id AS request_id,
+       retention_policy_version AS policy_version,retention_days,retention_started_at,
+       retention_started_at+retention_days*interval '24 hours' AS retain_until
+     FROM play_accounts WHERE account_id=$1 FOR UPDATE`,[account])).rows[0]
+   if(!plan?.id)throw new GiftsError(409,'FINANCIAL_RETENTION_POLICY_REQUIRED')
+   if(plan.request_id!==request)throw new GiftsError(409,'IDEMPOTENCY_CONFLICT')
+   if(phase==='erase'){
+     const payload=await financialSnapshot(db,account)
+     await db.query(`INSERT INTO financial_retention_records(
+       id,account_id,request_id,policy_version,retention_days,created_at,retain_until,payload,payload_hash)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,[plan.id,account,request,plan.policy_version,plan.retention_days,
+       plan.retention_started_at,plan.retain_until,payload,financialSnapshotDigest(payload)])
+   }
+   return retention(plan)
+ }
  if(!policy)throw new GiftsError(409,'FINANCIAL_RETENTION_POLICY_REQUIRED')
  const payload=await financialSnapshot(db,account)
  const row=(await db.query("INSERT INTO financial_retention_records(id,account_id,request_id,policy_version,retention_days,retain_until,payload,payload_hash) VALUES($1,$2,$3,$4,$5,clock_timestamp()+$5::integer*interval '1 day',$6,$7) RETURNING id,request_id,policy_version,retain_until",[randomUUID(),account,request,policy.version,policy.days,payload,financialSnapshotDigest(payload)])).rows[0]

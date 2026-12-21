@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { createOrdersClient, type OrderServiceContext } from './serviceOrders'
 import { lookupPlayPrice, type StorePrice } from './playCatalog'
@@ -28,7 +28,7 @@ export function PlayPostage({ context, onOrder }: { context: OrderServiceContext
   const zh = isZh(useI18n().lang)
   const { client: billing, state } = usePlayBilling()
   const launch = useRef<AbortController | null>(null)
-  useEffect(() => () => launch.current?.abort(), [billing])
+  useLayoutEffect(() => () => launch.current?.abort(), [billing])
   const [retry, setRetry] = useState(0)
   const [price, setPrice] = useState<StorePrice | 'loading' | 'error' | null>('loading')
   const latest = useRef(context)

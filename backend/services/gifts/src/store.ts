@@ -4,6 +4,7 @@ import type { ContextProvider } from './dependencies.js';
 import { giftCatalog } from './catalog.js';
 import { GiftsError, missing, invalid, hash, dto, permitted, voucherEligible, displayable, type Account, type SendInput, type DeliveryRow, type GiftDefinition } from './contracts.js';
 import type {FinancialRetentionPolicy} from './financial-rights.js';
+import {recapturePlayReturns} from './play-ledger.js';
 export type Job = {
     id: string;
     account_id: string;
@@ -44,7 +45,7 @@ export class GiftsStore {
         await this.dependencies.person(account, personId); const wallet = await this.wallet(account); return (await this.pool.query('SELECT snapshot FROM gift_catalog_items ORDER BY id')).rows.map(r => { const g = r.snapshot as GiftDefinition, sendable = g.available && g.audience.includes('person') && ['keepsake', 'prop'].includes(g.effect); return { ...g, unitPostage: g.cost, acceptsVoucher: voucherEligible(g), availableSources: sendable ? ['trial', ...(wallet.balances.some((b: any) => b.assetType === 'inventory' && b.assetId === g.id && b.availableUnits > 0) ? ['inventory'] : []), ...(voucherEligible(g) && wallet.balances.some((b: any) => b.assetType === 'voucher' && b.assetId === 'return-stamp' && b.availableUnits > 0) ? ['voucher'] : [])] : [], ...(!sendable ? { unavailableReason: 'GIFT_UNAVAILABLE' } : {}) }; }); }
     async wallet(account: string) { await this.authority(account); const result = await this.pool.query(`SELECT g.version,clock_timestamp() AS now,COALESCE((SELECT jsonb_agg(x) FROM(SELECT asset_type AS "assetType",asset_id AS "assetId",source,sum(balance_units-reserved_units)::int AS "availableUnits",min(expires_at) AS "nearestExpiryAt" FROM asset_lots WHERE account_id=$1 AND(expires_at IS NULL OR expires_at>statement_timestamp()) GROUP BY asset_type,asset_id,source ORDER BY asset_type,asset_id,source)x),'[]'::jsonb) AS balances FROM gifts_account_write_gates g WHERE account_id=$1 AND erased_at IS NULL`, [account]); if (!result.rows[0])
         return { version: 1, asOf: new Date().toISOString(), balances: [] }; const r = result.rows[0]; return { version: r.version, asOf: r.now.toISOString(), balances: r.balances }; }
-    async ledger(account: string, limit: number, before?: string) { await this.authority(account); return (await this.pool.query(`SELECT t.id AS "transactionId",t.reason,t.source_id AS "sourceId",t.created_at AS "createdAt",t.policy_version AS "policyVersion",t.original_transaction_id AS "originalTransactionId",COALESCE((SELECT jsonb_agg(jsonb_build_object('assetType',l.asset_type,'assetId',l.asset_id,'source',l.source,'direction',e.direction,'units',e.units,'lotId',e.lot_id) ORDER BY e.line_no) FROM ledger_entries e JOIN asset_lots l ON(l.account_id,l.id)=(e.account_id,e.lot_id) WHERE e.account_id=t.account_id AND e.transaction_id=t.id),'[]'::jsonb) AS entries FROM ledger_transactions t JOIN gifts_account_write_gates g ON g.account_id=t.account_id WHERE t.account_id=$1 AND g.erased_at IS NULL AND($2::uuid IS NULL OR(t.created_at,t.id)<(SELECT created_at,id FROM ledger_transactions WHERE account_id=$1 AND id=$2)) ORDER BY t.created_at DESC,t.id DESC LIMIT $3`, [account, before ?? null, limit])).rows; }
+    async ledger(account: string, limit: number, before?: string) { await this.authority(account); return (await this.pool.query(`SELECT t.id AS "transactionId",t.reason,t.source_id AS "sourceId",t.created_at AS "createdAt",t.policy_version AS "policyVersion",t.original_transaction_id AS "originalTransactionId",COALESCE((SELECT jsonb_agg(jsonb_build_object('assetType',l.asset_type,'assetId',l.asset_id,'source',l.source,'direction',e.direction,'units',e.units,'lotId',e.lot_id) || CASE WHEN e.recaptured_units IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('recapturedUnits',e.recaptured_units) END ORDER BY e.line_no) FROM ledger_entries e JOIN asset_lots l ON(l.account_id,l.id)=(e.account_id,e.lot_id) WHERE e.account_id=t.account_id AND e.transaction_id=t.id),'[]'::jsonb) AS entries FROM ledger_transactions t JOIN gifts_account_write_gates g ON g.account_id=t.account_id WHERE t.account_id=$1 AND g.erased_at IS NULL AND($2::uuid IS NULL OR(t.created_at,t.id)<(SELECT created_at,id FROM ledger_transactions WHERE account_id=$1 AND id=$2)) ORDER BY t.created_at DESC,t.id DESC LIMIT $3`, [account, before ?? null, limit])).rows; }
     async list(account: string, limit: number, filter: {
         personId?: string;
         status?: string;
@@ -122,11 +123,16 @@ export class GiftsStore {
             const entries = (await db.query('SELECT * FROM ledger_entries WHERE account_id=$1 AND transaction_id=$2 ORDER BY line_no', [job.account_id, r.debit_transaction_id])).rows;
             for (const e of entries) {
                 await db.query('UPDATE asset_lots SET balance_units=balance_units+$3,updated_at=clock_timestamp() WHERE account_id=$1 AND id=$2', [job.account_id, e.lot_id, e.units]);
-                await db.query("INSERT INTO ledger_entries(account_id,transaction_id,line_no,lot_id,direction,units) VALUES($1,$2,$3,$4,'credit',$5)", [job.account_id, reversal, e.line_no, e.lot_id, e.units]);
+                await db.query(`INSERT INTO ledger_entries(account_id,transaction_id,line_no,lot_id,direction,units,recaptured_units)
+                    VALUES($1,$2,$3,$4,'credit',$5,CASE WHEN EXISTS (
+                      SELECT 1 FROM asset_lots l JOIN commerce_orders o ON o.credit_transaction_id=l.issuance_transaction_id
+                      JOIN play_purchases p ON p.order_id=o.id WHERE l.id=$4 AND p.shortfall_units>0
+                    ) THEN $5::integer ELSE 0 END)`, [job.account_id, reversal, e.line_no, e.lot_id, e.units]);
             }
-            await this.audit(db, job.account_id);
             const walletVersion=await this.bump(db, job.account_id);
             await this.event(db, job.account_id, 'AssetLedgerCommitted.v1', reversal, 1, {transactionId:reversal,walletVersion,reason:'gift_reversal',sourceId:'gift_reversal:'+r.id});
+            await recapturePlayReturns(db, this, job.account_id, reversal);
+            await this.audit(db, job.account_id);
         }
         const changed = (await db.query("UPDATE gift_deliveries SET status=$3,arrived_at=CASE WHEN $3='arrived' THEN clock_timestamp() ELSE NULL END,failed_at=CASE WHEN $3='delivery_failed' THEN clock_timestamp() ELSE NULL END,updated_at=clock_timestamp(),version=version+1,reversal_transaction_id=$4,failure_code=CASE WHEN $3='delivery_failed' THEN $5 ELSE NULL END WHERE account_id=$1 AND id=$2 AND status='in_transit' RETURNING *", [job.account_id, r.id, failed ? 'delivery_failed' : 'arrived', reversal, reason])).rows[0];
         await this.projectJob(db, changed);

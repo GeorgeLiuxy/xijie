@@ -86,10 +86,13 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
       {service ? serviceUsage.map(item => {
         const names = item.receipt?.lines.map(line => zh ? line.snapshot.name : line.snapshot.en).join(zh ? '、' : ', ') ?? (zh ? '历史赠礼' : 'Past gift')
         const asset = item.assetType === 'voucher' ? (zh ? '赠礼券' : 'Voucher') : item.assetType === 'inventory' ? (zh ? '库存' : 'Items') : (zh ? '邮资' : 'Postage')
-        const amount = `${asset} ${item.units < 0 ? '−' : '+'}${Math.abs(item.units)}`
+        const change = item.units === null ? '—' : item.units === 0 ? '0' : `${item.units < 0 ? '−' : '+'}${Math.abs(item.units)}`
+        const note = item.units === null ? zh ? '未送达' : 'Not delivered'
+          : item.recapturedUnits > 0 ? item.returned ? zh ? '部分退回' : 'Partially returned' : zh ? '已随退款收回' : 'Removed after refund'
+          : item.returned ? zh ? '退回' : 'Returned' : ''
         return <div key={item.id} className="asset-row">
-          <span className="asset-row-copy"><b>{names}{item.returned ? zh ? ' · 退回' : ' · Returned' : ''}</b><small>{item.receipt ? item.receipt.target.name + ' · ' : ''}{new Date(item.createdAt).toLocaleDateString(lang)}</small></span>
-          <span className="asset-quantity">{amount}</span>
+          <span className="asset-row-copy"><b>{names}{note && ' · ' + note}</b><small>{item.receipt ? item.receipt.target.name + ' · ' : ''}{new Date(item.createdAt).toLocaleDateString(lang)}</small></span>
+          <span className="asset-quantity">{asset} {change}</span>
         </div>
       }) : usage.map(receipt => {
         const names = receipt.lines.map(line => zh ? line.snapshot.name : line.snapshot.en).join(zh ? '、' : ', ')

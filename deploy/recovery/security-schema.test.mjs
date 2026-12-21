@@ -22,7 +22,10 @@ for (const { domain } of SOURCE_SPECS.filter(s => s.domain !== 'logto')) {
     const runtime = {
       async query(_, sql) {
         if (!sql.includes('FROM pg_class c JOIN pg_namespace')) return []
-        return [...names].map(name => ({ schema:'public', name, kind:'r', pk:[], columns:[], foreignKeys:[] }))
+        return [...names].map(name => ({
+          schema:'public', name, kind:'r',
+          pk:name==='person_keepsakes'?['account_id']:[], columns:[], foreignKeys:[],
+        }))
       },
     }
     const snapshot = await captureSecurityReplay(runtime, { domain })

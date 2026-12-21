@@ -5,7 +5,7 @@ from unittest import TestCase, main
 from zipfile import ZipFile
 
 from native_auth_package_checks import (bundle_page_size, native_library_inventory, release_google_audience,
-                                       verify_google_picker, verify_release_web_profile, verify_no_advertising_id)
+                                       verify_google_picker, verify_release_web_profile, verify_release_push, verify_no_advertising_id)
 
 
 CLIENT = '1000-public_client.apps.googleusercontent.com'
@@ -29,6 +29,13 @@ def picker(client):
 
 
 class ReleaseProfile(TestCase):
+    def test_play_upload_requires_verified_push_even_when_billing_is_present(self):
+        with self.assertRaisesRegex(AssertionError, 'require FCM'):
+            verify_release_push(play=True, signed=True, push=False)
+        verify_release_push(play=True, signed=True, push=True)
+        verify_release_push(play=True, signed=False, push=False)
+        verify_release_push(play=False, signed=True, push=False)
+
     def test_play_alignment_is_read_from_the_native_libraries_setting(self):
         def config(page):
             # BundleConfig -> Optimizations -> UncompressNativeLibraries

@@ -11,6 +11,7 @@ param(
     [string]$Jdk = $env:JAVA_HOME
 )
 $ErrorActionPreference = 'Stop'
+if ($Play -and -not $Push) { throw 'Signing a Play release requires -Push and a verified FCM build.' }
 if (-not $IsWindows) { throw 'The local upload key is bound to the current Windows user.' }
 if (-not $Jdk -or -not (Test-Path -LiteralPath "$Jdk/bin/keytool.exe" -PathType Leaf)) { throw 'Pass -Jdk with the trusted JDK 21 installation.' }
 $local = [Environment]::GetFolderPath('LocalApplicationData')

@@ -2,6 +2,7 @@ package app.elysium.figma.dev;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import com.android.billingclient.api.*;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -10,6 +11,7 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.net.URI;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -21,14 +23,31 @@ import java.util.Map;
 public final class PlayCatalogPlugin extends Plugin {
     private static final String PRODUCT = "postage_40";
     private static final String UNAVAILABLE = "PLAY_UNAVAILABLE";
+    private static final String NOT_LAUNCHED = "PLAY_LAUNCH_UNAVAILABLE";
     private final Handler main = new Handler(Looper.getMainLooper());
     // Mutated only on the main looper. Each SDK callback checks its original call.
     private final Map<PluginCall, Runnable> deadlines = new LinkedHashMap<>();
     private final Map<PluginCall, Runnable> waiting = new LinkedHashMap<>();
     private PluginCall flow;
+    private final PlayLaunchPermit<BillingFlowParams> permit = new PlayLaunchPermit<>();
+    private final Runnable forgetQuote = permit::clear;
     private boolean launched;
     private BillingClient client;
     private boolean destroyed, connecting;
+
+    // Compare the same first-party session before and after the asynchronous
+    // Play query. No cookie or digest crosses the WebView bridge.
+    private byte[] currentSession() {
+        try {
+            String origin = OfflineHomeScope.origin(getBridge().getConfig().getServerUrl(), false, true);
+            return OfflineHomeScope.digest(origin, OfflineHomePlugin.cookie(origin));
+        } catch (Exception unavailable) { return null; }
+    }
+
+    private void clearQuote() {
+        main.removeCallbacks(forgetQuote);
+        permit.clear();
+    }
 
     private boolean firstParty() {
         try {
@@ -121,24 +140,47 @@ public final class PlayCatalogPlugin extends Plugin {
     }
 
     @PluginMethod public void lookup(PluginCall call) {
-        main.post(() -> { if (validate(call, 1)) withClient(call, () -> details(call, false)); });
+        main.post(() -> { if (validate(call, 1)) withClient(call, () -> details(call, null, false)); });
+    }
+
+    @PluginMethod public void prepare(PluginCall call) {
+        purchase(call, true);
     }
 
     @PluginMethod public void buy(PluginCall call) {
+        purchase(call, false);
+    }
+
+    private void purchase(PluginCall call, boolean prepare) {
         main.post(() -> {
-            if (!validate(call, 3)) return;
+            boolean confirm = !prepare && call.getData().has("launchId");
+            if (!validate(call, confirm ? 4 : 3)) return;
             if (flow != null) { call.reject("Purchase in progress", "PLAY_IN_PROGRESS"); return; }
             if (!call.getString("obfuscatedAccountId", "").matches("[A-Za-z0-9_-]{22,64}")
                 || !call.getString("priceMicros", "").matches("[1-9][0-9]{0,15}")) {
                 call.reject("Invalid purchase request", UNAVAILABLE);
                 return;
             }
+            byte[] session = currentSession();
+            if (session == null) { call.reject("Session unavailable", NOT_LAUNCHED); return; }
+            if (confirm) {
+                BillingFlowParams params = permit.take(call.getString("launchId"), call.getString("obfuscatedAccountId"),
+                    call.getString("priceMicros"), session, SystemClock.elapsedRealtime());
+                if (params == null) { call.reject("Quote expired", NOT_LAUNCHED); return; }
+                clearQuote();
+                flow = call;
+                deadline(call, 15000);
+                run(call, () -> launch(call, params));
+                return;
+            }
+            clearQuote();
             flow = call;
-            withClient(call, () -> details(call, true));
+            // Older WebViews use buy without a launch ID and still require a fresh price.
+            withClient(call, () -> details(call, session, prepare));
         });
     }
 
-    private void details(PluginCall call, boolean buy) {
+    private void details(PluginCall call, byte[] session, boolean prepare) {
         QueryProductDetailsParams.Product product = QueryProductDetailsParams.Product.newBuilder()
             .setProductType(BillingClient.ProductType.INAPP).setProductId(PRODUCT).build();
         QueryProductDetailsParams request = QueryProductDetailsParams.newBuilder()
@@ -162,7 +204,7 @@ public final class PlayCatalogPlugin extends Plugin {
                     return;
                 }
                 String micros = Long.toString(offer.getPriceAmountMicros());
-                if (!buy) {
+                if (session == null) {
                     JSObject price = new JSObject();
                     price.put("productId", PRODUCT);
                     price.put("currency", offer.getPriceCurrencyCode());
@@ -175,19 +217,39 @@ public final class PlayCatalogPlugin extends Plugin {
                     finish(call, null, "PLAY_PRICE_CHANGED");
                     return;
                 }
-                if (!getActivity().hasWindowFocus()) { finish(call, null, UNAVAILABLE); return; }
+                byte[] current = currentSession();
+                if (!getActivity().hasWindowFocus() || current == null || !MessageDigest.isEqual(session, current)) {
+                    finish(call, null, NOT_LAUNCHED);
+                    return;
+                }
                 BillingFlowParams.ProductDetailsParams.Builder detail = BillingFlowParams.ProductDetailsParams.newBuilder()
                     .setProductDetails(item);
                 if (offer.getOfferToken() != null && !offer.getOfferToken().isEmpty()) detail.setOfferToken(offer.getOfferToken());
                 BillingFlowParams params = BillingFlowParams.newBuilder()
                     .setProductDetailsParamsList(Collections.singletonList(detail.build()))
                     .setObfuscatedAccountId(call.getString("obfuscatedAccountId")).build();
-                deadline(call, 180000);
-                launched = true;
-                BillingResult launch = client.launchBillingFlow(getActivity(), params);
-                if (launch.getResponseCode() != BillingClient.BillingResponseCode.OK) updated(launch, null);
+                if (prepare) {
+                    // The caller must still own a mounted sheet in the same session
+                    // after this asynchronous quote. Preparing never opens Play.
+                    String id = permit.issue(params, call.getString("obfuscatedAccountId"), micros, session, SystemClock.elapsedRealtime());
+                    main.postDelayed(forgetQuote, PlayLaunchPermit.LIFETIME_MS);
+                    JSObject resultData = new JSObject();
+                    resultData.put("launchId", id);
+                    finish(call, resultData, null);
+                } else launch(call, params);
             });
         }));
+    }
+
+    private void launch(PluginCall call, BillingFlowParams params) {
+        if (client == null || !firstParty() || !getActivity().hasWindowFocus()) {
+            finish(call, null, NOT_LAUNCHED);
+            return;
+        }
+        deadline(call, 180000);
+        launched = true;
+        BillingResult launch = client.launchBillingFlow(getActivity(), params);
+        if (launch.getResponseCode() != BillingClient.BillingResponseCode.OK) updated(launch, null);
     }
 
     private JSObject receipts(List<Purchase> purchases, String expected) {
@@ -234,12 +296,21 @@ public final class PlayCatalogPlugin extends Plugin {
                 .setProductType(BillingClient.ProductType.INAPP).build(), (response, purchases) -> main.post(() -> {
                 if (!deadlines.containsKey(call)) return;
                 run(call, () -> {
-                    if (response.getResponseCode() == BillingClient.BillingResponseCode.OK)
-                        finish(call, receipts(purchases, null), null);
-                    else finish(call, null, UNAVAILABLE);
+                    if (response.getResponseCode() == BillingClient.BillingResponseCode.OK) {
+                        JSObject owned = receipts(purchases, null);
+                        owned.put("preparePurchase", true);
+                        finish(call, owned, null);
+                    } else finish(call, null, UNAVAILABLE);
                 });
             })));
         });
+    }
+
+    @Override protected void handleOnPause() {
+        // Play itself pauses the Activity. Keep its launched flow recoverable.
+        clearQuote();
+        if (flow != null && !launched) finish(flow, null, NOT_LAUNCHED);
+        super.handleOnPause();
     }
 
     @Override protected void handleOnResume() {
@@ -249,6 +320,7 @@ public final class PlayCatalogPlugin extends Plugin {
 
     @Override protected void handleOnDestroy() {
         destroyed = true;
+        clearQuote();
         for (PluginCall call : new ArrayList<>(deadlines.keySet())) finish(call, null, UNAVAILABLE);
         disconnect();
         super.handleOnDestroy();

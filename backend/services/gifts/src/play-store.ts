@@ -1,3 +1,4 @@
+import { playHealthError } from "./play-health.js"
 import {
   createCipheriv,
   createDecipheriv,
@@ -29,6 +30,7 @@ type Action = {
   id: string
   purchaseId: string
   expectedRequestedAt?: string | null
+  expectedShortfall?: number
   action: "retry" | "refund" | "resolve" | "reject" | "clear_review"
   reviewer: string
   reasonCode: string
@@ -40,8 +42,19 @@ const unavailable = () => new GiftsError(503, "GOOGLE_PLAY_UNAVAILABLE")
 const digest = (value: object) => hash(JSON.stringify(value))
 const stale = () => new GiftsError(409, "PLAY_STATE_CHANGED")
 const fingerprint = (pkg: string, token: string) => hash(pkg + "\0" + token)
+// Reconciliation closes the case without changing the financial outcome.
+// A new notification, lease or outstanding refund must still block checkout.
+const resolvedReview = `(p.status='review' AND p.account_id=$1 AND p.erased_at IS NULL
+  AND p.last_error IN ('REFUND_SHORTFALL','CHARGEBACK','PARTIAL_REFUND')
+  AND p.review_resolution IS NOT NULL AND p.review_action_id IS NULL
+  AND p.next_at IS NULL AND p.lease_id IS NULL AND NOT p.dirty
+  AND EXISTS (SELECT 1 FROM play_actions a WHERE a.purchase_id=p.id
+    AND a.action='resolve' AND a.reason_code=p.review_resolution)
+  AND NOT EXISTS (SELECT 1 FROM commerce_refunds r WHERE r.order_id=p.order_id
+    AND r.state IN ('reserved','pending','review'))) AS review_resolved`
 const current = (r: Row) => ({
   status: r.status,
+  ...(r.review_resolved === true ? { reviewResolved: true } : {}),
   ...(r.intent_id ? { intentId: r.intent_id } : {}),
   purchaseId: r.id,
   ...(r.order_id ? { orderId: r.order_id } : {}),
@@ -95,7 +108,7 @@ export class PlayStore {
       return false
     return !!(
       await db.query(`SELECT 1 FROM play_scan s CROSS JOIN play_environment e WHERE NOT e.recovery_blocked
-    AND s.worker_at>clock_timestamp()-interval '90 seconds' AND s.last_error IS NULL`)
+    AND (${playHealthError}) IS NULL`)
     ).rowCount
   }
   private async tx<T,>(work: (db: PoolClient) => Promise<T>) {
@@ -191,7 +204,8 @@ export class PlayStore {
   ) {
     const r = (
       await db.query(
-        `SELECT i.product_id,i.price_minor,a.binding,p.id,p.order_id,p.status FROM play_intents i JOIN play_accounts a ON a.account_id=i.account_id
+        `SELECT i.product_id,i.price_minor,a.binding,p.id,p.order_id,p.status,${resolvedReview}
+    FROM play_intents i JOIN play_accounts a ON a.account_id=i.account_id
     LEFT JOIN play_purchases p ON p.intent_id=i.id WHERE i.account_id=$1 AND i.id=$2`,
         [account, id],
       )
@@ -203,9 +217,7 @@ export class PlayStore {
       amount: r.price_minor,
       currency: "SGD",
       obfuscatedAccountId: r.binding,
-      status: r.status ?? "created",
-      ...(r.id ? { purchaseId: r.id } : {}),
-      ...(r.order_id ? { orderId: r.order_id } : {}),
+      ...(r.id ? current(r) : { status: "created" }),
     }
   }
   private async receive(
@@ -225,6 +237,7 @@ export class PlayStore {
       await db.query(
         `INSERT INTO play_purchases AS p(id,fingerprint,encrypted_token,mode,package_name,product_id,void_hint)
     VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(fingerprint) DO UPDATE SET
+    review_resolution=CASE WHEN p.erased_at IS NULL AND EXCLUDED.void_hint='chargeback' AND p.void_hint IS DISTINCT FROM 'chargeback' THEN NULL ELSE p.review_resolution END,
     void_hint=CASE WHEN p.erased_at IS NOT NULL OR p.void_hint='chargeback' THEN p.void_hint WHEN EXCLUDED.void_hint='chargeback' THEN 'chargeback' WHEN p.status='refunded' THEN p.void_hint WHEN p.void_hint='partial' THEN 'partial' ELSE coalesce(EXCLUDED.void_hint,p.void_hint) END,
     next_at=CASE WHEN $8 AND p.erased_at IS NULL AND (p.status<>'refunded' OR EXCLUDED.void_hint='chargeback') THEN clock_timestamp() ELSE p.next_at END,
     dirty=p.dirty OR ($8 AND p.lease_id IS NOT NULL) RETURNING *`,
@@ -269,7 +282,7 @@ export class PlayStore {
         "INSERT INTO play_commands(account_id,acceptance_key,request_hash,intent_id,purchase_id) VALUES($1,$2,$3,$4,$5)",
         [account, key, fp, intent, r.id],
       )
-      return current(r)
+      return r.status === "review" ? this.readPurchase(account, r.id, db) : current(r)
     })
   }
   async readPurchase(
@@ -279,7 +292,7 @@ export class PlayStore {
   ) {
     const row = (
       await db.query(
-        `SELECT p.id,p.account_id,p.status,p.order_id,p.intent_id,p.erased_at FROM play_purchases p
+        `SELECT p.id,p.account_id,p.status,p.order_id,p.intent_id,p.erased_at,${resolvedReview} FROM play_purchases p
     WHERE p.id=$2 AND (p.account_id=$1 OR EXISTS(SELECT 1 FROM play_commands c WHERE c.purchase_id=p.id AND c.account_id=$1))`,
         [account, id],
       )
@@ -317,7 +330,8 @@ export class PlayStore {
       else if (n.storeOrderId && hint)
         id = (
           await db.query(
-            `UPDATE play_purchases SET next_at=clock_timestamp(),dirty=lease_id IS NOT NULL,void_hint=$2
+            `UPDATE play_purchases SET next_at=clock_timestamp(),dirty=lease_id IS NOT NULL,
+      void_hint=CASE WHEN void_hint IN ('chargeback','partial') THEN void_hint ELSE $2 END
     WHERE store_order_id=$1 AND erased_at IS NULL AND status<>'refunded' RETURNING id`,
             [n.storeOrderId, hint],
           )
@@ -450,13 +464,14 @@ export class PlayStore {
         )
       } else if (action === "resolve") {
         const reasons: Record<string, string> = {
-          REFUND_SHORTFALL: "shortfall_reconciled",
+          REFUND_SHORTFALL: p.void_hint === "chargeback" ? "chargeback_shortfall_reconciled" : "shortfall_reconciled",
           PARTIAL_REFUND: "partial_reconciled",
           CHARGEBACK: "chargeback_reconciled",
         }
         if (
           p.status !== "review" ||
           !reasons[p.last_error] ||
+          (p.last_error === "REFUND_SHORTFALL" && input.expectedShortfall !== p.shortfall_units) ||
           !reasonCode.startsWith(reasons[p.last_error] + ".")
         )
           throw stale()
@@ -596,7 +611,7 @@ export class PlayStore {
         "UPDATE play_messages SET purchase_id=$1 WHERE kind='refund_review' AND purchase_id IS NULL AND order_digest=$2",
         [p.id, hash(e.storeOrderId)],
       )
-      if (review.rowCount) {
+      if (review.rowCount && !["chargeback","partial"].includes(p.void_hint)) {
         p.void_hint = "refund_review"
         await db.query(
           "UPDATE play_purchases SET void_hint='refund_review' WHERE id=$1",
@@ -876,7 +891,7 @@ export class PlayStore {
       } while (pageToken)
       await this.pool.query(
         `UPDATE play_scan SET through_at=to_timestamp($2::double precision/1000),next_at=clock_timestamp()+interval '15 minutes',
-     lease_id=NULL,lease_until=NULL,last_error=CASE WHEN $3 THEN 'SCAN_GAP' END WHERE lease_id=$1`,
+     lease_id=NULL,lease_until=NULL,last_error=CASE WHEN $3 OR last_error='SCAN_GAP' THEN 'SCAN_GAP' END WHERE lease_id=$1`,
         [lease, end, !!gap],
       )
       if (gap)
@@ -886,7 +901,7 @@ export class PlayStore {
     } catch {
       await this.pool.query(
         `UPDATE play_scan SET next_at=clock_timestamp()+interval '1 minute',lease_id=NULL,lease_until=NULL,
-     last_error='SCAN_FAILED' WHERE lease_id=$1`,
+     last_error=CASE WHEN last_error='SCAN_GAP' THEN last_error ELSE 'SCAN_FAILED' END WHERE lease_id=$1`,
         [lease],
       )
       throw unavailable()

@@ -97,6 +97,19 @@ test('confirmed deletion clears only that account private operation drafts while
  api.clearPrivateOperationDrafts(account);assert.deepEqual([...store.values.keys()],['xijie.content-report.'+other+'.message.x','xijie.checkout.'+account,'xijie.private-drafts-erased.'+account])
 })
 
+test('account erasure removes only the exact owner Play progress key, including late copies', async () => {
+ const account=randomUUID(),store=storage(),h=await load('auth/dataRightsClient.ts',()=>assert.fail('local cleanup only'),store)
+ const key='xijie.play.progress.v1.'+account,other='xijie.play.progress.v1.'+randomUUID()
+ for(const id of [key,other,key+'.unknown'])store.setItem(id,'saved')
+ h.api.clearPrivateOperationDrafts(account)
+ assert.equal(store.getItem(key),null)
+ store.setItem(key,'late')
+ h.browserWindow.dispatchEvent({type:'storage',key:'xijie.private-drafts-erased.'+account,newValue:'1'})
+ assert.equal(store.getItem(key),null)
+ assert.equal(store.getItem(other),'saved')
+ assert.equal(store.getItem(key+'.unknown'),'saved')
+})
+
 test('account erasure clears local dates and bookmark IDs, including late copies, without touching other namespaces',async()=>{
  const account=randomUUID(),other=randomUUID(),person=randomUUID(),store=storage()
  const h=await load('auth/dataRightsClient.ts',()=>assert.fail('local cleanup only'),store)
