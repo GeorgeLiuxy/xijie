@@ -7,6 +7,8 @@ import cliff from '../study/assets/isles/landfall.webp'
 import boat from '../study/assets/tide/landfall.webp'
 import { I } from '../ui'
 import { getGift } from './catalog'
+import { GiftIcon } from './GiftIcon'
+import { GiftLight, isLight } from './GiftLight'
 import { useArrivalClock, useGiftState } from './GiftLedger'
 import { hasArrived, receiptMatchesPerson } from './store'
 import type { GiftDefinition, GiftLine, GiftReceipt } from './types'
@@ -101,31 +103,12 @@ export function Florals({ green, crowded }: { green: boolean; crowded: boolean }
   </svg>
 }
 
-export function Lamp({ path, beacon, onWall }: { path: boolean; beacon: boolean; onWall: boolean }) {
-  const id = useId()
-  return <svg viewBox={onWall ? '0 0 68 65' : '0 0 60 80'} aria-hidden="true">
-    <defs><radialGradient id={id}><stop stopColor="#fff3c2"/><stop offset=".36" stopColor="#ffe3a0"/><stop offset="1" stopColor="#d59c52"/></radialGradient></defs>
-    {onWall ? <g>
-      <rect x="57" y="3" width="5" height="23" rx="1.7" fill="#646960"/>
-      <path d="M59 7Q43 7 30 8Q27 8 28 12M37 8 58 23" fill="none" stroke="#4c524a" strokeWidth="2.4"/>
-      <path d="m57.5 6 2 0m-2 17h2" stroke="#bec0a9" strokeWidth="1"/>
-    </g> : path && <g fill="#405050"><path d="M26 47h7l-1 27h-5z"/><path d="m23 73 12-.5 4 4-21 .5z"/></g>}
-    <g transform={onWall ? undefined : path ? 'translate(0 -5)' : 'translate(0 20)'}>
-      <path fill="none" stroke="#4c5047" strokeWidth="2" d="M22 24C21 5 37 5 38 24"/>
-      <path d="m16 28 13-10 14 10-1 3H17Z" fill={beacon ? '#476964' : '#596155'}/>
-      <path fill={`url(#${id})`} stroke="#8c785b" strokeWidth="1.1" d="m18 31 22-.5-3 24-16 1Z"/>
-      <path d="M21 32l3 21m13-21-2 21m-6-22 .5 23" stroke="#8b795a" strokeWidth="1.2" opacity=".9"/>
-      <path d="m20 54 18-.5 2 4-21 1Z" fill="#596256"/><path d="m20 56 17-.4" stroke="#c3b487"/>
-      <path d="M27 23l3-2.6 4.2 2.5" stroke="#c7c2a1" fill="none"/>
-    </g>
-  </svg>
-}
-
 function Prop({ item, world }: { item: Placed; world: WorldId }) {
   switch (item.shape) {
     case 'bouquet':
     case 'plant': return <Florals green={item.shape === 'plant'} crowded={item.line.quantity > 1}/>
-    case 'lantern': return <Lamp path={item.line.giftId === 'path-lamp'} beacon={item.line.giftId === 'beacon'} onWall={world === 'courtyard'}/>
+    case 'lantern': return isLight(item.line.giftId)
+      ? <GiftLight id={item.line.giftId} mount={world === 'courtyard' ? 'wall' : 'rail'} /> : null
     case 'ball':
     case 'cloth': return <img src={item.shape === 'ball' ? ball : cloth} alt="" draggable={false}/>
     default: return <svg viewBox="0 0 72 46" aria-hidden="true">
@@ -152,7 +135,8 @@ export function PersonalGiftScene({ owner, person, focusReceiptId, onOpen }: {
   const focused = receipts.find(receipt => receipt.id === selectedId)
   const previousWorld = focused && focused.target.world !== person.world
   const pending = focused && focused.status !== 'delivery_failed' && !hasArrived(focused, now) ? focused : undefined
-  const recordOnly = focused && hasArrived(focused, now) && (previousWorld || !focused.lines.some(line => decoration(line.snapshot)))
+  const failed = focused?.status === 'delivery_failed'
+  const recordOnly = focused && (failed || hasArrived(focused, now) && (previousWorld || !focused.lines.some(line => decoration(line.snapshot))))
   const panelId = useId()
   useEffect(() => setChoice(undefined), [owner, person.id, person.localId, focusReceiptId])
   useEffect(() => {
@@ -188,7 +172,10 @@ export function PersonalGiftScene({ owner, person, focusReceiptId, onOpen }: {
     </div>}
     {recordOnly && focused && <div id={panelId} className="pgs-caption pgs-start pgs-keepsake" role="region" aria-label={zh ? '礼物记录' : 'Gift record'}>
       <button type="button" className="pgs-dismiss" onClick={() => setChoice(null)} aria-label={zh ? '收起说明' : 'Close details'}><I.X/></button>
-      <p>{previousWorld
+      {focused.lines[0] && <strong className="pgs-record-title"><GiftIcon id={focused.lines[0].giftId} />
+        <span>{zh ? focused.lines[0].snapshot.name : focused.lines[0].snapshot.en}</span>
+      </strong>}
+      <p>{failed ? (zh ? '这份心意没能送达，回执已保留。' : 'Delivery failed. You can still view the receipt.') : previousWorld
         ? (zh ? `这份心意送往${t(`world.${focused.target.world}`)}，已保存在礼物记录里。` : `Sent to ${t(`world.${focused.target.world}`)} and saved in your gift records.`)
         : (zh ? '这份心意已收进礼物记录' : 'This keepsake is saved in your gift records.')}</p>
       <button type="button" className="pgs-receipt" onClick={() => onOpen(focused.id)}>{zh ? '查看回执' : 'View receipt'}<I.Chevron/></button>

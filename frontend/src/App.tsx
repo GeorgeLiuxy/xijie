@@ -741,6 +741,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const mySpaceTrigger = useRef<HTMLButtonElement | null>(null)
   const inviteFromUpdates = useRef(false)
   const giftReturnReceived = useRef<string | null>(null)
+  const [quickReceipt, setQuickReceipt] = useState<{ owner: string; session: string; route: Route; id: string; personId: number }>()
   const [giftWish, setGiftWish] = useState<{ owner: string; receipt: GiftReceipt } | null>(null)
   const memoryRegistered = useRef(new Set<string>())
   const [iris, setIris] = useState<null | 'return' | 'login'>(() => {
@@ -889,6 +890,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   }
   function openGift(personId: number, options: GiftOpenOptions = {}, returnReceived?: string) {
     if (!people.some(person => person.id === personId)) return
+    setQuickReceipt(undefined)
     giftTrigger.current = document.activeElement as HTMLElement | null
     giftReturnReceived.current = returnReceived ?? null
     giftReturnSystem.current = false
@@ -907,10 +909,28 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       if (trigger?.isConnected && !trigger.closest('[hidden], [inert]')) trigger.focus({ preventScroll: true })
     })
   }
-  function finishQuickGift() {
+  function finishQuickGift(receipt: GiftReceipt) {
     giftReturnReceived.current = null
     closeGift()
+    // A confirmed quick send can precede the independently delivered chat
+    // card. Offer the real receipt without inserting a local chat message.
+    if (giftContext && giftPerson && receipt.status && receiptMatchesPerson(receipt, giftPerson)) {
+      setQuickReceipt({ owner: draftOwner, session: giftContext.sessionId, route, id: receipt.id, personId: giftPerson.id })
+    }
   }
+  useEffect(() => {
+    if (!quickReceipt) return
+    if (quickReceipt.owner !== draftOwner || quickReceipt.session !== giftContext?.sessionId || quickReceipt.route !== route) {
+      setQuickReceipt(undefined)
+      return
+    }
+    const timer = window.setTimeout(() => setQuickReceipt(undefined), 8000)
+    return () => window.clearTimeout(timer)
+  }, [quickReceipt, draftOwner, giftContext?.sessionId, route])
+  const quickPerson = quickReceipt && quickReceipt.route === route && quickReceipt.owner === draftOwner &&
+    quickReceipt.session === giftContext?.sessionId ? people.find(person => person.id === quickReceipt.personId) : undefined
+  const sentReceipt = quickPerson && giftService?.state.receipts.find(item =>
+    item.id === quickReceipt?.id && receiptMatchesPerson(item, quickPerson))
   function seekForGift(options: GiftOpenOptions = {}) {
     if (!canSeek) return unavailable('寻找 TA')
     setGiftResume(options)
@@ -1757,6 +1777,13 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {deletionOverlay}
           </div>
 
+          {sentReceipt && quickPerson && !overlayOpen && !serviceNotice && !memoryStore.notice && !socialStore.notice &&
+            <Toast key={sentReceipt.id} dark={night} text={sentReceipt.status === 'delivery_failed'
+              ? isZh(lang) ? '投递未完成' : 'Delivery failed'
+              : hasArrived(sentReceipt) ? isZh(lang) ? '礼物已抵达' : 'Gift delivered'
+              : isZh(lang) ? '礼物已寄出，正在投递' : 'Gift sent and in transit'}
+              action={{ label: isZh(lang) ? '查看回执' : 'View receipt',
+                onClick: () => openGift(quickPerson.id, { tab: 'receipts', receiptId: sentReceipt.id }) }} />}
           <GiftWishGlow owner={draftOwner} receipt={giftWish?.owner === draftOwner ? giftWish.receipt : undefined} calm={calm} />
           {!native && route.s !== 'world' && <div data-preview-home-indicator className="absolute bottom-1.5 inset-x-0 z-[120] flex justify-center pointer-events-none">
             <div className={`h-1 w-32 rounded-full transition-colors duration-500 ${barTone === 'light' ? 'bg-pearl/45' : 'bg-ink/25'}`} />

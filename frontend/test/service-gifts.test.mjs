@@ -411,3 +411,26 @@ test('a confirmed parcel shows its receipt while waiting for the updated wallet'
   assert.equal(service.state.entitlements['return-stamp'], 0)
   h.unmount()
 })
+
+test('opening a parcel rejects retargeting and late transit data without replacing the verified receipt',async()=>{
+ const f=fixture(),ctx=context(),other=randomUUID(),base=transport(f,{deliveries:()=>[f.delivery]})
+ const delayed=defer(),responses=[
+  json({...f.delivery,personId:other,personSnapshot:{...f.delivery.personSnapshot,id:other}}),
+  delayed.promise,
+  json({...f.delivery,version:2,status:'delivery_failed',failedAt:'2026-11-13T00:00:10.000Z',reversalTransactionId:randomUUID()})
+ ]
+ const h=await harness((path,init)=>path==='/v1/gift-deliveries/'+f.delivery.id?responses.shift():base(path,init))
+ const view=()=>h.render(ctx,[f.person],f.personId)
+ view();await settle()
+ const read=()=>view().readDelivery(f.delivery.id)
+ await assert.rejects(read(),/INVALID_GIFT_RESPONSE/)
+ assert.equal(view().state.receipts[0].target.identity,f.personId)
+ const slow=read()
+ const latest=await read()
+ assert.ok(latest.reversalTransactionId)
+ delayed.resolve(json(f.delivery))
+ await assert.rejects(slow,/INVALID_GIFT_RESPONSE/)
+ assert.equal(view().state.receipts[0].status,'delivery_failed')
+ assert.equal(view().state.receipts[0].reversalTransactionId,latest.reversalTransactionId)
+ h.unmount()
+})

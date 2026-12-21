@@ -1,5 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useI18n, isZh } from '../i18n'
+import { IllustratedJourney } from './IllustratedJourney'
+import { compatibleJourney } from '../serviceGiftPhotos'
 import { PostalFlight } from '../post/PostalFlight'
 import { NightCtx, fxPrefs, useStatusTone } from '../ui'
 import { GiftStudio } from './GiftStudio'
@@ -33,7 +35,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   initialReceipt?: string
   initialSource?: GiftOpenOptions['source']
   initialPresentation?: 'compact' | 'full'
-  onQuickSent?: () => void
+  onQuickSent?: (receipt: GiftReceipt) => void
   onReceipt?: (receipt: GiftReceipt) => void
   onReceived?: (id: string) => void
   onAdopt?: (goalId: string, seat: number, text: string) => void
@@ -51,6 +53,9 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const [goal, setGoal] = useState(initialGoal ?? '')
   const [serviceGoals,setServiceGoals]=useState<GiftGoalLink[]>([])
   const [watch, setWatch] = useState<GiftReceipt | null>(null)
+  const [illustrated, setIllustrated] = useState(false)
+  const journeyRevision = useRef(0)
+  const closeJourney = () => { journeyRevision.current++; setWatch(null) }
   const [notice, setNotice] = useState('')
   const [photoBusy, setPhotoBusy] = useState(false)
   const [capture, setCapture] = useState<{ owner: string; revision: number; id: string; src: string } | null>(null)
@@ -59,7 +64,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const photoService = useRef(service?.photos); photoService.current = service?.photos
   const watchPhoto = useRef<{version:number;revision:number} | null>(null)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-  useEffect(() => { setWatch(null); setNotice(''); setCapture(null) }, [owner, service?.photos?.revision, service?.photos?.save])
+  useEffect(() => { closeJourney(); setNotice(''); setCapture(null) }, [owner, service?.photos?.revision, service?.photos?.save])
   const waiting = capture && service?.photos?.reviewStatus?.[capture.id] === 'MEDIA_REVIEW_PENDING'
   useEffect(() => {
     if (!photoBusy && !waiting) setCapture(null)
@@ -70,11 +75,12 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
     if (code === 'MEDIA_REVIEW_PENDING') return error instanceof MediaError && error.reviewMediaId ? '' : giftPhotoMessage(undefined, zh)
     return giftPhotoMessage(code, zh)
   }
-  async function watchJourney(receipt: GiftReceipt) {
-    if (!service) { setWatch(receipt); return }
+  async function watchJourney(receipt: GiftReceipt, still = fxPrefs.calm) {
+    if (!service) { setIllustrated(still); setWatch(receipt); return }
     const photos = service.photos
     if (!photos || photoOperation.current) return
-    const current = () => mounted.current && photoOwner.current === owner && photoService.current?.save === photos.save && photoService.current.revision === photos.revision
+    const revision = ++journeyRevision.current
+    const current = () => revision === journeyRevision.current && mounted.current && photoOwner.current === owner && photoService.current?.save === photos.save && photoService.current.revision === photos.revision
     photoOperation.current = true; setPhotoBusy(true); setNotice('')
     try {
       if (photos.pending(receipt.id) && photos.reviewStatus?.[receipt.id] !== 'MEDIA_REVIEW_PENDING') {
@@ -82,8 +88,17 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
         if (current()) setNotice(zh ? '这次投递留影已保存。' : 'Your arrival photo is saved.')
       } else {
         const fresh = await service.readDelivery(receipt.id)
-        const photo = await photos.prepare(fresh)
-        if (current()) { watchPhoto.current = photo ? { version: photo.version, revision: photos.revision } : null; setWatch(fresh) }
+        if (!current()) return
+        if (fresh.id !== receipt.id || fresh.target.identity !== receipt.target.identity || fresh.target.world !== receipt.target.world)
+          throw new MediaError(409, 'JOURNEY_UNAVAILABLE')
+        if (fresh.status !== 'arrived') throw new MediaError(409, 'DELIVERY_NOT_ARRIVED')
+        if (!compatibleJourney(fresh)) throw new MediaError(409, 'JOURNEY_UNAVAILABLE')
+        const photo = still ? null : await photos.prepare(fresh)
+        if (current()) {
+          watchPhoto.current = photo ? { version: photo.version, revision: photos.revision } : null
+          setIllustrated(still)
+          setWatch(fresh)
+        }
       }
     } catch (error) {
       if (current() && !(error instanceof DOMException && error.name === 'AbortError')) setNotice(photoNotice(error))
@@ -130,7 +145,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const [busy, setBusy] = useState(false)
   const closeLayer = () => {
     if (busy) return
-    if (watch) setWatch(null)
+    if (watch) closeJourney()
     else if (goal) { setGoal(''); setNotice('') }
     else if (composer) setComposer(null)
     else if (contextSession && !compact) setCompact(true)
@@ -152,7 +167,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
     return () => cancelAnimationFrame(frame)
   }, [detailed])
   useNativeBack(() => {
-    if (watch) setWatch(null)
+    if (watch) closeJourney()
     else if (goal) { setGoal(''); setNotice('') }
     else if (composer) setComposer(null)
     else return false
@@ -161,7 +176,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   useStatusTone(watch || night ? 'light' : 'dark')
   const studio = <GiftStudio owner={owner} target={target} initialTab={initialTab} initialGift={initialGift} initialReceipt={initialReceipt} initialSource={initialSource} onReceipt={receipt => {
         onReceipt?.(receipt)
-        if (compact && contextSession && receipt.status !== 'delivery_failed') (onQuickSent ?? onClose)()
+        if (compact && contextSession && receipt.status !== 'delivery_failed') (onQuickSent ?? onClose)(receipt)
       }} onReceived={onReceived} onClose={closeLayer} onVisitSpace={onVisitSpace} onBackToChat={onBackToChat} onInvite={onInvite} onPurchase={onPurchase} large={large}
         compact={compact} inContext={contextSession} onExpand={() => setCompact(false)} onBusyChange={setBusy}
         capture={capture && capture.owner === owner && capture.revision === service?.photos?.revision && (photoBusy || waiting) ? capture : undefined}
@@ -177,19 +192,27 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
     }} />}
     {goal && <GiftGoalView id={goal} owner={owner} adopted={adopted} onAdopt={onAdopt} serviceContext={serviceContext} onServiceAdopted={onServiceAdopted} onClose={() => { setGoal(''); setNotice('') }} />}
     {watch && <div className="gift-journey">
-      <header><button onClick={() => setWatch(null)}>‹ {zh ? '返回寄件记录' : 'Back to parcel'}</button><span>{zh ? '自选旅途' : 'Journey'}</span></header>
-      <div className="pp-game gift-journey-stage"><PostalFlight active zh={zh}
+      <header>
+        <button onClick={closeJourney}>‹ {zh ? '返回寄件记录' : 'Back to parcel'}</button>
+        {illustrated
+          ? <button disabled={photoBusy} onClick={() => void watchJourney(watch, false)}>{zh ? '观看 3D' : 'Watch 3D'}</button>
+          : <button onClick={() => { watchPhoto.current = null; setIllustrated(true) }}>{zh ? '静态插画' : 'Illustrations'}</button>}
+      </header>
+      <div className="pp-game gift-journey-stage">{illustrated
+        ? <IllustratedJourney world={watch.target.world} giftId={watch.lines[0].giftId}
+            name={zh ? watch.lines[0].snapshot.name : watch.lines[0].snapshot.en} zh={zh} onClose={closeJourney}/>
+        : <PostalFlight active zh={zh}
         calm={fxPrefs.calm}
         world={watch.target.world} parcelId={watch.id} items={watch.lines.map(line => ({ giftId: line.giftId, quantity: line.quantity }))}
         consignment={zh ? `随${watch.lines[0]?.snapshot.name ?? '寄件'}前往${target.name}的空间` : `Following your parcel to ${target.name}`}
         onLand={(_stamps, skipped, photo) => {
-          setWatch(null)
+          closeJourney()
           if (service) {
             if (!watchPhoto.current) return
             if (photo) void saveJourney(watch, photo)
             else if (!skipped) setNotice(zh ? '这次投递留影未能生成，可以重新观看旅途。' : 'This arrival photo could not be captured. You can watch the journey again.')
           } else if (photo) void saveGiftPhoto(owner, watch.id, photo).catch(() => setNotice(zh ? '寄件回执已保存，这次投递留影未能存入本机。' : 'Your receipt is saved, but the arrival photo could not be stored.'))
-        }} /></div>
+        }} />}</div>
     </div>}
     {notice && <p className="gift-integration-notice" role="status">{notice}</p>}
   </div>

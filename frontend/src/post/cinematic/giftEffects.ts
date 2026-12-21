@@ -31,6 +31,9 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
   const fabricGrain = grain('fabric'), woodGrain = grain('wood'), rubberGrain = grain('rubber')
   const materials = {
     paper: new THREE.MeshStandardMaterial({ color: 0xe6ddc6, roughness: .96, side: THREE.DoubleSide }),
+    coral: new THREE.MeshStandardMaterial({ color: 0xe95324, roughness: .88, side: THREE.DoubleSide }),
+    blue: new THREE.MeshStandardMaterial({ color: 0x8eafdf, roughness: .92, side: THREE.DoubleSide }),
+    sea: new THREE.MeshStandardMaterial({ color: 0x13648d, roughness: .86 }),
     paperEdge: new THREE.MeshStandardMaterial({ color: 0xc2b69b, roughness: .92 }),
     ink: new THREE.MeshStandardMaterial({ color: 0x4f5d57, roughness: .9 }),
     red: new THREE.MeshStandardMaterial({ color: 0x9f302b, roughness: .83, bumpMap: rubberGrain, bumpScale: .006 }),
@@ -177,20 +180,86 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     }
   }
 
-  function lamp(group: THREE.Group) {
-    mesh(group, new THREE.CylinderGeometry(.16, .18, .06, 18), materials.dark, 0, .03, 0)
-    mesh(group, new THREE.CylinderGeometry(.12, .12, .32, 18, 1, true), materials.glass, 0, .23, 0)
-    mesh(group, new THREE.CylinderGeometry(.043, .055, .23, 12), materials.glow, 0, .205, 0)
-    for (let index = 0; index < 4; index++) {
-      const angle = Math.PI / 4 + index * Math.PI / 2
-      const x = Math.cos(angle) * .13, z = Math.sin(angle) * .13
-      rod(group, new THREE.Vector3(x, .06, z), new THREE.Vector3(x, .41, z), .009, materials.bronze)
+  function lamp(group: THREE.Group, giftId: string) {
+    const { bronze, dark, glass, glow, red, paper } = materials
+    function drum(top: number, base: number, height: number, finish: Material, y: number, sides = 16) {
+      return mesh(group, new THREE.CylinderGeometry(top, base, height, sides), finish, 0, y, 0)
     }
-    ring(group, .135, .013, materials.bronze, .07)
-    ring(group, .135, .013, materials.bronze, .4)
-    mesh(group, new THREE.ConeGeometry(.18, .105, 18), materials.dark, 0, .45, 0)
-    const handle = mesh(group, new THREE.TorusGeometry(.045, .008, 6, 16), materials.bronze, 0, .55, 0)
-    handle.rotation.y = .3
+    function ribs(radius: number, upper: number, from: number, to: number, count: number) {
+      for (let index = 0; index < count; index++) {
+        const angle = (index + .5) * Math.PI * 2 / count
+        const x = Math.cos(angle), z = Math.sin(angle)
+        rod(group, new THREE.Vector3(x * radius, from, z * radius), new THREE.Vector3(x * upper, to, z * upper), .007, dark)
+      }
+    }
+    if (giftId === 'star-lamp') {
+      const star = new THREE.Shape()
+      for (let i = 0; i < 10; i++) {
+        const a = Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? .132 : .27
+        if (!i) star.moveTo(0, r)
+        else star.lineTo(Math.cos(a) * r, Math.sin(a) * r)
+      }
+      star.closePath()
+      const shell = new THREE.ExtrudeGeometry(star, { depth: .068, bevelSize: .009, bevelThickness: .009, bevelSegments: 1 })
+      mesh(group, shell, bronze, 0, .296, -.034)
+      mesh(group, shell, glow, 0, .296, -.044).scale.set(.88, .88, 1.3)
+      for (const side of [-1, 1]) for (let i = 0; i < 5; i++) {
+        const a = Math.PI / 2 + i * Math.PI * 2 / 5
+        rod(group, new THREE.Vector3(0, .296, side * .065),
+          new THREE.Vector3(Math.cos(a) * .244, .296 + Math.sin(a) * .244, side * .055), .005, bronze)
+      }
+      mesh(group, new THREE.TorusGeometry(.029, .006, 6, 14), bronze, 0, .597)
+      drum(.005, .005, .13, bronze, .098)
+      ellipsoid(group, red, [0,.031,0], [.024,.031,.024])
+      return
+    }
+    if (giftId === 'blessing-river-lantern') {
+      drum(.164, .115, .062, dark, .031)
+      ring(group, .161, .009, bronze, .061)
+      for (let row = 0; row < 2; row++) for (let i = 0; i < 7; i++) {
+        const a = (i + row / 2) * Math.PI * 2 / 7, r = row ? .089 : .143
+        const petal = ellipsoid(group, row ? materials.petalLight : materials.coral,
+          [Math.sin(a) * r, row ? .15 : .114, Math.cos(a) * r], [.072, .129, .031])
+        petal.rotation.set(row ? .43 : .98, a, 0, 'YXZ')
+      }
+      ellipsoid(group, glow, [0,.21,0], [.054,.118,.054])
+      mesh(group, new THREE.ConeGeometry(.043,.095,10), glow, 0,.328).rotation.z = -.17
+      return
+    }
+    if (giftId === 'beacon') {
+      drum(.189, .196, .043, dark, .0215)
+      for (let i = 0; i < 5; i++) {
+        drum(.142 - i * .016, .158 - i * .016, .078, i % 2 ? red : paper, .082 + i * .078)
+      }
+      box(group, .052,.09,.025, dark, 0,.085,.144)
+      drum(.128, .114, .035, dark, .45)
+      ring(group, .126, .008, bronze, .485)
+      drum(.077, .077, .126, glass, .534)
+      drum(.05, .05, .11, glow, .533)
+      ribs(.08, .08, .465, .598, 6)
+      drum(.008, .128, .085, dark, .638)
+      ellipsoid(group, bronze, [0,.685,0], [.016,.018,.016])
+      return
+    }
+    if (giftId === 'hearth') {
+      box(group,.52,.06,.25,materials.wood,0,.03)
+      box(group,.44,.31,.04,dark,0,.21,-.085)
+      for (const x of [-.187,.187]) box(group,.067,.3,.18,materials.ceramic,x,.21)
+      box(group,.5,.054,.235,materials.wood,0,.382)
+      for (const x of [-.075,0,.075]) ellipsoid(group,glow,[x,.165,.02],[.037,x ? .062 : .11,.03]).rotation.z = x * 4
+      for (const y of [.09,.133]) box(group,.235,.039,.042,materials.wood,0,y,.06).rotation.z = y > .1 ? .15 : -.15
+      return
+    }
+    drum(.08, .126, .05, dark, .025)
+    drum(.022, .033, .29, dark, .194)
+    ring(group, .037, .008, bronze, .065)
+    drum(.087, .043, .046, dark, .355)
+    drum(.13, .085, .208, glass, .482, 8)
+    drum(.071, .061, .194, glow, .482, 8)
+    ribs(.085, .134, .379, .586, 8)
+    ring(group, .136, .01, bronze, .584)
+    drum(.016, .173, .098, dark, .64, 8)
+    ellipsoid(group, bronze, [0, .704, 0], [.022,.023,.022])
   }
 
   function paperCard(group: THREE.Group) {
@@ -271,22 +340,63 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
   }
 
   function keepsake(group: THREE.Group, giftId: string) {
+    const { blue, coral, paper, sea, red, pollen, leaf } = materials
+    function fold(material: Material, ...points: number[]) {
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3))
+      geometry.computeVertexNormals()
+      mesh(group, geometry, material)
+    }
+    if (giftId === 'family-letter') {
+      // Half-open envelope. The insert and its seal sit behind the front folds.
+      box(group, .44, .264, .024, blue, 0, .132, -.014)
+      fold(blue, -.22,.264,-.015, 0,.46,-.066, .22,.264,-.015)
+      box(group, .367, .237, .009, paper, 0, .211, .006).rotation.z = .103
+      ellipsoid(group, coral, [0,.236,.019], [.037,.036,.012])
+      ellipsoid(group, leaf, [.024,.276,.018], [.025,.012,.005]).rotation.z = .41
+      for (const sign of [-1, 1]) {
+        fold(blue, .22*sign,.264,.017, .22*sign,0,.022, 0,.137,.033)
+        for (let i = 0; i < 6; i++) box(group, .023, .03, .003, i % 2 ? red : sea, sign*.203, .022+i*.043,.027).rotation.z = -.46
+      }
+      fold(blue, -.22,0,.022, 0,.165,.056, .22,0,.022)
+      group.rotation.x = -.16
+      return
+    }
+    if (giftId === 'postcard') {
+      box(group, .48,.32,.022,paper,0,.16)
+      box(group, .45,.172,.005,coral,0,.22,.014)
+      ellipsoid(group,pollen,[.12,.15,.019],[.033,.033,.003])
+      box(group,.45,.124,.009,sea,0,.076,.021)
+      for (let i = 0; i < 5; i++) box(group,.12,.009,.003,i%2 ? blue : materials.seam, i*.078-.158, .035+(i%3)*.03,.027).rotation.z = .14
+      box(group,.064,.068,.006,paper,.172,.258,.021)
+      box(group,.055,.058,.006,pollen,.172,.258,.025)
+      fold(paper, -.173,.147,.033, -.075,.154,.057, -.075,.217,.029)
+      fold(materials.paperEdge, -.075,.217,.029, -.075,.154,.057, .039,.164,.025)
+      fold(paper, -.186,.154,.04, -.073,.085,.045, .053,.16,.04)
+      group.rotation.x = -.16
+      return
+    }
     if (giftId !== 'paper-crane') { paperCard(group); return }
-    const a = new THREE.Vector3(0, .13, -.08), b = new THREE.Vector3(0, .16, .16)
-    const triangles = [
-      [a, new THREE.Vector3(-.36, .35, .01), b],
-      [a, b, new THREE.Vector3(.36, .35, .01)],
-      [a, new THREE.Vector3(0, .25, .02), b],
-      [a, new THREE.Vector3(0, .06, .015), b],
-      [new THREE.Vector3(0, .13, -.06), new THREE.Vector3(.018, .39, -.19), new THREE.Vector3(-.018, .36, -.17)],
-      [new THREE.Vector3(.018, .39, -.19), new THREE.Vector3(0, .37, -.27), new THREE.Vector3(-.018, .36, -.17)],
-      [b, new THREE.Vector3(0, .29, .33), new THREE.Vector3(.025, .18, .14)],
-    ]
-    const positions = new Float32Array(triangles.flatMap(triangle => triangle.flatMap(vertex => vertex.toArray())))
-    const geometry = new THREE.BufferGeometry()
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
-    geometry.computeVertexNormals()
-    mesh(group, geometry, materials.paper)
+    // A valley fold along the spine, mountain folds on each wing. Keep the
+    // neck and tail broad enough to read when the parcel is seen edge-on.
+    const vermilion = new THREE.MeshStandardMaterial({ color: 0xbf351b, roughness: .86, side: THREE.DoubleSide })
+    for (const side of [1, -1]) {
+      const ridge = [-.032,.152,.047*side]
+      const tip = [-.142,.336,.285*side]
+      const breast = [-.13,.103,0], tail = [.139,.092,0]
+      fold(coral, ...breast, ...ridge, 0,0,.008*side)
+      fold(vermilion, ...ridge, ...tail, 0,0,.008*side)
+      fold(coral, ...ridge, ...tail, 0,.223,0)
+      fold(vermilion, ...breast, ...ridge, 0,.223,0)
+      fold(coral, ...breast, ...tip, ...ridge)
+      fold(vermilion, ...tip, ...tail, ...ridge)
+      fold(coral, ...breast, -.225,.265,.008*side, -.149,.185,.022*side)
+      fold(vermilion, ...breast, -.149,.185,.022*side, ...ridge)
+      fold(coral, ...tail, .324,.268,0, .102,.157,.024*side)
+      fold(vermilion, ...tail, .102,.157,.024*side, ...ridge)
+    }
+    fold(vermilion, -.225,.265,.008, -.3,.206,0, -.194,.232,-.008)
+    group.rotation.y = .28
   }
 
   function parcel(group: THREE.Group, fuel: boolean) {
@@ -324,7 +434,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       case 'cloth': cloth(group, gift.id); break
       case 'flower': flowers(group); break
       case 'plant': plant(group, gift.id === 'feather'); break
-      case 'lamp': lamp(group); break
+      case 'lamp': lamp(group, gift.id); break
       case 'frame': frame(group, gift.id); break
       case 'furniture': furniture(group, gift.id); break
       case 'keepsake': keepsake(group, gift.id); break

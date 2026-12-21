@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { Icon, IconProps } from '@phosphor-icons/react'
 import {
   ArchiveIcon, ArmchairIcon, BatteryChargingIcon, BicycleIcon, BirdIcon,
@@ -13,6 +14,14 @@ import {
 import { getGift } from './catalog'
 import ball from '../post/assets/ball.webp'
 import cloth from '../post/assets/cloth.webp'
+import crane from './art/paper-crane.webp'
+import postcard from './art/postcard.webp'
+import letter from './art/family-letter.webp'
+import { GiftLight, isLight } from './GiftLight'
+
+const illustrations = new Map([
+  ['paper-crane', crane], ['postcard', postcard], ['family-letter', letter], ['ball', ball], ['cloth', cloth],
+])
 
 const glyphs: Record<string, Icon> = {
   bird: BirdIcon, mail: EnvelopeSimpleIcon, 'audio-lines': WaveformIcon,
@@ -35,9 +44,13 @@ const glyphs: Record<string, Icon> = {
 }
 
 export function GiftIcon({ id, className = '', ...props }: { id: string; className?: string } & Omit<IconProps, 'id' | 'className'>) {
-  if (id === 'ball' || id === 'cloth') {
-    return <img className={'gift-icon gift-icon-photo ' + className} src={id === 'ball' ? ball : cloth} alt="" draggable={false} />
+  const [missing, setMissing] = useState<string>()
+  const src = illustrations.get(id)
+  if (src && missing !== src) {
+    return <img className={'gift-icon gift-icon-photo ' + className} src={src} alt="" draggable={false}
+      decoding="async" onError={() => setMissing(src)} />
   }
+  if (isLight(id)) return <GiftLight id={id} className={'gift-icon gift-icon-light ' + className} />
   const definition = getGift(id)
   const Glyph = definition ? glyphs[definition.icon] ?? PresentIcon : PackageIcon
   return <Glyph className={'gift-icon ' + className} weight="duotone" aria-hidden="true" {...props} />

@@ -34,7 +34,7 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  const cancel=options.fakeTimers?id=>timers.delete(id):clearTimeout
  const listeners=new Map(),objectURLs=[],revokedURLs=[]
  class BrowserURL extends URL {static createObjectURL(blob){const value='blob:synthetic-'+objectURLs.length;objectURLs.push({value,blob});return value}static revokeObjectURL(value){revokedURLs.push(value)}}
- const runtime=vm.createContext({fetch:(...args)=>fetcher(...args),crypto:globalThis.crypto,Headers,Response,Blob,atob,btoa,URL:BrowserURL,AbortController,AbortSignal,DOMException,URLSearchParams,TextEncoder,console,setTimeout:later,clearTimeout:cancel,
+ const runtime=vm.createContext({fxPrefs:{calm:!!options.calm},fetch:(...args)=>fetcher(...args),crypto:globalThis.crypto,Headers,Response,Blob,atob,btoa,URL:BrowserURL,AbortController,AbortSignal,DOMException,URLSearchParams,TextEncoder,console,setTimeout:later,clearTimeout:cancel,
   ...(options.now ? {Date:class extends Date { static now(){return options.now()} }} : {}),
   ...(options.observer?{IntersectionObserver:options.observer}:{}),
   window:{setTimeout:later,clearTimeout:cancel,addEventListener:(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},removeEventListener:(name,fn)=>listeners.get(name)?.delete(fn)},localStorage:{getItem:options.localRead??(()=>null)},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
@@ -756,6 +756,9 @@ test('a source invalidation while the failure action reads its job prevents even
 })
 
 test('the existing Toast keeps its default rendering while an optional retry action remains visible and clickable',async()=>{
+ const quiet=await harness('toast.tsx',undefined,undefined,{calm:true})
+ assert.equal(quiet.render({text:'寄件成功',action:{label:'查看回执',onClick:()=>{}}}).props.style.animation,'none')
+ quiet.unmount()
  const h=await harness('toast.tsx');let calls=0
  let tree=h.render({text:'普通消息',dark:false})
  assert.equal(tree.props.style,undefined);assert.equal(nodes(tree).filter(node=>node.type==='button').length,0);assert.equal(tree.props.children.props.children,'普通消息')

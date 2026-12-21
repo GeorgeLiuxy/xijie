@@ -85,8 +85,8 @@
 .gs-outcome { font-size:13px; line-height:1.55; color:var(--color-ink-soft); margin:8px 0 9px; }
 .gs-note-field { display:flex; gap:9px; align-items:center; min-height:44px; margin:0 0 9px; padding:0 10px; border:1px solid var(--color-line); border-radius:8px; background:var(--color-canvas); }
 .gs-note-field > span { font-size:12px; color:var(--color-ink-soft); flex:none; }
-.gs-note-field input { width:100%; min-width:0; background:transparent; outline:none; color:var(--color-ink); font-size:11px; padding:7px 0; }
-.gs-note-field input::placeholder { color:var(--color-ink-soft); opacity:1; }
+.gs-note-field textarea { width:100%; min-width:0; resize:none; field-sizing:content; line-height:1.45; max-height:calc(5.8em + 24px); overflow-y:auto; background:transparent; outline:none; color:var(--color-ink); font-size:11px; padding:7px 0; }
+.gs-note-field textarea::placeholder { color:var(--color-ink-soft); opacity:1; }
 .gs-sources { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 9px; }
 .gs-sources button { display:flex; align-items:center; gap:4px; min-height:44px; padding:7px 10px; border:1px solid var(--color-line); border-radius:6px; font-size:13px; color:var(--color-ink-soft); }
 .gs-sources svg { width:16px; height:16px; }
@@ -173,7 +173,7 @@
 .gs-confirm-text h2 { font:500 26px/1.5 var(--font-serif); margin:8px 0 6px; }
 .gs-confirm-text > p { font-size:12px; line-height:1.7; margin:0 0 7px; }
 .gs-confirm-text > p.gs-muted { font-size:13px; color:var(--color-ink-soft); }
-.gs-confirm-text blockquote { margin:15px 5px; padding:12px; border-block:1px solid var(--color-line); color:var(--color-ink-soft); font:500 15px/1.7 var(--font-serif); overflow-wrap:anywhere; }
+.gs-confirm-text blockquote { white-space:pre-wrap; margin:15px 5px; padding:12px; border-block:1px solid var(--color-line); color:var(--color-ink-soft); font:500 15px/1.7 var(--font-serif); overflow-wrap:anywhere; }
 .gs-delivery-steps { display:flex; align-items:center; gap:8px; margin:22px 12px 12px; }
 .gs-delivery-steps span { flex:none; font-size:10px; color:var(--color-muted); }
 .gs-delivery-steps span.done { color:var(--color-sky-deep); }
@@ -181,8 +181,8 @@
 .gs-confirm-text > p.gs-small { margin-bottom:19px; font-size:12px; color:var(--color-ink-soft); }
 .gs-confirm-controls { flex:none; padding:10px 24px 21px; text-align:center; background:var(--color-canvas); border-top:1px solid color-mix(in srgb,var(--color-line) 55%,transparent); }
 .gs-confirm-controls > .gs-primary { width:100%; }
-.gs-confirm-actions { display:flex; margin:8px 0 6px; }
-.gs-confirm-actions button { display:flex; justify-content:center; align-items:center; gap:5px; min-height:40px; flex:1; font-size:11px; color:var(--color-sky-deep); }
+.gs-confirm-actions { display:flex; gap:6px; margin:8px 0 6px; }
+.gs-confirm-actions button { display:flex; justify-content:center; align-items:center; gap:4px; min-height:44px; flex:1; font-size:12px; line-height:1.35; overflow-wrap:anywhere; color:var(--color-sky-deep); }
 .gs-confirm-actions svg { width:14px; height:14px; }
 .gs-bill { display:block; font-size:12px; line-height:1.6; color:var(--color-ink-soft); }
 .gs-spin { animation:gs-spin 1s linear infinite; }
@@ -217,7 +217,6 @@
   .gs-delivery-steps { margin-top:14px; }
   .gs-confirm-controls { padding-top:8px; padding-bottom:17px; }
   .gs-confirm-actions { margin-top:3px; margin-bottom:3px; }
-  .gs-confirm-actions button { min-height:34px; }
 }
 @media (max-width:355px) {
   .gs-header { padding-right:12px; gap:5px; }
@@ -242,7 +241,7 @@
 .gift-studio.gs-large .gs-selected-head small { font-size:14px; }
 .gift-studio.gs-large .gs-outcome { font-size:15px; }
 .gift-studio.gs-large .gs-note-field > span { font-size:14px; }
-.gift-studio.gs-large .gs-note-field input { font-size:16px; }
+.gift-studio.gs-large .gs-note-field textarea { font-size:16px; }
 .gift-studio.gs-large .gs-sources button { font-size:15px; }
 .gift-studio.gs-large .gs-primary { font-size:16px; }
 .gift-studio.gs-large .gs-quantities button { font-size:14px; }
@@ -282,7 +281,7 @@
 .gift-studio .gs-item[aria-pressed=true] { border-color:var(--color-sun-deep); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-sun) 65%,transparent); }
 .gift-studio .gs-item[aria-pressed=true]::after { background:var(--color-sun-deep); }
 .gift-studio .gs-selection { border-radius:20px 20px 0 0; background:var(--color-paper); }
-.gift-studio .gs-note-field input { font-size:14px; }
+.gift-studio .gs-note-field textarea { font-size:14px; }
 .gift-studio .gs-confirm-art { border-radius:22px; background-color:var(--color-deep-2); }
 .gs-confirm-art .gift-preview-fallback { background:transparent; }
 @media (max-height:650px) {
@@ -336,9 +335,9 @@
 .gift-studio.gs-compact .gs-outcome { margin:14px 0 18px; font-size:14px; line-height:1.65; }
 .gift-studio.gs-compact .gs-note-field { min-height:48px; margin-bottom:12px; border-radius:12px; background:var(--color-paper); }
 .gift-studio.gs-compact .gs-note-field > span { font-size:14px; }
-.gift-studio.gs-compact .gs-note-field input { font-size:16px; padding-block:12px; }
+.gift-studio.gs-compact .gs-note-field textarea { font-size:16px; padding-block:12px; }
 .context-sheet .gs-note-field:focus-within { outline:2px solid var(--color-sky-deep); outline-offset:2px; }
-.context-sheet .gs-note-field input:focus-visible { outline:none; }
+.context-sheet .gs-note-field textarea:focus-visible { outline:none; }
 .gift-studio.gs-compact .gs-sources { margin:0 0 16px; gap:7px; }
 .gift-studio.gs-compact .gs-sources button { font-size:13px; }
 .gift-studio.gs-compact .gs-send-row { gap:12px; }
@@ -364,3 +363,8 @@
   .gift-studio.gs-compact.gs-large .gs-header h1 { font-size:22px; }
   .gift-studio.gs-compact.gs-large .gs-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+.gs-item-art .gift-icon-light { width:42px; height:42px; }
+.gift-studio.gs-compact .gs-item-art .gift-icon-light { width:52px; height:52px; }
+.gs-selected-art .gift-icon-light { width:32px; height:32px; }
+.gs-mini-art .gift-icon-light { width:38px; height:38px; }
+.gs-delivery-seal .gift-icon-light { width:54px; height:54px; }

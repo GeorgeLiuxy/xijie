@@ -56,3 +56,5 @@
 @keyframes pgs-appear { from { opacity:0; transform:translateY(4px); } to {opacity:1; transform:translateY(0);} }
 .calm .pgs-caption,.calm .pgs-object { animation:none; transition:none; }
 @media (prefers-reduced-motion:reduce) { .pgs-object,.pgs-caption { animation:none; transition:none; } .pgs-prop:hover .pgs-object { transform:none; } }
+.pgs-caption .pgs-record-title { display:flex; align-items:center; gap:7px; font-size:14px; overflow-wrap:anywhere; }
+.pgs-caption .pgs-record-title .gift-icon { width:36px; height:36px; object-fit:contain; flex:none; }

@@ -206,3 +206,17 @@ test('a closed invitation explains why collection is unavailable without claimin
   const view = h.tree(); assert(text(view).includes('这张邀请已关闭，不能再投稿或领取新的赠礼券'))
   assert(!text(view).includes('赠礼券已到账')); assert.equal(h.closed.length, 0)
 })
+
+test('a failed gift explains the verified reversal without promising an available balance', async () => {
+  const code = await functions('../src/gifts/GiftStudio.tsx', ['failureBill'])
+  const bill = vm.runInNewContext(code + '\nfailureBill')
+  const postage = { status: 'delivery_failed', source: 'trial', cost: 8, debitTransactionId: 'debit' }
+  const reversed = { ...postage, reversalTransactionId: 'credit' }
+  assert.match(bill(postage, false), /unconfirmed/)
+  assert.match(bill({ ...postage, reversalTransactionId: 'debit' }, true), /未确认/)
+  assert.match(bill({ status: 'delivery_failed', source: 'trial', cost: 0 }, true), /免费心意/)
+  assert.match(bill(reversed, false), /8 postage debit was reversed.*wallet/)
+  assert.match(bill({ ...reversed, source: 'inventory', cost: 0 }, true), /背包/)
+  assert.match(bill({ ...reversed, source: 'reward', cost: 0 }, false), /voucher/)
+  assert.equal(bill({ ...reversed, status: 'arrived' }, false), undefined)
+})

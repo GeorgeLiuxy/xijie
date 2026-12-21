@@ -34,6 +34,7 @@ export type GiftReceipt = {
   status?: 'in_transit' | 'arrived' | 'delivery_failed'
   serverVersion?: number
   debitTransactionId?: string | null
+  reversalTransactionId?: string | null
   id: string
   target: GiftTarget
   lines: GiftLine[]

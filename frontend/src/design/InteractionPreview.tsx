@@ -5,7 +5,8 @@ import { AV } from '../i18n'
 import { WorldScene } from '../worlds'
 import { giftCatalog } from '../gifts/catalog'
 import { GiftIcon } from '../gifts/GiftIcon'
-import { Florals, Lamp } from '../gifts/PersonalGiftScene'
+import { Florals } from '../gifts/PersonalGiftScene'
+import { GiftLight, isLight } from '../gifts/GiftLight'
 import { acceptsPostage } from '../gifts/store'
 import { canPlaceGift } from '../gifts/placement'
 import type { GiftDefinition } from '../gifts/types'
@@ -24,7 +25,7 @@ function GiftObject({ gift }: { gift: GiftDefinition }) {
   if (gift.id === 'postcard') return <span className="ip-art ip-art-card" aria-hidden="true"><span className="ip-card-stamp">西</span><span className="ip-card-script">见字如面</span><i/><i/><i/></span>
   if (gift.id === 'cloth') return <span className="ip-art ip-art-cloth"><img src={cloth} alt="" draggable={false}/></span>
   if (gift.render === 'flower' || gift.render === 'plant') return <span className="ip-art ip-art-flower"><Florals green={gift.render === 'plant'} crowded={false}/></span>
-  if (gift.render === 'lamp') return <span className="ip-art ip-art-lamp"><Lamp path={false} beacon={false} onWall={false}/></span>
+  if (isLight(gift.id)) return <span className="ip-art ip-art-lamp"><GiftLight id={gift.id}/></span>
   return <span className="ip-art ip-art-glyph"><GiftIcon id={gift.id}/></span>
 }
 

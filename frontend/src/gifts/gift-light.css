@@ -1,0 +1,5 @@
+.gift-light { --lamp-core:#fff6c6; --lamp-glass:#ffd189; overflow:visible; }
+.gift-light-halo { opacity:0; }
+.night .gift-light { --lamp-core:#fffef6; --lamp-glass:#fff3b4; }
+.night .gift-light-halo { opacity:.85; }
+.gift-icon-light { filter:drop-shadow(0 2px 2px #17263822); }

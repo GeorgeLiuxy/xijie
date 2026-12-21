@@ -111,6 +111,15 @@ export function validateGiftDelivery(value: GiftDeliveryDTO, personId?: string):
     || value.debitTransactionId !== null && !uuid.test(value.debitTransactionId) || value.reversalTransactionId !== null && !uuid.test(value.reversalTransactionId)) throw invalid()
   return value
 }
+function checkReceiptUpdate(previous: GiftDeliveryDTO | undefined, next: GiftDeliveryDTO) {
+  if (!previous) return
+  if (previous.id !== next.id || previous.personId !== next.personId || previous.conversationId !== next.conversationId
+    || previous.personSnapshot.worldId !== next.personSnapshot.worldId || previous.giftSnapshot.id !== next.giftSnapshot.id
+    || previous.giftSnapshot.version !== next.giftSnapshot.version || previous.source !== next.source || previous.quantity !== next.quantity
+    || previous.cost !== next.cost || previous.debitTransactionId !== next.debitTransactionId
+    || next.version < previous.version || previous.status !== 'in_transit' && next.status !== previous.status) throw invalid()
+}
+
 export function validateReceivedGift(value: ReceivedGiftDTO): ReceivedGiftDTO {
   if (!value || !uuid.test(value.id) || !uuid.test(value.personId) || !uuid.test(value.conversationId) || !uuid.test(value.sourceDeliveryId)
     || !validGiftDefinition(value.giftSnapshot) || value.quantity !== 1 || typeof value.note !== 'string' || [...value.note].length > 120
@@ -221,7 +230,7 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
       return { id: value.id, target: { id, identity: value.personId, name: value.personSnapshot.displayName, world: code, audience: 'person' },
         lines: [{ giftId: value.giftSnapshot.id, quantity: value.quantity, snapshot: value.giftSnapshot }], note: value.note,
         createdAt: Date.parse(value.createdAt), arriveAt: Date.parse(value.scheduledArrivalAt), source: value.source === 'voucher' ? 'reward' : value.source,
-        cost: value.cost, status: value.status, serverVersion: value.version, debitTransactionId: value.debitTransactionId, personaReply: false }
+        cost: value.cost, status: value.status, serverVersion: value.version, debitTransactionId: value.debitTransactionId, reversalTransactionId: value.reversalTransactionId, personaReply: false }
     }
     async function receivedGift(value: ReceivedGiftDTO): Promise<ReceivedGift> {
       validateReceivedGift(value); const code = await world(value.personSnapshot.worldId); check()
@@ -308,7 +317,9 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         if (withAssets && (!wallet || catalog.some(item => !validGiftDefinition(item) || !count(item.unitPostage) || item.unitPostage !== item.cost || typeof item.acceptsVoucher !== 'boolean')
           || new Set(catalog.map(item => item.id)).size !== catalog.length || !count(wallet.version) || !instant(wallet.asOf) || !Array.isArray(wallet.balances)
           || wallet.balances.some(balance => !['postage','inventory','voucher'].includes(balance.assetType) || !count(balance.availableUnits) || typeof balance.assetId !== 'string' || typeof balance.source !== 'string'))) throw invalid()
-        deliveries.forEach(value => validateGiftDelivery(value))
+        const prior = new Map(scope.deliveries.map(row => [row.id, row]))
+        deliveries.forEach(value => checkReceiptUpdate(prior.get(value?.id), validateGiftDelivery(value)))
+        if (new Set(deliveries.map(row => row.id)).size !== deliveries.length) throw invalid()
         if (withAssets && (ledger.some(value => !uuid.test(value.transactionId) || typeof value.reason !== 'string' || typeof value.sourceId !== 'string' || !instant(value.createdAt)
           || typeof value.policyVersion !== 'string' || value.originalTransactionId !== null && !uuid.test(value.originalTransactionId) || !Array.isArray(value.entries)
           || value.entries.some(entry => !['postage','inventory','voucher'].includes(entry.assetType) || typeof entry.assetId !== 'string' || typeof entry.source !== 'string'
@@ -400,9 +411,14 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
     }
     async function readDelivery(id: string) {
       if (!uuid.test(id)) throw invalid(); const revision = scope.permissionRevision
-      const value = (await request<GiftDeliveryDTO>('/v1/gift-deliveries/' + id)).data
-      if (value.id !== id) throw invalid(); const saved = await receipt(value); check()
+      const before = scope.deliveries.find(item => item.id === id)
+      const value = validateGiftDelivery((await request<GiftDeliveryDTO>('/v1/gift-deliveries/' + id)).data)
+      if (value.id !== id) throw invalid()
+      checkReceiptUpdate(before, value)
+      const saved = await receipt(value); check()
       if (revision !== scope.permissionRevision) throw new DOMException('Permission changed', 'AbortError')
+      // A list refresh may have completed while we were resolving the world.
+      checkReceiptUpdate(scope.deliveries.find(item => item.id === id), value)
       scope.reading++; scope.deliveries = [...scope.deliveries.filter(item => item.id !== id), value]
       emit({ ...scope.snapshot, state: { ...scope.snapshot.state, receipts: [...scope.snapshot.state.receipts.filter(item => item.id !== id), saved].sort((a,b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)) } })
       return saved

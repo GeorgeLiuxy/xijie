@@ -67,6 +67,20 @@ function giftsWithExistingAssets(catalog: GiftService['catalog'], state: GiftSer
       || (!item.availableSources || item.availableSources.includes('voucher')) && item.acceptsVoucher && (state.entitlements['return-stamp'] ?? 0) > 0))
 }
 
+// Reversing a delivery debit and crediting spendable postage are different
+// events. A store refund can reclaim some or all of the returned postage.
+function failureBill(receipt: GiftReceipt, zh: boolean): string | undefined {
+  if (receipt.status !== 'delivery_failed') return
+  if (receipt.source === 'trial' && !receipt.cost && !receipt.debitTransactionId)
+    return zh ? '免费心意，未扣邮资' : 'Free gift. No postage used.'
+  if (!receipt.debitTransactionId || !receipt.reversalTransactionId || receipt.debitTransactionId === receipt.reversalTransactionId)
+    return zh ? '还未确认扣减是否撤销，请查看资产明细。' : 'Reversal unconfirmed. Check your wallet history.'
+  if (receipt.source === 'inventory') return zh ? '本次背包扣减已撤销' : 'The bag deduction was reversed.'
+  if (receipt.source === 'reward') return zh ? '本次赠礼券扣减已撤销' : 'The voucher deduction was reversed.'
+  return zh ? `本次 ${receipt.cost} 邮资扣减已撤销。可用数额请看资产明细。`
+    : `The ${receipt.cost} postage debit was reversed. Check your wallet for the available amount.`
+}
+
 export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat, onInvite, onPurchase, onGoal, onOpenGoal, onWatch, watchBusy = false, capture, onReceived, initialTab = 'catalog', initialGift, initialSource, initialReceipt, onReceipt, compact = false, inContext = false, onExpand, onBusyChange, large = false,serviceGoals }: GiftStudioProps) {
   const { lang, t } = useI18n()
   const zh = isZh(lang)
@@ -117,6 +131,10 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     // Compact browsing only limits the display below. Its selected draft still resolves
     // against the entire catalogue, including an explicitly restored legacy item.
     if (compact) return result
+    // Filter the full eligible catalogue before taking the recommended page.
+    // Otherwise the three paper gifts can all fall outside the first twelve.
+    if (filter === 'free') result = result.filter(item => item.available && item.cost === 0)
+    if (filter === 'owned') result = result.filter(item => (state.inventory[item.id] ?? 0) > 0)
     const needle = query.trim().toLocaleLowerCase()
     if (needle) {
       result = result.filter(item => [item.name, item.en, item.outcome, item.outcomeEn].join(' ').toLocaleLowerCase().includes(needle))
@@ -127,8 +145,6 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     } else if (category !== 'all') {
       result = result.filter(item => item.category === category)
     }
-    if (filter === 'free') result = result.filter(item => item.available && item.cost === 0)
-    if (filter === 'owned') result = result.filter(item => (state.inventory[item.id] ?? 0) > 0)
     return result
   }, [query, category, filter, target.audience, state.inventory, initialGift, initialReceipt, selectedId, compact, browseCatalog, playRelease])
   // The submit action and its summary always refer to a visible, explicit choice.
@@ -138,7 +154,8 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     if (!compact) return items
     const suitable = items.filter(item => item.available && item.effect !== 'fuel' && item.effect !== 'build'
       && item.audience.includes(target.audience) && (compactSource !== 'bag' || (state.inventory[item.id] ?? 0) > 0))
-      .sort((a, b) => a.audience.length - b.audience.length)
+      .sort((a, b) => (compactSource === 'bag' ? 0 : Number(b.cost === 0) - Number(a.cost === 0))
+        || a.audience.length - b.audience.length)
     const visible = suitable.slice(0, 6)
     // A saved choice remains discoverable even when it is outside the first six.
     if (gift && (compactSource !== 'bag' || (state.inventory[gift.id] ?? 0) > 0) && !visible.some(item => item.id === gift.id)) {
@@ -355,7 +372,8 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     const failed = confirmed.status === 'delivery_failed'
     const first = confirmed.lines[0]
     const placement = giftPlacementLabel(confirmed.target.world, first.giftId, zh)
-    const receiptPlace = placement ?? text('个人礼物记录', 'Personal gift records')
+    const failure = service && failureBill(confirmed, zh)
+    const receiptPlace = failed ? text('礼物记录', 'Gift records') : placement ?? text('个人礼物记录', 'Personal gift records')
     const visitLabel = arrived ? text('去 TA 的空间看看', 'Visit their space') : text('查看 TA 的空间', 'View their space')
     content = <section className="gs-confirmation" aria-label={text('寄件回执', 'Parcel receipt')}>
       <div className="gs-confirm-details scroll-quiet">
@@ -381,18 +399,21 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           : (arrived ? text('已收进礼物记录，随时可以回来重温。', 'Saved in your gift records, ready to revisit.') : text('抵达后，会收进礼物记录。', 'It will be saved in your gift records on arrival.'))}</p>
         {confirmed.note && <blockquote>{confirmed.note}</blockquote>}
         {!failed && <div className="gs-delivery-steps"><span className="done">{text('已收件', 'Accepted')}</span><i /><span className="done">{text('运送中', 'In transit')}</span><i /><span className={arrived ? 'done' : ''}>{text('已抵达', 'Delivered')}</span></div>}
-        <p className="gs-small" role="status">{photoStatus ? giftPhotoMessage(photoStatus, zh) : service ? text('当前账号的虚拟试送。寄件已保存，稍后可以回来查看。', 'Virtual delivery in this account. Your parcel is saved for your next visit.') : text('本机虚拟试送。寄件已保存，稍后可以回来查看。', 'Local virtual delivery. Your parcel is saved for your next visit.')}</p>
+        <p className="gs-small" role="status">{failed ? text('没有送到 TA 的空间。', 'Nothing was placed in their space.') : photoStatus ? giftPhotoMessage(photoStatus, zh) : service ? text('当前账号的虚拟试送。寄件已保存，稍后可以回来查看。', 'Virtual delivery in this account. Your parcel is saved for your next visit.') : text('本机虚拟试送。寄件已保存，稍后可以回来查看。', 'Local virtual delivery. Your parcel is saved for your next visit.')}</p>
       </div>
       </div>
       <div className="gs-confirm-controls">
         <button className="gs-primary" onClick={onBackToChat ?? (() => onVisitSpace ? onVisitSpace(confirmed) : onClose())}>{onBackToChat ? text('回到聊天', 'Back to chat') : onVisitSpace ? visitLabel : text('返回', 'Back')}</button>
         <div className="gs-confirm-actions">
-          {onBackToChat && onVisitSpace && <button onClick={() => onVisitSpace(confirmed)}>{text('去 TA 的空间看看', 'Visit their space')}</button>}
+          {onBackToChat && onVisitSpace && <button onClick={() => onVisitSpace(confirmed)}>{visitLabel}</button>}
           <button onClick={() => { setConfirmedId(null); setTab('catalog') }}>{text('继续挑选', 'Choose another')}</button>
-          {!failed && <button disabled={watchBusy} onClick={() => onWatch(confirmed)}><PaperPlaneTiltIcon />{retryCapture ? text('继续保存留影', 'Resume saving photo') : text('观看这次旅途', 'Watch the journey')}</button>}
+          {!failed && <button disabled={watchBusy || !!service && !arrived} onClick={() => onWatch(confirmed)}><PaperPlaneTiltIcon />
+            {service && !arrived ? text('抵达后可观看', 'Watch after arrival')
+              : retryCapture ? text('继续保存留影', 'Resume saving photo') : text('观看这次旅途', 'Watch the journey')}
+          </button>}
         </div>
-        <small className="gs-bill">{confirmed.source === 'inventory' ? text('使用背包', 'From your bag') : confirmed.source === 'reward' ? text('使用基础赠礼券 ×1', '1 gift voucher used') : confirmed.cost === 0 ? text('免费心意', 'Free gift') : text(`使用 ${confirmed.cost} ${service?'邮资':'试用邮资'}`, `${confirmed.cost} ${service?'postage':'trial postage'} used`)}
-          {service ? <>
+        <small className="gs-bill">{failure || (confirmed.source === 'inventory' ? text('使用背包', 'From your bag') : confirmed.source === 'reward' ? text('使用基础赠礼券 ×1', '1 gift voucher used') : confirmed.cost === 0 ? text('免费心意', 'Free gift') : text(`使用 ${confirmed.cost} ${service?'邮资':'试用邮资'}`, `${confirmed.cost} ${service?'postage':'trial postage'} used`))}
+          {failure ? null : service ? <>
             {' · '}{text('本次寄送未另扣现金', 'No additional cash payment')}
             {balanceReady && <>{' · '}{text(`当前余额 ${state.credits} 邮资`, `Current balance: ${state.credits} postage`)}</>}
           </> : <> · {text('无真实扣费', 'No real charge')}</>}</small>
@@ -431,7 +452,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <div className="gs-selected-head"><span className={'gs-selected-art gs-tint-' + gift.category}><GiftIcon id={gift.id} /></span><div className="min-w-0 flex-1"><h3>{nameOf(gift)}</h3><small>{effectLabel(gift)}</small></div><button className="min-h-11 shrink-0 px-1 text-[13px] text-ink-soft" disabled={busy || !!pendingIntent} onClick={discard}>{text('取消赠礼', 'Cancel gift')}</button></div>
         <p className="gs-outcome">{outcomeOf(gift)}</p>
         {gift.available && !goalGift && <>
-          <label className="gs-note-field"><span>{text('捎句话', 'A note')}</span><input value={note} maxLength={120} disabled={busy || !!pendingIntent} onChange={event => updateDraft({ note: event.target.value })} placeholder={text('想说的话，可以留空', 'Add a few words, if you like')} /></label>
+          <label className="gs-note-field"><span>{text('捎句话', 'A note')}</span><textarea rows={1} value={note} maxLength={120} disabled={busy || !!pendingIntent} onChange={event => updateDraft({ note: event.target.value })} placeholder={text('想说的话，可以留空', 'Add a few words, if you like')} /></label>
           {service && <MaterialGuidance field="gift" zh={zh} />}
           {gift.cost > 0 && (stock > 0 || canUseReturn || !!pendingIntent) && <div className="gs-sources" role="group" aria-label={text('使用方式', 'Postage source')}>
             {(stock > 0 || pendingIntent?.body.source === 'inventory') && <button disabled={busy || !!pendingIntent} aria-pressed={source === 'inventory'} onClick={() => { updateDraft({ source: 'inventory' }); setError('') }}><BackpackIcon />{text('背包', 'Bag')} {stock}</button>}
