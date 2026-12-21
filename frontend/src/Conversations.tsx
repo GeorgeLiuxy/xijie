@@ -49,6 +49,7 @@ type HomeProps = {
   conversationWorlds?: WorldCard[]
   searchSession?: SearchSession & { emptyChecks?: Map<string, number>; updates?: import('./conversationEvents').ChatEvents; localExpiresAt?: number }
   peopleLoad?: 'loading' | 'ready' | 'error'
+  peopleIncomplete?: boolean
   onRetryPeople?: () => void
   connection?: 'offline' | 'stale' | 'retrying'
   onRetrySummaries?: () => void
@@ -113,7 +114,7 @@ function HomeGiftActivity({ giftOwner, people, chats, searching, onGiftActivity 
   </button>
 }
 
-export function Home({ cached, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
+export function Home({ cached, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', peopleIncomplete = false, onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
   const night = useContext(NightCtx)
@@ -442,16 +443,18 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
       {serviceAccount && connection !== 'offline' && peopleLoad === 'loading' && !people.length && <div className="meet-empty">
         <p role="status">{zh ? '正在加载联系人…' : 'Loading contacts…'}</p>
       </div>}
-      {serviceAccount && peopleLoad === 'error' && connection !== 'offline' && <div className="meet-empty">
-        <p role="status">{zh ? '暂时无法加载联系人。' : 'Contacts could not be loaded.'}</p>
+      {serviceAccount && (peopleLoad === 'error' || peopleIncomplete && peopleLoad === 'ready') && connection !== 'offline' && <div className="meet-empty">
+        <p role="status">{peopleIncomplete && peopleLoad === 'ready'
+          ? (zh ? '有些联系人暂时无法显示。' : 'Some contacts are temporarily unavailable.')
+          : (zh ? '暂时无法加载联系人。' : 'Contacts could not be loaded.')}</p>
         {onRetryPeople && <button className="meet-empty-link" onClick={onRetryPeople}>{zh ? '重试' : 'Try again'}</button>}
       </div>}
-      {searchReady && peopleLoad === 'ready' && searching && rowCount === 0 && <div className="meet-empty">
+      {searchReady && peopleLoad === 'ready' && !peopleIncomplete && searching && rowCount === 0 && <div className="meet-empty">
         <h2>{zh ? '没有找到匹配的会话' : 'No matching conversations'}</h2>
         <p>{zh ? '试试另一个名字或消息关键词。' : 'Try a different name or word from a message.'}</p>
         <button className="meet-empty-link" onClick={() => onQuery('')}>{clear}</button>
       </div>}
-      {!cached && peopleLoad === 'ready' && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
+      {!cached && peopleLoad === 'ready' && !peopleIncomplete && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
         <span className="sr-only">{zh ? '还没有联系人' : 'No contacts yet'}</span>
         {firstWorld && onVisit && <button className="meet-horizon" onClick={() => onVisit(firstWorld)} aria-label={t(`world.${firstWorld}`)}>
           <img src={atlasPlanets[night ? 'night' : 'day'][firstWorld]} alt="" data-world={firstWorld} draggable={false} />

@@ -246,12 +246,14 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     memoryReadState: person.serverId ? memoryStore.status[person.serverId] ?? 'loading' : undefined,
   })) : peopleRecords, [serviceMode, peopleRecords, memoryStore.records, memoryStore.status, personPhotoState.urls])
   const memoryService = memoryStore.service
+  const [route, setRoute] = useState<Route>(() => identity?.arrival === 'same-account' || (verified && onLeaveDeletion) ? { s: 'me' } : { s: 'home' })
   const [peopleReadState, setPeopleLoad] = useState<'loading' | 'ready' | 'error'>(serviceMode ? 'loading' : 'ready')
+  const [peopleIncomplete, setPeopleIncomplete] = useState(false)
   const [accessDenied, setAccessDenied] = useState(false)
   // An unavailable People service is not an empty address book.
   const peopleLoad = verified && !canSeek ? 'error' : peopleReadState
   const dateOwner = { accountId: verified?.account.id, previewSession: !serviceMode ? previewUser?.postDraftSession : undefined }
-  const calendar = useImportantDays(dateOwner, people, !!user && peopleLoad === 'ready')
+  const calendar = useImportantDays(dateOwner, people, !!user && peopleLoad === 'ready', !peopleIncomplete)
   const peopleRead = useRef<AbortController | null>(null)
   const peopleIds = useRef(new Map<string, number>())
   const [conversationWorlds, setConversationWorlds] = useState<WorldCard[]>([])
@@ -282,10 +284,11 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setPeopleLoad('loading')
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)])
-      const { records, worlds } = await readConfirmedPeople(serviceSessionId, signal)
+      const { records, worlds, incomplete } = await readConfirmedPeople(serviceSessionId, signal)
       signal.throwIfAborted()
       if (!controller.signal.aborted) {
         setPeople(records.map(({ person, world }) => personView(person, world)))
+        setPeopleIncomplete(incomplete)
         setConversationWorlds(worlds)
         setAccessDenied(false)
         setPeopleLoad('ready')
@@ -296,6 +299,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
         setPeopleLoad('error')
         if (error instanceof PeopleReadError && [401, 403].includes(error.status)) {
           setAccessDenied(true)
+          setPeopleIncomplete(false)
+          setConversationWorlds([])
           setPeople([])
         }
         if (error instanceof PeopleReadError && error.status === 401) void refreshIdentity?.()
@@ -330,7 +335,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       peopleRead.current = null
       setPeopleLoad('error')
     }
-    if (!serviceSessionId || peopleReadState !== 'error') return
+    if (!serviceSessionId || (peopleReadState !== 'error' && !peopleIncomplete)) return
+    if (peopleIncomplete && route.s !== 'home') return
     const resume = () => {
       if (navigator.onLine !== false && document.visibilityState !== 'hidden' && !peopleRead.current) void loadPeople()
     }
@@ -342,7 +348,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       window.removeEventListener('online', resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [loadPeople, serviceSessionId, peopleReadState, offline, native, accessDenied])
+  }, [loadPeople, serviceSessionId, peopleReadState, peopleIncomplete, route.s, offline, native, accessDenied])
   function retryPeople() {
     if (verified && !canSeek) void refreshIdentity?.()
     else void loadPeople()
@@ -351,7 +357,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const [conversationSummaries, setConversationSummaries] = useState<ConversationSummary[]>([])
   const [summariesReady, setSummariesReady] = useState<boolean | 'contacts'>(false)
   const [summaryStatus, setSummaryStatus] = useState<'ready' | 'stale' | 'retrying'>('ready')
-  const home = useOfflineHome(identity?.view, canSeek && !accessDenied, peopleLoad === 'ready' && summariesReady,
+  const home = useOfflineHome(identity?.view, canSeek && !accessDenied, peopleLoad === 'ready' && !peopleIncomplete && summariesReady,
     peopleRecords, conversationSummaries, conversationWorlds)
   const cachedHome = home.snapshot && (!verified || peopleLoad !== 'ready' && !peopleRecords.length)
     && !onLeaveDeletion && !deletionOverlay && !identity?.pending ? home.snapshot : null
@@ -451,7 +457,6 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const [calm, setCalm] = useState(boot?.calm ?? false)
   const [haptics, setHaptics] = useState(boot?.haptics ?? true)
   const [sound, setSound] = useState(boot?.sound ?? false)
-  const [route, setRoute] = useState<Route>(() => identity?.arrival === 'same-account' || (verified && onLeaveDeletion) ? { s: 'me' } : { s: 'home' })
   useEffect(() => {
     if (route.s !== 'person' || route.anchor || route.branch || route.captureOperationId) recentThreads.cancelOpening()
   }, [route, recentThreads])
@@ -584,11 +589,12 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       initial = undefined
       void rows.then(async records => {
         const gatheringIds = records.flatMap(record => record.kind === 'gather' && record.worldId ? [record.worldId] : [])
-        const worlds = gatheringIds.length ? await readConversationWorlds(serviceSessionId, signal, gatheringIds) : undefined
+        let incomplete = false
+        const worlds = gatheringIds.length ? await readConversationWorlds(serviceSessionId, signal, gatheringIds, () => { incomplete = true }) : undefined
         signal.throwIfAborted()
         if (request !== controller) return
-        setSummaryStatus('ready')
-        setSummariesReady(true)
+        setSummaryStatus(incomplete ? 'stale' : 'ready')
+        setSummariesReady(!incomplete)
         // Compare the actual preview and world data: moderation can change the
         // text of an existing message without changing its id.
         const snapshot = JSON.stringify([records, worlds])
@@ -1498,7 +1504,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
           <Governance context={giftContext}>
           <SessionDrafts owner={draftOwner} session={verified?.session.id ?? previewUser?.postDraftSession}>
           <MemoryBookmarks accountId={verified?.account.id} previewSession={!serviceMode ? previewUser?.postDraftSession : undefined}
-            people={people} ready={peopleLoad === 'ready'} service={memoryService}>
+            people={people} ready={peopleLoad === 'ready'} complete={!peopleIncomplete} service={memoryService}>
           <ContentReports context={giftContext} onRestricted={type => {
             if (type === 'post' || type === 'comment') socialService?.invalidateVisibility()
             if (type === 'contribution') window.dispatchEvent(new Event('xijie:reported-contribution-hidden'))
@@ -1527,7 +1533,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
               <Home returnKey={route} people={people} chats={visibleChats} query={route.query ?? ''} serviceAccount={serviceMode} canSeek={canSeek}
                 onVisit={openWorld}
                 searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh, emptyChecks: recentThreads.emptyChecks, updates, localExpiresAt: localThreads ? Date.parse(verified.session.expiresAt) : undefined } : undefined}
-                peopleLoad={peopleLoad} onRetryPeople={retryPeople}
+                peopleLoad={peopleLoad} peopleIncomplete={peopleIncomplete} onRetryPeople={retryPeople}
                 connection={offline ? 'offline' : peopleLoad === 'ready' && summaryStatus !== 'ready' ? summaryStatus : undefined}
                 onRetrySummaries={() => { setSummaryStatus('retrying'); setSummaryAttempt(n => n + 1) }}
                 giftOwner={draftOwner} onGifts={openGiftHub} onInvite={playRelease ? undefined : openInvites}

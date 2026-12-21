@@ -38,7 +38,7 @@ export function ImportantDays({ owner, sessionId, people, state, status, onBack,
   const { items, settings, save } = state
   const [editing, setEditing] = useState<CustomDay | 'new'>()
   const [sync, setSync] = useState(false)
-  const canSync = import.meta.env.VITE_XIJIE_KEEPSAKE_SYNC_ENABLED === 'true' && status === 'ready' && owner.accountId && sessionId
+  const canSync = import.meta.env.VITE_XIJIE_KEEPSAKE_SYNC_ENABLED === 'true' && status === 'ready' && state.complete && owner.accountId && sessionId
   const [selected, setSelected] = useState<string>()
   const [error, setError] = useState(false)
   const [result, setResult] = useState('')

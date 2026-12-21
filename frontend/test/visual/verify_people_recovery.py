@@ -55,6 +55,80 @@ def verify(browser, origin):
     page.close()
 
 
+def partial_directory(browser, origin, locale):
+    """A verified resident stays reachable while another's retired world is down."""
+    zh = locale == "zh-CN"
+    page = browser.new_page(locale=locale, is_mobile=True, has_touch=True, reduced_motion="reduce",
+                            viewport={"width": 390 if zh else 320, "height": 640})
+    account, session, live, old, a, b, chat = [str(uuid4()) for _ in range(7)]
+    now = "2026-12-10T02:00:00.000Z"
+    people = [dict(id=uid, worldId=world, displayName=name, relationship="Friend", version=1, createdAt=now)
+              for uid, world, name in [(a, live, "Kai"), (b, old, "Jo")]]
+    recovered, errors, writes, opened = False, [], [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+    def handle(route):
+        req = route.request
+        path = urlsplit(req.url).path
+        if not req.url.startswith(origin + "/"):
+            return route.abort()
+        if not path.startswith("/v1/"):
+            return route.continue_()
+        if path == "/v1/conversations" and req.method == "POST":
+            assert req.headers["x-xijie-expected-session"] == session
+            assert req.post_data_json == dict(kind="direct", personId=a)
+            opened.append(a)
+            return route.fulfill(json={"data": dict(id=chat, personId=a, kind="direct", canSend=True)})
+        if req.method != "GET":
+            writes.append(path)
+            return route.abort()
+        if path == "/v1/sessions/current":
+            data = dict(id=session, accountId=account, expiresAt="2099-12-10T12:00:00Z")
+        elif path == "/v1/accounts/me":
+            data = dict(id=account, displayName="Ari", capabilities=dict(privateStoryDrafts=True))
+        elif path == "/v1/persons":
+            assert req.headers["x-xijie-expected-session"] == session
+            data = people
+        elif path == "/v1/worlds":
+            data = [dict(id=live, code="tide", enabled=True)]
+        elif path == "/v1/worlds/" + old:
+            assert req.headers["x-xijie-expected-session"] == session
+            if not recovered:
+                return route.fulfill(status=503, json={"error": {"code": "UNAVAILABLE"}})
+            data = dict(id=old, code="isles", enabled=False)
+        elif path == "/v1/conversations":
+            data = [dict(kind="direct", personId=a, conversationId=chat, title="Kai",
+                         lastActivityAt=now, lastMessage=None)]
+        else:
+            data = []
+        return route.fulfill(json={"data": data, "meta": {"nextCursor": None}})
+
+    try:
+        page.route("**/*", handle)
+        page.goto(origin)
+        contacts = page.locator(".meet-conversation")
+        warning = page.locator(".meet-empty")
+        expect(contacts).to_have_count(1)
+        expect(contacts.first).to_contain_text("Kai")
+        expect(warning).to_contain_text("有些联系人暂时无法显示" if zh else "Some contacts are temporarily unavailable")
+        expect(page.locator(".meet-arrival")).to_have_count(0)
+        contacts.first.tap()
+        expect(page.locator(".chat-entry-input")).to_be_visible()
+        page.wait_for_load_state("networkidle")
+        assert opened == [a], opened
+        page.locator(".chat-topbar button").first.tap()
+        recovered = True
+        warning.get_by_text("重试" if zh else "Try again", exact=True).tap()
+        expect(contacts).to_have_count(2)
+        for name in ("Kai", "Jo"):
+            expect(contacts.filter(has_text=name)).to_have_count(1)
+        expect(warning).to_have_count(0)
+        assert not errors and not writes, (errors, writes)
+        print("PASS", locale, "partial contacts, chat, recovery without duplicates")
+    finally:
+        page.close()
+
+
 if __name__ == "__main__":
     root = Path(sys.argv[1]).resolve()
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(StaticApp, directory=str(root))) as server, sync_playwright() as pw:
@@ -62,6 +136,8 @@ if __name__ == "__main__":
         browser = pw.chromium.launch()
         try:
             verify(browser, f"http://127.0.0.1:{server.server_port}")
+            for locale in ("zh-CN", "en-US"):
+                partial_directory(browser, f"http://127.0.0.1:{server.server_port}", locale)
             print("Unavailable contacts, seek feedback and session retry passed.")
         finally:
             browser.close()

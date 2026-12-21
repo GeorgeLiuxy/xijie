@@ -7,7 +7,7 @@ import type { MediaClient, PreparedPhoto } from './serviceMedia'
 import type { PhotoChoice } from './servicePersonPhotos'
 
 export class PeopleReadError extends Error {
-  constructor(readonly status: number) { super('Unable to read confirmed people') }
+  constructor(readonly status: number, readonly unavailable = false) { super('Unable to read confirmed people') }
 }
 
 export type WorldCard = { id: string; code: WorldId; enabled: boolean }
@@ -19,7 +19,10 @@ async function readWorld(id: string, sessionId: string, signal: AbortSignal): Pr
   const response = await fetch('/v1/worlds/' + encodeURIComponent(id), {
     signal, cache: 'no-store', credentials: 'same-origin', headers: { 'X-Xijie-Expected-Session': sessionId },
   })
-  if (!response.ok) throw new PeopleReadError(response.status)
+  if (!response.ok) {
+    const { status } = response
+    throw new PeopleReadError(status, status === 404 || status === 408 || status === 429 || status >= 500)
+  }
   const result = await response.json() as { data: WorldCard }
   if (!validWorld(result.data) || result.data.id !== id) throw new PeopleReadError(502)
   return result.data
@@ -47,14 +50,38 @@ async function readList<T>(route: string, sessionId: string, signal: AbortSignal
   return all
 }
 
-/** Resolve historical worlds independently of their current residents. */
-export async function readConversationWorlds(sessionId: string, signal: AbortSignal, historicalIds: string[] = []): Promise<WorldCard[]> {
+// Only historical lookups are optional. A failed directory, denied session,
+// malformed world or cancelled request must never become a partial success.
+async function historicalWorlds(worlds: WorldCard[], ids: string[], sessionId: string, signal: AbortSignal, allowPartial: boolean) {
+  const known = new Set(worlds.map(world => world.id))
+  const missing = [...new Set(ids)].filter(id => !known.has(id))
+  if (missing.some(id => !uuid.test(id))) throw new PeopleReadError(502)
+  const details = await Promise.all(missing.map(async id => {
+    if (!allowPartial) return readWorld(id, sessionId, signal)
+    const lookup = AbortSignal.any([signal, AbortSignal.timeout(3500)])
+    try {
+      return await readWorld(id, sessionId, lookup)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (error instanceof PeopleReadError) {
+        if (!error.unavailable) throw error
+      } else if (!lookup.aborted && !(error instanceof TypeError)) throw error
+      return undefined
+    }
+  }))
+  signal.throwIfAborted()
+  const found = details.filter((world): world is WorldCard => !!world)
+  return { worlds: [...worlds, ...found], incomplete: found.length !== missing.length }
+}
+
+/** Search requires a full match. The inbox can show verified rows with a retry. */
+export async function readConversationWorlds(sessionId: string, signal: AbortSignal, historicalIds: string[] = [], onIncomplete?: () => void): Promise<WorldCard[]> {
   const worlds = await readList<WorldCard>('/v1/worlds', sessionId, signal)
   if (worlds.some(world => !validWorld(world)) || new Set(worlds.map(world => world.id)).size !== worlds.length) throw new PeopleReadError(502)
-  const known = new Set(worlds.map(world => world.id))
-  const missing = [...new Set(historicalIds)].filter(id => !known.has(id))
-  if (missing.some(id => !uuid.test(id))) throw new PeopleReadError(502)
-  return [...worlds, ...await Promise.all(missing.map(id => readWorld(id, sessionId, signal)))]
+  if (!historicalIds.length) return worlds
+  const resolved = await historicalWorlds(worlds, historicalIds, sessionId, signal, !!onIncomplete)
+  if (resolved.incomplete) onIncomplete?.()
+  return resolved.worlds
 }
 
 export async function readConfirmedPeople(sessionId: string, signal: AbortSignal) {
@@ -62,14 +89,14 @@ export async function readConfirmedPeople(sessionId: string, signal: AbortSignal
     readList<ServicePerson>('/v1/persons', sessionId, signal),
     readConversationWorlds(sessionId, signal),
   ])
-  const worldById = new Map(worlds.map(world => [world.id, Promise.resolve(world.code)]))
-  const records = await Promise.all(people.map(async person => {
-    // A retired destination can still be the current home of an existing person.
-    let world = worldById.get(person.worldId)
-    if (!world) { world = readWorld(person.worldId, sessionId, signal).then(value => value.code); worldById.set(person.worldId, world) }
-    return { person, world: await world }
-  }))
-  return { records, worlds }
+  const resolved = await historicalWorlds(worlds, people.map(p => p.worldId), sessionId, signal, true)
+  const worldById = new Map(resolved.worlds.map(world => [world.id, world.code]))
+  const records = people.flatMap(person => {
+    const world = worldById.get(person.worldId)
+    return world ? [{ person, world }] : []
+  })
+  if (resolved.incomplete && !records.length) throw new PeopleReadError(503)
+  return { records, ...resolved }
 }
 
 export function displayConfirmedPerson(person: ServicePerson, world: WorldId, id: number): Person {

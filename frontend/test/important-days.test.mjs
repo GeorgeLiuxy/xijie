@@ -191,6 +191,8 @@ test('date storage isolates accounts and only retires absent people after an aut
   assert.equal(render({ previewSession: a.accountId }, [], true).settings.custom.length, 0)
   assert.equal(render(a, [p], false).items.length, 0)
   assert.deepEqual(JSON.parse(values.get(dateStorageKey(a))), settings)
+  assert.equal(render(a, [p], true, false).items.length, 1)
+  assert.deepEqual(JSON.parse(values.get(dateStorageKey(a))), settings)
   assert.equal(render(a, [p], true).items.length, 1)
   assert.deepEqual(JSON.parse(values.get(dateStorageKey(a))), { ...settings, custom: [settings.custom[0]] })
   assert.equal(values.size, 1)

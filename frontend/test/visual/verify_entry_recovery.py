@@ -13,6 +13,7 @@ def verify(browser, build, chunk, native):
                             is_mobile=True, has_touch=True, reduced_motion='reduce')
     page.set_default_timeout(5000)
     writes, blocked, errors = [], [], []
+    outage = True
     if native:
         page.add_init_script("""{
           localStorage.setItem('elysium.lang.v1', 'zh-CN')
@@ -39,7 +40,9 @@ def verify(browser, build, chunk, native):
         file = (build / (path.lstrip('/') or 'index.html')).resolve()
         if not file.is_relative_to(build) or not file.is_file():
             return route.fulfill(status=404)
-        if not blocked and re.fullmatch(r'/assets/' + chunk + r'-[\w-]{8}\.js', path):
+        # Chromium can retry a failed modulepreload when import() runs.
+        # Keep the asset unavailable until the user can actually retry.
+        if outage and re.fullmatch(r'/assets/' + chunk + r'-[\w-]{8}\.js', path):
             blocked.append(path)
             return route.abort('connectionreset')
         mime = {'.js': 'text/javascript', '.html': 'text/html', '.css': 'text/css'}
@@ -53,6 +56,7 @@ def verify(browser, build, chunk, native):
         assert blocked and not writes
         assert page.locator('.native-launch').count() == 0
         assert retry.bounding_box()['height'] >= 44
+        outage = False
         with page.expect_navigation():
             retry.tap()
         expect(page.locator('.auth-account-start')).to_be_visible()

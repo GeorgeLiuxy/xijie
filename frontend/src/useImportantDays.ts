@@ -41,7 +41,7 @@ function dayStore(accountId?: string, previewSession?: string) {
   return { read, write, subscribe }
 }
 
-export function useImportantDays(owner: DateOwner, people: Person[], ready: boolean) {
+export function useImportantDays(owner: DateOwner, people: Person[], ready: boolean, complete = true) {
   const { accountId, previewSession } = owner
   const store = useMemo(() => dayStore(accountId, previewSession), [accountId, previewSession])
   const raw = useSyncExternalStore(store.subscribe, store.read)
@@ -68,11 +68,11 @@ export function useImportantDays(owner: DateOwner, people: Person[], ready: bool
     [people, settings, today, accountId, previewSession, ready])
   // Never prune on a failed or partial read. Only the confirmed directory can retire a person's dates.
   useEffect(() => {
-    if (!ready || !settings?.custom.length) return
+    if (!ready || !complete || !settings?.custom.length) return
     const valid = new Set(people.map(p => personKey(p, { accountId, previewSession })))
     const custom = settings.custom.filter(date => valid.has(date.person))
     if (custom.length !== settings.custom.length) store.write(raw, { ...settings, custom })
-  }, [accountId, previewSession, people, ready, store, settings, raw])
-  return { items, settings, today: localDay(today), save: (next: DaySettings) => store.write(raw, next) }
+  }, [accountId, previewSession, people, ready, complete, store, settings, raw])
+  return { items, settings, complete, today: localDay(today), save: (next: DaySettings) => store.write(raw, next) }
 }
 export type CalendarState = ReturnType<typeof useImportantDays>

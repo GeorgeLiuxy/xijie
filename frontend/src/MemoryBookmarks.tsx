@@ -79,8 +79,8 @@ function storeFor(accountId?: string, previewSession?: string) {
 const empty = () => null
 const noEvents = () => () => {}
 
-export function MemoryBookmarks({ accountId, previewSession, service, people, ready, children }: {
-  accountId?: string; previewSession?: string; service?: MemoryService; people: Person[]; ready: boolean; children: ReactNode
+export function MemoryBookmarks({ accountId, previewSession, service, people, ready, complete = true, children }: {
+  accountId?: string; previewSession?: string; service?: MemoryService; people: Person[]; ready: boolean; complete?: boolean; children: ReactNode
 }) {
   const store = useMemo(() => storeFor(accountId, previewSession), [accountId, previewSession])
   const raw = useSyncExternalStore(store?.subscribe ?? noEvents, store?.read ?? empty)
@@ -108,7 +108,7 @@ export function MemoryBookmarks({ accountId, previewSession, service, people, re
     const items: Bookmark[] = []
     const live = refs.filter(([owner, id]) => {
       const person = residents.get(owner)
-      if (!person) return false
+      if (!person) return !complete
       // A partial refresh or a denied read cannot prove that a memory was deleted.
       if (store.remote && person.memoryReadState !== 'ready') {
         if (person.memoryReadState !== 'error') items.push({ person })
@@ -140,7 +140,7 @@ export function MemoryBookmarks({ accountId, previewSession, service, people, re
       return store.write(before, next)
     }
     return { shelf: { items, change, marked, service, unavailable: raw === null }, stale: live.length !== refs.length ? live : undefined }
-  }, [store, ready, service, people, raw])
+  }, [store, ready, complete, service, people, raw])
   useEffect(() => {
     if (store && view?.stale && current.current === store) store.write(raw, view.stale)
   }, [raw, store, view])

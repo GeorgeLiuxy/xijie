@@ -37,6 +37,7 @@ This is the canonical project structure. Start with task-relevant files below. O
 - Connect the existing controls to real services. Adapt backend contracts to the established flow; do not replace pages with smaller integration screens, hide original sections, move fields to different steps, or rewrite emotional product copy to describe database operations.
 - Keep verified session ownership, authorization, concurrency, idempotency, and error handling. A pending service must use the existing feedback mechanism and retain user input; it must never create demo messages, AI replies, balances, gifts, or successful saves for a real account.
 - Product design changes require an explicit user request. Development notes, test controls, and internal API terminology belong outside the product interface.
+- Review each design through several affected users' actual tasks. Include a first-time or returning user and a relevant constraint such as a narrow screen, reduced motion, denied permission, an interrupted connection, or a different staff role. Walk the paths on the built interface, check what users understand, what survives interruption, and how they can recover. Record the evidence and any untested assumptions. Keep simulated walkthroughs distinct from human feedback and real device results. See [the experience checks](docs/experience-stages.md).
 
 ## Styling conventions
 

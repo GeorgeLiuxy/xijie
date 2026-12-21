@@ -16,7 +16,7 @@ const defer=()=>{let resolve;const promise=new Promise(r=>{resolve=r});return {p
 const code=ts.transpileModule(await readFile(new URL('../src/servicePeople.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
 async function harness(fetcher){
  let refIndex=0,effectIndex=0;const refs=[],effects=[],pending=[]
- const context=vm.createContext({fetch:(...args)=>fetcher(...args),crypto:globalThis.crypto,AbortController,DOMException,URLSearchParams,window:{setTimeout,clearTimeout},console})
+ const context=vm.createContext({fetch:(...args)=>fetcher(...args),crypto:globalThis.crypto,AbortController,AbortSignal,TypeError,DOMException,URLSearchParams,window:{setTimeout,clearTimeout},console})
  const react=new vm.SyntheticModule(['useRef','useEffect'],function(){
   this.setExport('useRef',value=>{const index=refIndex++;return refs[index]??(refs[index]={current:value})})
   this.setExport('useEffect',(fn,deps)=>{const index=effectIndex++,previous=effects[index];if(!previous||deps.some((value,i)=>value!==previous.deps[i]))pending.push(()=>{previous?.cleanup?.();effects[index]={deps:[...deps],cleanup:fn()}})})
@@ -223,6 +223,62 @@ test('gathering world resolution reads retired worlds without any current person
  const h=await harness(async route=>{paths.push(route);if(route.startsWith('/v1/worlds?'))return json([worlds[0]]);if(route==='/v1/worlds/'+worldIds.tide)return json({...worlds[1],id:mismatched?randomUUID():worldIds.tide,enabled:false});throw Error('No person read is needed')})
  const result=await h.api.readConversationWorlds(randomUUID(),new AbortController().signal,[worldIds.tide,worldIds.tide]);assert.equal(result.length,2);assert.equal(result[1].enabled,false);assert.equal(paths.length,2)
  mismatched=true;await assert.rejects(h.api.readConversationWorlds(randomUUID(),new AbortController().signal,[worldIds.tide]),error=>error.status===502);h.unmount()
+})
+
+test('an unavailable historical world leaves the other residents readable, then recovers without duplicates', async t => {
+  const session = randomUUID()
+  const contacts = [person('tide'), person(), person('tide')]
+  let down = true, detailReads = 0, incomplete = 0
+  const h = await harness(async (route, init) => {
+    assert.equal(init.headers['X-Xijie-Expected-Session'], session)
+    if (route.startsWith('/v1/persons?')) return json(contacts)
+    if (route.startsWith('/v1/worlds?')) return json([worlds[0]])
+    assert.equal(route, '/v1/worlds/' + worldIds.tide)
+    detailReads++
+    return down ? new Response(null, {status: 503}) : json({...worlds[1], enabled:false})
+  })
+  t.after(() => h.unmount())
+  const signal = new AbortController().signal
+  const result = await h.api.readConfirmedPeople(session, signal)
+  assert.equal(result.incomplete, true)
+  assert.equal(detailReads, 1)
+  assert.deepEqual(Array.from(result.records, x => x.person.id), [contacts[1].id])
+  const historical = [worldIds.tide, worldIds.tide]
+  await assert.rejects(h.api.readConversationWorlds(session, signal, historical), e => e.status === 503)
+  const available = await h.api.readConversationWorlds(session, signal, historical, () => incomplete++)
+  assert.equal(incomplete, 1)
+  assert.deepEqual(Array.from(available, x => x.id), [worldIds.courtyard])
+  down = false
+  const recovered = await h.api.readConfirmedPeople(session, signal)
+  assert.equal(recovered.incomplete, false)
+  assert.deepEqual(Array.from(recovered.records, x => x.person.id), contacts.map(p => p.id))
+  assert.equal(recovered.worlds[1].enabled, false)
+})
+
+test('session loss, malformed responses, cancellation and total world failure never publish partial contacts', async t => {
+  const control = new AbortController()
+  const session = randomUUID()
+  let contacts = [person(), person('isles')], detail
+  const h = await harness(async route => {
+    if (route.startsWith('/v1/persons?')) return json(contacts)
+    if (route.startsWith('/v1/worlds?')) return json([worlds[0]])
+    return detail()
+  })
+  t.after(() => h.unmount())
+  const read = () => h.api.readConfirmedPeople(session, control.signal)
+  for (const status of [401, 403]) {
+    detail = () => new Response(null, {status})
+    await assert.rejects(read(), e => e.status === status)
+  }
+  detail = () => json(worlds[1])
+  await assert.rejects(read(), e => e.status === 502)
+  detail = () => { throw new TypeError('offline') }
+  assert.equal((await read()).incomplete, true)
+  contacts = [person('isles')]
+  await assert.rejects(read(), e => e.status === 503)
+  contacts.push(person())
+  detail = () => { control.abort(); return json(worlds[2]) }
+  await assert.rejects(read(), e => e.name === 'AbortError')
 })
 
 test('person photo replacement preserves original mutation on lost receipt and uses stable draft upload target',async()=>{
