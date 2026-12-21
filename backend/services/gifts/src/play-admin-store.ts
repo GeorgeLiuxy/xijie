@@ -1,3 +1,4 @@
+import { staffCase, staffQueue, updateCase } from './play-support.js'
 import { playHealthError } from "./play-health.js"
 import type { Pool } from 'pg'
 import { displayZone, GiftsError, identifier, invalid, missing, object, uuid, type GiftDefinition } from './contracts.js'
@@ -13,7 +14,7 @@ export const adminReasons = {
 type Action = keyof typeof adminReasons
 export type AdminRole = 'viewer' | 'support' | 'finance'
 export type Operator = { reviewer: string; role: AdminRole }
-export type AdminCommand = { id: string; purchaseId: string; reviewer: string; action: Action; reasonCode: string; expectedRequestedAt?: string | null; expectedShortfall?: number }
+export type AdminCommand = { id: string; purchaseId: string; reviewer: string; operatorRole?: 'support'|'finance'; action: Action; reasonCode: string; expectedRequestedAt?: string | null; expectedShortfall?: number }
 type PlayOperations = {
   gifts: { pool: Pool }
   operate(input: AdminCommand): Promise<{ id: string; purchaseId: string; action: string }>
@@ -44,6 +45,7 @@ export function validateCommand(body: unknown, operator: Operator): AdminCommand
   } else if (units !== undefined) throw invalid()
   return {
     id: identifier(input.id), purchaseId, action: name, reviewer: operator.reviewer,
+    ...(ticket.startsWith('ELY-') && operator.role!=='viewer' ? {operatorRole:operator.role} : {}),
     reasonCode: input.reason + (ticket ? '.' + ticket : ''),
     ...(checkingRequest ? { expectedRequestedAt:snapshot as string|null } : {}),
     ...(typeof units === 'number' ? { expectedShortfall:units } : {}),
@@ -105,6 +107,9 @@ function allowed(row: Record<string,unknown>, operator: Operator) {
 const pageSize = 30
 export class PlayAdminStore {
   constructor(private readonly play: PlayOperations) {}
+  cases(body:unknown,operator:Operator) { return staffQueue(this.play.gifts.pool,body,operator) }
+  followup(body:unknown,operator:Operator) { return staffCase(this.play.gifts.pool,body,operator) }
+  respond(body:unknown,operator:Operator) { return updateCase(this.play.gifts.pool,body,operator) }
   async list(body: unknown) {
     const { queue='all', mode='', state='', search='', cursor } = object(body, ['queue','mode','state','search','cursor'])
     if (typeof queue !== 'string' || !Object.hasOwn(queues, queue) || typeof search !== 'string'

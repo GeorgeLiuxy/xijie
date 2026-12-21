@@ -17,7 +17,7 @@ async function fixture(t){
  const schema='gift_referrals_'+randomUUID().replaceAll('-',''),admin=new pg.Pool({connectionString}),pool=new pg.Pool({connectionString,options:'-c search_path='+schema,max:12})
  await admin.query('CREATE SCHEMA '+schema)
  t.after(async()=>{await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end()})
- for(const name of ['001_gifts.sql','002_person_gift_returns.sql','003_gift_delivery_photos.sql','004_referral_rewards.sql','005_album_rewards.sql','006_commerce_core.sql','007_jeepay_checkout.sql','008_financial_operations.sql','009_play_payments.sql','010_play_retention.sql'])await pool.query(await readFile(new URL('../db/'+name,import.meta.url),'utf8'))
+ for(const name of ['001_gifts.sql','002_person_gift_returns.sql','003_gift_delivery_photos.sql','004_referral_rewards.sql','005_album_rewards.sql','006_commerce_core.sql','007_jeepay_checkout.sql','008_financial_operations.sql','009_play_payments.sql','010_play_retention.sql','011_play_support.sql'])await pool.query(await readFile(new URL('../db/'+name,import.meta.url),'utf8'))
  const host=randomUUID(),guest=randomUUID(),personId=randomUUID(),worldId=randomUUID(),conversationId=randomUUID(),requests=new Map(),accounts=new Map([host,guest].map(accountId=>[accountId,{accountId,status:'active',accessVersion:1,giftStorage:{allowed:false,authorizationVersion:1}}]))
  const p={id:randomUUID(),campaign:'first-memory-v1',inviterAccountId:host,inviteeAccountId:guest,registeredAt:new Date(Date.now()-20000).toISOString()}
  const q={eventId:randomUUID(),confirmedAt:new Date(Date.now()-10000).toISOString(),confirmedSeq:'9007199254740993',origin:'manual'}

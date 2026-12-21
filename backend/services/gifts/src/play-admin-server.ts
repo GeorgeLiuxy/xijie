@@ -35,7 +35,7 @@ export function readAdminSettings(independent: Array<string | undefined>, env: N
 }
 
 type Audit = (event: Record<string,unknown>) => void
-type Backend = Pick<PlayAdminStore, 'list' | 'detail' | 'delivery' | 'operate'>
+type Backend = Pick<PlayAdminStore, 'list' | 'detail' | 'delivery' | 'cases' | 'followup' | 'respond' | 'operate'>
 const cookiePath = '/api/'
 const lifetime = 60 * 60 * 1000
 const idle = 15 * 60 * 1000
@@ -141,6 +141,13 @@ export async function startPlayAdmin(store: Backend, operator: Operator, port: n
     if (operator.role!=='support' && operator.role!=='finance') throw new GiftsError(403,'OPERATOR_PERMISSION_REQUIRED')
     res.locals.deliveryRef=hash('gift-delivery/'+identifier(object(req.body,['id']).id))
     res.json({data:await readWhileActive(store.delivery(req.body,operator))})
+  })
+  for (const path of ['cases','followup','respond'] as const) app.post('/api/'+path, async(req,res)=>{
+    res.locals.event='support_'+path
+    if (operator.role!=='support' && operator.role!=='finance') throw new GiftsError(403,'OPERATOR_PERMISSION_REQUIRED')
+    if (path!=='cases') res.locals.purchaseId=identifier(req.body?.purchaseId)
+    if (path==='respond') res.locals.commandId=identifier(req.body?.id)
+    res.json({data:await readWhileActive(store[path](req.body,operator))})
   })
   app.post('/api/operate', async(req,res) => {
     res.locals.event = 'operate'

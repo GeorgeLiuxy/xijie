@@ -13,8 +13,8 @@ const require = createRequire(new URL('package.json', giftsRoot))
 require('reflect-metadata')
 const { Pool } = require('pg')
 const load = name => import(new URL('dist/' + name + '.js', giftsRoot))
-const [{ GiftsStore }, { CommerceStore }, { PlayStore }, { createGiftsApp }, { GiftsError, hash }] =
-  await Promise.all(['store', 'commerce', 'play-store', 'http', 'contracts'].map(load))
+const [{ GiftsStore }, { CommerceStore }, { PlayStore }, { createGiftsApp }, { GiftsError, hash }, { PlayAdminStore }] =
+  await Promise.all(['store', 'commerce', 'play-store', 'http', 'contracts', 'play-admin-store'].map(load))
 
 async function frontend(fetch, bridge, storage) {
   const context = vm.createContext({
@@ -22,7 +22,7 @@ async function frontend(fetch, bridge, storage) {
     TextEncoder, fetch, navigator: { userAgent: "Android ElynearMarket/global ElynearRelease/play-v1" }, window: { Capacitor: bridge }, localStorage: storage,
   })
   const modules = {}
-  for (const name of ['freePlay', 'serviceOrders', 'playCatalog', 'playPayments', 'serviceCheckout']) {
+  for (const name of ['freePlay', 'serviceOrders', 'serviceSupport', 'playCatalog', 'playPayments', 'serviceCheckout']) {
     const source = await readFile(new URL('../../src/commerce/' + name + '.ts', import.meta.url), 'utf8')
     const file = ts.transpileModule(source, { compilerOptions: {
       target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
@@ -87,7 +87,7 @@ test('Play coordinator → Gifts HTTP → PostgreSQL → wallet/orders → appro
       return { kind: body.kind, subscription: 'fixture', messageId: uuid(), purchaseToken: token }
     },
   }
-  const play = new PlayStore(gifts, { purchasesEnabled: true, amount: 299, encryptionKey: randomBytes(32),
+  const play = new PlayStore(gifts, { purchasesEnabled: true, supportEnabled: true, amount: 299, encryptionKey: randomBytes(32),
     provider: { packageName, productId, mode: 'test' } }, publisher)
   await play.initialize()
   await play.heartbeat()
@@ -155,6 +155,13 @@ test('Play coordinator → Gifts HTTP → PostgreSQL → wallet/orders → appro
   assert.equal(await wallet(), 0)
   assert.equal(refreshes, 0)
   assert(!JSON.stringify([...values]).includes(token))
+  const signal = new AbortController().signal
+  const command = { key: uuid(), body: { version: 0, issue: 'missing' } }
+  const pendingId = first.snapshot().purchaseId
+  const filed = await client.supportCase(context, 'purchase', pendingId, signal, command)
+  assert.equal(filed.item.status, 'received')
+  assert.equal((await client.supportCase(context, 'purchase', pendingId, signal, command)).item.ticket, filed.item.ticket)
+  assert.equal((await client.supportHistory(context, signal)).items[0].orderId, null)
   first.dispose()
   // Simulate losing all WebView state before Play finishes a pending purchase.
   values.clear()
@@ -179,18 +186,42 @@ test('Play coordinator → Gifts HTTP → PostgreSQL → wallet/orders → appro
   assert.equal(order.paidAmount.amount, 299)
   assert.equal(order.fulfillmentStatus, 'fulfilled')
   assert.equal((await orders.list()).data.length, 1)
+  assert.equal((await client.supportCase(context, 'order', id, signal)).item.ticket, filed.item.ticket)
+  assert.equal((await client.supportHistory(context, signal)).items[0].orderId, id)
+  const support = new PlayAdminStore(play)
+  const desk = { reviewer: 'desk-01', role: 'support' }, finance = { reviewer: 'test-reviewer', role: 'finance' }
+  const [entry] = (await support.cases({ ticket: filed.item.ticket }, desk)).items
+  assert.equal(entry.orderId, id)
+  const purchaseId = entry.purchaseId
+  const step = (operator, version, event, outcome) =>
+    support.respond({ purchaseId, id: uuid(), event, version, ...(outcome ? {outcome} : {}) }, operator)
+  await step(desk, 1, 'claim')
+  await step(desk, 2, 'handoff')
+  await step(finance, 3, 'claim')
+  assert.equal((await client.supportCase(context, 'purchase', purchaseId, signal)).item.status, 'finance')
+  const reasonCode = 'customer_request.' + filed.item.ticket
+  await assert.rejects(play.operate({ id: uuid(), purchaseId, action: 'refund', reviewer: finance.reviewer,
+    operatorRole: finance.role, reasonCode, expectedRequestedAt: null }), { code: 'SUPPORT_EVIDENCE_REQUIRED' })
+  assert.equal(await wallet(), 40)
   assert.equal((await checkout.refund(id)).refund.status, 'reserved')
   assert.equal(await wallet(), 0)
   assert.equal(refunds, 0)
   const purchase = (await pool.query('SELECT id,refund_requested_at FROM play_purchases WHERE order_id=$1', [id])).rows[0]
   const approval = { id: uuid(), purchaseId: purchase.id, action: 'refund', reviewer: 'test-reviewer',
-    reasonCode: 'customer_request.PAY-101', expectedRequestedAt: purchase.refund_requested_at.toISOString() }
+    operatorRole: finance.role, reasonCode, expectedRequestedAt: purchase.refund_requested_at.toISOString() }
   await play.operate(approval)
   await play.operate(approval)
   assert(await play.tick())
   await play.notification('fixture', { kind: 'voided' })
   await play.tick()
   assert.equal((await orders.read(id)).refund.status, 'refunded')
+  await step(finance, 4, 'resolve', 'refunded')
+  const history = await client.supportHistory(context, signal)
+  assert.equal(history.items.length, 1)
+  assert.equal(history.items[0].ticket, filed.item.ticket)
+  assert.equal(history.items[0].outcome, 'refunded')
+  assert.equal(history.items[0].orderId, id)
+  assert.doesNotMatch(JSON.stringify(history), /desk-01|test-reviewer/)
   assert.equal(refunds, 1)
   assert.equal(await wallet(), 0)
   assert.equal((await pool.query('SELECT count(*)::int n FROM ledger_transactions')).rows[0].n, 2)

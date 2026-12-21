@@ -13,6 +13,7 @@ export type PlayConfig = {
   encryptionKey: Buffer
   testAccounts?: Set<string>
   purchasesEnabled: boolean
+  supportEnabled?: boolean
   amount: number
 }
 
@@ -71,6 +72,7 @@ export function readPlayConfig(
     testAccounts,
     encryptionKey: Buffer.from(secret, "hex"),
     purchasesEnabled,
+    supportEnabled: flag('SUPPORT_ENABLED'),
     amount: Number(raw),
   }
 }

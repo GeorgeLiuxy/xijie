@@ -16,7 +16,7 @@ type View = { kind: 'purchase' | 'orders' } | { kind: 'detail'; id: string; from
 export function ServiceCheckout({ context, initialView, onClose, onChanged }: { context: OrderServiceContext; initialView: 'purchase' | 'orders'; onClose: () => void; onChanged?: () => void }) {
   const { lang } = useI18n(), zh = isZh(lang), copy = (cn: string, en: string) => zh ? cn : en
   const latest = useRef({ context, onChanged }); latest.current = { context, onChanged }
-  const { state: play } = usePlayBilling()
+  const { state: play, client: billing } = usePlayBilling()
   useRefreshAfterCheckout()
   const client = useMemo(() => createCheckoutClient({ ...context, onUnauthorized: () => latest.current.context.onUnauthorized() }), [context.accountId, context.sessionId])
   const freePlay = isFreePlayRelease()
@@ -34,6 +34,12 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
   const canRefund = order && !pending && (!order.playStatus || order.playStatus === 'ready') && order.paymentState === 'paid'
     && order.fulfillmentStatus === 'fulfilled' && (!order.refund || order.refund.status === 'failed')
   const refundBusy = busy || !!order && play.orderId === order.orderId && play.phase === 'credited'
+  useEffect(() => {
+    if (order?.channel === 'google-play' && order.orderId === play.orderId && !play.busy &&
+      (order.refund || order.status === 'refunded' || order.playStatus === 'refunded' || order.playStatus === 'partial')) {
+      billing?.dismissCredit(order.orderId)
+    }
+  }, [billing, order, play.busy, play.orderId])
   const reviewing = !!order && order === refundReview && detailId === order.orderId && (canRefund || resume === 'refund')
   const message = (cause: unknown) => {
     const code = cause instanceof OrderServiceError ? cause.code : ''
@@ -200,7 +206,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       {view.kind === 'detail' && order && <>
         <section className="checkout-status" data-status={orderIndicator(order)} role="status"><OrderStatusIcon order={order} /><div><h3>{label(order)}</h3><p>{detailMessage(order)}</p></div></section>
         <dl className="checkout-receipt"><div><dt>{copy('商品','Item')}</dt><dd>{orderProductName(order, zh)}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div></dl>
-        <RecordHelp kind="order" id={order.orderId} zh={zh}/>
+        <RecordHelp kind="order" id={order.orderId} zh={zh} context={order.channel==='google-play'?context:undefined}/>
       </>}
       {view.kind === 'detail' && pendingElsewhere && <div className="checkout-error" role="status">
         {copy('另有一笔操作的结果还没有确认。', 'Another transaction still needs to be checked.')}

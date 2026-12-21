@@ -41,7 +41,7 @@ const knownTables=Object.fromEntries(Object.entries({
  memories:'memory_semantic_index automatic_memory_entries automatic_memory_jobs automatic_memory_receipts automatic_memory_sources candidate_commands memories memory_account_cursors memory_account_write_gates memory_candidates memory_commands memory_erasure_receipts memory_generation_jobs memory_import_batches memory_import_items outbox_events shared_memory_receipts social_memory_event_acks',
  social:'outbox_events post_comments post_media post_reactions posts shared_album_adoptions shared_album_commands shared_album_contributions shared_album_decisions shared_album_rewards shared_album_source_cleanup shared_albums social_account_write_gates social_commands social_generation_jobs social_memory_receipts social_memory_sources social_person_sync',
  media:'media_account_write_gates media_commands media_conversation_grants media_erase_receipts media_gift_grants media_jobs media_moderation_audit media_moderation_cases media_moderation_commands media_objects media_person_grants media_upload_slots media_use_grants person_voice_assets person_voice_upload_slots person_voice_jobs person_voice_grants person_voice_commands',
- gifts:'album_reward_receipts asset_lots commerce_commands commerce_operator_commands commerce_orders commerce_payment_attempts commerce_quotes commerce_reconciliation_jobs commerce_refund_reservations commerce_refunds commerce_verified_evidence financial_retention_records gift_catalog_items gift_deliveries gift_delivery_photos gift_mutation_receipts gift_notifications gift_photo_commands gift_received_projection_jobs gift_return_jobs gifts_account_write_gates gifts_erase_receipts gifts_jobs ledger_entries ledger_transactions outbox_events received_gifts referral_reward_awards referral_reward_receipts play_environment play_accounts play_intents play_purchases play_commands play_messages play_actions play_scan',
+ gifts:'album_reward_receipts asset_lots commerce_commands commerce_operator_commands commerce_orders commerce_payment_attempts commerce_quotes commerce_reconciliation_jobs commerce_refund_reservations commerce_refunds commerce_verified_evidence financial_retention_records gift_catalog_items gift_deliveries gift_delivery_photos gift_mutation_receipts gift_notifications gift_photo_commands gift_received_projection_jobs gift_return_jobs gifts_account_write_gates gifts_erase_receipts gifts_jobs ledger_entries ledger_transactions outbox_events received_gifts referral_reward_awards referral_reward_receipts play_environment play_accounts play_intents play_purchases play_commands play_messages play_actions play_scan play_support_cases play_support_events',
 }).map(([domain,list])=>[domain,new Set([...list.split(' '),domain+'_schema_migrations'])]))
 for(const name of chatPushTables)knownTables.conversations.add(name)
 knownTables.conversations.add('conversation_worker_presence')
@@ -168,6 +168,13 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
   const live=rows=>rows.filter(row=>!removed.has(row.accountId))
   if(stable(live(t.rows))!==stable(live(next.rows)))fail('governance changed since backup')
  }
+ // Customer support is private. Never fabricate or silently roll back a
+ // user-visible handoff or resolution from opaque checkpoint hashes.
+ if(target.domain==='gifts')for(const t of before.tables)if(['play_support_cases','play_support_events'].includes(t.name)){
+  const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name)
+  const live=rows=>rows.filter(row=>!removed.has(row.accountId))
+  if(stable(live(t.rows))!==stable(live(next.rows)))fail('payment support changed since backup')
+ }
  // A password or recovery-code rotation cannot be reconstructed from opaque row hashes.
  // Never restore a superseded verifier or silently orphan a surviving user's login.
  if(target.domain==='identity')for(const t of before.tables)if(['account_credentials','account_login_aliases','account_google_emails'].includes(t.name)){
@@ -262,6 +269,9 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
   if(t.name!=='account_credentials')continue
   const invalid=await runtime.query(target,"SELECT 1 AS invalid FROM "+table(t)+" c WHERE NOT EXISTS (SELECT 1 FROM "+ident(t.schema)+".auth_identities i WHERE i.account_id=c.account_id AND i.issuer='urn:elynear:account' AND i.subject=c.subject::text) LIMIT 1")
   if(invalid.length)fail('account credential mapping missing after replay')
+ }
+ if(target.domain==='gifts')for(const t of latest.tables)if(['play_support_cases','play_support_events'].includes(t.name)){
+  if(stable(t.rows.filter(r=>!removed.has(r.accountId)))!==stable(kept.get(t.schema+'.'+t.name)?.rows))fail('payment support record missing after replay')
  }
  for(const t of latest.tables)if(t.name==='play_purchases'||t.name==='play_scan'){
   const restored=kept.get(t.schema+'.'+t.name).safeRows

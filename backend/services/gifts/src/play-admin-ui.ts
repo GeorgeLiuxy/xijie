@@ -1,3 +1,5 @@
+import { deskMarkup, deskStyle, deskScript } from './play-support-ui.js'
+
 // The isolated operator process serves these three resources without a public web root.
 export const adminPage = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -15,6 +17,7 @@ export const adminPage = `<!DOCTYPE html>
 <section id="workspace" hidden>
 <div class="bar"><div><small>GOOGLE PLAY</small><h1>交易与补偿</h1></div><button id="refresh">刷新列表</button></div>
 <p id="health" role="status"></p>
+${deskMarkup}
 <details id="trace" hidden>
 <summary>按寄件编号核对礼物与邮资</summary>
 <form id="shipment"><label>寄件编号<textarea id="deliveryId" placeholder="回执 → 寄件编号与帮助" rows="1" maxlength="100" required autocomplete="off" spellcheck="false"></textarea></label>
@@ -90,6 +93,7 @@ dl{display:grid;grid-template-columns:110px 1fr;gap:8px 12px;font-size:13px;marg
 #history article{border-top:1px solid var(--line);padding:12px 0;font-size:13px;overflow-wrap:anywhere}#history p{margin:3px 0}.actions{flex-wrap:wrap}#operations{margin-top:22px}
 #command{border-top:1px solid var(--line)}#command h3{margin-bottom:0}#command input{font-family:monospace}body:has(dialog[open]){overflow:hidden}
 @media(max-width:650px){header{font-size:12px;gap:8px}header b{font-size:20px}header>span{display:none}#identity{gap:8px}main{padding-top:28px}#filters label{flex:1 1 40%;min-width:110px}#filters .search{flex:1 1 100%}#filters button{width:100%}dialog{padding-inline:16px}dl{grid-template-columns:90px 1fr}#message{font-size:13px}}
+${deskStyle}
 [hidden]{display:none!important}`
 
 export const adminScript = String.raw`
@@ -99,6 +103,9 @@ const states = {verifying:'验单中',pending:'平台待付款',credited:'已发
 const names = {retry:'重新核查',refund:'发起退款',reject:'拒绝退款',resolve:'登记差额处理',clear_review:'确认未退款并复查'}
 const roles = {viewer:'只读',support:'客服',finance:'财务'}
 const errors = {
+  SUPPORT_CHANGED:'售后已变化，请重新读取。', SUPPORT_EVIDENCE_CHANGED:'处理依据已变化，请重新核对。',
+  SUPPORT_TICKET_MISMATCH:'请确认售后尚未结案、由本人接手且对应当前交易。',
+  SUPPORT_EVIDENCE_REQUIRED:'此项操作需要独立的外部工单证据，不能使用售后查询编号。',
   SESSION_REQUIRED:'会话已结束，请重新启动工作台。', LOGIN_CODE_EXPIRED:'口令已使用或过期，请重新启动工作台。',
   INVALID_LOGIN_CODE:'登录口令无效。', OPERATOR_PERMISSION_REQUIRED:'当前操作员无此权限。',
   DELIVERY_NOT_FOUND:'查不到这笔寄件。请核对环境及完整寄件编号。', VALIDATION_FAILED:'请核对查询编号、工单编号或确认码。', CONFIRMATION_REQUIRED:'确认码与交易编号不符。',
@@ -132,7 +139,10 @@ function note(id,text='',bad=false) {
 function clearSession(text='') {
   clearTimeout(idleTimer);clearTimeout(absoluteTimer)
   revision++
-  csrf = row = command = reasons = undefined
+  csrf = row = command = reasons = staff = undefined
+  resetDesk()
+  $('supportDesk').open=false
+  $('supportDesk').hidden=true
   $('inspector').close()
   clearTrace()
   $('trace').open=false
@@ -169,6 +179,8 @@ async function login(path,body) {
     csrf=data.csrf;reasons=data.reasons
     absoluteTimer=setTimeout(()=>clearSession(errors.SESSION_REQUIRED),Math.max(0,data.remainingMs))
     $('trace').hidden=!['support','finance'].includes(data.operator.role)
+    staff=data.operator
+    $('supportDesk').hidden=$('trace').hidden
     $('operator').textContent=data.operator.reviewer+' · '+roles[data.operator.role]
     $('code').value=''
     $('login').hidden=true
@@ -385,6 +397,7 @@ function begin(action){
     select.add(new Option(text,value))
   }
   $('ticket').required=action!=='retry'
+  $('ticket').value=relatedTicket(action,row)
   $('challenge').textContent='输入交易编号末 8 位 '+row.id.slice(-8)+' 确认'
   $('confirm').textContent='确认'+label(action)
   note('result')
@@ -418,5 +431,6 @@ $('command').onsubmit=async e=>{
   } catch(e){note('result',e.message+' 请先查阅操作记录。指令 '+body.id,true)}
   finally{sending=false;for(const id of ['close','confirm','cancel'])$(id).disabled=false}
 }
+${deskScript}
 login('session',{})
 `

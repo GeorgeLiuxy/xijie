@@ -91,7 +91,7 @@ export function PlayPostage({ context, onOrder }: { context: OrderServiceContext
           {state.busy ? (zh ? '处理中…' : 'Checking…') : (zh ? '查询未完成的购买' : 'Check unfinished purchases')}
         </button>}
     </div>
-    {state.purchaseId && <RecordHelp kind="purchase" id={state.purchaseId} zh={zh}/>}
+    {state.purchaseId && <RecordHelp kind="purchase" id={state.purchaseId} zh={zh} context={context}/>}
   </div>}
   </>
 }

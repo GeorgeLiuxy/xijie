@@ -16,6 +16,7 @@ import {once} from 'node:events'
 import pg from 'pg'
 import {seededPurchase,deliveryScenario} from './test/play-admin-fixture.mjs'
 import {PlayAdminStore} from './dist/play-admin-store.js'
+import {requestSupport} from './dist/play-support.js'
 import {startPlayAdmin} from './dist/play-admin-server.js'
 const connectionString=process.env.XIJIE_TEST_DATABASE_URL
 if(!connectionString)throw Error('XIJIE_TEST_DATABASE_URL is required')
@@ -33,6 +34,11 @@ try{
  await gifts.settle(parcel,false,40)
  const newer=await gifts.send('path-lamp')
  await gifts.settle(newer)
+ const follow=await requestSupport(pool,{supportEnabled:true},paid.account,'order',paid.paid.orderId,randomUUID(),
+   {version:0,issue:'delivery',deliveryId:parcel.id})
+ const desk={reviewer:'support-02',role:'support'}
+ for(const [index,event] of ['claim','handoff'].entries())
+   await paid.store.respond({id:randomUUID(),purchaseId:paid.id,version:index+1,event},desk)
  const id=randomUUID()
  const insert="INSERT INTO play_purchases(id,mode,package_name,fingerprint,encrypted_token,product_id,status,last_error,shortfall_units,store_order_id) VALUES($1,'test','app.elysium.xijie',$2,'private-value','postage_40',$3,$4,$5,$6)"
  await pool.query(insert,[id,randomBytes(32).toString('hex'),'review','REFUND_SHORTFALL',9,'GPA.1234-5678-9000-11111'])
@@ -42,7 +48,7 @@ try{
  await pool.query("UPDATE play_purchases SET refund_sent_at=now(),refund_approved_at=now(),refund_requested_at=now() WHERE id=$1",[checkId])
  await pool.query("INSERT INTO play_actions(id,purchase_id,action,reviewer,reason_code) VALUES($1,$2,'refund','prior-approver','customer_request.FIN-1400')",[randomUUID(),checkId])
  app=await startPlayAdmin(new PlayAdminStore(store),{role:'finance',reviewer:'finance-test'},0,()=>{})
- console.log(JSON.stringify({origin:app.origin,code:app.loginCode,id,checkId,delivery:parcel.id,paid:paid.id}))
+ console.log(JSON.stringify({origin:app.origin,code:app.loginCode,id,checkId,delivery:parcel.id,paid:paid.id,ticket:follow.item.ticket}))
  process.stdin.resume()
  await once(process.stdin,'end')
 }finally{
@@ -90,6 +96,53 @@ def verify(target):
             get("#findDelivery").click()
             expect(get("#traceStatus")).to_contain_text("查不到这笔寄件")
             get("#trace summary").click()
+            get("#supportDesk > summary").click()
+            expect(get("#caseList button")).to_have_count(1)
+            expect(get("#caseList")).to_contain_text(info["ticket"])
+            get("#caseList button").click()
+            action = lambda name: get("#caseDetail").get_by_role("button", name=name, exact=True)
+            expect(get("#caseDetail")).to_contain_text(info["delivery"])
+            expect(get("#caseDetail")).not_to_contain_text("private-")
+            expect(action("结案 · 礼物已抵达")).to_have_count(0)
+            action("接手").evaluate("el=>{el.click();el.click()}")
+            expect(get("#caseDetail")).to_contain_text("财务 · finance-test")
+            get("#caseDetail summary").click()
+            expect(get("#caseDetail ol li")).to_have_count(4)
+            expect(get("#caseDetail ol")).to_contain_text("support-02")
+            get("#supportDesk").evaluate("el=>el.scrollIntoView({block:'start'})")
+            if target:
+                page.screenshot(path=str(target / "follow-up.png"))
+            action("打开关联交易").click()
+            expect(get("#facts")).to_contain_text(info["paid"])
+            get("#operations button").filter(has_text="重新核查").click()
+            expect(get("#ticket")).to_have_value(info["ticket"])
+            expect(get("#confirmation")).to_have_value("")
+            get("#close").click()
+            action("核对这份寄件").click()
+            expect(get("#traceStatus")).to_contain_text("同一位置后来有其他礼物抵达")
+            expect(get("#deliveryId")).to_have_value(info["delivery"])
+            get("#trace summary").click()
+            page.set_viewport_size({"width": 320, "height": 700})
+            action("结案 · 礼物已抵达").click()
+            expect(get(".confirmCase")).to_contain_text("用户将看到这项处理结果")
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            action("取消").click()
+            expect(action("确认结案")).to_have_count(0)
+            action("结案 · 礼物已抵达").click()
+            action("确认结案").click()
+            expect(get("#caseDetail")).to_contain_text("已结案 · 礼物已抵达")
+            expect(get("#caseList button")).to_have_count(0)
+            get("#caseTicket").fill(info["ticket"].lower())
+            get("#caseSearch button").click()
+            get("#caseList button").click()
+            expect(get("#caseDetail")).to_contain_text("已结案")
+            expect(action("接手")).to_have_count(0)
+            if target:
+                get("#caseDetail").evaluate("el=>el.scrollIntoView({block:'center'})")
+                page.screenshot(path=str(target / "follow-up-mobile.png"))
+            get("#supportDesk > summary").click()
+            expect(get("#caseDetail")).to_be_empty()
+            page.set_viewport_size({"width": 1330, "height": 860})
             get("#queue").select_option("review")
             expect(get("#rows tr")).to_have_count(2)
             expect(get("#rows")).not_to_contain_text("GPA.1234")
@@ -151,6 +204,7 @@ def verify(target):
             get("#close").click()
             get("#logout").click()
             expect(get("#login")).to_be_visible()
+            expect(get("body")).not_to_contain_text(info["ticket"])
             assert not errors, errors
             browser.close()
     finally:
@@ -160,4 +214,4 @@ def verify(target):
 
 if __name__ == "__main__":
     verify(Path(sys.argv[1]) if len(sys.argv)>1 else None)
-    print("Play operator UI: sign in, queue, no-secret detail, resolution audit, reload, mobile and logout passed.")
+    print("Play operator UI: sign in, claim, trace, follow-up, queue, no-secret detail, resolution audit, reload, mobile and logout passed.")

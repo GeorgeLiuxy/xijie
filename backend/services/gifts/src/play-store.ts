@@ -1,3 +1,4 @@
+import { verifyLinkedTicket } from './play-support.js'
 import { playHealthError } from "./play-health.js"
 import {
   createCipheriv,
@@ -33,6 +34,7 @@ type Action = {
   expectedShortfall?: number
   action: "retry" | "refund" | "resolve" | "reject" | "clear_review"
   reviewer: string
+  operatorRole?: 'support' | 'finance'
   reasonCode: string
 }
 type Inspection = Awaited<ReturnType<PlayProvider["inspect"]>>
@@ -381,6 +383,7 @@ export class PlayStore {
     identifier(id)
     identifier(purchaseId)
     if (
+      typeof reasonCode !== "string" || typeof reviewer !== "string" ||
       !/^[a-zA-Z0-9._-]{3,80}$/.test(reasonCode) ||
       !/^[a-zA-Z0-9._-]{3,64}$/.test(reviewer) ||
       !["refund", "reject", "resolve", "retry", "clear_review"].includes(action)
@@ -415,6 +418,7 @@ export class PlayStore {
           throw conflict()
         return result
       }
+      await verifyLinkedTicket(db,purchaseId,reasonCode,reviewer,action,p.refund_requested_at,input.operatorRole)
       if (
         p.lease_id ||
         p.review_resolution ||

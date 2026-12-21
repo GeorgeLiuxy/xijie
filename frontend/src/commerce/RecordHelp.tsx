@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
+import { PaymentSupport } from './PaymentSupport'
+import type { OrderServiceContext } from './serviceOrders'
 import { OperatorContact } from '../auth/VerificationHelp'
 
-type Reference = { kind:'purchase'|'order'|'delivery'; id:string; zh:boolean }
+type Reference = { kind:'purchase'|'order'|'delivery'; id:string; zh:boolean; context?:OrderServiceContext }
 const identifier = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
 
 export function RecordHelp(props:Reference) {
   if (!identifier.test(props.id)) return null
-  return <HelpDetails key={props.kind + props.id} {...props} />
+  return <HelpDetails key={[props.kind,props.id,props.context?.accountId,props.context?.sessionId].join('.')} {...props} />
 }
 
-function HelpDetails({kind,id,zh}:Reference) {
+function HelpDetails({kind,id,zh,context}:Reference) {
   const [open,setOpen] = useState(false)
   const [result,setResult] = useState<'copied'|'manual'>()
   const reference = useRef<HTMLDetailsElement>(null)
@@ -45,6 +47,7 @@ function HelpDetails({kind,id,zh}:Reference) {
       </div>
       <p className="mt-2">{zh?'求助时请先提供这个编号。请勿发送聊天截图、购买凭证、验证码或银行资料。'
         :'Start with this number. Keep chats, purchase receipts, verification codes and bank details private.'}</p>
+      {context && kind!=='delivery' && <PaymentSupport kind={kind} id={id} context={context} zh={zh}/>}
       <OperatorContact mode="record" zh={zh}/>
     </div>}
   </details>

@@ -36,7 +36,7 @@ import { LangProvider } from '../src/i18n'
 import './test.css'
 import '../src/commerce/checkout-preview.css'
 function App() {
-  const [open, set] = useState('purchase')
+  const [open, set] = useState(location.search ? 'orders' : 'purchase')
   return <PlayBilling context={window.ctx} onChanged={() => window.credits++}>
     {open ? <ServiceCheckout context={window.ctx} onClose={() => set('')} initialView={open}/>
       : <><PurchaseEntry onOpen={() => set('purchase')}>Reopen</PurchaseEntry>
@@ -89,7 +89,11 @@ def verify(browser, origin):
                refundStatus="none", refund=None)
 
     offline = False
-    contacts = []
+    contacts, attempts = [], []
+    ticket, case = 'ELY-123456789012', {}
+    support_path = '/v1/play/purchases/' + receipt + '/support'
+    order_path = '/v1/orders/' + order + '/support'
+    opened = '2026-01-01T01:00:00Z'
     policy = str(uuid4())
     page.add_init_script("""window.copied = []
         Object.defineProperty(navigator,'clipboard',{value:{writeText:async id=>window.copied.push(id)}})""")
@@ -120,7 +124,28 @@ def verify(browser, origin):
         if req.method == "POST":
             posts.append(path)
             assert req.headers["idempotency-key"]
-        if path == "/v1/play/products":
+        if path == '/v1/play/purchases/support/history':
+            data = dict(enabled=True, next=None, items=[dict(case, purchaseId=receipt, orderId=order)] if case else [])
+        elif path in (support_path, order_path):
+            if req.method == 'POST':
+                key = req.headers['idempotency-key']
+                attempts.append(key)
+                if path == support_path:
+                    assert req.post_data_json == dict(issue='missing', version=0)
+                    case.update(ticket=ticket, issue='missing', status='received', version=1,
+                                openedAt=opened, updatedAt=opened, deliveryId=None, outcome=None)
+                    if len(attempts) == 1:
+                        return route.abort()
+                    assert len(attempts) == 2 and key == attempts[0]
+                elif req.post_data_json['issue'] == 'delivery':
+                    assert req.post_data_json['version'] == 4
+                    return route.fulfill(status=422, json={'error': {'code': 'DELIVERY_NOT_LINKED'}})
+                else:
+                    assert req.post_data_json == dict(issue='refund', version=4)
+                    assert key not in attempts[:-1]
+                    case.update(issue='refund', status='received', version=5, outcome=None)
+            data = dict(enabled=case.get("version",0)<8, reference=order if path == order_path else receipt, item=case or None)
+        elif path == "/v1/play/products":
             data = [sku]
         elif path in ("/v1/play/intents", "/v1/play/intents/" + intent):
             if path.endswith("/" + intent):
@@ -175,6 +200,19 @@ def verify(browser, origin):
     expect(page.locator('.record-help a')).to_have_attribute('href','https://help.example.edu/contact')
     expect(page.locator('.record-help')).not_to_contain_text('fixture-receipt')
     snapshot('pending-help')
+    button('请客服核对').tap()
+    expect(button('提交核对申请')).to_be_disabled()
+    page.locator('.payment-support select').select_option('missing')
+    button('提交核对申请').evaluate('el=>{el.click();el.click()}')
+    expect(page.locator('.payment-support')).to_contain_text('尚未确认')
+    assert len(attempts) == 1
+    expect(page.locator('.payment-support select')).to_be_disabled()
+    button('重试这次申请').tap()
+    expect(page.locator('.payment-support')).to_contain_text(ticket)
+    expect(button('请客服核对')).to_have_count(0)
+    expect(button('查询售后进度')).to_be_visible()
+    snapshot('support-received')
+    case.update(version=3, status='finance')
     button("关闭").tap()
     progress.update(status="consumed", orderId=order)
     page.evaluate("window.dispatchEvent(new Event('elynearPlayChanged'))")
@@ -184,7 +222,9 @@ def verify(browser, origin):
     expect(page.locator('.record-help')).to_have_count(0)
     button("查看订单").tap()
     page.locator('.record-help summary').tap()
-    expect(page.locator('.record-help bdi')).to_have_text(order)
+    expect(page.locator('.record-help bdi').first).to_have_text(order)
+    expect(page.locator('.payment-support')).to_contain_text('已交财务核对')
+    expect(page.locator('.payment-support')).to_contain_text(ticket)
     button('复制编号').tap()
     expect(page.locator('.record-help')).to_contain_text('已复制编号')
     assert page.evaluate('window.copied') == [receipt, order]
@@ -221,6 +261,29 @@ def verify(browser, origin):
     button("Orders").tap()
     expect(page.locator(".checkout-scroll")).to_contain_text("购买暂未开放")
     expect(button("购买")).to_have_count(0)
+    page.set_viewport_size({"width": 320, "height": 640})
+    page.locator('.support-history > details > summary').tap()
+    page.locator('.support-history li summary').tap()
+    expect(page.locator('.payment-support')).to_contain_text('已交财务核对')
+    case.update(version=4, status='resolved', outcome='refunded')
+    button('查询售后进度').tap()
+    expect(page.locator('.payment-support')).to_contain_text('已核实商店退款记录')
+    expect(page.locator('.checkout-scroll')).not_to_contain_text('邮资已到账')
+    snapshot('support-history')
+    button('仍有疑问，重新核对').tap()
+    page.locator('.payment-support select').select_option('delivery')
+    delivery = str(uuid4())
+    page.locator('.payment-support textarea').fill(delivery)
+    button('提交核对申请').tap()
+    expect(page.locator('.payment-support')).to_contain_text('未能与这笔购买对应')
+    expect(page.locator('.payment-support textarea')).to_have_value(delivery)
+    assert page.locator('.checkout-scroll').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+    page.locator('.payment-support select').select_option('refund')
+    button('提交核对申请').tap()
+    expect(page.locator('.payment-support')).to_contain_text('等待客服接手')
+    expect(page.locator('.support-history li summary')).to_contain_text(ticket)
+    assert page.evaluate("!JSON.stringify([localStorage,sessionStorage]).includes('ELY-123456789012')")
+    page.set_viewport_size({"width": 360, "height": 720})
     page.locator(".checkout-order-list button").tap()
     expect(page.locator(".checkout-status")).to_have_attribute("data-status", "refunded")
     page.keyboard.press("Escape")
@@ -237,7 +300,25 @@ def verify(browser, origin):
     expect(page.locator(".checkout-order-list button")).to_be_visible()
     expect(page.locator(".checkout-scroll")).to_contain_text("购买暂未开放")
     assert page.evaluate("window.launches === 1 && !JSON.stringify([localStorage,sessionStorage]).includes('fixture-receipt')")
-    assert posts == ["/v1/play/intents", "/v1/play/intents", "/v1/play/purchases", "/v1/orders/" + order + "/refunds"]
+    assert posts == ["/v1/play/intents", "/v1/play/intents", "/v1/play/purchases", support_path, support_path,
+                     "/v1/orders/" + order + "/refunds", order_path, order_path]
+    # A different language and no live billing state. Existing checks must
+    # remain readable after support intake and store purchases both close.
+    count = len(posts)
+    page.set_viewport_size({'width': 320, 'height': 640})
+    case.update(status='resolved', version=8, outcome='refunded')
+    page.add_init_script("localStorage.setItem('elysium.lang.v1','en')")
+    page.goto(origin + '?history')
+    page.locator('.support-history > details > summary').tap()
+    page.locator('.support-history li summary').tap()
+    expect(page.locator('.payment-support')).to_contain_text('The store refund was verified')
+    expect(button('Reopen this request')).to_have_count(0)
+    expect(button('Check support progress')).to_be_visible()
+    expect(page.locator('.checkout-order-list')).not_to_contain_text('邮资')
+    expect(page.locator('.checkout-scroll')).not_to_contain_text('Postage added')
+    assert page.locator('.checkout-scroll').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+    assert len(posts) == count and page.evaluate('window.launches === 0')
+    snapshot('support-en')
     assert not errors, errors
     page.close()
 
@@ -257,7 +338,7 @@ if __name__ == "__main__":
             browser = pw.chromium.launch()
             try:
                 verify(browser, f"http://127.0.0.1:{server.server_port}")
-                print("Play payment sheet, pending, closed-sheet recovery, order and refund request passed.")
+                print("Play payment sheet, pending, recovery, support retry/history/reopen, order and refund request passed.")
             finally:
                 browser.close()
                 server.shutdown()

@@ -267,6 +267,11 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
   }
   return {
     snapshot: () => state,
+    // Only clear the last completed banner. Pending receipts still need the
+    // coordinator's timers, storage and recovery path.
+    dismissCredit(orderId: string) {
+      if (active && !locked && state.phase === 'consumed' && orderId === state.orderId) emit('idle')
+    },
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     activate() {
       if (erased()) return erase()

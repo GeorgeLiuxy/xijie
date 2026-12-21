@@ -1015,3 +1015,55 @@ for (const preflightFirst of [true, false]) {
     }), /differs/)
   })
 }
+
+test('authenticated support follows the paid order across sessions, exports the customer record and erases the case',async t=>{
+  const f=await fixture(t),{p}=await f.pay()
+  const app=await createGiftsApp({webOrigin:'https://shop.test'},f.gifts,new CommerceStore(f.gifts),f.play)
+  t.after(()=>app.close())
+  await app.listen(0,'127.0.0.1')
+  const base=(await app.getUrl())+'/v1/',purchase='play/purchases/'+p.id+'/support',order='orders/'+p.order_id+'/support'
+  const call=(path,body,extra={})=>fetch(base+path,{method:body?'POST':'GET',headers:{
+    cookie:'fixture=yes',origin:'https://shop.test','X-Xijie-Expected-Session':f.sid,
+    'Idempotency-Key':uuid(),'content-type':'application/json',...extra},body:body?JSON.stringify(body):undefined})
+  const data=async path=>{
+    const response=await call(path)
+    assert.equal(response.status,200)
+    return (await response.json()).data
+  }
+  const request={version:0,issue:'balance'}
+  assert.equal((await data(order)).enabled,false)
+  assert.equal((await call(purchase,request)).status,409)
+  f.config.supportEnabled=true
+  assert.equal((await call(order,request,{origin:'https://wrong.test'})).status,403)
+  assert.equal((await call(order,request,{'X-Xijie-Expected-Session':uuid()})).status,401)
+  assert.equal((await call(order,undefined,{'X-Xijie-Expected-Session':''})).status,422)
+  assert.equal((await call(order,request,{'Idempotency-Key':''})).status,422)
+  assert.equal((await call(order,{...request,contact:'not allowed'})).status,422)
+  assert.equal((await call(order,request)).status,201)
+  const {item}=await data(purchase)
+  assert.equal((await data(order)).item.ticket,item.ticket)
+  assert.equal((await data('play/purchases/support/history')).items[0].ticket,item.ticket)
+  const staff=new PlayAdminStore(f.play)
+  const reviewer={role:'support',reviewer:'desk-private'}
+  await staff.respond({event:'claim',version:1,purchaseId:p.id,id:uuid()},reviewer)
+  assert.equal((await data(order)).item.status,'checking')
+  await staff.respond({event:'resolve',version:2,purchaseId:p.id,id:uuid(),outcome:'credited'},reviewer)
+  f.config.supportEnabled=false
+  const status=await data(order)
+  assert.equal(status.enabled,false)
+  assert.equal(status.item.outcome,'credited')
+  assert.equal(status.item.version,3)
+  assert.doesNotMatch(JSON.stringify(status),/desk-private|assignee|command|reviewer|fingerprint/)
+  const rights=new GiftsDataRights(f.gifts)
+  const personal=(await rights.snapshot(f.account)).paymentSupport
+  assert.equal(personal.length,3)
+  assert.equal(personal[2].ticket,item.ticket)
+  assert.doesNotMatch(JSON.stringify(personal),/desk-private|actor|command|request_hash/)
+  assert.deepEqual((await rights.snapshot(f.other)).paymentSupport,[])
+  await rights.erase(f.account,f.requestId)
+  assert.equal(await f.count('play_support_cases'),0)
+  assert.equal(await f.count('play_support_events'),0)
+  assert.equal((await call(order)).status,404)
+  assert.deepEqual((await data('play/purchases/support/history')).items,[])
+  assert.equal(JSON.stringify((await f.pool.query("SELECT payload FROM financial_retention_records")).rows).includes(item.ticket),false)
+})

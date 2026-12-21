@@ -8,6 +8,7 @@ import { GiftsDataRights } from './data-rights.js';
 import { GiftReturnsStore } from './returns.js';
 import { GiftPhotosStore } from './photos.js';
 import { AlbumRewardsStore } from './promotions.js';
+import { customerSupport,requestSupport,supportHistory } from './play-support.js'
 import { PlayStore } from './play-store.js';
 import { CommerceStore } from './commerce.js';
 import { GiftsError, missing, invalid, unavailable, identifier, object, sendInput } from './contracts.js';
@@ -71,6 +72,38 @@ class GiftsController {
     async getPlayPurchase(@Req() r:Request,@Param('id') id:string,@Query() q:Record<string,unknown>) {
         object(q,[]);
         return {data:await this.payments().readPurchase((await this.session(r)).accountId,identifier(id))};
+    }
+    @Get('play/purchases/support/history')
+    async helpHistory(@Req() r:Request,@Query() q:Record<string,unknown>) {
+        object(q,['before']);
+        const a=await this.supportSession(r);
+        return {data:await supportHistory(this.store.pool,this.play?.config,a.accountId,q.before===undefined?undefined:identifier(q.before))};
+    }
+    private async supportSession(r:Request) {
+        if (!r.get('X-Xijie-Expected-Session')) throw invalid();
+        return this.session(r);
+    }
+    @Get('play/purchases/:id/support')
+    async purchaseHelp(@Req() r:Request,@Param('id') id:string,@Query() q:Record<string,unknown>) {
+        object(q,[]);
+        return {data:await customerSupport(this.store.pool,this.play?.config,(await this.supportSession(r)).accountId,'purchase',identifier(id))};
+    }
+    @Get('orders/:id/support')
+    async orderHelp(@Req() r:Request,@Param('id') id:string,@Query() q:Record<string,unknown>) {
+        object(q,[]);
+        return {data:await customerSupport(this.store.pool,this.play?.config,(await this.supportSession(r)).accountId,'order',identifier(id))};
+    }
+    @Post('play/purchases/:id/support')
+    async purchaseFollowup(@Req() r:Request,@Param('id') id:string,@Body() body:unknown,@Query() q:Record<string,unknown>) {
+        object(q,[]);
+        const a=await this.write(r);
+        return {data:await requestSupport(this.store.pool,this.play?.config,a.accountId,'purchase',identifier(id),identifier(r.get('Idempotency-Key')),body)};
+    }
+    @Post('orders/:id/support')
+    async orderFollowup(@Req() r:Request,@Param('id') id:string,@Body() body:unknown,@Query() q:Record<string,unknown>) {
+        object(q,[]);
+        const a=await this.write(r);
+        return {data:await requestSupport(this.store.pool,this.play?.config,a.accountId,'order',identifier(id),identifier(r.get('Idempotency-Key')),body)};
     }
     @Post('callbacks/payments/google-play')
     @HttpCode(204)

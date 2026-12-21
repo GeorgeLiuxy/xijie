@@ -14,20 +14,20 @@ export async function requireGiftsSchema(pool: Pool) {
       SELECT env.recovery_blocked, accounts.binding, accounts.archive_id, accounts.retention_request_id,
         accounts.retention_policy_version, accounts.retention_days, accounts.retention_started_at, intents.sku_id,
         purchases.order_id, purchases.status, commands.purchase_id,
-        messages.message_id, actions.reviewer, scan.worker_at
+        messages.message_id, actions.reviewer, scan.worker_at, cases.ticket, updates.version, updates.next_check_at
       FROM play_environment env, play_accounts accounts, play_intents intents,
         play_purchases purchases, play_commands commands, play_messages messages,
-        play_actions actions, play_scan scan LIMIT 0
+        play_actions actions, play_scan scan,play_support_cases cases,play_support_events updates LIMIT 0
     `)
     const result = await pool.query(
-      `SELECT 1 FROM gifts_schema_migrations WHERE name IN ('009_play_payments.sql','010_play_retention.sql')
+      `SELECT 1 FROM gifts_schema_migrations WHERE name IN ('009_play_payments.sql','010_play_retention.sql','011_play_support.sql')
         AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='play_accounts'::regclass
           AND tgname='play_retention_plan_immutable' AND tgenabled IN ('O','A'))`,
     )
-    if (result.rowCount === 2) return
+    if (result.rowCount === 3) return
   } catch (error) {
     if (!['42P01', '42703'].includes((error as {code?: string}).code ?? '')) throw error
   }
-  console.error('Incomplete Gifts schema. Check migrations through 010_play_retention.sql and restore integrity before startup.')
+  console.error('Incomplete Gifts schema. Check migrations through 011_play_support.sql and restore integrity before startup.')
   throw new Error('Incomplete Gifts schema')
 }
