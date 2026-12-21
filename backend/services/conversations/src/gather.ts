@@ -3,6 +3,7 @@ import type {Pool,PoolClient} from 'pg'
 import {ConversationError,notFound,dependencyUnavailable,type Conversation,type GenerationJob,type JobState,type Message,type TextInput} from './contracts.js'
 import type {AccountContext,ContextProvider,MemoryUse,PersonContext} from './dependencies.js'
 import type {GatherContext} from './gather-context.js'
+import {replyAdmission} from './reply-admission.js'
 import {message,type MessageRow,type QueueSender} from './store.js'
 import {sameVirtualWorldUse,virtualWorldUse,type VirtualWorldContext,type VirtualWorldUse} from './virtual-world.js'
 export type GatherMemoryUse=MemoryUse&{personId:string}
@@ -25,9 +26,17 @@ export class GatherStore{
  private async event(db:PoolClient,type:string,j:GatherJob,requestId:string,payload:object={}){await db.query("INSERT INTO outbox_events(type,account_id,aggregate_type,aggregate_id,aggregate_version,request_id,payload) VALUES($1,$2,'gather_reply_job',$3,$4,$5,$6)",[type,j.account_id,j.id,j.version,requestId,{jobId:j.id,kind:'gather_reply',targetId:j.conversation_id,state:j.state,...payload}])}
  async directory(accountId:string,worldId:string){if(!this.dependencies.gatherContext)throw dependencyUnavailable();return this.dependencies.gatherContext(accountId,worldId)}
  private async account(accountId:string,storage=true){const account=await this.dependencies.account(accountId);if(account.accountId!==accountId||account.status!=='active')throw notFound();if(storage&&!account.storyStorage.allowed)throw storageDenied();if((await this.pool.query('SELECT 1 FROM account_erasure_fences WHERE account_id=$1 AND erased_at IS NOT NULL',[accountId])).rowCount)throw notFound();return account}
- private permitted(a:AccountContext){if(!a.storyStorage.allowed)throw storageDenied();if(a.gatherReplies?.allowed!==true)throw blocked('GATHER_PERMISSION_REQUIRED')}
+ private permitted(a:AccountContext){
+  if(!a.storyStorage.allowed)throw storageDenied()
+  const denied=replyAdmission(a,'gatherReplyModelAvailable')
+  if(denied)throw denied
+  if(a.gatherReplies?.allowed!==true)throw blocked('GATHER_PERMISSION_REQUIRED')
+ }
  private sameAccount(a:AccountContext,b:AccountContext,model=false){if(a.accessVersion!==b.accessVersion||a.storyStorage.allowed!==b.storyStorage.allowed||a.storyStorage.authorizationVersion!==b.storyStorage.authorizationVersion||model&&(a.gatherReplies?.allowed!==b.gatherReplies?.allowed||a.gatherReplies?.authorizationVersion!==b.gatherReplies?.authorizationVersion||a.aiTextProcessing.allowed!==b.aiTextProcessing.allowed||a.aiTextProcessing.authorizationVersion!==b.aiTextProcessing.authorizationVersion))throw changed()}
- private conversation(row:{id:string;world_id:string;created_at:Date;version:number},a:AccountContext,d:GatherContext):Conversation{return{id:row.id,kind:'gather',personId:null,worldId:row.world_id,createdAt:row.created_at.toISOString(),version:row.version,canSend:a.storyStorage.allowed&&a.gatherReplies?.allowed===true&&d.world.enabled&&d.residents.length>=2}}
+ private conversation(row:{id:string;world_id:string;created_at:Date;version:number},a:AccountContext,d:GatherContext):Conversation{
+  const canSend=a.storyStorage.allowed&&a.gatherReplies?.allowed===true&&d.world.enabled&&d.residents.length>=2&&!replyAdmission(a,'gatherReplyModelAvailable')
+  return{id:row.id,kind:'gather',personId:null,worldId:row.world_id,createdAt:row.created_at.toISOString(),version:row.version,canSend}
+ }
  async visible(accountId:string,id:string,storage=true){const row=(await this.pool.query("SELECT * FROM conversations WHERE account_id=$1 AND id=$2 AND kind='gather'",[accountId,id])).rows[0];if(!row)throw notFound();const directory=await this.directory(accountId,row.world_id),account=await this.account(accountId,storage);return{conversation:this.conversation(row,account,directory),directory,account}}
  async ensure(accountId:string,worldId:string,key:string){const directory=await this.directory(accountId,worldId),account=await this.account(accountId);const result=await this.tx(accountId,db=>this.command(db,accountId,'gather.ensure',worldId,key,{worldId},async()=>{const prior=(await db.query("SELECT * FROM conversations WHERE account_id=$1 AND world_id=$2 AND kind='gather'",[accountId,worldId])).rows[0];if(prior)return{id:prior.id,created:false};if(!directory.world.enabled||directory.residents.length<2)throw unavailable();const row=(await db.query("INSERT INTO conversations(account_id,kind,world_id) VALUES($1,'gather',$2) RETURNING *",[accountId,worldId])).rows[0];return{id:row.id,created:true}}));const after=await this.visible(accountId,result.id);this.sameAccount(account,after.account);return{created:result.created,conversation:after.conversation}}
  private async enqueue(db:PoolClient,id:string,personId:string,at:Date){if(!this.queue.sendGather)throw new Error('Gather queue is unavailable');await this.queue.sendGather(db,id,personId,randomUUID(),at)}

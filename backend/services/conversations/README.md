@@ -326,3 +326,11 @@ Conversations 026 增加私聊原声留存。服务端 `XIJIE_CHAT_VOICE_MESSAGE
 - `GET /v1/conversations/{id}/voice-messages` 每页最多 50 条，从新到旧，下一页使用 `meta.nextCursor` 作为 `after`。用 `GET /v1/conversations/{id}/voice-messages/{voiceMessageId}/audio` 读取私有音频。
 - `DELETE /v1/conversations/{id}/voice-messages/{voiceMessageId}` 清除语音字节并返回 204，保留防止重复上传的记录。账号注销会清除所有语音字节及相关记录。账户导出包含仍可导出的语音，沿用会话导出 20 MiB 上限。还原旧备份后，恢复流程隔离历史语音，避免重新暴露备份之后已删除的内容。
 - `POST /v1/conversations/voice-transcriptions` 接受用户主动提交的录音，最多 3 MiB，解码后不超过 22 秒。服务端仅在设置 `XIJIE_VOICE_TRANSCRIPTION_ORIGIN` 且现有模型账号范围允许时转交[同机识别进程](../../../deploy/voice-transcription/README.md)。原声和转写分别启用。识别仅返回本次文本，不将音频、账号或识别结果发往外部模型。
+
+### 围坐、故事分支、照片与偶遇的可用性
+
+先完成备份，在隔离环境应用到 `029_worker_presence.sql`，再更新通用处理进程、Identity、Conversations API 和客户端。旧程序不能为新版本登记状态。托管文字程序不接手这些队列，也不安排偶遇。不要为了让开关变亮而给托管站点另加通用进程或扩大账号授权。
+
+- `conversation_worker_presence` 只存实例随机编号、队列名、用途与数据库时间。通用处理程序完成订阅后，按当前配置登记可处理的回复用途，每 30 秒更新。只有完成一次偶遇调度才更新偶遇时间。进程正常退出时撤销登记。超过 150 秒、时间在未来、回复队列名不匹配都不能作为可用证明。单独运行托管文字程序不会登记上述四项。
+- API 取身份用途范围与近期进程记录的交集。身份、内容、相关授权、版本和实际模型执行检查仍逐次生效。在线记录不代表供应商调用成功、额度充足或一定有相遇对象。无身份或处理条件时不接收新生成请求。已接受的请求按原有所有权和可见性核验回执。
+- 偶遇设置的 `enabled` 表示用户的选择，`schedulingAvailable` 表示近期完成过调度。未开放时仅拒绝新的开启和偏好更新。暂停、回看、撤回与相同操作的重放仍按原条件执行。恢复时清空登记，重新运行后才恢复可用状态。检查记录时仅需用途、最新运行时间与队列是否匹配，无需导出账号和内容。

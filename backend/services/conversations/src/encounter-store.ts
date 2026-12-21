@@ -1,5 +1,6 @@
 import {createHash,randomInt} from 'node:crypto'
 import type {Pool,PoolClient} from 'pg'
+import {schedulingAvailable} from './worker-presence.js'
 import {ConversationError,dependencyUnavailable,invalid,notFound} from './contracts.js'
 import type {ContextProvider,EncounterPerson} from './dependencies.js'
 import {chooseEncounterScene,chooseOuting,nextWalkHours,pursuits,type Activity,type Opening,type Outcome,type Pursuit,type Exchange,type Role,type PastOuting,type PracticeStep} from './encounter-scenes.js'
@@ -58,25 +59,27 @@ export class EncounterStore{
   private async plan(account:string,person:string,db:Pool|PoolClient=this.pool){
     return (await db.query<Plan>('SELECT * FROM encounter_plans WHERE account_id=$1 AND person_id=$2',[account,person])).rows[0]
   }
-  private settings(personId:string,p:Plan|undefined,s:Authority){
-    return {personId,enabled:!!p?.enabled&&sameRights(p,s)&&samePlace(p,s),version:settingsVersion(p,s),worldVersion:s.person.worldVersion,
+  private settings(personId:string,p:Plan|undefined,s:Authority,available:boolean){
+    return {personId,schedulingAvailable:available,enabled:!!p?.enabled&&sameRights(p,s)&&samePlace(p,s),version:settingsVersion(p,s),worldVersion:s.person.worldVersion,
       ...(p?.interest&&sameRights(p,s)?{interest:p.interest}:{})}
   }
   async state(account:string,person:string){
-    const [p,s]=await Promise.all([this.plan(account,person),this.authority(account,person)])
-    return this.settings(person,p,s)
+    const [p,s,available]=await Promise.all([this.plan(account,person),this.authority(account,person),schedulingAvailable(this.pool)])
+    return this.settings(person,p,s,available)
   }
   async set(account:string,person:string,key:string,version:number,input:ReturnType<typeof encounterInput>){
     const {enabled,worldVersion}=input,s=await this.authority(account,person)
     return this.transaction([account],async db=>{
       const p=await this.plan(account,person,db)
+      const available=await schedulingAvailable(db)
       const expected=input.interest===undefined?JSON.stringify([version,enabled,worldVersion]):
         createHash('sha256').update(JSON.stringify([version,enabled,worldVersion,input.interest])).digest('hex')
       const prev=(await db.query('SELECT request_hash FROM conversation_commands WHERE account_id=$1 AND operation=$2 AND target=$3 AND idempotency_key=$4',[account,'encounter-plan',person,key])).rows[0]
-      if(prev){if(prev.request_hash!==expected)throw new ConversationError(409,'IDEMPOTENCY_CONFLICT','This request key has already been used.');return this.settings(person,p,s)}
+      if(prev){if(prev.request_hash!==expected)throw new ConversationError(409,'IDEMPOTENCY_CONFLICT','This request key has already been used.');return this.settings(person,p,s,available)}
       if(version!==settingsVersion(p,s))throw new ConversationError(412,'VERSION_CONFLICT','The encounter settings changed.')
       if(enabled&&!s.allowed)throw new ConversationError(403,'STORAGE_PERMISSION_REQUIRED','Story storage permission is required.')
       if(enabled&&(!s.person.worldEnabled||s.person.worldVersion!==worldVersion))throw new ConversationError(409,'WORLD_CONTEXT_CHANGED','The current world changed.')
+      if(enabled&&!available)throw new ConversationError(409,'ENCOUNTER_SCHEDULER_UNAVAILABLE','New encounters are temporarily unavailable.')
       if(p&&!sameRights(p,s))await db.query('DELETE FROM encounter_events WHERE '+belongs,[account,person])
       const interest=input.interest===undefined?(p&&sameRights(p,s)?p.interest:null):input.interest==='auto'?null:input.interest
       const updated=(await db.query<Plan>(`INSERT INTO encounter_plans(account_id,person_id,enabled,version,world_id,world_version,world_code,account_version,person_access_version,storage_version,interest)
@@ -85,7 +88,7 @@ export class EncounterStore{
         account_version=EXCLUDED.account_version,person_access_version=EXCLUDED.person_access_version,storage_version=EXCLUDED.storage_version,interest=EXCLUDED.interest RETURNING *`,
         [account,person,enabled,version+1,s.person.worldId,s.person.worldVersion,s.person.worldCode,s.accountVersion,s.person.accessVersion,s.storageVersion,interest])).rows[0]
       await db.query("INSERT INTO conversation_commands(account_id,operation,target,idempotency_key,request_hash,response) VALUES($1,'encounter-plan',$2,$3,$4,'{}')",[account,person,key,expected])
-      return this.settings(person,updated,s)
+      return this.settings(person,updated,s,available)
     })
   }
   async history(account:string,person:string){

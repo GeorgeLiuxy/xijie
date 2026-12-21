@@ -6,6 +6,7 @@ import {NestFactory} from '@nestjs/core'
 import {fixture} from './fixture.mjs'
 import {ConversationsModule,ConversationErrors,conversationHeaders} from '../dist/http.js'
 import {EncounterStore} from '../dist/encounter-store.js'
+import {workerPresence} from '../dist/worker-presence.js'
 import {ConversationError} from '../dist/contracts.js'
 import {eraseConversations,exportConversations} from '../dist/data-rights.js'
 
@@ -37,7 +38,12 @@ test('encounters require two distinct opt-ins, share one revocable fact, and iso
  const deterministic=new EncounterStore(f.pool,f.dependencies,()=>1)
  const skip=new EncounterStore(f.pool,f.dependencies,()=>0)
  const allowWalk=()=>f.pool.query("UPDATE encounter_plans SET next_at=clock_timestamp()-interval '1 minute'")
- assert.deepEqual((await call(a,a.person.id)).data,{personId:a.person.id,enabled:false,version:1,worldVersion:1})
+ assert.deepEqual((await call(a,a.person.id)).data,{personId:a.person.id,enabled:false,version:1,worldVersion:1,schedulingAvailable:false})
+ assert.equal((await set(a,true,1)).error.code,'ENCOUNTER_SCHEDULER_UNAVAILABLE')
+ assert.equal((await f.pool.query('SELECT 1 FROM encounter_plans')).rowCount,0)
+ const pulse=workerPresence(f.pool,f.queueSchema)
+ await pulse.beat(['encounters'])
+ assert.equal((await call(a,a.person.id)).data.schedulingAvailable,true)
  assert.equal((await call(a,b.person.id)).status,404)
  assert.equal((await set(a,true)).status,428)
  assert.equal((await call(a,a.person.id,'','PUT',{enabled:true,peer:b.person.id},1)).status,400)
@@ -99,6 +105,7 @@ test('encounters require two distinct opt-ins, share one revocable fact, and iso
 
 test('an owner can revise a meeting preference, retry the change, pause, and reset it; lost storage authority removes it',async t=>{
  const f=await fixture(t),u=f.account(),worldId=randomUUID()
+ await workerPresence(f.pool,f.queueSchema).beat(['encounters'])
  f.dependencies.encounterPerson=async(accountId,personId)=>({accountId,personId,worldId,worldVersion:1,worldCode:'courtyard',worldEnabled:true,accessVersion:1})
  const store=new EncounterStore(f.pool,f.dependencies)
  const state=()=>store.state(u.id,u.person.id)
@@ -121,6 +128,7 @@ test('an owner can revise a meeting preference, retry the change, pause, and res
 
 test('same-owner residents cannot meet and a pause while the worker checks permissions wins',async t=>{
  const f=await fixture(t),a=f.account(),b=f.account(),worldId=randomUUID(),sibling=randomUUID()
+ await workerPresence(f.pool,f.queueSchema).beat(['encounters'])
  const owners=new Map([[a.person.id,a.id],[sibling,a.id],[b.person.id,b.id]])
  let held=false,entered,release
  const waiting=new Promise(r=>entered=r),resumed=new Promise(r=>release=r)
@@ -151,6 +159,7 @@ test('same-owner residents cannot meet and a pause while the worker checks permi
 
 test('a busy world drains in bounded batches and a quiet world stops immediately',async t=>{
  const f=await fixture(t),worldId=randomUUID(),users=Array.from({length:8},()=>f.account())
+ await workerPresence(f.pool,f.queueSchema).beat(['encounters'])
  const owners=new Map(users.map(user=>[user.person.id,user.id]))
  f.dependencies.encounterPerson=async(accountId,personId)=>{
    assert.equal(owners.get(personId),accountId)

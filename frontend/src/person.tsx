@@ -184,8 +184,10 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const remoteEnabled = !!serviceConversation
   const thread = useMemo(() => remoteEnabled ? [note, ...[...remote.messages,...callRecords,...voiceRecords].sort((a,b)=>(a.at??0)-(b.at??0))] : demoThread, [remoteEnabled, note, remote.messages,callRecords, voiceRecords, demoThread])
   const displayedDraft = serviceConversation ? remote.pendingText ?? draft : draft
-  const draftOnly = remote.replyNotice?.draftOnly(displayedDraft) &&
-    !(remote.pendingText === undefined && encounterChat.canAsk(displayedDraft.trim()))
+  const branchPaused = !!serviceConversation?.storyBranchId && remote.canSend === false &&
+    (remote.pendingText === undefined || !!remote.editRejectedText)
+  const draftOnly = branchPaused || (remote.replyNotice?.draftOnly(displayedDraft) &&
+    !(remote.pendingText === undefined && encounterChat.canAsk(displayedDraft.trim())))
   const draftRevision = useRef(0)
   const setDraft = (value: string, dictated = false) => {
     draftRevision.current++
@@ -266,7 +268,9 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   useEffect(() => setReadingContext(false), [memoryContext?.id])
   const [toast, setToast] = useState<string | null>(null)
   const [composerFeedback, setComposerStatus] = useState<string | null>(null)
-  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : composerFeedback
+  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : branchPaused
+    ? isZh(lang) ? '这条故事线暂时不能发送。可以回看对话，继续写草稿。' : 'Sending is paused on this storyline. You can read it and keep writing a draft.'
+    : composerFeedback
   useEffect(()=>{if(callHistory.error)setToast(callHistory.error)},[callHistory.error])
   const [streaks, setStreaks] = useState<Fx[]>([])
   const [arrivals, setArrivals] = useState<Fx[]>([])
@@ -618,8 +622,8 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
       setPanel(false)
       directVoice.open()
     } }] : []),
-    { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
-    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
+    { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation && remote.canChoosePhoto?.() === false ? undefined : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
+    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation && remote.canChoosePhoto?.() === false ? undefined : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
     { key: 'letter', icon: I.Mail, run: () => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onLetter() } },
     { key: 'keep', icon: I.Keep, run: () => { setPanel(false); memorySource.current = undefined; setKeep(true) } },
     ...(neighbors.length ? [{ key: 'gather', icon: I.Gather, run: () => { setPanel(false); onGather() } }] : []),
@@ -835,6 +839,8 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             ? isZh(lang) ? '正在发送照片…' : 'Sending photo…'
             : remote.photoReviewCode === 'MEDIA_REVIEW_PENDING'
             ? isZh(lang) ? '照片审核通过后会在这里自动发送。' : 'Your photo will send here once approved.'
+            : remote.photoReviewCode === 'MODEL_EXECUTION_UNAVAILABLE'
+            ? isZh(lang) ? '照片回复暂未开放，照片没有发出。可以移除照片，继续写字。' : 'Photo replies are unavailable. Your photo was not sent. You can remove it and keep writing.'
             : remote.photoReviewCode === 'AUTHORIZATION_CHANGED'
             ? isZh(lang) ? '照片权限已变更，发送已暂停。请移除后重新选择。' : 'Photo access changed. Remove this photo and select it again.'
             : remote.photoReviewCode === 'CONTENT_REJECTED'
@@ -848,7 +854,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             </button>}
             {remote.photoNeedsSelection && !remote.photoCaptureMissing && !remote.photoReviewCode && <button disabled={remote.sending} onClick={() => { if (!remote.sending) photoInput.current?.click() }} className="min-h-11 disabled:opacity-50">{isZh(lang) ? '重选原照片' : 'Choose original photo again'}</button>}
             {photoNeedsHelp && <button disabled={remote.sending} onClick={() => { if (!remote.sending) return remote.stopPhotoRetry() }} className="min-h-11 disabled:opacity-50">{remote.photoReviewCode === 'MEDIA_REVIEW_PENDING' ? isZh(lang) ? '取消发送' : 'Cancel sending'
-              : remote.photoReviewCode === 'CONTENT_REJECTED' || remote.photoReviewCode === 'AUTHORIZATION_CHANGED' ? isZh(lang) ? '移除照片' : 'Remove photo'
+              : remote.photoReviewCode === 'CONTENT_REJECTED' || remote.photoReviewCode === 'AUTHORIZATION_CHANGED' || remote.photoReviewCode === 'MODEL_EXECUTION_UNAVAILABLE' ? isZh(lang) ? '移除照片' : 'Remove photo'
               : isZh(lang) ? '停止重试这张照片' : 'Stop retrying this photo'}</button>}
           </div>}
           </div>
@@ -1429,7 +1435,13 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
   const typing = serviceConversation ? remote.typing : demoTyping
   const [notice, setNotice] = useState<string | null>(null)
   const [composerFeedback, setComposerStatus] = useState<string | null>(null)
-  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : composerFeedback
+  const gatherPaused = !!serviceConversation && remote.canSend === false &&
+    (remote.pendingText === undefined || !!remote.editRejectedText)
+  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : gatherPaused
+    ? people.length < 2
+      ? isZh(lang) ? '围坐至少需要两位人物，暂时不能发送。可以回看对话，继续写草稿。' : 'A gathering needs at least two people. You can still read and write a draft.'
+      : isZh(lang) ? '围坐暂时不能发送。可以回看对话，继续写草稿。' : 'Sending is paused. You can read the gathering and keep writing a draft.'
+    : composerFeedback
   const unavailable = () => setNotice(isZh(lang) ? '暂时无法发送这段话，内容已保留，请稍后再试。' : 'Gathering messages cannot be sent right now. Your input is kept; please try again later.')
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 2400); return () => clearTimeout(timer) }, [notice])
   useEffect(() => {
@@ -1463,7 +1475,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
   }, selected !== null, 10, nativeBackRoot)
   useEffect(() => () => timers.current.forEach(clearTimeout), [])
   const send = () => {
-    const tx = displayedDraft.trim(); if (!tx) return
+    const tx = displayedDraft.trim(); if (!tx || gatherPaused) return
     if (serviceConversation) {
       if (remote.sending) return
       setComposerStatus(null)
@@ -1520,8 +1532,8 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
       <div className="app-composer chat-composer relative z-10 shrink-0 border-t border-line bg-canvas rounded-t-[26px] px-3 pt-2.5 pb-[30px]">
         {composerStatus && <p id="gather-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
         <div className="flex items-end gap-2">
-          <textarea value={displayedDraft} readOnly={!!serviceConversation && (remote.sending || remote.pendingText !== undefined)} onChange={(e) => { setComposerStatus(null); setDraft(e.target.value) }} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send() } }} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'gather-composer-status' : undefined} placeholder={t('talk.ph')} className="min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-paper ring-1 ring-line px-4 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
-          <button onClick={send} disabled={!displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform">{remote.retryText ? <span className="px-3 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>
+          <textarea value={displayedDraft} readOnly={!!serviceConversation && (remote.sending || remote.pendingText !== undefined && !remote.editRejectedText)} onChange={(e) => { remote.editRejectedText?.(); setComposerStatus(null); setDraft(e.target.value) }} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send() } }} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'gather-composer-status' : undefined} placeholder={t('talk.ph')} className="min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-paper ring-1 ring-line px-4 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
+          <button onClick={send} disabled={gatherPaused || !displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform">{remote.retryText ? <span className="px-3 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>
         </div>
       </div>
     </div>

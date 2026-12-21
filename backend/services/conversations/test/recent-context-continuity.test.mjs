@@ -130,3 +130,41 @@ test('only network lookup failure qualifies: authorization, version, malformed d
     await assert.rejects(request,err=>!(err instanceof MemoryLookupTransportError))
   }
 })
+
+test('a returning owner gets their own correction after a day and a fresh service instance, never a second account’s similar story',async t=>{
+ const f=await fixture(t)
+ const visitors=[
+   {user:f.account(),name:'晴川',relationship:'朋友',original:'周五我会去听小提琴。',change:'记错了，改到周六。',follow:'上次说的演出是哪一天？'},
+   {user:f.account(),name:'Pine',relationship:'old neighbor',original:'The rehearsal is on Monday.',change:'Correction, it is Tuesday.',follow:'Which day is the rehearsal?'},
+ ]
+ async function turn(store,visitor,line){
+   const {user}=visitor
+   const room=(await store.ensure(user.id,user.person.id,randomUUID())).conversation
+   const sent=await store.send(user.id,room.id,randomUUID(),text(line),randomUUID())
+   let delivered
+   await new GenerationEngine(store,{async generate(input){
+     delivered={person:input.person,owner:input.accountId,lines:input.messages.filter(m=>m.author.kind==='self').map(m=>m.text),current:await input.verifyPrivateInputs()}
+     return {text:'Synthetic acknowledgement.'}
+   }}).run(sent.generationJobId)
+   assert.equal((await store.findJob(sent.generationJobId)).state,'succeeded')
+   return delivered
+ }
+ for(const v of visitors){
+   f.people.set(v.user.person.id,{...v.user.person,displayName:v.name,relationship:v.relationship})
+   const first=await turn(f.store,v,v.original)
+   assert.deepEqual(first.lines,[v.original])
+   await turn(f.store,v,v.change)
+ }
+ // Move only the two isolated test transcripts. No real clock manipulation.
+ await f.pool.query("UPDATE messages SET created_at=created_at-interval '26 hours'")
+ const {ConversationStore}=await import('../dist/store.js')
+ const reopened=new ConversationStore(f.pool,f.dependencies,f.queue)
+ for(const v of visitors.slice().reverse()){
+   const input=await turn(reopened,v,v.follow)
+   assert.equal(input.person.displayName,v.name)
+   assert.equal(input.person.relationship,v.relationship)
+   assert.equal(input.owner,v.user.id)
+   assert.equal(input.current,true)
+   assert.deepEqual(input.lines,[v.original,v.change,v.follow])
+ }
+})

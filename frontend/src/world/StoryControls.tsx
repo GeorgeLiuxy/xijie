@@ -12,13 +12,14 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
   return()=>controller.abort()
  },[context.accountId,context.sessionId,context.personId,revision])
  useEffect(()=>{setNotice('');setTitle('');setPermissionsOpen(false)},[context.accountId,context.sessionId,context.personId])
- async function act(run:(api:ReturnType<typeof storyClient>)=>Promise<void>){
+ async function act(run:(api:ReturnType<typeof storyClient>)=>Promise<void>,branch=false){
   if(busy||!client.current)return
   const current=life.current;setBusy(true);setNotice('')
   try{await run(client.current)}catch(error){
    if(current?.signal.aborted)return
    if(error instanceof StoryError&&error.status===412){setRevision(v=>v+1);setNotice(zh?'设置刚刚有变化，正在更新。请查看后再试一次。':'The settings changed. They are being refreshed; review them and try again.')}
    else if(error instanceof StoryError&&['STORAGE_PERMISSION_REQUIRED','AI_PERMISSION_REQUIRED','STORY_BRANCH_PERMISSION_REQUIRED','OFFLINE_LIFE_PERMISSION_REQUIRED','WORLD_ACTION_PERMISSION_REQUIRED'].includes(error.code))setNotice(zh?'请在「我 → 隐私与 AI 说明」核对这项功能的授权。填写的内容已保留。':'Check this feature in Me → Privacy & AI. Your entries are kept.')
+   else if(error instanceof StoryError&&error.code==='MODEL_EXECUTION_UNAVAILABLE'&&branch)setNotice(zh?'暂时无法另开故事线，名称已保留。已有的故事线仍可回看。':'New storylines are unavailable. Your title is still here. You can read existing storylines.')
    else if(error instanceof StoryError&&error.code==='MODEL_EXECUTION_UNAVAILABLE')setNotice(zh?'独立生活暂时无法开启，原来的设置没有改变。请稍后再试。':'Daily life is unavailable right now. Your settings are unchanged. Please try again later.')
    else if(error instanceof StoryError&&error.status===400)setNotice(zh?'请检查故事线名称和所选设置，再试一次。':'Check the storyline name and selected settings, then try again.')
    else setNotice(zh?'这次操作还没收到结果，填写内容已保留。请再试一次。':'The result has not arrived yet. Your entries are kept; try again.')
@@ -27,7 +28,7 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
  const pending=client.current?.pending,pendingBranch=typeof pending?.body.name==='string'
  const openBranch=(api:ReturnType<typeof storyClient>,value:string)=>{const current=life.current;return api.create(value).then(branch=>{if(current?.signal.aborted||life.current!==current)return;setBranches(previous=>[...previous.filter(v=>v.id!==branch.id),branch]);setTitle('');onOpen(branch)})}
  const saveOffline=async(api:ReturnType<typeof storyClient>,enabled:boolean)=>{if(!offline)return;const current=life.current,value=await api.setOffline(enabled,offline.version,offline.timeZone??Intl.DateTimeFormat().resolvedOptions().timeZone);if(!current?.signal.aborted&&life.current===current)setOffline(value)}
- const continuePending=()=>void act(async api=>{const old=api.pending;if(!old)return;if(typeof old.body.name==='string')await openBranch(api,old.body.name);else await saveOffline(api,old.body.enabled===true)})
+ const continuePending=()=>void act(async api=>{const old=api.pending;if(!old)return;if(typeof old.body.name==='string')await openBranch(api,old.body.name);else await saveOffline(api,old.body.enabled===true)},pendingBranch)
  const primary='gg-primary min-h-11 w-full rounded-full btn-dark px-4 py-2 text-sm disabled:opacity-50',secondary='gg-secondary min-h-11 w-full rounded-full px-4 py-2 text-sm ring-1 ring-line disabled:opacity-50'
  const permission={sessionId:context.sessionId,onUnauthorized:context.onUnauthorized,onChanged:()=>setRevision(v=>v+1)}
  return <div className="space-y-5">
@@ -37,7 +38,7 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
    <button className={secondary} disabled={busy} onClick={()=>onOpen()}>{zh?'回到主线':'Return to main story'}</button>
    {branches.map(branch=><button className={secondary} key={branch.id} disabled={busy} onClick={()=>onOpen(branch)}>{branch.name}<small className="block opacity-65">{branch.scene.world.displayName}</small></button>)}
    <label className="gg-label block space-y-2 text-sm"><span>{zh?'新故事线名称':'New storyline name'}</span><input className="min-h-11 w-full rounded-xl bg-cloud px-3 py-2 text-ink" value={title} placeholder={zh?'给另一种可能起个名字':'Name another possibility'} maxLength={40} disabled={busy||!!pending} onChange={e=>setTitle(e.target.value)}/></label>
-   <button className={primary} disabled={busy||!title.trim()||!!pending} onClick={()=>void act(api=>openBranch(api,title.trim()))}>{zh?'另开一条故事线':'Start another storyline'}</button>
+   <button className={primary} disabled={busy||!title.trim()||!!pending} onClick={()=>void act(api=>openBranch(api,title.trim()),true)}>{zh?'另开一条故事线':'Start another storyline'}</button>
   </section>
   <section className="space-y-3"><h3 className="font-serif text-xl">{zh?'不在时的生活':'Life while you are away'}</h3><p className="text-sm opacity-70">{zh?'默认关闭。开启后，TA 在主线中每天最多留下一段虚拟经历。不会花费资产、替你发消息或公开发布，回来可在聊天回顾。':'Off by default. When enabled, they may have one virtual experience per day in the main story. No spending, messages as you or public posts. Revisit it in chat.'}</p>
    {offline&&<button className={secondary} disabled={busy||!!pending} onClick={()=>void act(api=>saveOffline(api,!offline.enabled))}>{offline.enabled?(zh?'暂停离线生活':'Pause offline life'):(zh?'开启离线生活':'Enable offline life')}</button>}

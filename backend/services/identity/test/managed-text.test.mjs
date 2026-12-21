@@ -60,6 +60,7 @@ test('managed text is fail-closed, text-only, consent-checked and atomically lim
   await publish({})
   assert.deepEqual(conversationModelAvailability(a,true),{directChatModelAvailable:true,
     worldActionModelAvailable:false,voiceCallModelAvailable:false,letterReplyModelAvailable:false,
+    gatherReplyModelAvailable:false,storyBranchModelAvailable:false,photoReplyModelAvailable:false,
     offlineLifeModelAvailable:false,directChatModelActivatedAt:active.activatedAt})
   assert.equal(directChatModelAvailable(b),false)
   await assert.rejects(claim(input(b)),unavailable)

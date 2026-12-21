@@ -72,6 +72,7 @@ const openRequest = (service: ServiceConversation, key: string) => ({
 })
 const firstPagePath = (id: string) => '/v1/conversations/' + id + '/messages?direction=older&limit=50'
 type ReplyAvailability = {
+  photoReplyModelAvailable?: boolean
   directChatModelAvailable?: boolean
   aiTextProcessing?: { allowed: boolean }
   directTextProcessing?: { allowed: boolean }
@@ -107,6 +108,7 @@ type Scope = {
   editableIntent?: Intent
   replyCheck?: AbortController
   repliesPaused?: boolean
+  photoRepliesPaused?: boolean
   cannotAcceptText?: boolean
   ordinaryTextPaused?: boolean
   photoAuthority?: string
@@ -534,6 +536,9 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       if (!live(scope) || scope.inaccessible || scope.replyCheck !== controller) return
       const meta = result.meta as ReplyAvailability | undefined
       scope.photoAuthority = Array.isArray(result.data) ? photoAuthority(meta) : undefined
+      if (Array.isArray(result.data) && typeof meta?.photoReplyModelAvailable === 'boolean') {
+        scope.photoRepliesPaused = !meta.photoReplyModelAvailable
+      }
       if (!Array.isArray(result.data) || typeof meta?.directChatModelAvailable !== 'boolean') throw new ConversationError(502, 'INVALID_RESPONSE')
       scope.repliesPaused = !meta.directChatModelAvailable
       // Full text accounts may still save ordinary messages without a reply.
@@ -666,12 +671,24 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       || detail.personId !== null || typeof detail.canSend !== 'boolean' || !Number.isSafeInteger(detail.version) || detail.version! < 1)) throw new ConversationError(502, 'INVALID_RESPONSE')
     scope.canSend = detail.canSend
   }
+  async function branchDetail(scope: Scope) {
+    const branchId = scope.service.storyBranchId
+    if (!branchId || !uuid.test(branchId)) throw new ConversationError(400, 'INVALID_ARGUMENT')
+    const { data } = await api<{ id: string; personId: string; conversationId: string; canSend: boolean }>(scope, conversationPath(scope, ''))
+    const target = targetOf(scope.service)
+    if (data.id !== branchId || target.kind !== 'direct' || data.personId !== target.personId ||
+        !uuid.test(data.conversationId) || (scope.conversation && data.conversationId !== scope.conversation) ||
+        typeof data.canSend !== 'boolean') throw new ConversationError(502, 'INVALID_RESPONSE')
+    return data
+  }
   async function conversation(scope: Scope, pending?: Opening): Promise<string> {
     if (scope.conversation) return scope.conversation
-    if(scope.service.storyBranchId){
-      if(!uuid.test(scope.service.storyBranchId))throw new ConversationError(400,'INVALID_ARGUMENT')
-      if(!scope.opening)scope.opening=api<{id:string;personId:string;conversationId:string;canSend:boolean}>(scope,conversationPath(scope,''))
-        .then(({data})=>{const target=targetOf(scope.service);if(data.id!==scope.service.storyBranchId||target.kind!=='direct'||data.personId!==target.personId||!uuid.test(data.conversationId)||typeof data.canSend!=='boolean')throw new ConversationError(502,'INVALID_RESPONSE');scope.conversation=data.conversationId;scope.canSend=data.canSend;return data.conversationId}).finally(()=>{scope.opening=undefined})
+    if (scope.service.storyBranchId) {
+      if (!scope.opening) scope.opening = branchDetail(scope).then(data => {
+        scope.conversation = data.conversationId
+        scope.canSend = data.canSend
+        return data.conversationId
+      }).finally(() => { scope.opening = undefined })
       return scope.opening
     }
     if (!scope.opening) scope.opening = (pending?.detail ?? api<Detail>(scope, '/v1/conversations', openRequest(scope.service, scope.openKey))).then(result => {
@@ -708,7 +725,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (gathering(scope.service)) {
       const detail = (await api<Detail>(scope, '/v1/conversations/' + id)).data
       if (detail.id !== id) throw new ConversationError(502, 'INVALID_RESPONSE')
-      acceptDetail(scope, detail)
+      if (authority === scope.authorityRevision && beforeOpen === scope.readVersion) acceptDetail(scope, detail)
+    } else if (scope.service.storyBranchId && !loading && scope.canSend === false) {
+      const detail = await branchDetail(scope)
+      if (authority === scope.authorityRevision && beforeOpen === scope.readVersion) scope.canSend = detail.canSend
     }
     if (!live(scope) || authority !== scope.authorityRevision || scope.inaccessible) { preview?.abort(); return }
     const reuse = hint === id && beforeOpen === scope.readVersion ? firstPage : undefined
@@ -941,8 +961,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       // send it. Re-read all three grants even when the chat was unmounted.
       const current = await api<unknown[]>(scope, '/v1/accounts/me/consents?limit=1')
       if (!active() || scope.sending) return
-      const grants = Array.isArray(current.data) ? photoAuthority(current.meta as ReplyAvailability) : undefined
+      const meta = current.meta as ReplyAvailability | undefined
+      const grants = Array.isArray(current.data) ? photoAuthority(meta) : undefined
       if (!grants || (intent.reviewAuthority && grants !== intent.reviewAuthority)) throw new MediaError(409, 'AUTHORIZATION_CHANGED')
+      if (meta?.photoReplyModelAvailable === false || (scope.photoRepliesPaused && meta?.photoReplyModelAvailable !== true)) {
+        scope.photoRepliesPaused = true
+        throw new MediaError(409, 'MODEL_EXECUTION_UNAVAILABLE')
+      }
       const resume = () => sendPhoto(undefined, undefined, { upload, intent, photo })
       if (upload.capture && scope.service.chatCapture) await scope.service.chatCapture.run(intent.key, resume)
       else await resume()
@@ -952,7 +977,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         if (error.status === 401) callbacks.current?.onUnauthorized()
         if (error.code === 'MEDIA_REVIEW_PENDING' || error.code === 'MEDIA_PROCESSING' || error.status >= 500) return
         try { upload.markReview(false) } catch { /* The credential and target are rechecked by the server on every access. */ }
-        scope.photoReviewCode = ['CONTENT_REJECTED', 'AUTHORIZATION_CHANGED'].includes(error.code) ? error.code : 'MEDIA_REVIEW_UNAVAILABLE'
+        scope.photoReviewCode = ['CONTENT_REJECTED', 'AUTHORIZATION_CHANGED', 'MODEL_EXECUTION_UNAVAILABLE'].includes(error.code) ? error.code : 'MEDIA_REVIEW_UNAVAILABLE'
         if (error.status === 401 || error.status === 403 || error.code === 'AUTHORIZATION_CHANGED') upload.clearPreview()
         publish(scope)
       }
@@ -977,7 +1002,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       intent: readIntent(service),
       noticedReplies: new Set(),
     }
-    if (scope.intent?.editable === true && scope.intent.awaitingReceipt === false && !gathering(service) && !service.storyBranchId) {
+    if (scope.intent?.editable === true && scope.intent.awaitingReceipt === false) {
       scope.editableIntent = scope.intent
     }
     current.current = scope
@@ -1083,7 +1108,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       if (!visible()) return
       scope.nextReviewAt = 0
       void tick()
-      if (scope.repliesPaused) void checkReplies(scope)
+      if (scope.repliesPaused || scope.photoRepliesPaused) void checkReplies(scope)
     }
     // Reopening does not restart the freshness clock. No replay of old
     // bubbles as live replies, and no unverified POST to reopen the binding.
@@ -1210,6 +1235,15 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     } catch (error) { const handled = ['CAPTURE_FILE_MISSING', 'CAPTURE_EXPIRED'].includes((error as { code?: string }).code ?? '') && missing(); if (!handled && live(scope)) notify(scope, client.failure(error, zh)); return false }
   }
 
+  function canChoosePhoto() {
+    const scope = current.current
+    if (!scope || scope.key !== key || !live(scope) || scope.inaccessible || scope.sending) return false
+    if (!scope.photoRepliesPaused) return true
+    notify(scope, zh ? '照片回复暂未开放，你可以继续写字。' : 'Photo replies are unavailable. You can keep writing.')
+    void checkReplies(scope)
+    return false
+  }
+
   async function takePhoto(): Promise<boolean> {
     const scope = current.current, client = scope?.service.chatCapture
     if (!scope || scope.key !== key || !live(scope) || scope.sending || !client || gathering(scope.service) || scope.service.storyBranchId) return false
@@ -1217,6 +1251,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (target.kind !== 'direct') return false
     const previous = scope.photoUpload?.intent ?? readChatPhotoIntent(scope.service.accountId, target.personId)
     if (previous) return sendPhoto()
+    if (!canChoosePhoto()) return false
     const authority = scope.authorityRevision, operationId = client.operationId()
     scope.sending = true; publish(scope)
     try {
@@ -1224,6 +1259,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       return await client.run(operationId, async () => {
         const conversationId = await conversation(scope)
         if (!live(scope) || authority !== scope.authorityRevision) return false
+        if (scope.photoRepliesPaused) {
+          notify(scope, zh ? '照片回复暂未开放，你可以继续写字。' : 'Photo replies are unavailable. You can keep writing.')
+          return false
+        }
         const pending = await client.launch({ accountId: scope.service.accountId, sessionId: scope.service.sessionId, personId: target.personId, conversationId }, operationId)
         if (!live(scope) || authority !== scope.authorityRevision) return false
         scope.sending = false
@@ -1243,6 +1282,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const authority = scope.authorityRevision, target = targetOf(scope.service)
     if (target.kind !== 'direct') return false
     const previous = scope.photoUpload?.intent ?? readChatPhotoIntent(scope.service.accountId, target.personId)
+    if (!previous && !approved && !captureRecord && !canChoosePhoto()) return false
     if (!approved && !captureRecord && !file && scope.service.chatCapture && previous?.key === previous?.clientMessageId && previous) return resumeCapture(previous.key)
     scope.photoSending = true
     if (!approved) scope.sending = true
@@ -1297,6 +1337,12 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const code = error instanceof MediaError || error instanceof ConversationError ? error.code : ''
       if (code === 'AUTHORIZATION_CHANGED' || code.includes('PERMISSION_REQUIRED') ||
         (error instanceof MediaError || error instanceof ConversationError) && [401, 403].includes(error.status)) scope.photoUpload?.clearPreview()
+      if (code === 'MODEL_EXECUTION_UNAVAILABLE' && error instanceof ConversationError && error.status === 409) {
+        scope.photoRepliesPaused = true
+        if (scope.photoUpload?.intent) scope.photoReviewCode = code
+        else notify(scope, zh ? '照片回复暂未开放，照片没有发出。' : 'Photo replies are unavailable. Your photo was not sent.')
+        return false
+      }
       const review = mediaReviewMessage(code, zh)
       if (review) {
         if (!scope.photoUpload?.intent || !['MEDIA_REVIEW_PENDING', 'MEDIA_REVIEW_UNAVAILABLE', 'CONTENT_REJECTED'].includes(code)) {
@@ -1359,8 +1405,12 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       notify(scope, zh ? '暂时无法发送。原文已留在输入框里。' : 'Sending is unavailable. Your draft is still here.', 'composer')
       return false
     }
-    if (gathering(scope.service) && !scope.intent && scope.canSend === false) {
-      notify(scope, zh ? '输入已保留。围坐至少需要两位人物；如果人数已够，请到「我」里的「隐私与 AI 说明」确认同意状态后再试。' : 'Your text is kept. A gathering needs at least two characters. If they are already here, review your agreement in Me → Privacy & AI and retry.', 'composer')
+    const newSubmission = !scope.intent || scope.intent === scope.editableIntent
+    const shared = gathering(scope.service) || !!scope.service.storyBranchId
+    if (shared && newSubmission && scope.canSend === false) {
+      notify(scope, gathering(scope.service)
+        ? zh ? '围坐至少需要两位人物，当前暂时不能发送。草稿已保留。' : 'Gatherings need at least two people. Sending is paused. Your draft is still here.'
+        : zh ? '这条故事线暂时不能发送。草稿已保留。' : 'Sending is paused on this storyline. Your draft is still here.')
       return false
     }
     if ([...value].length > 4000) { fail(scope, new ConversationError(400, 'INVALID_ARGUMENT'), true); return false }
@@ -1382,6 +1432,13 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     try {
       const id = await conversation(scope)
       if (!live(scope) || authority !== scope.authorityRevision) return false
+      // Opening the conversation can finish after a very fast tap on Send.
+      // The draft is still editable. An uncertain prior POST keeps its key.
+      if (shared && newSubmission && scope.canSend === false) {
+        intent.awaitingReceipt = false
+        allowEditing(scope, intent)
+        return false
+      }
       if (intent.conversationId !== undefined && intent.conversationId !== id) throw new ConversationError(409, 'INTENT_TARGET_CHANGED')
       intent.conversationId = id
       saveIntent(scope, intent)
@@ -1453,8 +1510,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
           allowEditing(scope, intent)
           scope.cannotAcceptText = true
         } else setChatPermission({ scope, intent })
-      } else if (error instanceof ConversationError && error.status === 409 && error.code === 'MODEL_EXECUTION_UNAVAILABLE'
-          && !gathering(scope.service) && !scope.service.storyBranchId) {
+      } else if (error instanceof ConversationError && error.status === 409 && error.code === 'MODEL_EXECUTION_UNAVAILABLE' && shared) {
+        allowEditing(scope, intent)
+        scope.canSend = false
+      } else if (error instanceof ConversationError && error.status === 409 && error.code === 'MODEL_EXECUTION_UNAVAILABLE') {
         allowEditing(scope, intent)
         scope.replyCheck?.abort()
         scope.replyCheck = undefined
@@ -1607,5 +1666,5 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     chatPermission: permission ? { id: permission.intent.clientMessageId, finish: finishChatPermission } : undefined,
     safetySupport: support?.scopeKey === key ? support.jobId : undefined,
     dismissSafetySupport: () => setSupport(null),
-    send, sendPhoto, takePhoto, resumeCapture, stopPhotoRetry: () => stopPhotoRetry(retryPhoto), readPhoto, remove, loadOlder, loadNewer, markRepliesRead }
+    send, canChoosePhoto, sendPhoto, takePhoto, resumeCapture, stopPhotoRetry: () => stopPhotoRetry(retryPhoto), readPhoto, remove, loadOlder, loadNewer, markRepliesRead }
 }

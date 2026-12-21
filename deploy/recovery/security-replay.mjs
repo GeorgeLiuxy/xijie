@@ -12,6 +12,7 @@ const tokenStores=new Set(['oidc_model_instances','oidc_session_extensions','idp
 const transientIdentity=new Set(['account_auth_receipts','account_email_challenges','account_rate_limits','auth_sms_challenges','native_auth_handoffs','native_wechat_transactions','auth_password_challenges','auth_password_logins'])
 const fences=new Set(['account_erasure_fences','memory_account_write_gates','memory_erasure_receipts','social_account_write_gates','media_account_write_gates','media_erase_receipts','gifts_account_write_gates','gifts_erase_receipts'])
 const isMemoryIndex=(domain,t)=>domain==='memories'&&t.schema==='public'&&t.name==='memory_semantic_index'
+const isWorkerPresence=(domain,t)=>domain==='conversations'&&t.schema==='public'&&t.name==='conversation_worker_presence'
 const isChatPush=(domain,t)=>domain==='conversations'&&t.schema==='public'&&chatPushTables.includes(t.name)
 const safeColumns=new Set(['account_id','request_id','version','created_at','updated_at','erased_at','completed_at','state','financial_retention'])
 const accountColumns=new Set(['id','registration_id','status','display_name','locale','version','access_version','memory_confirmation_seq','registered_at','updated_at','deletion_requested_at','deleted_at','credential_fenced_at','credential_password_pending','call_interest_version','voice_call_interest_at','video_call_interest_at'])
@@ -43,6 +44,7 @@ const knownTables=Object.fromEntries(Object.entries({
  gifts:'album_reward_receipts asset_lots commerce_commands commerce_operator_commands commerce_orders commerce_payment_attempts commerce_quotes commerce_reconciliation_jobs commerce_refund_reservations commerce_refunds commerce_verified_evidence financial_retention_records gift_catalog_items gift_deliveries gift_delivery_photos gift_mutation_receipts gift_notifications gift_photo_commands gift_received_projection_jobs gift_return_jobs gifts_account_write_gates gifts_erase_receipts gifts_jobs ledger_entries ledger_transactions outbox_events received_gifts referral_reward_awards referral_reward_receipts play_environment play_accounts play_intents play_purchases play_commands play_messages play_actions play_scan',
 }).map(([domain,list])=>[domain,new Set([...list.split(' '),domain+'_schema_migrations'])]))
 for(const name of chatPushTables)knownTables.conversations.add(name)
+knownTables.conversations.add('conversation_worker_presence')
 const scalar=v=>v===null||typeof v==='string'||typeof v==='boolean'||typeof v==='number'&&Number.isSafeInteger(v)
 function validateSafe(t,r){
  if(t.name==='person_photo_updates')fail('cannot import a private photo selection')
@@ -107,7 +109,7 @@ export async function captureSecurityReplay(runtime,target){
   // Embeddings are derived from permissioned source versions and rebuilt on demand.
   // A push command's primary key includes a session ID. No push row can
   // survive restore, so omit even its key from security checkpoints.
-  if(!t.skip&&!isMemoryIndex(target.domain,t)&&!isChatPush(target.domain,t)){
+  if(!t.skip&&!isMemoryIndex(target.domain,t)&&!isChatPush(target.domain,t)&&!isWorkerPresence(target.domain,t)){
    if(!t.pk.length){if((await runtime.query(target,'SELECT 1 FROM '+table(t)+' LIMIT 1')).length)fail('nonempty table has no primary key')}
    else{
     const owner=target.domain==='logto'?'NULL::text':t.columns.some(c=>c.name==='account_id')?'r.account_id::text':target.domain==='identity'&&t.name==='accounts'?'r.id::text':target.domain==='identity'&&t.name==='governance_events'?'(SELECT g.account_id::text FROM '+ident(t.schema)+'.governance_actions g WHERE g.id=r.action_id)':target.domain==='identity'&&t.name==='account_google_emails'?'(SELECT i.account_id::text FROM '+ident(t.schema)+'.auth_identities i WHERE i.id=r.identity_id)':target.domain==='identity'&&t.name==='auth_credential_fences'?'(SELECT i.account_id::text FROM '+ident(t.schema)+'.auth_identities i WHERE i.issuer=r.issuer AND i.subject=r.subject LIMIT 1)':'NULL::text'
@@ -129,7 +131,7 @@ export async function captureSecurityReplay(runtime,target){
 export function validateReplayDomain(d){
  if(!d||typeof d.domain!=='string'||!digest.test(d.schemaHash)||!Array.isArray(d.tables)||d.tables.length>1000||!Array.isArray(d.revocations))fail('metadata is invalid')
  const names=new Set()
- for(const t of d.tables){const name=t.schema+'.'+t.name;if(names.has(name)||typeof t.schema!=='string'||typeof t.name!=='string'||!Array.isArray(t.pk)||!Array.isArray(t.columns)||!Array.isArray(t.foreignKeys)||!Array.isArray(t.rows)||!Array.isArray(t.safeRows)||typeof t.skip!=='boolean')fail('table metadata is invalid');names.add(name);if(isMemoryIndex(d.domain,t)&&(t.rows.length||t.safeRows.length||t.skip))fail('derived memory index cannot carry rows');const keys=new Set();for(const r of t.rows){if(!Array.isArray(r.key)||!t.pk.length||r.key.length!==t.pk.length||r.key.some(k=>typeof k!=='string'||k.length>4096)||!digest.test(r.hash)||r.accountId!=null&&!uuid.test(r.accountId)||keys.has(key(r)))fail('row metadata is invalid');keys.add(key(r))}for(const r of t.safeRows)validateSafe(t,r);if(t.skip&&(d.domain!=='logto'||!tokenStores.has(t.name)||t.rows.length||t.safeRows.length))fail('table skip is unsupported')}
+ for(const t of d.tables){const name=t.schema+'.'+t.name;if(names.has(name)||typeof t.schema!=='string'||typeof t.name!=='string'||!Array.isArray(t.pk)||!Array.isArray(t.columns)||!Array.isArray(t.foreignKeys)||!Array.isArray(t.rows)||!Array.isArray(t.safeRows)||typeof t.skip!=='boolean')fail('table metadata is invalid');names.add(name);if(isWorkerPresence(d.domain,t)&&(t.rows.length||t.safeRows.length||t.skip))fail('worker presence checkpoint cannot carry rows');if(isMemoryIndex(d.domain,t)&&(t.rows.length||t.safeRows.length||t.skip))fail('derived memory index cannot carry rows');const keys=new Set();for(const r of t.rows){if(!Array.isArray(r.key)||!t.pk.length||r.key.length!==t.pk.length||r.key.some(k=>typeof k!=='string'||k.length>4096)||!digest.test(r.hash)||r.accountId!=null&&!uuid.test(r.accountId)||keys.has(key(r)))fail('row metadata is invalid');keys.add(key(r))}for(const r of t.safeRows)validateSafe(t,r);if(t.skip&&(d.domain!=='logto'||!tokenStores.has(t.name)||t.rows.length||t.safeRows.length))fail('table skip is unsupported')}
  const push=d.tables.filter(t=>isChatPush(d.domain,t))
  const keepsakes=d.domain==='people'&&d.tables.find(t=>t.name==='person_keepsakes')
  if(keepsakes&&(keepsakes.skip||keepsakes.pk.length!==1||keepsakes.pk[0]!=='account_id'||
@@ -197,7 +199,7 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  const keepsakes=target.domain==='people'&&before.tables.find(t=>t.name==='person_keepsakes')
  if(keepsakes)commands.push(guardKeepsakes(false))
  for(const t of before.tables){const next=latest.tables.find(n=>n.schema===t.schema&&n.name===t.name),allowed=new Map(next.rows.map(r=>[key(r),r]));expected.set(t.schema+'.'+t.name,allowed)
-  if(isMemoryIndex(target.domain,t)||isChatPush(target.domain,t)){commands.push('DELETE FROM '+table(t));continue}
+  if(isMemoryIndex(target.domain,t)||isChatPush(target.domain,t)||isWorkerPresence(target.domain,t)){commands.push('DELETE FROM '+table(t));continue}
   if(t.skip||!t.pk.length)continue
   const invalid=t.rows.filter(r=>{const v=allowed.get(key(r));return target.domain==='identity'&&transientIdentity.has(t.name)||!v||v.hash!==r.hash||r.accountId&&removed.has(r.accountId)&&!fences.has(t.name)&&t.name!=='financial_retention_records'&&t.name!=='accounts'})
   if(t.name==='financial_retention_records'&&invalid.some(r=>allowed.has(key(r))))fail('retained financial archive changed')
@@ -268,6 +270,7 @@ export async function replaySecurity(runtime,target,latest,{deletedAccounts=[],b
  for(const t of before.tables){const got=kept.get(t.schema+'.'+t.name),allowed=expected.get(t.schema+'.'+t.name),previous=new Map(t.rows.map(r=>[key(r),r])),current=new Map(got.rows.map(r=>[key(r),r]));for(const r of got.rows){const a=allowed.get(key(r));if(!a||a.hash!==r.hash)fail('old or untrusted row survived');if(r.accountId&&removed.has(r.accountId)&&!fences.has(t.name)&&!['financial_retention_records','accounts'].includes(t.name))fail('deleted account private row survived');if(previous.has(key(r)))preserved++}invalidated+=t.rows.filter(r=>current.get(key(r))?.hash!==r.hash).length}
  const index=before.tables.find(t=>isMemoryIndex(target.domain,t))
  if(index&&(await runtime.query(target,'SELECT 1 AS stale FROM '+table(index)+' LIMIT 1')).length)fail('derived memory index survived replay')
+ for(const t of before.tables)if(isWorkerPresence(target.domain,t)&&(await runtime.query(target,'SELECT 1 AS stale FROM '+table(t)+' LIMIT 1')).length)fail('worker presence survived replay')
  for(const t of before.tables)if(isChatPush(target.domain,t)&&(await runtime.query(target,'SELECT 1 AS stale FROM '+table(t)+' LIMIT 1')).length)fail('chat push state survived replay')
  const foreign=before.tables.flatMap(t=>t.skip?[]:t.foreignKeys.map(fk=>'(SELECT count(*) FROM '+table(t)+' r WHERE '+dangling(t,fk)+')')).join('+')||'0'
  const count=(await runtime.query(target,'SELECT ('+foreign+')::text AS dangling_references'))[0];if(!count||String(count.dangling_references)!=='0')fail('foreign reference closure is incomplete')

@@ -21,7 +21,7 @@ import {ContentReportsModule} from './content-reports-http.js'
 import { GovernanceStore } from './governance.js'
 import {ReportError} from './content-reports.js'
 import {AccountProfileStore,AccountProfileError,accountProfileInput} from './account-profile.js'
-import {ModelExecutionStore,ModelExecutionError,modelPurposes,directChatModelAvailable,conversationModelAvailability,type ModelService} from './model-execution.js'
+import {ModelExecutionStore,ModelExecutionError,modelPurposes,conversationModelAvailability,type ModelService} from './model-execution.js'
 import {isModelAttemptUsage} from '../../../runtime/model-execution.mjs'
 import { CallInterestError, CallInterestStore, callInterestInput } from './call-interests.js'
 import {NativeAuthStore,NativeAuthError,nativeReturnPath} from './native-auth.js'
@@ -652,9 +652,12 @@ class IdentityController {
     if (limit !== undefined && (typeof limit !== 'string' || !/^[1-9][0-9]{0,2}$/.test(limit) || Number(limit) > 100)) throw invalid()
     const afterId = cursorEvent(this.config.clientSecret, active.accountId, cursor)
     const { data, nextId, ...meta } = await this.consents.history(active.accountId, limit === undefined ? 20 : Number(limit), afterId)
-    return { data, meta: { ...meta, ...(meta.directTextProcessing ? {
+    const availability = conversationModelAvailability(active.accountId, true)
+    return { data, meta: { ...meta,
+      ...('photoReplyModelAvailable' in availability ? { photoReplyModelAvailable: availability.photoReplyModelAvailable } : {}),
+      ...(meta.directTextProcessing ? {
       requiresProductionModelConsent: process.env.NODE_ENV === 'production',
-      directChatModelAvailable: directChatModelAvailable(active.accountId),
+      directChatModelAvailable: availability.directChatModelAvailable,
     } : {}), nextCursor: nextId ? consentCursor(this.config.clientSecret, active.accountId, nextId) : null } }
   }
 

@@ -17,6 +17,25 @@ async function setup(t){const f=await fixture(t),a=f.account(),account=f.account
 }
 const input=()=>({clientMessageId:randomUUID(),kind:'photo',media:{id:randomUUID(),version:1}})
 const send=(f,v=input(),key=randomUUID())=>f.photos.send(f.a.id,f.c,key,v,randomUUID())
+test('an unavailable photo reply never binds another private image and does not invalidate an accepted receipt',async t=>{
+ const f=await setup(t),v=input(),key=randomUUID()
+ const one=await send(f,v,key)
+ f.account.photoReplyModelAvailable=false
+ await assert.rejects(send(f),{status:409,code:'MODEL_EXECUTION_UNAVAILABLE'})
+ assert.equal((await send(f,v,key)).message.id,one.message.id)
+ assert.equal(f.binds(),1)
+})
+test('a worker stopping just after a photo commit cannot misreport an accepted message as unsent',async t=>{
+ const f=await setup(t),v=input(),key=randomUUID(),read=f.dependencies.account
+ f.dependencies.account=async a=>{
+  const account=await read(a)
+  const committed=await f.pool.query('SELECT 1 FROM messages WHERE client_message_id=$1',[v.clientMessageId])
+  return {...account,photoReplyModelAvailable:committed.rowCount===0}
+ }
+ const accepted=await send(f,v,key)
+ assert.deepEqual(await send(f,v,key),accepted)
+ assert.equal(f.binds(),1)
+})
 async function due(f,id){await f.pool.query("UPDATE photo_reply_jobs SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE id=$1",[id])}
 
 test('single-photo intent commits atomically, replays live state without bind and preserves old text-only authorization',async t=>{

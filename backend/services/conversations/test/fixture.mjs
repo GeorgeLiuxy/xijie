@@ -55,6 +55,7 @@ export async function fixture(t, { virtualDays = false } = {}) {
   await pool.query(await readFile(new URL('../db/022_encounter_scenes.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../db/023_encounter_relationships.sql', import.meta.url), 'utf8'))
   await pool.query(await readFile(new URL('../db/025_life_interest_progression.sql', import.meta.url), 'utf8'))
+  await pool.query(await readFile(new URL('../db/029_worker_presence.sql', import.meta.url), 'utf8'))
   const queue = await new ConversationQueue(
     connectionString,
     queueSchema,

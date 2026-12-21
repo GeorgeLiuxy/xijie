@@ -19,6 +19,9 @@ test('an unavailable daily life service does not leave an unconfirmed enable req
  await assert.rejects(api.setOffline(true,1,'UTC'),{code:'MODEL_EXECUTION_UNAVAILABLE'})
  assert.equal(api.pending,undefined)
  assert.equal(storage.size,0)
+ await assert.rejects(api.create('另一条路'),{code:'MODEL_EXECUTION_UNAVAILABLE'})
+ assert.equal(api.pending,undefined)
+ assert.equal(storage.size,0)
 })
 
 test('revisiting a shared event uses the last visible activity and drops it after withdrawal', async () => {

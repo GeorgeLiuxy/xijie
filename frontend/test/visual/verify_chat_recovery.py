@@ -41,7 +41,7 @@ def verify(browser, origin, locale):
         elif path == '/v1/accounts/me':
             data = dict(id=account, displayName='Ari', capabilities=dict(privateStoryDrafts=True))
         elif path == '/v1/accounts/me/consents':
-            return route.fulfill(json=dict(data=[], meta=dict(directChatModelAvailable=not paused,
+            return route.fulfill(json=dict(data=[], meta=dict(directChatModelAvailable=not paused, photoReplyModelAvailable=False,
                                        aiTextProcessing=dict(allowed=False), directTextProcessing=dict(allowed=True))))
         elif path == '/v1/operations/resolve':
             return route.fulfill(json={'campaign': None})
@@ -106,6 +106,18 @@ def verify(browser, origin, locale):
         }""")
         def tap(cn, en):
             page.get_by_role('button', name=cn if zh else en, exact=True).tap()
+        # A text-only account should not be asked for camera or gallery access.
+        choices = []
+        page.on('filechooser', lambda chooser: choices.append(chooser))
+        entry.fill('My unposted draft')
+        page.locator('.chat-more').tap()
+        for action in (('照片', 'Photo'), ('拍摄', 'Camera')):
+            tap(*action)
+            expect(page.get_by_text('照片回复暂未开放' if zh else 'Photo replies are unavailable', exact=False)).to_be_visible()
+            expect(entry).to_have_value('My unposted draft')
+        assert not choices and not writes
+        page.locator('.chat-more').tap()
+        entry.fill('')
         tap('切换到语音输入', 'Voice input')
         tap('允许语音识别', 'Allow speech recognition')
         tap('点按说话', 'Tap to speak')

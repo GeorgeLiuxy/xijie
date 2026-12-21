@@ -20,6 +20,19 @@ function setup(f,count=3){const a=f.account(),worldId=a.person.worldId,account=f
 const open=(f,a)=>f.store.gather.ensure(a.id,a.worldId,randomUUID())
 const send=(f,a,id,value=text(),key=randomUUID())=>f.store.send(a.id,id,key,value,randomUUID())
 const participants=async(f,id)=>(await f.pool.query('SELECT * FROM gather_reply_participants WHERE job_id=$1 ORDER BY position',[id])).rows
+
+test('paused gathering keeps history and receipts but refuses new rounds before enqueue', async t => {
+ const f=await fixture(t),a=setup(f,2),account=f.accounts.get(a.id)
+ const {conversation}=await open(f,a), key=randomUUID(), body=text()
+ const receipt=await send(f,a,conversation.id,body,key)
+ account.gatherReplyModelAvailable=false
+ assert.equal((await open(f,a)).conversation.canSend,false)
+ await assert.rejects(send(f,a,conversation.id),{status:409,code:'MODEL_EXECUTION_UNAVAILABLE'})
+ assert.equal((await send(f,a,conversation.id,body,key)).message.id,receipt.message.id)
+ assert.equal((await f.pool.query('SELECT * FROM gather_reply_jobs')).rowCount,1)
+ account.gatherReplyModelAvailable=true
+ assert.equal((await open(f,a)).conversation.canSend,true)
+})
 async function runAll(f,id,generate=async()=>({text:'合成围坐回应',provenance})){const engine=new GatherEngine(f.store.gather,{generate});for(const p of await participants(f,id))await engine.run(id,p.person_id);return f.store.gather.getJob((await f.pool.query('SELECT account_id FROM gather_reply_jobs WHERE id=$1',[id])).rows[0].account_id,id)}
 async function due(f,id){await f.pool.query("UPDATE gather_reply_slots SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE job_id=$1",[id])}
 async function server(t,f){const config={webOrigin:'http://localhost',serviceToken:randomBytes(32).toString('hex'),queueSchema:f.queueSchema},app=await NestFactory.create(ConversationsModule.register(config,f.store),{logger:false});app.use(conversationHeaders);app.useGlobalFilters(new ConversationErrors());await app.listen(0,'127.0.0.1');t.after(()=>app.close());const origin=await app.getUrl();return async(a,path,method='GET',body,headers={})=>{const response=await fetch(origin+path,{method,headers:{Origin:config.webOrigin,Cookie:'xijie_dev_session='+a.credential,'X-Xijie-Expected-Session':a.sessionId,...(method!=='GET'?{'Idempotency-Key':randomUUID()}:{}),...(body?{'Content-Type':'application/json'}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});return{status:response.status,...await response.json()}}}

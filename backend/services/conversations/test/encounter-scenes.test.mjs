@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {randomUUID} from 'node:crypto'
-import {fixture} from './fixture.mjs'
+import {fixture as baseFixture} from './fixture.mjs'
+import {workerPresence} from '../dist/worker-presence.js'
+async function fixture(t){
+ const f=await baseFixture(t)
+ await workerPresence(f.pool,f.queueSchema).beat(['encounters'])
+ return f
+}
 import {EncounterStore} from '../dist/encounter-store.js'
 import {chooseEncounterScene,chooseOuting,nextWalkHours,encounterOpenings} from '../dist/encounter-scenes.js'
 

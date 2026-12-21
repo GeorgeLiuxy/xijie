@@ -1,4 +1,6 @@
 import { parse, serialize } from "cookie"
+import type { Pool } from 'pg'
+import { restrictToLiveWorkers } from './worker-presence.js'
 import type { ConversationConfig } from "./config.js"
 import type { InteractionPreference } from '../../../runtime/companion-cues.mjs'
 import {deliveryInput,receivedInput,type GiftDelivery,type ReceivedGift} from './gifts.js'
@@ -43,6 +45,9 @@ export type AccountContext = {
   voiceCallModelAvailable?: boolean
   letterReplyModelAvailable?: boolean
   offlineLifeModelAvailable?: boolean
+  gatherReplyModelAvailable?: boolean
+  storyBranchModelAvailable?: boolean
+  photoReplyModelAvailable?: boolean
   chatReplySpeech?:StorageContext
   productionModelExecution?:StorageContext
   voiceCalls?:StorageContext
@@ -128,7 +133,7 @@ export class MemoryLookupTransportError extends ConversationError {
   constructor() { super(503,'DEPENDENCY_UNAVAILABLE','The memory lookup did not return a response.') }
 }
 export class Dependencies implements ContextProvider {
-  constructor(private readonly config: ConversationConfig) {}
+  constructor(private readonly config: ConversationConfig, private readonly availabilityPool?: Pool) {}
   async pushSession(accountId: string, sessionId: string): Promise<boolean> {
     try {
       const response = await fetch(new URL('/internal/v1/conversations/push-session', this.config.identityOrigin), {
@@ -241,6 +246,9 @@ export class Dependencies implements ContextProvider {
       (value.voiceCallModelAvailable !== undefined && typeof value.voiceCallModelAvailable !== 'boolean') ||
       (value.letterReplyModelAvailable !== undefined && typeof value.letterReplyModelAvailable !== 'boolean') ||
       (value.offlineLifeModelAvailable !== undefined && typeof value.offlineLifeModelAvailable !== 'boolean') ||
+      (value.gatherReplyModelAvailable !== undefined && typeof value.gatherReplyModelAvailable !== 'boolean') ||
+      (value.storyBranchModelAvailable !== undefined && typeof value.storyBranchModelAvailable !== 'boolean') ||
+      (value.photoReplyModelAvailable !== undefined && typeof value.photoReplyModelAvailable !== 'boolean') ||
       (value.directChatModelActivatedAt !== undefined && (!Number.isSafeInteger(value.directChatModelActivatedAt) ||
         value.directChatModelActivatedAt < 1 || value.directChatModelAvailable !== true)) ||
       !storage(value.storyStorage) ||
@@ -258,7 +266,7 @@ export class Dependencies implements ContextProvider {
       || (value.chatImageReplies!==undefined&&!storage(value.chatImageReplies))
     )
       throw dependencyUnavailable()
-    return value
+    return this.availabilityPool ? restrictToLiveWorkers(this.availabilityPool, this.config.queueSchema, value) : value
   }
   async gift(accountId:string,deliveryId:string):Promise<GiftDelivery>{
     if(!this.config.giftsOrigin)throw dependencyUnavailable()

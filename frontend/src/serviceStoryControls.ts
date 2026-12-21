@@ -5,7 +5,7 @@ export type StoryBranch={id:string;personId:string;conversationId:string;name:st
 export type OfflineLife={personId:string;enabled:boolean;timeZone:string|null;version:number;nextRunAt:string|null;lastRunAt:string|null}
 export type StoryEvent={id:string;version:number;summary:string;memory:string;occurredAt:string;origin?:'inherited_main'|'branch';worldVersion:number;source?:{kind:'offline_life';runId:string}}
 export type EncounterPursuit='market'|'music'|'garden'
-export type EncounterSettings={personId:string;enabled:boolean;version:number;worldVersion:number;interest?:EncounterPursuit}
+export type EncounterSettings={personId:string;enabled:boolean;schedulingAvailable?:boolean;version:number;worldVersion:number;interest?:EncounterPursuit}
 export type EncounterActivity='postcards'|'lantern'|'leaves'
 const openings={
  postcards:['gust','wet_ink','sorting_table'],
@@ -32,8 +32,8 @@ function validSocial(e:EncounterEvent){
    social.influence==='changed_turn'&&(social.exchange==='traded'||social.exchange==='declined'))
 }
 function validateEncounterSettings(v:EncounterSettings,personId:string){
- if(!v||v.personId!==personId||typeof v.enabled!=='boolean'||!natural(v.version)||!natural(v.worldVersion)||v.interest!==undefined&&!pursuit(v.interest))throw new StoryError(502,'INVALID_RESPONSE')
- return {personId,enabled:v.enabled,version:v.version,worldVersion:v.worldVersion,...(v.interest?{interest:v.interest}:{})}
+ if(!v||v.personId!==personId||typeof v.enabled!=='boolean'||!natural(v.version)||!natural(v.worldVersion)||v.schedulingAvailable!==undefined&&typeof v.schedulingAvailable!=='boolean'||v.interest!==undefined&&!pursuit(v.interest))throw new StoryError(502,'INVALID_RESPONSE')
+ return {personId,enabled:v.enabled,version:v.version,worldVersion:v.worldVersion,...(v.schedulingAvailable!==undefined?{schedulingAvailable:v.schedulingAvailable}:{}),...(v.interest?{interest:v.interest}:{})}
 }
 function validEncounterScene(e:EncounterEvent){
  if(e.scene===undefined)return e.resumed===undefined
@@ -63,7 +63,7 @@ export function storyClient(context:StoryContext,signal:AbortSignal){
  async function mutate<T>(path:string,method:'POST'|'PUT',body:Record<string,unknown>,version:number|undefined,validate:(value:T)=>T){
   pending??={path,method,body,version,key:crypto.randomUUID()};remember()
   try{const result=await request<T>(pending.path,{method:pending.method,headers:{'Content-Type':'application/json','Idempotency-Key':pending.key,...(pending.version?{'If-Match':'"v'+pending.version+'"'}:{})},body:JSON.stringify(pending.body)});const accepted=validate(result.data);pending=undefined;remember();return accepted}
-  catch(error){if(error instanceof StoryError&&(error.status===400&&['INVALID_ARGUMENT','VALIDATION_FAILED'].includes(error.code)||pending?.method==='PUT'&&(error.status===412&&error.code==='VERSION_CONFLICT'||error.status===409&&error.code==='MODEL_EXECUTION_UNAVAILABLE'))){pending=undefined;remember()}throw error}
+  catch(error){if(error instanceof StoryError&&(error.status===400&&['INVALID_ARGUMENT','VALIDATION_FAILED'].includes(error.code)||pending?.method==='PUT'&&error.status===412&&error.code==='VERSION_CONFLICT'||error.status===409&&error.code==='MODEL_EXECUTION_UNAVAILABLE')){pending=undefined;remember()}throw error}
  }
  return {get pending(){return pending},
   async encounterSettings(){

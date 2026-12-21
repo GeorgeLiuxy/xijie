@@ -32,7 +32,8 @@ try {
   await pool.query('SELECT m.photo_reply_job_id,p.media_version FROM messages m LEFT JOIN message_media p ON p.message_id=m.id LIMIT 0')
   if (config.chatVoiceMessagesEnabled) await pool.query('SELECT sequence,audio,recovery_blocked FROM conversation_voice_messages LIMIT 0')
   await queue.start()
-  const store = new ConversationStore(pool, new Dependencies(config), queue)
+  await pool.query('SELECT queue_schema,purpose,heartbeat_at FROM conversation_worker_presence LIMIT 0')
+  const store = new ConversationStore(pool, new Dependencies(config, pool), queue)
   const voiceSettings=voiceConfig(),voice=new VoiceHub(new VoiceCallStore(store,voiceSettings,config.serviceToken),new OpenAIRealtimeVoice(voiceSettings),config)
   const app = await NestFactory.create(
     ConversationsModule.register(config, store,voice),

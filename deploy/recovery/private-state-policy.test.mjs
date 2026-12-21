@@ -33,12 +33,13 @@ function fixture(names, { survivor, migration } = {}) {
         })
       }
       if (sql.includes('AS executable_jobs')) return [{ executable_jobs:'0' }]
+      if (sql.includes('AS restored_worker_presence')) return [{ restored_worker_presence:present.has('conversation_worker_presence')?'1':'0' }]
       if (sql.includes('AS restored_chat_push_rows')) {
         for (const name of push) assert.ok(sql.includes('FROM public.' + name + ')'))
         return [{ restored_chat_push_rows:String(push.filter(name => present.has(name)).length) }]
       }
       if (sql.includes('AS dangling_references')) return [{ dangling_references:'0' }]
-      if (sql.includes('AS stale')) return push.some(name => present.has(name) && sql.includes('"' + name + '"')) ? [{ stale:1 }] : []
+      if (sql.includes('AS stale')) return [...push,'conversation_worker_presence'].some(name => present.has(name) && sql.includes('"' + name + '"')) ? [{ stale:1 }] : []
       if (sql.includes(' AS key,')) {
         assert.doesNotMatch(sql, /chat_push_/)
         if (sql.includes('"person_keepsakes"') && present.has('person_keepsakes'))
@@ -140,4 +141,25 @@ test('Conversations quarantine clears all four push tables even on legacy checkp
   await assert.rejects(quarantine(incomplete.runtime, target), /missing: chat_push_deliveries/)
   assert.equal((await quarantine(fixture(core).runtime, target)).assertions.chatPushCleared, undefined)
   await assert.rejects(quarantine(runtime, { ...target, kind:'source' }), /owned isolated/)
+})
+
+test('Conversations 029 does not restore service availability from another instance', async () => {
+  const worker = 'conversation_worker_presence'
+  const core = ['generation_jobs','messages','conversations']
+  for (const survivor of [undefined,worker]) {
+    const { runtime, present } = fixture([worker],{survivor})
+    const baseline = await captureSecurityReplay(runtime,target)
+    const table = baseline.tables[0]
+    assert.deepEqual(table.rows,[])
+    table.safeRows.push({purpose:'encounters'})
+    assert.throws(()=>validateReplayDomain(baseline),/worker presence checkpoint/)
+    table.safeRows=[]
+    const replay = replaySecurity(runtime,target,baseline,{baseline})
+    if (survivor) await assert.rejects(replay,/worker presence survived/)
+    else { await replay; assert.equal(present.size,0) }
+  }
+  const normal = fixture([...core,worker])
+  assert.equal((await quarantine(normal.runtime,target)).assertions.workerPresenceCleared,true)
+  await assert.rejects(quarantine(fixture([...core,worker],{survivor:worker}).runtime,target),/assertions failed/)
+  await assert.rejects(quarantine(fixture([...core,'conversations_schema_migrations'],{migration:'029_worker_presence.sql'}).runtime,target),/missing: conversation_worker_presence/)
 })

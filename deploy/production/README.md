@@ -19,7 +19,7 @@
 系统通知默认关闭。启用前确认应用已取得用户同意，Android 包含推送模块，设备可用 Google Play 服务，且客户端与服务端配置指向同一个 Firebase 项目。Google 登录和推送分别配置。构建时 `XIJIE_FIREBASE_CONFIG` 只指向匹配当前 Android 应用 ID 的客户端 `google-services.json`。服务账号文件不得进入 APK、前端或 API 环境。
 
 1. 先更新 Identity，确保其与 Conversations 共用同一角色的 `XIJIE_CONVERSATIONS_SERVICE_TOKEN`。Worker 通过 `XIJIE_IDENTITY_URL` 的私有 HTTPS 源核验 `POST /internal/v1/conversations/push-session`。保持公网 `/internal/*` 禁用。`Caddyfile.example` 现有 `/v1/conversations/*` 路由已覆盖设备登记、解除和点击解析。
-2. 构建 Conversations，并在备份后用原有 `launch.mjs migrate` 或该服务的 `dist/migrate.js` 应用到 `028_chat_push.sql`，保留先前迁移。API 与所有参与发送的 Worker 使用同一个 Conversations 数据库、相同的 `FCM_ENABLED=true` 和独立生成的 `XIJIE_PUSH_TOKEN_KEY`（32 个随机字节，编码为 64 位十六进制字符串）。密钥更换后设备需要重新登记。
+2. 构建 Conversations，并在备份后用原有 `launch.mjs migrate` 或该服务的 `dist/migrate.js` 应用到 `029_worker_presence.sql`，保留 028 和先前迁移。请核对[各用途与处理进程的对应关系](../../backend/services/conversations/README.md#围坐故事分支照片与偶遇的可用性)。API 与所有参与发送的 Worker 使用同一个 Conversations 数据库、相同的 `FCM_ENABLED=true` 和独立生成的 `XIJIE_PUSH_TOKEN_KEY`（32 个随机字节，编码为 64 位十六进制字符串）。密钥更换后设备需要重新登记。
 3. 选择现有的回复 Worker 入口。托管文字模型的站点使用 `elynear-text-worker.service` 时，将模板工作目录指向本次构建，单独用 `/etc/elynear/text/push.env` 提供 `FCM_SERVICE_ACCOUNT_FILE`。该变量指向仅服务账号和运维可读的绝对路径。通用入口 `dist/worker.js` 使用 `runtime.json.example` 中独立的 `private/conversations-worker.env`，在其中提供完整会话环境和服务账号路径。无需为了推送同时启动两个入口。托管文字模型的开关不控制推送。
 4. 允许发送进程使用 HTTPS 访问 Google OAuth 和 FCM。静态 `check` 不会验证 Firebase 权限。用已授权的测试账号访问 `GET /v1/conversations/push/availability`，确认 `available=true` 后在设备手动开启，验证退到后台、进程被回收、点击回到原聊天、已读、免打扰和退出账号。该接口只确认本地配置、存储授权和存活心跳，不代表 Google 接受请求或真机已送达。
 

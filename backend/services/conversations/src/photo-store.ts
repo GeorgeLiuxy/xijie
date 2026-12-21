@@ -3,6 +3,7 @@ import type {Pool,PoolClient} from 'pg'
 import {ConversationError,notFound,dependencyUnavailable,invalid,uuid,type PhotoInput,type Message,type GenerationJob,type JobState} from './contracts.js'
 import type {AccountContext,ContextProvider,PersonContext,PhotoBinding} from './dependencies.js'
 import type {PhotoQueueSender} from './photo-queue.js'
+import {replyAdmission} from './reply-admission.js'
 import {photoOutput,type PhotoProvenance} from './photo-provider.js'
 import {decodeVirtualWorldContext,sameVirtualWorldUse,virtualWorldUse,type VirtualWorldContext} from './virtual-world.js'
 
@@ -28,7 +29,11 @@ export class PhotoStore{
   const [account,person]=await Promise.all([this.dependencies.account(a),this.dependencies.person(a,row.person_id)])
   if(account.accountId!==a||account.status!=='active'||person.accountId!==a||person.id!==row.person_id||person.status!=='active'||(await this.pool.query('SELECT 1 FROM account_erasure_fences WHERE account_id=$1 AND erased_at IS NOT NULL',[a])).rowCount)throw notFound()
   if(read||write){if(!account.storyStorage.allowed)throw permission('STORAGE_PERMISSION_REQUIRED');if(!account.chatPhotoStorage?.allowed)throw permission('CHAT_PHOTO_STORAGE_PERMISSION_REQUIRED')}
-  if(write&&!account.chatImageReplies?.allowed)throw permission('CHAT_IMAGE_REPLY_PERMISSION_REQUIRED')
+  if(write){
+   const denied=replyAdmission(account,'photoReplyModelAvailable')
+   if(denied)throw denied
+   if(!account.chatImageReplies?.allowed)throw permission('CHAT_IMAGE_REPLY_PERMISSION_REQUIRED')
+  }
   return{account,person,conversationId:c}
  }
  private fingerprint(v:Access,mode:'source'|'read'|'write'){return hash([v.account.accessVersion,personRef(v.person),...(mode==='source'?[]:[v.account.storyStorage,v.account.chatPhotoStorage]),...(mode==='write'?[v.account.chatImageReplies]:[])])}
@@ -73,7 +78,13 @@ export class PhotoStore{
    await this.enqueue(db,jobId,new Date());await this.event(db,'MessageAccepted.v1',a,id,1,{conversationId:c,messageId:id,kind:'photo',acceptedAt:r.created_at.toISOString()},requestId)
    return{message:message({...r,media_id:m.id,media_version:m.version,mime_type:m.mimeType,width:m.width,height:m.height,byte_size:m.byteSize}),generationJobId:jobId}
   })})
-  await this.same(before,'write');return{message:await this.readMessage(a,accepted.message.id),generationJobId:accepted.generationJobId}
+  // The transaction is committed. Keep checking ownership and all grants,
+  // but losing the worker now cannot turn the receipt into a rejected send.
+  const after=await this.access(a,c,true)
+  if(!after.account.chatImageReplies?.allowed)throw permission('CHAT_IMAGE_REPLY_PERMISSION_REQUIRED')
+  if(process.env.NODE_ENV==='production'&&!after.account.productionModelExecution?.allowed)throw permission('AI_PERMISSION_REQUIRED')
+  if(this.fingerprint(before,'write')!==this.fingerprint(after,'write'))throw new ConversationError(409,'AUTHORIZATION_CHANGED','The accepted access changed.')
+  return{message:await this.readMessage(a,accepted.message.id),generationJobId:accepted.generationJobId}
  }
  private async enqueue(db:PoolClient,id:string,at:Date){if(!this.queue.sendPhoto)throw dependencyUnavailable();await this.queue.sendPhoto(db,id,randomUUID(),at)}
  async find(id:string){return(await this.pool.query<PhotoJob>('SELECT * FROM photo_reply_jobs WHERE id=$1',[id])).rows[0]??null}

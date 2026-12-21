@@ -139,7 +139,7 @@ function securityMetadata(domain, rowsByTable) {
   operational.add('media_moderation_cases')
   operational.add('person_photo_updates')
   operational.add('play_environment')
-  if(domain==='conversations')for(const name of chatPushTables)operational.add(name)
+  if(domain==='conversations')for(const name of [...chatPushTables,'conversation_worker_presence'])operational.add(name)
   const resourceKinds = { shared_albums:'shared_album',shared_album_contributions:'shared_album_contribution',shared_album_commands:'shared_album_command',shared_album_decisions:'shared_album_decision',shared_album_adoptions:'shared_album_adoption',shared_album_rewards:'shared_album_reward',shared_album_source_cleanup:'shared_album_source_cleanup',shared_memory_receipts:'shared_memory_receipt', referral_links:'referral_link',referral_commands:'referral_command',referral_join_intents:'referral_join_intent',referral_auth_bindings:'referral_auth_binding',referral_attributions:'referral_attribution',referral_reward_awards:'referral_reward_award',referral_reward_receipts:'referral_reward_receipt',album_reward_receipts:'album_reward_receipt',commerce_quotes:'commerce_quote',commerce_orders:'commerce_order',commerce_payment_attempts:'commerce_payment_attempt',commerce_refunds:'commerce_refund',commerce_refund_reservations:'commerce_refund_reservation',commerce_verified_evidence:'commerce_verified_evidence',commerce_commands:'commerce_command',commerce_reconciliation_jobs:'commerce_reconciliation_job',story_branches:'story_branch',story_messages:'story_message',story_jobs:'story_job',story_events:'story_event',offline_life_plans:'offline_life_plan',offline_life_runs:'offline_life_run', person_world_events:'person_world_event',persons:'person',person_drafts:'person_draft',person_world_movements:'person_world_movement',messages:'message',memories:'memory',memory_candidates:'memory_candidate',generation_jobs:'generation_job',memory_generation_jobs:'memory_generation_job',automatic_memory_sources:'automatic_memory_source',automatic_memory_entries:'automatic_memory_entry',automatic_memory_jobs:'automatic_memory_job',automatic_memory_receipts:'automatic_memory_receipt',data_requests:'data_request',auth_identities:'identity',account_erasure_fences:'erasure',memory_account_write_gates:'erasure',memory_erasure_receipts:'erasure_receipt',posts:'post',post_comments:'post_comment',post_reactions:'post_reaction',social_person_sync:'social_person_sync',social_account_write_gates:'erasure',social_generation_jobs:'social_generation_job',social_memory_sources:'social_memory_source',social_memory_receipts:'social_memory_receipt',social_memory_event_acks:'social_memory_event_ack' }
   Object.assign(resourceKinds,{call_sessions:'voice_call',call_grants:'voice_call_grant',person_draft_voice:'person_voice_binding',person_draft_voice_epochs:'person_voice_epoch',person_voice_assets:'person_voice',person_voice_jobs:'person_voice_job',person_voice_upload_slots:'person_voice_upload_slot',person_voice_grants:'person_voice_grant',person_voice_commands:'person_voice_command',memory_import_batches:'memory_import_batch',memory_import_items:'memory_import_item',account_profile_commands:'account_profile_command',model_execution_days:'model_execution_day',model_memory_account_days:'model_memory_account_day',model_executions:'model_execution',content_reports:'content_report',content_report_commands:'content_report_command',content_report_audit:'content_report_audit',person_reminder_settings:'person_reminder_setting',person_reminder_notifications:'person_reminder_notification',person_reminder_commands:'person_reminder_command',commerce_operator_commands:'commerce_operator_command',financial_retention_records:'financial_retention',social_commands:'social_command'})
   Object.assign(resourceKinds,{governance_actions:'governance_action'})
@@ -333,6 +333,10 @@ export async function quarantine(runtime, target) {
     const reportTables=['content_reports','content_report_commands','content_report_audit'];if(reportTables.some(n=>available.has('public.'+n))){required(reportTables);commands.push("UPDATE public.content_reports SET recovery_blocked=true,updated_at=GREATEST(updated_at,clock_timestamp()) WHERE state='reviewing' AND NOT recovery_blocked")}
   } else if(target.domain==='conversations') {
     required(['generation_jobs','messages','conversations'])
+    if(available.has('public.conversation_worker_presence')||before.migrations.some(m=>m.name==='029_worker_presence.sql')){
+      required(['conversation_worker_presence'])
+      commands.push('DELETE FROM public.conversation_worker_presence')
+    }
     if(chatPushTables.some(name=>available.has('public.'+name))||before.migrations.some(m=>m.name==='028_chat_push.sql')){
       required(chatPushTables)
       for(const name of chatPushTables)commands.push('DELETE FROM public.'+name)
@@ -490,6 +494,11 @@ export async function quarantine(runtime, target) {
     const pending=names.map(name=>`(SELECT count(*) FROM public.${name} WHERE state IN ('queued','running') OR (state='failed' AND retryable))`).join('+')
     const rows=await runtime.query(target,`SELECT (${pending})::text AS executable_jobs`)
     Object.assign(counts,rows[0]);assertions.noExecutableGeneration=rows[0].executable_jobs==='0'||rows[0].executable_jobs===0
+  }
+  if(target.domain==='conversations'&&available.has('public.conversation_worker_presence')){
+    const [row]=await runtime.query(target,'SELECT count(*)::text AS restored_worker_presence FROM public.conversation_worker_presence')
+    Object.assign(counts,row)
+    assertions.workerPresenceCleared=String(row?.restored_worker_presence)==='0'
   }
   if(target.domain==='conversations'&&available.has('public.chat_push_bindings')){
     const pending=chatPushTables.map(name=>'(SELECT count(*) FROM public.'+name+')').join('+')

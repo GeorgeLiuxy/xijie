@@ -1651,7 +1651,7 @@ test('late review results cannot send after cancellation, revocation or a sessio
 })
 
 test('a withdrawal while away blocks automatic sending even if a newer grant exists on return',async()=>{
- for(const mode of ['revoked','regranted','missing']){
+ for(const mode of ['revoked','regranted','missing','paused']){
   const f=photoFixture(),storage=new Map(),transport=photoTransport(f)
   let away=false
   const fetcher=async(path,init={})=>{
@@ -1659,7 +1659,8 @@ test('a withdrawal while away blocks automatic sending even if a newer grant exi
    if(path.endsWith('/complete'))return response({...((await result.json()).data),status:'verifying',failureCode:'MEDIA_REVIEW_PENDING'})
    if(away&&path==='/v1/accounts/me/consents?limit=1'){
     const document=await result.json()
-    if(mode==='missing')delete document.meta.chatImageReplies
+    if(mode==='paused')document.meta.photoReplyModelAvailable=false
+    else if(mode==='missing')delete document.meta.chatImageReplies
     else document.meta.chatImageReplies={allowed:mode==='regranted',authorizationVersion:2}
     return new Response(JSON.stringify(document))
    }
@@ -1668,7 +1669,7 @@ test('a withdrawal while away blocks automatic sending even if a newer grant exi
   let h=await harness(fetcher,storage);h.render(f.context);await settle()
   assert.equal(await h.render(f.context).sendPhoto(f.file),false)
   h.unmount();away=true;h=await harness(fetcher,storage);h.render(f.context)
-  await waitUntil(()=>h.render(f.context).photoReviewCode==='AUTHORIZATION_CHANGED')
+  await waitUntil(()=>h.render(f.context).photoReviewCode===(mode==='paused'?'MODEL_EXECUTION_UNAVAILABLE':'AUTHORIZATION_CHANGED'))
   h.dispatch('focus');await settle()
   assert.equal(transport.requests.filter(c=>c.path.endsWith('/messages')).length,0)
   assert.equal(await h.render(f.context).stopPhotoRetry(),true);assert.equal(storage.size,0)
@@ -1814,5 +1815,75 @@ test('a temporarily failed photo upload keeps the same local preview for retry, 
  assert.equal(await h.render(f.context).sendPhoto(),true)
  assert.equal(resolveObjectURL(url),undefined)
  assert.equal(transport.rows.length,1)
+ h.unmount()
+})
+
+for (const kind of ['story', 'gather']) {
+ test(kind+' respects read-only history even when Send races opening, and recovers without posting the draft',async()=>{
+  const f=gatherFixture(),opening=defer(),posts=[],story=kind==='story'
+  const ctx=story?{...fixture().context,personId:f.personId,storyBranchId:f.conversationId}:f.context
+  const base=story?'/v1/story-branches/'+f.conversationId:'/v1/conversations/'+f.conversationId
+  let hold=true,available=false
+  const fetcher=async(path,init={})=>{
+   if(path===base||path==='/v1/conversations'){
+    if(hold)await opening.promise
+    return response(story?{id:f.conversationId,conversationId:f.conversationId,personId:f.personId,canSend:available}:{...f.detail,canSend:available})
+   }
+   if(path===base+'/messages'&&init.method==='POST'){posts.push(JSON.parse(init.body));return error(409,'MODEL_EXECUTION_UNAVAILABLE')}
+   if(path.startsWith(base+'/messages?'))return page([])
+   throw Error('unexpected '+path)
+  }
+  const storage=new Map()
+  let h=await harness(fetcher,storage)
+  h.render(ctx)
+  const sending=h.render(ctx).send('还在路上')
+  hold=false;opening.resolve()
+  assert.equal(await sending,false);await settle()
+  let view=h.render(ctx)
+  assert.equal(view.canSend,false)
+  assert.equal(view.pendingText,'还在路上')
+  assert.equal(view.retryText,undefined)
+  assert.ok(view.editRejectedText)
+  view.editRejectedText()
+  assert.equal(await h.render(ctx).send('明天再说'),false)
+  assert.equal(storage.size,0)
+  assert.equal(posts.length,0)
+  available=true;h.dispatch('focus');await settle()
+  view=h.render(ctx);assert.equal(view.canSend,true)
+  assert.equal(posts.length,0)
+  // The service pauses after opening but before the POST.
+  available=false;assert.equal(await view.send('已修改的原文'),false)
+  assert.equal(posts.length,1);assert.equal(posts[0].text,'已修改的原文')
+  assert.equal(h.render(ctx).canSend,false)
+  h.unmount()
+  h=await harness(fetcher,storage);h.render(ctx);await settle()
+  view=h.render(ctx)
+  assert.equal(view.pendingText,'已修改的原文')
+  assert.equal(view.retryText,undefined)
+  view.editRejectedText();assert.equal(storage.size,0)
+  assert.equal(posts.length,1);h.unmount()
+ })
+}
+
+test('paused photo replies prevent gallery uploads and camera access without suppressing private text',async()=>{
+ const f=photoFixture(),transport=photoTransport(f)
+ let available=false,capture=0
+ const context={...f.context,chatCapture:{operationId(){capture++;return randomUUID()}}}
+ const h=await harness(async(path,init)=>{
+  if(path==='/v1/accounts/me/consents?limit=1')return new Response(JSON.stringify({data:[],meta:{directChatModelAvailable:true,photoReplyModelAvailable:available}}))
+  return transport.fetcher(path,init)
+ })
+ h.render(context);await settle()
+ let view=h.render(context)
+ assert.equal(view.replyNotice,undefined)
+ assert.equal(view.canChoosePhoto(),false)
+ assert.equal(await view.takePhoto(),false)
+ assert.equal(await view.sendPhoto(f.file),false)
+ assert.equal(capture,0)
+ assert.equal(transport.requests.some(r=>r.path.startsWith('/v1/media')),false)
+ assert.ok(h.render(context).feedback)
+ await settle();available=true;h.dispatch('focus');await settle()
+ view=h.render(context);assert.equal(view.canChoosePhoto(),true)
+ assert.equal(await view.sendPhoto(f.file),true)
  h.unmount()
 })

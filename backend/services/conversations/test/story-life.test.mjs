@@ -11,6 +11,24 @@ import {exportConversations,eraseConversations} from '../dist/data-rights.js'
 import {validateStoryControls} from '../../../../deploy/recovery/story-controls.mjs'
 const provenance={model:'synthetic',responseId:'synthetic-response',promptVersion:'person-world-actions-v1',promptRevision:'history-v3'}
 
+test('a paused branch stays readable and a refused new branch or turn leaves no job',async t=>{
+ const {f,a,person}=await setup(t),account=f.accounts.get(a.id)
+ const service=f.store.stories, create=()=>service.createBranch(a.id,person().id,randomUUID(),{name:'Synthetic branch'})
+ const branch=await create(),key=randomUUID(),body=text('Remember this')
+ const one=await service.send(a.id,branch.id,key,body)
+ account.storyBranchModelAvailable=false
+ const unavailable={status:409,code:'MODEL_EXECUTION_UNAVAILABLE'}
+ await assert.rejects(create(),unavailable)
+ await assert.rejects(service.send(a.id,branch.id,randomUUID(),text('Do not submit')),unavailable)
+ const branches=await service.branches(a.id,person().id)
+ assert.equal(branches.length,1)
+ assert.equal(branches[0].canSend,false)
+ assert.equal((await service.branch(a.id,branch.id)).dto.canSend,false)
+ assert.equal((await service.messages(a.id,branch.id)).length,1)
+ assert.equal((await service.send(a.id,branch.id,key,body)).message.id,one.message.id)
+ assert.equal((await f.pool.query('SELECT * FROM story_jobs')).rowCount,1)
+})
+
 test('an unrelated episode preserves an earlier question; a grounded ending stops it for chat and later life', async t => {
  for(const outcome of ['resolved','released'])await t.test(outcome, async t=>{
   const s=await setup(t,{virtualDays:true}),{f,a,cid}=s,person=s.person()

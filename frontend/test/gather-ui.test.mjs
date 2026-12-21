@@ -55,3 +55,24 @@ test('unsubmitted gathering drafts survive remount and remain separated by accou
  assert.equal((await mounted('account.second','g:courtyard'))()[0],'');assert.equal((await mounted('account.first','g:tide'))()[0],'')
  render()[1]('');assert.equal(storage.size,0)
 })
+
+test('a visitor can read and edit but cannot submit a fresh gathering draft while replies are paused',async()=>{
+ const remote={...remoteState(),canSend:false},p=props(),h=harness(remote)
+ let sends=0
+ remote.send=async()=>{sends++;return true}
+ let nodes=all(h.render(p)),field=nodes.find(n=>n.type==='textarea')
+ assert.equal(field.props.readOnly,false)
+ assert.equal(field.props['aria-describedby'],'gather-composer-status')
+ assert.equal(nodes.find(n=>n.props.id==='gather-composer-status').props.children[0].includes('暂时不能发送'),true)
+ const button=nodes.find(n=>n.props['aria-label']==='talk.send')
+ assert.equal(button.props.disabled,true)
+ button.props.onClick()
+ await settle()
+ assert.equal(sends,0)
+ field.props.onChange({target:{value:'仍然可以修改'}})
+ remote.canSend=true
+ nodes=all(h.render(p))
+ assert.equal(nodes.find(n=>n.type==='textarea').props.value,'仍然可以修改')
+ assert.equal(nodes.find(n=>n.props['aria-label']==='talk.send').props.disabled,false)
+ h.unmount()
+})

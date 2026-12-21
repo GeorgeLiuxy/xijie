@@ -332,3 +332,52 @@ test('verified voice connects only to the granted same-origin socket, passes aud
     assert.deepEqual(requests, [capabilityUrl, '/v1/conversations/' + user.conversationId + '/call-sessions', '/v1/call-sessions/' + id + '/grants', '/v1/call-sessions/' + id + '/end'])
   }
 })
+
+test('a paused scheduler blocks new choices while an opted-in owner can still pause and check for recovery', async () => {
+  const a=actor(), writes=[]
+  let available=false, enabled=true
+  const h=await ui('world/encounter-review.tsx','EncounterControls',{
+    imports:{'./encounter-passage':{encounterPassage(){}}},
+    fetch:async (url, init)=>{
+      assert.equal(url,'/v1/persons/'+a.personId+'/encounters')
+      if(init.method==='PUT'){
+        writes.push(JSON.parse(init.body))
+        if(!available&&writes.at(-1).enabled)return new Response(JSON.stringify({error:{code:'ENCOUNTER_SCHEDULER_UNAVAILABLE'}}),{status:409})
+        enabled=writes.at(-1).enabled
+      }
+      return response({personId:a.personId,version:writes.length+1,worldVersion:1,enabled,schedulingAvailable:available})
+    },
+  })
+  h.render({context:a});await settle()
+  assert.match(text(h.render()),/新偶遇暂时停了/)
+  assert.equal(nodes(h.render()).find(n=>n.type==='select').props.disabled,true)
+  const pause=h.find('暂停新偶遇')
+  assert.equal(pause.props.disabled,false)
+  await pause.props.onClick();await settle()
+  assert.deepEqual(writes,[{enabled:false}])
+  const enable=h.find('为 TA 开启偶遇')
+  assert.equal(enable.props.disabled,true)
+  enable.props.onClick();await settle();assert.equal(writes.length,1)
+  available=true;h.find('重新查看').props.onClick();h.render();await settle()
+  assert.equal(h.find('为 TA 开启偶遇').props.disabled,false)
+  available=false;h.find('为 TA 开启偶遇').props.onClick();await settle()
+  assert.equal(h.find('为 TA 开启偶遇').props.disabled,true)
+  assert.match(text(h.render()),/仍可回顾或撤回/)
+  assert.equal(writes.length,2);h.unmount()
+})
+
+test('a refused storyline keeps its title editable, with no daily-life error or unconfirmed action',async()=>{
+  const a=actor()
+  const h=await ui('world/StoryControls.tsx','StoryControls',{imports:{'../auth/AiTextPermission':permissions},fetch:async(path,init)=>{
+    if(init.method==='POST')return new Response(JSON.stringify({error:{code:'MODEL_EXECUTION_UNAVAILABLE'}}),{status:409})
+    return response(path.endsWith('/offline-life')?offline(a,false,1):[])
+  }})
+  h.render({context:a,name:'Kai',onOpen(){assert.fail('no new storyline')}});await settle()
+  nodes(h.render()).find(n=>n.type==='input').props.onChange({target:{value:'好久不见'}})
+  h.find('另开一条故事线').props.onClick();await settle()
+  assert.match(text(h.render()),/暂时无法另开故事线/)
+  assert.doesNotMatch(text(h.render()),/独立生活暂时无法|上次操作的结果还没确认/)
+  const field=nodes(h.render()).find(n=>n.type==='input')
+  assert.equal(field.props.value,'好久不见');assert.equal(field.props.disabled,false)
+  assert.equal(h.storage.size,0);h.unmount()
+})

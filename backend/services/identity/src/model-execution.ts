@@ -56,9 +56,16 @@ export function conversationModelAvailability(accountId:string,chatOnly:boolean)
    voiceCallModelAvailable:available('voice_call'),
    letterReplyModelAvailable:available('letter_reply'),
    offlineLifeModelAvailable:available('offline_life'),
+   gatherReplyModelAvailable:available('gather_reply'),
+   storyBranchModelAvailable:available('story_branch'),
+   photoReplyModelAvailable:available('photo_reply'),
    ...(policy && directChatModelAvailable ? {directChatModelActivatedAt:policy.activatedAt} : {}),
   }
- } catch { return {directChatModelAvailable:false,worldActionModelAvailable:false,voiceCallModelAvailable:false,letterReplyModelAvailable:false,offlineLifeModelAvailable:false} }
+ } catch { return {
+  directChatModelAvailable:false,worldActionModelAvailable:false,voiceCallModelAvailable:false,
+  letterReplyModelAvailable:false,offlineLifeModelAvailable:false,gatherReplyModelAvailable:false,
+  storyBranchModelAvailable:false,photoReplyModelAvailable:false,
+ } }
 }
 function modelPurposeAllowed(purpose: string) {
  if (managed()) return purpose === 'text_reply'

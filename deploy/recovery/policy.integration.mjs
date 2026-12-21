@@ -74,6 +74,7 @@ test('real Conversations quarantine retains successful virtual-world evidence an
     const worldRef={accountId:account,personId:person,personVersion:3,worldVersion:3,worldId:'0d700000-0000-4000-8000-000000000001',catalogVersion:1,reality:'virtual',branch:'main',movementIds:[id(204),id(203)],revision:'a'.repeat(64)}
     const encoded=literal(JSON.stringify(worldRef))
     await runtime.sql(target,`BEGIN;
+      INSERT INTO conversation_worker_presence(worker_id,queue_schema,purpose) VALUES('${id(223)}','isolated_fixture','encounters');
       INSERT INTO conversations(id,account_id,person_id,last_sequence) VALUES('${id(211)}','${account}','${person}',4);
       INSERT INTO messages(id,account_id,conversation_id,sequence,author_kind,text,client_message_id)
         VALUES('${id(212)}','${account}','${id(211)}',1,'self','${privateMarker}','${id(215)}'),
@@ -89,6 +90,7 @@ test('real Conversations quarantine retains successful virtual-world evidence an
       COMMIT;`)
     const before=await capture(runtime,target)
     const result=await quarantine(runtime,target)
+    assert.equal(result.assertions.workerPresenceCleared,true)
     assert.equal(result.assertions.noExecutableGeneration,true);assert.equal(result.beforeCoreDigest,result.afterCoreDigest)
     const references=await runtime.query(target,'SELECT id,state,world_context_ref FROM generation_jobs ORDER BY id')
     assert.deepEqual(references.map(row=>row.state),['blocked','blocked','succeeded'])

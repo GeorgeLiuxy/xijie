@@ -1,7 +1,8 @@
 import {createHash,randomUUID} from 'node:crypto'
 import type {Pool,PoolClient} from 'pg'
 import {ConversationError,invalid,notFound,type TextInput,type Message,type GenerationJob} from './contracts.js'
-import type {ContextProvider} from './dependencies.js'
+import type {AccountContext,ContextProvider} from './dependencies.js'
+import {replyAdmission} from './reply-admission.js'
 import type {QueueSender} from './store.js'
 import type {WorldActions} from './world-actions.js'
 import {decodeVirtualWorldContext,virtualWorldUse,sameVirtualWorldUse} from './virtual-world.js'
@@ -24,6 +25,10 @@ export class StoryStore{
   const [account,person]=await Promise.all([this.dependencies.account(accountId),this.dependencies.person(accountId,personId)])
   if(account.accountId!==accountId||account.status!=='active'||person.accountId!==accountId||person.id!==personId||person.status!=='active'||(await this.pool.query('SELECT 1 FROM account_erasure_fences WHERE account_id=$1 AND erased_at IS NOT NULL',[accountId])).rowCount)throw notFound()
   if(!account.storyStorage.allowed)throw new ConversationError(403,'STORAGE_PERMISSION_REQUIRED','Allow private text storage to continue.')
+  if(mode==='branch'){
+   const denied=replyAdmission(account,'storyBranchModelAvailable')
+   if(denied)throw denied
+  }
   if(mode){if(!account.aiTextProcessing.allowed)throw new ConversationError(403,'AI_PERMISSION_REQUIRED','Allow text AI to continue.');const permission=mode==='branch'?account.storyBranches:account.offlineLife;if(!permission?.allowed)throw new ConversationError(403,mode==='branch'?'STORY_BRANCH_PERMISSION_REQUIRED':'OFFLINE_LIFE_PERMISSION_REQUIRED','Allow this independent story purpose to continue.');if(mode==='offline'&&!account.worldActionProcessing?.allowed)throw new ConversationError(403,'WORLD_ACTION_PERMISSION_REQUIRED','Allow world actions to continue.')}
   if(mode==='offline'){
    const production=process.env.NODE_ENV==='production'
@@ -39,8 +44,11 @@ export class StoryStore{
  private async command<T>(db:PoolClient,a:string,operation:string,target:string,key:string,input:unknown,run:()=>Promise<T>):Promise<T>{const old=(await db.query('SELECT request_hash,response FROM conversation_commands WHERE account_id=$1 AND operation=$2 AND target=$3 AND idempotency_key=$4',[a,operation,target,key])).rows[0];if(old){if(old.request_hash!==hash(input))throw new ConversationError(409,'IDEMPOTENCY_CONFLICT','The operation key has different input.');return old.response}const result=await run();await db.query('INSERT INTO conversation_commands(account_id,operation,target,idempotency_key,request_hash,response) VALUES($1,$2,$3,$4,$5,$6)',[a,operation,target,key,hash(input),JSON.stringify(result)]);return result}
  private async main(db:PoolClient,a:string,p:string){await db.query('INSERT INTO conversations(account_id,person_id) VALUES($1,$2) ON CONFLICT(account_id,person_id) DO NOTHING',[a,p]);return(await db.query("SELECT * FROM conversations WHERE account_id=$1 AND person_id=$2 AND kind='direct' FOR UPDATE",[a,p])).rows[0]}
  private branchDto(row:any,canSend:boolean){return{id:row.id,conversationId:row.id,personId:row.person_id,name:row.name,version:row.version,createdAt:row.created_at.toISOString(),scene:row.scene,fork:{conversationId:row.main_conversation_id,messageSequence:String(row.fork_sequence),eventRevision:String(row.fork_event_revision)},canSend}}
- async branches(a:string,p:string){const before=await this.access(a,p);const rows=(await this.pool.query('SELECT * FROM story_branches WHERE account_id=$1 AND person_id=$2 ORDER BY created_at,id LIMIT 1001',[a,p])).rows;if(rows.length>1000)throw new ConversationError(413,'HISTORY_TOO_LARGE','The branch list exceeds the supported size.');this.stable(before,await this.access(a,p));return rows.map(r=>this.branchDto(r,!!before.account.storyBranches?.allowed&&before.account.aiTextProcessing.allowed))}
- async branch(a:string,id:string){const row=(await this.pool.query('SELECT * FROM story_branches WHERE account_id=$1 AND id=$2',[a,id])).rows[0];if(!row)throw notFound();const access=await this.access(a,row.person_id);return{row,access,dto:this.branchDto(row,!!access.account.storyBranches?.allowed&&access.account.aiTextProcessing.allowed)}}
+ private canSendBranch(a:AccountContext){
+  return !!a.storyBranches?.allowed && a.aiTextProcessing.allowed && !replyAdmission(a,'storyBranchModelAvailable')
+ }
+ async branches(a:string,p:string){const before=await this.access(a,p);const rows=(await this.pool.query('SELECT * FROM story_branches WHERE account_id=$1 AND person_id=$2 ORDER BY created_at,id LIMIT 1001',[a,p])).rows;if(rows.length>1000)throw new ConversationError(413,'HISTORY_TOO_LARGE','The branch list exceeds the supported size.');const after=await this.access(a,p);this.stable(before,after);const canSend=this.canSendBranch(after.account);return rows.map(r=>this.branchDto(r,canSend))}
+ async branch(a:string,id:string){const row=(await this.pool.query('SELECT * FROM story_branches WHERE account_id=$1 AND id=$2',[a,id])).rows[0];if(!row)throw notFound();const access=await this.access(a,row.person_id);return{row,access,dto:this.branchDto(row,this.canSendBranch(access.account))}}
  async createBranch(a:string,p:string,key:string,input:{name:string}){
   const before=await this.access(a,p),world=await this.world(a,p)
   const prior=(await this.pool.query("SELECT request_hash,response FROM conversation_commands WHERE account_id=$1 AND operation='story.create' AND target=$2 AND idempotency_key=$3",[a,p,key])).rows[0]
