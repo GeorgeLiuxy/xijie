@@ -15,7 +15,7 @@ export type LetterInput = { clientLetterId: string; body: string; replyMode: Let
 export type LetterIntent = { key: string; body: LetterInput }
 type LetterDelivery = { key: string; result: Promise<LetterDTO> }
 export type LetterContext = { accountId: string; sessionId: string; personId: string; onUnauthorized: () => void; updates?: import('./conversationEvents').ChatEvents }
-export type LetterSnapshot = { status: 'loading' | 'ready' | 'error'; records: LetterDTO[]; error?: string; readError?: string; replyAvailable?: boolean }
+export type LetterSnapshot = { status: 'loading' | 'ready' | 'error'; records: LetterDTO[]; error?: string; readError?: string; replyAvailable?: boolean; replyPermissionRequired?: boolean }
 export type LetterService = {
   snapshot: LetterSnapshot
   draft: () => LetterDraft
@@ -29,7 +29,7 @@ export type LetterService = {
   activate: () => void
   dispose: () => void
 }
-export class LetterError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
+export class LetterError extends Error { constructor(readonly status: number, readonly code: string, readonly rejectedLetter?: string | null) { super(code) } }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const instant = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
 const text = (value: unknown, limit: number): value is string => typeof value === 'string' && !!value.trim() && [...value].length <= limit && !/\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value)
@@ -92,7 +92,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
     if (read && uuid.test(read.key) && uuid.test(read.throughReplyId)) readIntent = read
   } catch { /* A malformed browser record cannot establish a server resource. */ }
   function emit(value: LetterSnapshot) { if (live()) { snapshot = value; onSnapshot(value) } }
-  async function request<T>(path: string, revision: number, init?: RequestInit, external?: AbortController): Promise<{ data: T; meta?: { nextCursor?: string | null; replyAvailable?: boolean } }> {
+  async function request<T>(path: string, revision: number, init?: RequestInit, external?: AbortController): Promise<{ data: T; meta?: { nextCursor?: string | null; replyAvailable?: boolean; replyPermissionRequired?: boolean } }> {
     check(revision)
     const controller = external ?? new AbortController(); requests.add(controller)
     const timer = setTimeout(() => controller.abort(), 15000)
@@ -101,7 +101,8 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
       const response = await fetch(path, { ...init, headers, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }); check(revision)
       const body = await response.json().catch(() => null); check(revision)
       if (!response.ok) {
-        const failure = new LetterError(response.status, body?.error?.code ?? 'LETTER_REQUEST_FAILED')
+        const failure = new LetterError(response.status, body?.error?.code ?? 'LETTER_REQUEST_FAILED',
+          response.headers?.get('X-Xijie-Rejected-Letter'))
         if (response.status === 401 || response.status === 404 || response.status === 403 && failure.code !== 'LETTER_REPLY_PERMISSION_REQUIRED') {
           authority++; reading++; readRunning = undefined; requests.forEach(request => request.abort())
           emit({ status: 'error', records: [], error: failure.code })
@@ -116,12 +117,19 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   async function completeList(revision: number, controller: AbortController) {
     for (let attempt = 0; ; attempt++) {
       const records: LetterDTO[] = [], ids = new Set<string>(), replyIds = new Set<string>(), sequences = new Set<string>(), cursors = new Set<string>()
-      let cursor: string | null = null, bytes = 1
+      let cursor: string | null = null, bytes = 1, access: string | undefined
       try {
         for (let page = 0; page < 10; page++) {
           const query = new URLSearchParams({ limit: '100' }); if (cursor) query.set('cursor', cursor)
           const result = await request<LetterDTO[]>(root + '?' + query, revision, undefined, controller)
           if (!Array.isArray(result.data) || result.data.length > 100 || !(result.meta?.nextCursor === null || typeof result.meta?.nextCursor === 'string' && !!result.meta.nextCursor)) throw invalid()
+          const { replyAvailable, replyPermissionRequired } = result.meta
+          if (replyAvailable !== undefined && typeof replyAvailable !== 'boolean' ||
+              replyPermissionRequired !== undefined && typeof replyPermissionRequired !== 'boolean' ||
+              replyPermissionRequired && replyAvailable !== false) throw invalid()
+          const currentAccess = JSON.stringify([replyAvailable, replyPermissionRequired])
+          if (access && access !== currentAccess) throw new LetterError(409, 'SOURCE_CHANGED')
+          access = currentAccess
           for (const value of result.data) {
             validateLetter(value, context.personId)
             if (ids.has(value.id) || value.reply && (replyIds.has(value.reply.id) || sequences.has(value.reply.sequence))) throw invalid()
@@ -131,7 +139,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
             records.push(value)
           }
           cursor = result.meta.nextCursor
-          if (!cursor) return { records, replyAvailable: typeof result.meta.replyAvailable === 'boolean' ? result.meta.replyAvailable : undefined }
+          if (!cursor) return { records, replyAvailable, replyPermissionRequired }
           if (cursors.has(cursor)) throw invalid(); cursors.add(cursor)
         }
         throw new LetterError(413, 'LETTER_HISTORY_TOO_LARGE')
@@ -146,15 +154,18 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
     if (readRunning && !force) return readRunning
     const revision = authority, version = ++reading, controller = new AbortController()
     const run = async () => {
-      emit({ ...snapshot, status: 'loading', error: undefined })
+      emit({ ...snapshot, status: 'loading', error: snapshot.error==='LETTER_STORAGE_PERMISSION_REQUIRED'?snapshot.error:undefined })
       try {
-        const { records, replyAvailable } = await completeList(revision, controller); check(revision)
+        const { records, replyAvailable, replyPermissionRequired } = await completeList(revision, controller); check(revision)
         if (version === reading) {
           if (records[0]) lastSentWantsReply = records[0].replyMode !== 'none'
-          emit({ status: 'ready', records, ...(replyAvailable === undefined ? {} : { replyAvailable }) })
+          emit({ status: 'ready', records, ...(replyAvailable === undefined ? {} : { replyAvailable }),
+            ...(replyPermissionRequired ? { replyPermissionRequired } : {}) })
         }
       } catch (error) {
-        if (live() && revision === authority && version === reading) emit({ status: 'error', records: [], error: code(error) })
+        if (live() && revision === authority && version === reading) emit({ status: 'error', records: [],
+          error: snapshot.error==='LETTER_STORAGE_PERMISSION_REQUIRED'?snapshot.error:code(error),
+          ...(snapshot.replyAvailable === false ? { replyAvailable: false, replyPermissionRequired: snapshot.replyPermissionRequired } : {}) })
       } finally { if (version === reading) readRunning = undefined }
     }
     readRunning = run(); return readRunning
@@ -173,8 +184,10 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
     async send(value) {
       check(); if (sending) throw new LetterError(409, 'REQUEST_IN_PROGRESS')
       const revision = authority
+      const firstAttempt = !intent
       if (!intent) {
         if (!validDraft(value) || !text(value.text.trim(), 10000)) throw new LetterError(400, 'INVALID_ARGUMENT')
+        if (value.wantReply && snapshot.replyPermissionRequired) throw new LetterError(403, 'LETTER_REPLY_PERMISSION_REQUIRED')
         if (value.wantReply && snapshot.replyAvailable === false) throw new LetterError(409, 'MODEL_EXECUTION_UNAVAILABLE')
         const replyMode = !value.wantReply ? 'none' : value.when === 'now' ? 'now' : 'next_morning'
         const clientLetterId = crypto.randomUUID()
@@ -199,9 +212,14 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
       sending = { key: submitted.key, result: deliver() }
       try { return await sending.result } catch (error) {
         if (live() && revision === authority && error instanceof LetterError) {
-          if (error.status === 409 && ['LETTER_MEMORY_SOURCE_CHANGED','MODEL_EXECUTION_UNAVAILABLE'].includes(error.code)) {
+          // A transport failure, a generic refusal or a response to a
+          // replay cannot prove the first attempt did not reach storage.
+          const refused = firstAttempt && error.status === 403 && error.code === 'LETTER_REPLY_PERMISSION_REQUIRED'
+            && error.rejectedLetter === submitted.body.clientLetterId
+          if (refused || error.status === 409 && ['LETTER_MEMORY_SOURCE_CHANGED','MODEL_EXECUTION_UNAVAILABLE'].includes(error.code)) {
             if (!draft) { draft = fromIntent(submitted); remember('.draft', draft) }
             intent = undefined; remember('.intent')
+            if (refused) emit({ ...snapshot, replyAvailable: false, replyPermissionRequired: true })
           }
           if (error.code === 'INVALID_ARGUMENT') { intent = undefined; remember('.intent') }
         }
@@ -249,7 +267,8 @@ export function letterMessage(error: unknown, zh: boolean, mode: 'send' | 'read'
     return zh ? '信匣暂时没能打开，请稍后再试。' : 'The letterbox could not be opened. Try again shortly.'
   }
   if (value === 'MODEL_EXECUTION_UNAVAILABLE') return zh ? '暂时收不到回信，信还在草稿里。可以稍后再寄，也可以关掉回信，只保存到信匣。' : 'Replies are unavailable. Your draft is here. Try again later or turn off replies to save it to your letterbox.'
-  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED' || value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请在「我 → 隐私与 AI 说明」查看「书信保存」和「书信回信」。' : 'Your letter is kept. Check Letter storage and Letter replies in Me → Privacy & AI.'
+  if (value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请在「我 → 隐私与 AI 说明」查看回信权限。' : 'Your text is kept. Check Letter replies under Me → Privacy & AI.'
+  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请在「我 → 隐私与 AI 说明」查看「书信保存」。' : 'Your text is kept. Check Letter storage under Me → Privacy & AI.'
   if (value === 'LETTER_MEMORY_SOURCE_CHANGED') return zh ? '这段珍藏已变更或无法打开。信的内容已保留，可以重新选择原文或移除关联后再封存。' : 'This memory has changed or is unavailable. Your letter is kept. Choose the original again or remove the link before sealing.'
   if (value === 'INVALID_ARGUMENT') return zh ? '请检查信的内容（最多一万字）和送达时间，再试一次。' : 'Check the letter text (up to 10,000 characters) and delivery time, then try again.'
   if (value === 'LETTER_HISTORY_TOO_LARGE') return zh ? '信件较多，这次没能全部打开，请稍后重新打开信匣。' : 'There are many letters, and not all could be opened. Reopen the letterbox later.'

@@ -284,3 +284,54 @@ test('the actual App template timer exits before reading or scheduling any servi
  let writes=0,timers=0;const context=vm.createContext({serviceMode:true,setPeople(){writes++},window:{setInterval(){timers++}},clearInterval(){}})
  vm.runInContext(compile('const effect='+effect)+'\neffect()',context);assert.equal(writes,0);assert.equal(timers,0)
 })
+
+test('a matched first-attempt reply refusal unlocks save-only while lost, mismatched or storage responses preserve the original operation',async()=>{
+ for(const mode of ['reply','replay','mismatch','storage']){
+  const a=actor(),posts=[]
+  const h=await load(async(path,init)=>{
+   if(!init.method)return Response.json({data:[],meta:{nextCursor:null,replyAvailable:true,replyPermissionRequired:false}})
+   const body=JSON.parse(init.body)
+   posts.push(body)
+   if(body.replyMode==='none')return response(letter(a.personId,body))
+   if(mode==='replay'&&posts.length===1)throw new Error('response lost')
+   return Response.json({error:{code:mode==='storage'?'LETTER_STORAGE_PERMISSION_REQUIRED':'LETTER_REPLY_PERMISSION_REQUIRED'}},
+    {status:403,headers:{'X-Xijie-Rejected-Letter':mode==='mismatch'?randomUUID():body.clientLetterId}})
+  })
+  const service=h.api.createLetterService(a,()=>{}),draft={text:'一封关于渡船的信',wantReply:true,when:'morning'}
+  await service.refresh()
+  service.saveDraft(draft)
+  if(mode==='replay')await assert.rejects(service.send(draft))
+  await assert.rejects(service.send(draft))
+  assert.equal(service.draft().text,draft.text)
+  if(mode==='reply'){
+   assert.equal(service.pending(),undefined)
+   assert.equal(service.snapshot.replyPermissionRequired,true)
+   await assert.rejects(service.send(draft),{code:'LETTER_REPLY_PERMISSION_REQUIRED'})
+   assert.equal(posts.length,1)
+   const saved=await service.send({...draft,wantReply:false})
+   assert.equal(saved.replyMode,'none')
+   assert.notEqual(saved.clientLetterId,posts[0].clientLetterId)
+  }else assert.equal(service.pending().body.clientLetterId,posts[0].clientLetterId)
+  service.dispose()
+ }
+})
+
+test('letter consent metadata explains a pause and rejects contradictory or mixed pagination',async()=>{
+ const a=actor()
+ let meta={replyAvailable:false,replyPermissionRequired:true}
+ const h=await load(async path=>Response.json({data:[],meta:{nextCursor:null,...meta,
+    ...(path.includes('cursor=')?{nextCursor:null,replyPermissionRequired:false}:{})}}))
+ const service=h.api.createLetterService(a,()=>{})
+ await service.refresh()
+ assert.equal(service.snapshot.replyPermissionRequired,true)
+ assert.equal(service.draft().wantReply,false)
+ await assert.rejects(service.send({text:'not sent',wantReply:true,when:'now'}),{code:'LETTER_REPLY_PERMISSION_REQUIRED'})
+ for(const bad of [{replyAvailable:true,replyPermissionRequired:true},{replyAvailable:'yes'}, {replyPermissionRequired:1},
+       {replyAvailable:false,replyPermissionRequired:true,nextCursor:'next'}]){
+  meta=bad
+  await service.refresh(true)
+  assert.equal(service.snapshot.status,'error')
+  assert.equal(service.snapshot.records.length,0)
+ }
+ service.dispose()
+})

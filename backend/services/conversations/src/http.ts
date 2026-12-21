@@ -492,7 +492,17 @@ class ConversationsController {
   async createLetter(@Req()request:Request,@Res({passthrough:true})response:Response,@Param('personId')personId:string,@Body()body:unknown){
     if(Object.keys(request.query).length)throw invalid()
     const {session,key,requestId}=await this.writer(request)
-    return tagged(response,await this.store.letters.create(session.accountId,identifier(personId),key,letterInput(body),requestId))
+    const letter=letterInput(body)
+    try {
+      return tagged(response,await this.store.letters.create(session.accountId,identifier(personId),key,letter,requestId))
+    } catch(error) {
+      // Only this refusal comes from inside the create transaction, after
+      // checking for an accepted replay. Storage access may also be lost
+      // after commit and says nothing about the outcome of a write.
+      if(error instanceof ConversationError && error.code==='LETTER_REPLY_PERMISSION_REQUIRED')
+        response.setHeader('X-Xijie-Rejected-Letter',letter.clientLetterId)
+      throw error
+    }
   }
   @Get('persons/:personId/letters')
   async letters(@Req()request:Request,@Param('personId')personId:string,@Query()query:Record<string,unknown>){
@@ -502,7 +512,7 @@ class ConversationsController {
     const result=await this.store.letters.snapshot(session.accountId,id)
     if(position&&position.revision!==result.revision)throw new ConversationError(409,'SOURCE_CHANGED','The letters changed. Read the complete history again.')
     const offset=position?.offset??0,data=result.items.slice(offset,offset+limit)
-    return{data,meta:{replyAvailable:result.replyAvailable,nextCursor:offset+limit<result.items.length?this.sign(scope,{revision:result.revision,offset:offset+limit}):null}}
+    return{data,meta:{replyAvailable:result.replyAvailable,replyPermissionRequired:result.replyPermissionRequired,nextCursor:offset+limit<result.items.length?this.sign(scope,{revision:result.revision,offset:offset+limit}):null}}
   }
   @Get('persons/:personId/letters/:letterId')
   async letter(@Req()request:Request,@Res({passthrough:true})response:Response,@Param('personId')personId:string,@Param('letterId')letterId:string){if(Object.keys(request.query).length)throw invalid();return tagged(response,await this.store.letters.get((await this.session(request)).accountId,identifier(personId),identifier(letterId)))}

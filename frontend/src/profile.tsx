@@ -189,15 +189,15 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
           <div className="absolute inset-x-0 bottom-0 h-48" style={{ background: 'linear-gradient(to bottom, transparent, var(--profile-base) 92%)' }} />
         </div>
 
-        <div className="relative -mt-[104px] px-6">
-          <div className="flex items-end gap-4">
+        <div className="relative -mt-[104px] px-6 max-[350px]:px-4">
+          <div className="flex items-end gap-4 max-[350px]:gap-3">
             <Lens world={person.world} avatar={person.avatar} name={person.name} size={96} arcs={clarity(person)} glow />
-            <div className="min-w-0 pb-2">
+            <div className="@container min-w-0 flex-1 pb-2">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="min-w-0 max-w-full truncate font-serif text-[30px] leading-tight text-ink">{person.name}</h1>
+                <h1 dir="auto" className={`min-w-0 max-w-full font-serif leading-tight text-ink [overflow-wrap:anywhere] ${person.name.length > 7 ? 'text-[clamp(24px,16cqi,30px)]' : 'text-[30px]'}`}>{person.name}</h1>
                 <span className="shrink-0 whitespace-nowrap rounded-full bg-paper/85 px-px"><AiBadge label={t('common.ai')} /></span>
               </div>
-              <div className="mt-2 text-[13.5px] text-ink-soft truncate">{[person.relation, person.realName, person.years].filter(Boolean).join(' · ')}</div>
+              <div dir="auto" className="mt-2 text-[13.5px] text-ink-soft [overflow-wrap:anywhere]">{[person.relation, person.realName, person.years].filter(Boolean).join(' · ')}</div>
             </div>
           </div>
           {person.foundAt && <div className="mt-3 font-mono text-[10px] tracking-[0.16em] text-muted">{t('profile.found', { date: fmtFullDate(lang, person.foundAt) })}</div>}
@@ -234,8 +234,8 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
       {/* 底部：发消息 · 通话 */}
       <div className="profile-actions absolute inset-x-0 bottom-0 px-5 pt-6 flex gap-2.5" style={{ background: 'linear-gradient(to bottom, transparent, var(--profile-base) 36%)' }}>
         <button onClick={onChat} className="flex-1 h-14 rounded-full btn-dark text-[16.5px] font-semibold tracking-[0.08em] inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform shadow-[0_16px_36px_-18px_rgba(52,66,122,0.7)]"><I.Meet className="h-[22px] w-[22px]" weight="fill" />{t('profile.message')}</button>
-        <button onClick={() => onCall('voice')} aria-label={t(serviceAccount ? 'act.voiceReminder' : 'profile.call')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Phone className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{lang.startsWith('zh') ? '开通提醒' : 'Reminder'}</span>}</button>
-        <button onClick={() => onCall('video')} aria-label={t(serviceAccount ? (person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder') : 'profile.video')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Video className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{person.avatar ? (lang.startsWith('zh') ? '照片与提醒' : 'Photo / alert') : (lang.startsWith('zh') ? '开通提醒' : 'Reminder')}</span>}</button>
+        <button onClick={() => onCall('voice')} aria-label={t(serviceAccount ? 'act.voiceReminder' : 'profile.call')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Phone className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{t('act.voiceOptionsShort')}</span>}</button>
+        <button onClick={() => onCall('video')} aria-label={t(serviceAccount ? (person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder') : 'profile.video')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Video className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{person.avatar ? (lang.startsWith('zh') ? '照片与提醒' : 'Photo / alert') : t('act.videoReminderShort')}</span>}</button>
       </div>
 
       {sheet === 'mem' && (

@@ -25,10 +25,12 @@ async function request(context: InterestContext, signal: AbortSignal, intent?: {
     signal,
     ...(intent ? { body: JSON.stringify(intent) } : {}),
   })
+  if (signal.aborted) throw new CallInterestError(504)
   if (!response.ok) throw new CallInterestError(response.status)
   const value = (await response.json())?.data
   if (!value || !Number.isSafeInteger(value.version) || value.version < 1
-    || !validInstant(value.voice) || !validInstant(value.video)) throw new CallInterestError(502)
+    || signal.aborted || !validInstant(value.voice) || !validInstant(value.video)
+    || intent && (value.version <= intent.version || !!value[intent.kind] !== intent.registered)) throw new CallInterestError(502)
   return { voice: value.voice, video: value.video, version: value.version }
 }
 
@@ -40,7 +42,7 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
 }) {
   const { lang } = useI18n()
   const zh = isZh(lang)
-  const [view, setView] = useState<{ sessionId: string; data?: Interests; busy: boolean; error?: boolean }>()
+  const [view, setView] = useState<{ sessionId: string; data?: Interests; busy: boolean; error?: boolean; change?: {kind: Kind; conflict: boolean} }>()
   const requestRef = useRef<AbortController | null>(null)
   const currentContext = useRef(context)
   currentContext.current = context
@@ -73,12 +75,16 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
     setView({ sessionId, busy: true, data: current?.data })
     try {
       let data: Interests
+      let conflict = false
       try { data = await request(currentContext.current, controller.signal, intent) }
       catch (error) {
         if (!(error instanceof CallInterestError) || error.status !== 412 || !live()) throw error
+        // Never retry a write on a newer version. A newer cancellation
+        // on another device must remain effective.
+        conflict = true
         data = await request(currentContext.current, controller.signal)
       }
-      if (live()) setView({ sessionId, data, busy: false })
+      if (live()) setView({ sessionId, data, busy: false, change: intent && {kind:intent.kind, conflict} })
     } catch (error) {
       if (live()) {
         setView({ sessionId, busy: false, error: true })
@@ -97,6 +103,17 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
   const title = kind === 'voice' ? (zh ? '语音通话' : 'Voice calls') : (zh ? '视频通话' : 'Video calls')
   const data = current?.data
   const registered = !!data?.[kind]
+  const change = current?.change?.kind === kind ? current.change : undefined
+  const label = kind === 'voice' ? (zh ? '语音' : 'voice') : (zh ? '视频' : 'video')
+  const status = !current || current.busy ? (zh ? '正在确认状态…' : 'Checking status…')
+    : current.error ? (zh ? '暂时无法确认，请重新读取状态。' : 'Status is unavailable. Check again.')
+    : change?.conflict ? (zh ? '提醒设置已有变化，已重新读取。' + (registered ? '本账号已登记' : '本账号未登记') + label + '提醒。'
+      : 'Settings changed. This account’s ' + label + ' reminder is now ' + (registered ? 'on.' : 'off.'))
+    : registered ? (zh ? '本账号已登记' + label + '提醒。' : 'This account’s ' + label + ' reminder is on.')
+    : change ? (zh ? '已取消本账号的' + label + '提醒。' : 'This account’s ' + label + ' reminder is off.')
+    : kind === 'video' || !service || capability?.voice === 'unavailable'
+      ? (zh ? '提醒对整个账号生效。登记不会发起通话。' : 'Reminders apply to your account. Requesting one won’t start a call.')
+      : ''
   const description = kind === 'video'
     ? (zh ? '实时视频暂未开放。你可以登记开通提醒，也可以随时取消。' : 'Live video is not available yet. Request a reminder or cancel it at any time.')
     : checking ? (zh ? '正在确认语音服务…' : 'Checking voice availability…')
@@ -135,9 +152,7 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
     </div>}
     <p className="text-[15px] leading-relaxed text-ink-soft" aria-live="polite">{description}</p>
     <div className="mt-3 min-h-5 text-[13px] text-ink-soft" role="status">
-      {(!current || current.busy) ? (zh ? '正在确认状态…' : 'Checking status…')
-        : current.error ? (zh ? '暂时无法确认，请重新读取状态。' : 'Status is unavailable. Check again.')
-        : registered ? (zh ? '已登记提醒。' : 'Reminder requested.') : null}
+      {status}
     </div>
   </Sheet>
 }

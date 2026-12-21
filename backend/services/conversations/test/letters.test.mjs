@@ -20,7 +20,7 @@ const input=(mode='none')=>({clientLetterId:randomUUID(),body:'合成原信，�
 function enable(f,a){const account=f.accounts.get(a.id);account.letterStorage={allowed:true,authorizationVersion:1};account.letterReplies={allowed:true,authorizationVersion:1};f.people.get(a.person.id).worldVersion=1;f.dependencies.virtualWorld=async(accountId,personId)=>{const p=await f.dependencies.person(accountId,personId),v={accountId,personId,personVersion:p.version,worldVersion:p.worldVersion,reality:'virtual',branch:'main',currentWorld:{id:p.worldId,code:'courtyard',displayName:'合成庭院',catalogVersion:1,enabled:true},recentMovements:[]};return{...v,revision:worldContextRevision(v)}};return account}
 const create=(f,a,value=input(),key=randomUUID())=>f.store.letters.create(a.id,a.person.id,key,value,randomUUID())
 async function due(f,id){await f.pool.query("UPDATE letter_reply_jobs SET scheduled_at=clock_timestamp()-interval '1 second',next_attempt_at=clock_timestamp()-interval '1 second' WHERE id=$1",[id]);await f.pool.query('UPDATE letters SET reply_at=(SELECT scheduled_at FROM letter_reply_jobs WHERE id=$1) WHERE reply_job_id=$1',[id])}
-async function server(t,f){const config={webOrigin:'http://localhost',serviceToken:randomBytes(32).toString('hex'),queueSchema:f.queueSchema};const app=await NestFactory.create(ConversationsModule.register(config,f.store),{logger:false});app.use(conversationHeaders);app.useGlobalFilters(new ConversationErrors());await app.listen(0,'127.0.0.1');t.after(()=>app.close());const origin=await app.getUrl();return async(a,path,method='GET',body,extra={})=>{const r=await fetch(origin+path,{method,headers:{Origin:config.webOrigin,Cookie:'xijie_dev_session='+a.credential,'X-Xijie-Expected-Session':a.sessionId,...(method!=='GET'?{'Idempotency-Key':randomUUID()}:{}),...(body?{'Content-Type':'application/json'}:{}),...extra},...(body?{body:JSON.stringify(body)}:{})});return{status:r.status,...await r.json()}}}
+async function server(t,f){const config={webOrigin:'http://localhost',serviceToken:randomBytes(32).toString('hex'),queueSchema:f.queueSchema};const app=await NestFactory.create(ConversationsModule.register(config,f.store),{logger:false});app.use(conversationHeaders);app.useGlobalFilters(new ConversationErrors());await app.listen(0,'127.0.0.1');t.after(()=>app.close());const origin=await app.getUrl();return async(a,path,method='GET',body,extra={})=>{const r=await fetch(origin+path,{method,headers:{Origin:config.webOrigin,Cookie:'xijie_dev_session='+a.credential,'X-Xijie-Expected-Session':a.sessionId,...(method!=='GET'?{'Idempotency-Key':randomUUID()}:{}),...(body?{'Content-Type':'application/json'}:{}),...extra},...(body?{body:JSON.stringify(body)}:{})});return{status:r.status,rejectedLetter:r.headers.get('X-Xijie-Rejected-Letter'),...await r.json()}}}
 
 test('report review restricts only the verified AI reply without losing a letter, a sibling reply or a read cursor',async t=>{
  const f=await fixture(t),a=f.account(),b=f.account(),account=enable(f,a)
@@ -95,7 +95,11 @@ test('letters HTTP keeps one accepted intent, full revision pages, permissions a
  assert.equal((await read(a,base,'POST',{...v,body:'different'},{'Idempotency-Key':key})).status,409)
  assert.equal((await read(a,base,'POST',v)).data.id,accepted.id,'clientLetterId survives a different command key')
  account.letterReplies={allowed:false,authorizationVersion:2};assert.equal((await read(a,base,'POST',v,{'Idempotency-Key':key})).data.id,accepted.id,'unknown accepted replay does not require AI again')
- assert.equal((await read(a,base,'POST',input('now'))).error.code,'LETTER_REPLY_PERMISSION_REQUIRED')
+ const refused=input('now'),denied=await read(a,base,'POST',refused)
+ assert.equal(denied.error.code,'LETTER_REPLY_PERMISSION_REQUIRED')
+ assert.equal(denied.rejectedLetter,refused.clientLetterId)
+ assert.equal((await read(a,base)).meta.replyAvailable,false)
+ assert.equal((await read(a,base)).meta.replyPermissionRequired,true)
  account.storyStorage={allowed:false,authorizationVersion:2};const plain=await read(a,base,'POST',input());assert.equal(plain.status,201);assert.equal(plain.data.replyJobId,undefined)
  assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM letter_reply_jobs WHERE account_id=$1',[a.id])).rows[0].n,1)
  const page=await read(a,base+'?limit=1');assert.equal(page.data.length,1);assert(page.meta.nextCursor)
@@ -107,6 +111,7 @@ test('letters HTTP keeps one accepted intent, full revision pages, permissions a
  for(const body of [{...input(),body:' '},{...input(),body:'x'.repeat(10001)},{...input(),body:'bad\0'},{...input(),replyMode:['none']},{...input(),replyMode:{toString:'none'}},{...input('next_morning'),timeZone:'Not/A_Zone'},{...input(),timeZone:'UTC'}])assert.equal((await read(a,base,'POST',body)).status,400)
  assert.equal((await read(a,base+'?limit=0')).status,400);assert.equal((await read(a,base+'?cursor=bad')).status,400)
  account.letterStorage={allowed:false,authorizationVersion:2};assert.equal((await read(a,base)).error.code,'LETTER_STORAGE_PERMISSION_REQUIRED')
+ assert.equal((await read(a,base,'POST',v,{'Idempotency-Key':key})).rejectedLetter,null)
  const removed=await read(a,base+'/'+plain.data.id,'DELETE',undefined,{'If-Match':'"v1"'});assert.equal(removed.status,200,'rights delete works after storage withdrawal')
 })
 
@@ -323,4 +328,28 @@ test('shutdown while claim is awaiting cannot begin a later model transmission',
  const engine=new LetterEngine(store,{generate:async()=>{calls++;return output}}),running=engine.run(sent.replyJobId)
  await eventually(()=>claimed);engine.stop();release();await running
  const job=await store.find(sent.replyJobId);assert.equal(calls,0);assert.equal(job.state,'queued');assert.equal(job.failure_code,'WORKER_INTERRUPTED');assert.equal(job.attempt_id,null)
+})
+
+test('letterbox distinguishes missing consent and a paused model and rechecks both for the next page', async t=>{
+ const f=await fixture(t),a=f.account(),account=enable(f,a),read=await server(t,f)
+ const path='/v1/persons/'+a.person.id+'/letters'
+ account.letterReplyModelAvailable=true
+ await create(f,a)
+ await create(f,a)
+ const first=await read(a,path+'?limit=1')
+ assert.equal(first.meta.replyAvailable,true)
+ assert.equal(first.meta.replyPermissionRequired,false)
+ account.letterReplyModelAvailable=false
+ assert.equal((await read(a,path+'?limit=1&cursor='+encodeURIComponent(first.meta.nextCursor))).error.code,'SOURCE_CHANGED')
+ const paused=await read(a,path)
+ assert.equal(paused.meta.replyAvailable,false)
+ assert.equal(paused.meta.replyPermissionRequired,false)
+ assert.equal((await read(a,path,'POST',input('now'))).error.code,'MODEL_EXECUTION_UNAVAILABLE')
+ account.letterReplyModelAvailable=true
+ account.storyStorage={allowed:false,authorizationVersion:2}
+ const restricted=await read(a,path)
+ assert.equal(restricted.meta.replyPermissionRequired,true)
+ assert.equal(restricted.meta.replyAvailable,false)
+ assert.equal((await read(a,path,'POST',input())).status,201)
+ assert.equal((await f.pool.query('SELECT count(*)::int n FROM letter_reply_jobs WHERE account_id=$1',[a.id])).rows[0].n,0)
 })

@@ -173,3 +173,23 @@ test('the original letter card renders actual failed/stopped/pending states and 
  const queued=h.render({l:{...base,replyState:'queued'},person:{}});assert(text(queued).includes('正在等待回信'));assert(!text(queued).includes('真实回信'))
  const completed=h.render({l:{...base,replyState:'succeeded',reply:'真实回信'},person:{}});assert(text(completed).includes('真实回信'));assert(!text(completed).includes('正在等待回信'));h.unmount()
 })
+
+test('the scheduled letter updates at the deadline without inventing a reply',()=>{
+ let now=Date.parse('2026-12-12T23:59:55Z')
+ class Clock extends Date {static now(){return now}}
+ const h=componentHarness('LetterCard',{Date:Clock,useI18n:()=>({lang:'zh-CN',t:(key,args)=>args?.when??key})})
+ const l={id:1,serverId:randomUUID(),text:'渡船',date:'日期',wantReply:true,replyState:'queued',replyAt:now+5000,timeZone:'Asia/Shanghai'}
+ const read=()=>text(h.render({l,person:{}}))
+ assert.match(read(),/08:00/)
+ const alarm=[...h.timers.values()].find(t=>t.ms>=5000&&t.ms<=5100)
+ assert.ok(alarm)
+ now+=5500
+ alarm.fn()
+ assert.match(read(),/正在等待回信/)
+ l.replyState='running'
+ assert.match(read(),/正在处理回信/)
+ l.replyState='blocked'
+ assert.match(read(),/已停止/)
+ assert.match(read(),/渡船/)
+ h.unmount()
+})

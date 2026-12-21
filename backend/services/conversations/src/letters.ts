@@ -83,10 +83,16 @@ export class LetterStore{
   if(after.account.accessVersion!==before.account.accessVersion||after.person.version!==before.person.version||after.person.accessVersion!==before.person.accessVersion||storage&&after.account.letterStorage?.authorizationVersion!==before.account.letterStorage?.authorizationVersion)throw changed()
   return after
  }
- private replyPermission(account:AccountContext){
+ private replyAvailability(account:AccountContext){
   const production=process.env.NODE_ENV==='production'
-  if(account.letterReplies?.allowed!==true||!account.storyStorage.allowed||production&&!account.productionModelExecution?.allowed)throw replyDenied()
-  if(account.letterReplyModelAvailable===false||production&&account.letterReplyModelAvailable!==true)
+  const replyPermissionRequired=account.letterReplies?.allowed!==true||!account.storyStorage.allowed||production&&!account.productionModelExecution?.allowed
+  const replyAvailable=replyPermissionRequired?false:account.letterReplyModelAvailable??(production?false:undefined)
+  return {replyAvailable,replyPermissionRequired}
+ }
+ private replyPermission(account:AccountContext){
+  const {replyAvailable,replyPermissionRequired}=this.replyAvailability(account)
+  if(replyPermissionRequired)throw replyDenied()
+  if(replyAvailable===false)
    throw new ConversationError(409,'MODEL_EXECUTION_UNAVAILABLE','Letter replies are currently unavailable.')
  }
  private async validateSourceMemory(accountId:string,personId:string,ref:LetterMemoryRef){
@@ -189,11 +195,12 @@ export class LetterStore{
  async snapshot(accountId:string,personId:string){
   const before=await this.access(accountId,personId),db=await this.pool.connect();let rows:ReadRow[]
   try{await db.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');const budget=(await db.query<{count:string;bytes:string}>(`SELECT count(*)::text AS count,COALESCE(sum(octet_length(l.body)+COALESCE(octet_length(r.body),0)),0)::text AS bytes FROM letters l LEFT JOIN letter_replies r ON r.account_id=l.account_id AND r.letter_id=l.id AND ${visibleLetterReply} WHERE l.account_id=$1 AND l.person_id=$2 AND l.removed_at IS NULL`,[accountId,personId])).rows[0];if(Number(budget.count)>1000||Number(budget.bytes)>8*1024*1024)throw large();rows=(await db.query<ReadRow>(readSql+' ORDER BY l.created_at DESC,l.id DESC',[accountId,personId])).rows;await db.query('COMMIT')}catch(e){await db.query('ROLLBACK');throw e}finally{db.release()}
-  const items=rows.map(dto);if(Buffer.byteLength(JSON.stringify(items))>8*1024*1024)throw large();await this.same(before)
+  const items=rows.map(dto);if(Buffer.byteLength(JSON.stringify(items))>8*1024*1024)throw large()
+  const finalAccess=await this.same(before)
   const versions=(await this.pool.query(`SELECT l.id,l.version,j.version AS job_version,c.last_read_sequence::text FROM letters l LEFT JOIN letter_reply_jobs j ON j.account_id=l.account_id AND j.id=l.reply_job_id LEFT JOIN letter_read_cursors c ON c.account_id=l.account_id AND c.person_id=l.person_id WHERE l.account_id=$1 AND l.person_id=$2 AND l.removed_at IS NULL ORDER BY l.created_at DESC,l.id DESC`,[accountId,personId])).rows
   if(hash(versions.map(r=>[r.id,r.version,r.job_version,r.last_read_sequence??'0']))!==hash(rows.map(r=>[r.id,r.version,r.job_version,r.last_read_sequence])))throw changed()
-  const replyAvailable = before.account.letterReplyModelAvailable ?? (process.env.NODE_ENV === 'production' ? false : undefined)
-  return{items,replyAvailable,revision:hash({items,jobs:rows.map(r=>[r.reply_job_id,r.job_version]),access:before.account.accessVersion,storage:before.account.letterStorage,person:[before.person.id,before.person.version,before.person.accessVersion]})}
+  const access=this.replyAvailability(finalAccess.account)
+  return{items,...access,revision:hash({items,replyAccess:access,jobs:rows.map(r=>[r.reply_job_id,r.job_version]),access:before.account.accessVersion,storage:before.account.letterStorage,person:[before.person.id,before.person.version,before.person.accessVersion]})}
  }
  async get(accountId:string,personId:string,id:string){const before=await this.access(accountId,personId),r=(await this.pool.query<ReadRow>(readSql+' AND l.id=$3',[accountId,personId,id])).rows[0];if(!r)throw notFound();await this.same(before);const fresh=(await this.pool.query<ReadRow>(readSql+' AND l.id=$3',[accountId,personId,id])).rows[0];if(!fresh)throw notFound();if(hash(r)!==hash(fresh))throw changed();return dto(r)}
  async read(accountId:string,personId:string,key:string,replyId:string){

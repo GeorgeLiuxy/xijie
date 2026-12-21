@@ -974,15 +974,33 @@ export function LetterCard({ l, person, onReadSource }: { l: Letter; person: Per
   const { t, lang } = useI18n()
   const reports = useContentReports()
   const zh = isZh(lang)
+  // The server chose an instant using the time zone at submission. While
+  // travelling, show that appointment and its local equivalent. A timer can
+  // change a waiting label but cannot manufacture a reply.
+  const [clockVersion, refreshClock] = useState(0)
+  const appointment = l.serverId && l.timeZone && l.wantReply && !l.reply && (!l.replyState || l.replyState === 'queued') ? l.replyAt : undefined
+  useEffect(() => {
+    if (!appointment || appointment <= Date.now()) return
+    const timer = window.setTimeout(() => refreshClock(n=>n+1), Math.min(86400000, appointment - Date.now() + 50))
+    return () => clearTimeout(timer)
+  }, [appointment, clockVersion])
+  const scheduled = (at:number) => {
+    const date = new Date(at)
+    const format: Intl.DateTimeFormatOptions = { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }
+    const original = date.toLocaleString(lang, { ...format, timeZone: l.timeZone })
+    const local = date.toLocaleString(lang, format)
+    const planned = t('letter.pending', { when: original })
+    return local === original ? planned : planned + (zh ? ' · 你这里是 ' : ' · Your time is ') + local
+  }
   const servicePending = l.serverId && l.wantReply && !l.reply ? l.replyState === 'failed'
     ? (zh ? '回信暂未完成 · AI 撰写' : 'The reply could not be completed · Written by AI')
     : l.replyFailure?.code === 'CONTENT_RESTRICTED'
       ? (zh ? '这封 AI 回信已隐藏，原信仍在。' : 'This AI reply is hidden. Your original letter is still here.')
     : l.replyState === 'blocked' || l.replyState === 'canceled'
       ? (zh ? '本次回信已停止 · AI 撰写' : 'This reply has stopped · Written by AI')
-      : l.replyAt && l.replyAt > Date.now()
-        ? t('letter.pending', { when: new Date(l.replyAt).toLocaleString(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', ...(l.timeZone ? { timeZone: l.timeZone } : {}) }) })
-        : (zh ? '正在等待回信 · AI 撰写' : 'Waiting for a reply · Written by AI')
+      : appointment && appointment > Date.now() ? scheduled(appointment)
+      : l.replyState === 'running' ? (zh ? '正在处理回信 · AI 撰写' : 'Preparing the AI reply.')
+      : (zh ? '正在等待回信 · AI 撰写' : 'Waiting for a reply · Written by AI')
     : undefined
   return (
     <div className="space-y-2.5">
@@ -1008,7 +1026,7 @@ export function LetterCard({ l, person, onReadSource }: { l: Letter; person: Per
           </div>
           <p data-reply-body className="font-serif text-[16px] leading-[1.9] text-ink whitespace-pre-wrap [overflow-wrap:anywhere]">{l.reply}</p>
         </div>
-      ) : servicePending ? <p className="ml-6 font-mono text-[10.5px] tracking-[0.12em] text-ink-soft" role="status">{servicePending}</p> : l.wantReply && l.replyAt ? (
+      ) : servicePending ? <p className="ml-6 text-[13px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]" role="status">{servicePending}</p> : l.wantReply && l.replyAt ? (
         <p className="ml-6 font-mono text-[10.5px] tracking-[0.12em] text-ink-soft">{t('letter.pending', { when: l.replyAt - Date.now() < 60000 ? t('letter.when.now') : t(isTomorrow(l.replyAt) ? 'letter.when.tomorrow' : 'letter.when.today') })}</p>
       ) : null}
     </div>
@@ -1048,6 +1066,21 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
     if (restored.wantReply !== current.value.wantReply) setDraft({ value: restored, version: current.version })
   }, [historyReady, service])
   const { text, wantReply, when } = draft.value
+  const permissionNeeded = service?.snapshot?.replyPermissionRequired === true
+  const needsStorage = service?.snapshot?.error === 'LETTER_STORAGE_PERMISSION_REQUIRED' && !service.pending()
+  const hint = needsStorage
+    ? (isZh(lang) ? '仍可写草稿。请在「我 → 隐私与 AI 说明」查看书信保存。' : 'You can still write. Check Letter storage in Me → Privacy & AI.')
+    : !repliesPaused
+    ? !service || !wantReply ? t('letter.reply.ai') : when === 'morning'
+      ? (isZh(lang) ? '按寄出时的时区，早上 8 点开始写 · AI 撰写' : 'AI starts at 8 AM in this time zone.')
+      : (isZh(lang) ? '寄出后开始等候 AI 回信' : 'AI will start after you send.')
+    : permissionNeeded
+      ? wantReply
+        ? (isZh(lang) ? '尚未允许 AI 回信。关掉回信，仍可保存原信。' : 'AI replies need permission. Switch off replies to save your letter.')
+        : (isZh(lang) ? '可在「我 → 隐私与 AI 说明」查看回信权限。' : 'Check Letter replies in Me → Privacy & AI.')
+      : wantReply
+        ? (isZh(lang) ? 'AI 回信暂不可用。关闭回信后，仍可将信存进信匣。' : 'AI replies are paused. Turn replies off to save your letter.')
+        : (isZh(lang) ? 'AI 回信暂不可用，仍可保存原信。' : 'AI replies are paused. You can still save your letter.')
   const memoryCharacters = memory ? [...memory.body.trim()] : []
   const excerpt = memoryCharacters.slice(0, 600).join('')
   const includesExcerpt = !!excerpt && text.includes(excerpt)
@@ -1076,6 +1109,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
     setDraft(next)
   }
   const [stage, setStage] = useState<'write' | 'fold' | 'fly' | 'done'>('write')
+  const uncertain = !!service?.pending() && !busy && stage === 'write'
   const [notice, setNotice] = useState<string | null>(null)
   useEffect(() => {
     if (!resumed) return
@@ -1118,7 +1152,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
     return true
   }, true, 55, nativeBackRoot)
   const seal = async () => {
-    if (sealing.current || submitting.current) return
+    if (sealing.current || submitting.current || needsStorage || (repliesPaused && wantReply)) return
     const sentDraft = currentDraft.current
     const tx = sentDraft.value.text.trim(); if (!tx) return
     if (serviceAccount && !service) { setNotice(isZh(lang) ? '信件暂时无法寄出，内容已保留，请稍后重试。' : 'Your letter could not be sent right now. Its text is kept; please try again later.'); after(2400, () => setNotice(null)); return }
@@ -1192,17 +1226,28 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
           {stage === 'fly' && <span className="absolute left-1/2 top-1/2 h-3 w-3 -ml-1.5 rounded-full dot-fly" style={{ background: '#fff7e6', boxShadow: '0 0 18px 6px rgba(235,201,149,0.85)', ['--dx' as string]: '0px', ['--dy' as string]: '-360px' } as React.CSSProperties} />}
         </div>
         <div className={`letter-controls shrink-0 px-5 pb-[max(36px,var(--app-safe-bottom))] transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0 pointer-events-none'}`}>
-          <div inert={locked} className="rounded-2xl glass-light overflow-hidden"><Switch on={wantReply} disabled={repliesPaused && !wantReply} onToggle={() => updateDraft({ wantReply: !currentDraft.current.value.wantReply })} label={t('letter.reply')}
-            desc={!repliesPaused ? t('letter.reply.ai') : wantReply
-              ? (isZh(lang) ? 'AI 回信暂不可用。关闭回信后，仍可将信存进信匣。' : 'AI replies are paused. Turn replies off to save your letter.')
-              : (isZh(lang) ? 'AI 回信暂不可用，仍可保存原信。' : 'AI replies are paused. You can still save your letter.')} /></div>
+          <div inert={locked} className="rounded-2xl glass-light overflow-hidden"><Switch on={wantReply} disabled={needsStorage || repliesPaused && !wantReply} onToggle={() => updateDraft({ wantReply: !currentDraft.current.value.wantReply })} label={t('letter.reply')}
+            desc={uncertain ? undefined : hint} /></div>
           {wantReply && (
             <div className="mt-2.5 flex gap-1 rounded-full bg-black/[0.04] p-1">
               {(['morning', 'now'] as const).map((k) => <button key={k} disabled={locked} onClick={() => updateDraft({ when: k })} aria-pressed={when === k} className={`flex-1 min-h-11 rounded-full px-1.5 py-1 text-[14px] transition-colors ${when === k ? 'bg-paper text-ink shadow-sm' : 'text-ink-soft'}`}>{t(k === 'morning' ? 'letter.when.morning' : 'letter.when.now')}</button>)}
             </div>
           )}
-          <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write' || (repliesPaused && wantReply)} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
-            {wantReply ? (isZh(lang) ? '寄出并请 TA 回信' : 'Send and request a reply') : (isZh(lang) ? '只保存到信匣' : 'Save to letterbox only')}
+          {uncertain && <p role="status" className="mt-2 text-center text-[13px] leading-relaxed text-ink-soft">
+            {!wantReply
+              ? (isZh(lang) ? '尚未确认。重试仍只保存到信匣。' : 'Not confirmed yet. Retry saves the letter only.')
+              : when==='morning'
+                ? (isZh(lang) ? '尚未确认。重试仍按原时区预约早上 8 点回信。' : 'Not confirmed yet. Retry keeps 8 AM in the original time zone.')
+                : (isZh(lang) ? '尚未确认。重试仍会请 TA 现在回信。' : 'Not confirmed yet. Retry requests a reply now.')}
+          </p>}
+          {(needsStorage || repliesPaused && !permissionNeeded) && service && <button type="button" disabled={service.snapshot.status==='loading'}
+            className="min-h-11 w-full text-sm text-sky-deep" onClick={()=>void service.refresh(true)}>
+            {needsStorage ? (isZh(lang) ? '重新查看保存权限' : 'Check storage permission') :
+              (isZh(lang) ? '重新查询回信是否可用' : 'Check reply availability again')}
+          </button>}
+          <button onClick={() => void seal()} disabled={!text.trim() || busy || needsStorage || stage !== 'write' || (repliesPaused && wantReply)} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
+            {busy ? (isZh(lang) ? '正在确认…' : 'Checking…') : uncertain ? (isZh(lang) ? '按原选择重试' : 'Retry this letter')
+              : wantReply ? (isZh(lang) ? '寄出并请 TA 回信' : 'Send and request a reply') : (isZh(lang) ? '只保存到信匣' : 'Save to letterbox only')}
           </button>
         </div>
       </div>
