@@ -9,6 +9,8 @@ root = Path(__file__).resolve().parents[2]
 out = root / '.tmp/operations-qa'
 out.mkdir(parents=True, exist_ok=True)
 setup = """
+import {serveTextControl} from './backend/runtime/text-control.mjs'
+import {queueFixture} from './deploy/operations/queue-fixture.mjs'
 import {startAdmin} from './deploy/operations/admin-server.mjs'
 import {prepareGiftMaterials} from './tools/prepare-gift-materials.mjs'
 import {openAdminStore} from './deploy/operations/admin-store.mjs'
@@ -34,12 +36,18 @@ const catalogQuery=async()=>{
   return materialReference.seeds.filter(g=>g.id!=='beacon').map(g=>({id:g.id,version:g.version,
     snapshot:g.id==='star-lamp'?{...g,cost:74,en:'A prior name'}:g}))
 }
-const app=await startAdmin({file,operationsFile,materialReference,catalogQuery,themePort:publisher.server.address().port,themeToken:publisher.token,
+let progressReads=0
+const textSocket=process.platform==='win32'?'//./pipe/ely-'+randomUUID():join(tmp,'q.sock')
+const socket=await serveTextControl({async command(input) {
+  if(input.action!=='queues'||++progressReads===2) return {error:'unavailable'}
+  return queueFixture()
+}},textSocket)
+const app=await startAdmin({file,operationsFile,materialReference,textSocket,catalogQuery,themePort:publisher.server.address().port,themeToken:publisher.token,
   query:async(kind,id)=>({rows:[kind==='users'?user:order].filter(row=>!id||row.id===id)})})
 console.log(JSON.stringify({url:app.url,password,userId:user.id,orderId:order.id,
   editor:local.adminUrl,token:local.token,studio:publisher.url,theme:publisher.token}))
 process.stdin.resume()
-process.stdin.on('end',async()=>{await app.close();await local.close();publisher.server.closeAllConnections();publisher.server.close()})
+process.stdin.on('end',async()=>{await app.close();socket.close();await local.close();publisher.server.closeAllConnections();publisher.server.close()})
 """
 
 def verify(data, tmp):
@@ -137,6 +145,37 @@ def verify(data, tmp):
         expect(p.locator('#materialCheck')).to_have_value('all')
         expect(p.locator('[data-gift=beacon]')).to_contain_text('实际库未核对')
         p.screenshot(path=str(out/'workspace-gifts-offline.png'))
+        p.click('#tabQueues')
+        expect(p.locator('#queueTotals strong')).to_have_text(['3 项','3 项','1 项'])
+        expect(p.locator('#queueList details')).to_have_count(8)
+        expect(p.locator('[data-queue=letter_reply] summary')).to_contain_text('稍后处理7')
+        p.click('[data-queue=text_reply] summary')
+        expect(p.locator('[data-queue=text_reply] .queue-info')).to_contain_text('避免让用户重复发送')
+        width('queues')
+        for n in (390,320):
+            p.set_viewport_size({'width':n,'height':844})
+            p.evaluate('scrollTo(0,0)')
+            expect(p.locator('[data-queue=text_reply] .queue-info p')).to_be_in_viewport(ratio=1)
+            p.screenshot(path=str(out/f'workspace-progress-{n}.png'))
+            p.click('[data-queue=chat_push] summary')
+            tip=p.locator('[data-queue=chat_push] .queue-info p')
+            tip.scroll_into_view_if_needed()
+            expect(tip).to_be_in_viewport(ratio=1)
+            p.screenshot(path=str(out/f'workspace-push-{n}.png'))
+            p.click('[data-queue=chat_push] summary')
+        p.set_viewport_size({'width':1280,'height':920})
+        p.check('#attention')
+        expect(p.locator('#queueList details:visible')).to_have_count(3)
+        expect(p.locator('[data-queue=letter_reply]')).to_be_hidden()
+        expect(p.locator('[data-queue=gather_reply] summary')).to_contain_text('最久已等 6 分钟')
+        p.click('#refresh')
+        expect(p.locator('#queueState')).to_contain_text('暂时无法核对')
+        expect(p.locator('#queueList details')).to_have_count(0)
+        p.click('#refresh')
+        expect(p.locator('#queueList details:visible')).to_have_count(3)
+        p.uncheck('#attention')
+        expect(p.locator('[data-queue=chat_push] summary')).to_contain_text('心跳过期')
+        same_shell()
         p.click('#tabUsers')
         expect(p.locator('#rows')).to_contain_text(data['userId'])
         same_shell()
@@ -287,6 +326,10 @@ def verify(data, tmp):
         expect(p.locator('#materialTitle')).to_have_text('纸鹤留言')
         expect(p.locator('#materialRecord button')).to_have_count(1)
         p.click('#closeMaterial')
+        p.click('#tabQueues')
+        expect(p.locator('#queueList details')).to_have_count(8)
+        expect(p.locator('#queues button')).to_have_count(1)
+        expect(p.locator('#tabText')).to_be_hidden()
         p.click('#tabStats')
         expect(p.locator('#statsReport')).to_be_visible()
         for forbidden in ('#tabThemes','#tabAudit','#tabEditor'):
@@ -315,7 +358,7 @@ def verify(data, tmp):
         expect(p.locator('#loading')).to_be_hidden()
         assert not errors, errors
         b.close()
-        print('PASS owner login, analytics, segmented recommendations, save/publish/revert theme, audit, viewer restrictions, logout and narrow layouts')
+        print('PASS owner login, queue snapshot and recovery, analytics, segmented recommendations, save/publish/revert theme, audit, viewer restrictions, logout and narrow layouts')
 
 with TemporaryDirectory() as tmp:
     proc=Popen(['node','--input-type=module','-e',setup,tmp],cwd=root,stdin=PIPE,stdout=PIPE,text=True,encoding='utf8')

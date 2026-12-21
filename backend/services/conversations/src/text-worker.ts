@@ -9,6 +9,7 @@ import { GenerationEngine } from './engine.js'
 import { startChatPush } from './push-worker.js'
 import { serveTextControl, textControl } from '../../../runtime/text-control.mjs'
 import { readTextPolicy } from '../../../runtime/managed-text.mjs'
+import { queueSnapshot, withQueueRead } from './staff-queues.js'
 import { managedCompanions } from './managed-companions.js'
 
 // Private chat by default. Only revision-approved letters and daily life
@@ -30,6 +31,7 @@ const engine = new GenerationEngine(store,{
   },
 })
 let closing = false, checking = false, subscribed = false
+let completed=0, revision:string|undefined
 let timer:NodeJS.Timeout | undefined
 let socket:Awaited<ReturnType<typeof serveTextControl>> | undefined
 let stopPush:Awaited<ReturnType<typeof startChatPush>>
@@ -61,6 +63,8 @@ async function tick() {
     if (!policy) {
       if (subscribed) await queue.boss.offWork(REPLY_QUEUE, {wait:false})
       subscribed = false
+      revision=undefined
+      completed=Date.now()
       return
     }
     if (!subscribed) {
@@ -68,6 +72,8 @@ async function tick() {
       subscribed = true
     }
     await store.reconcileDeliveries()
+    revision=policy.revision
+    completed=Date.now()
   } catch {
     console.error('Text worker health check failed.')
     await stop(true)
@@ -80,7 +86,12 @@ try {
     // The managed-text deployment has no general-purpose conversation worker.
     // Device notifications have their own switch, independent of text policy.
     stopPush = await startChatPush(pool,store.dependencies)
-    socket = await serveTextControl(control,requiredEnv('ELYNEAR_TEXT_SOCKET'))
+    const command=withQueueRead(control.command,()=>queueSnapshot(pool,config.queueSchema,()=>{
+      const status=companions.status()
+      return {policy:readTextPolicy(),completed,revision,interrupted:status.interrupted,
+        subscribed:{text_reply:subscribed,...status.subscribed}}
+    }))
+    socket = await serveTextControl({...control,command},requiredEnv('ELYNEAR_TEXT_SOCKET'))
     timer = setInterval(()=>void tick(),5000)
     process.once('SIGTERM',()=>void stop())
     process.once('SIGINT',()=>void stop())

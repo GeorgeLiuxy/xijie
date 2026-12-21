@@ -413,13 +413,17 @@ test("the managed text worker advertises and removes push readiness independentl
     import {setTimeout as pause} from "node:timers/promises"
     globalThis.fetch = async () => { throw Error("Network is forbidden in this test") }
     await import("./dist/text-worker.js")
+    const {controlRequest}=await import("../../../deploy/operations/control-socket.mjs")
+    const {projectQueues}=await import("../../../deploy/operations/queues-api.mjs")
     const client = new pg.Client({ connectionString: process.env.DATABASE_URL })
     await client.connect()
     let ready = false
     try {
       for (let i = 0; i < 100; i++) {
         if ((await client.query("SELECT 1 FROM chat_push_worker")).rowCount) {
-          ready = true
+          const report=projectQueues(await controlRequest(process.env.ELYNEAR_TEXT_SOCKET,{action:"queues"}))
+          ready = report.rows.find(r=>r.purpose==="text_reply").signal==="inactive" &&
+            report.rows.find(r=>r.purpose==="chat_push").signal==="recent"
           break
         }
         await pause(30)

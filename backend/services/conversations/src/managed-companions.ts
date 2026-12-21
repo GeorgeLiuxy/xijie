@@ -28,7 +28,14 @@ export function managedCompanions(store:ConversationStore, queue:ConversationQue
   })
   let subscribedLetters=false, subscribedLife=false
   let maintenance:Promise<void>|undefined
+  let interruptedLetters=false, interruptedLife=false
   return {
+    status() {
+      return {
+        subscribed:{letter_reply:subscribedLetters,offline_life:subscribedLife},
+        interrupted:{letter_reply:interruptedLetters,offline_life:interruptedLife},
+      }
+    },
     async sync(policy:TextPolicy|null) {
       const wantLetters=textPurposeAllowed(policy,'letter_reply')
       const wantLife=textPurposeAllowed(policy,'offline_life')
@@ -53,7 +60,9 @@ export function managedCompanions(store:ConversationStore, queue:ConversationQue
           wantLetters && store.letters.reconcile(),
           wantLife && store.stories.reconcile(true),
         ]).then(results=>{
-          if (results.some(r=>r.status==='rejected')) console.error('Companion queue recovery interrupted.')
+          interruptedLetters=results[0].status==='rejected'
+          interruptedLife=results[1].status==='rejected'
+          if (interruptedLetters || interruptedLife) console.error('Companion queue recovery interrupted.')
         }).finally(()=>{maintenance=undefined})
       }
     },

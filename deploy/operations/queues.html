@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+  <meta charset="utf-8">
+  <title>处理进度 · 西界运营中心</title>
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/queues.css">
+  <script type="module" src="/queues.js"></script>
+</head>
+<body>
+<main id="queues">
+  <div class="heading"><h1>处理进度</h1><button id="refresh">重新核对</button></div>
+  <p id="queueState" role="status" aria-live="polite">正在核对…</p>
+  <div id="queueContent" hidden>
+    <div id="queueTotals" aria-label="按处理类型统计"></div>
+    <div class="queue-filter">
+      <p>展开一项可看最近处理时间和排查建议。单个用户的权限与实际结果需另行核实。</p>
+      <label><input type="checkbox" id="attention">只看需排查</label>
+    </div>
+    <div id="queueList"></div>
+    <p id="nothingPending" hidden>没有符合排查条件的项目。</p>
+    <p class="queue-note">“待处理”只计算已到时间的任务。稍后处理含预约和延迟重试。超时已包含在处理中。等候达到 5 分钟会列入排查，方便值班核对进展。最近 24 小时按现有任务的最后状态统计，已清理的记录不计入。</p>
+  </div>
+</main>
+</body></html>

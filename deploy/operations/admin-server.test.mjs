@@ -294,3 +294,64 @@ test('disabling an employee during a catalogue read discards the result',async t
   assert.equal(denied.status,401)
   assert.doesNotMatch(await denied.text(),/private-item/)
 })
+
+test('queue reads are aggregated, audited and recheck staff access across the private socket',async t=>{
+  const {serveTextControl}=await import('../../backend/runtime/text-control.mjs')
+  const {queueFixture}=await import('./queue-fixture.mjs')
+  const root=await mkdtemp(join(tmpdir(),'ely-q-'))
+  const textSocket=process.platform==='win32'? String.raw`\\.\pipe\ely-`+randomUUID():join(root,'q.sock')
+  let reads=0, notify, resume
+  const started=new Promise(resolve=>{notify=resolve}), gate=new Promise(resolve=>{resume=resolve})
+  const server=await serveTextControl({async command(input){
+    assert.deepEqual(input,{action:'queues'})
+    reads++
+    if (reads===2) return {error:'private-location'}
+    if (reads===3) { notify();await gate }
+    const data=queueFixture()
+    data.rows[0].message='sensitive'
+    return {...data,token:'private'}
+  }},textSocket)
+  t.after(async()=>{server.close();await rm(root,{recursive:true,force:true})})
+  const {get,post,login,ops}=await setup(t,undefined,{textSocket})
+  const owner=await login(), user=await login('staff')
+  assert.equal((await get('/admin/queues')).status,401)
+  assert.equal((await get('/admin/queues?id=1',owner)).status,404)
+  assert.equal((await post('/admin/queues',{action:'pause'},user)).status,404)
+  assert.equal((await post('/admin/text-settings',{action:'queues'},owner)).status,400)
+  assert.equal(reads,0)
+  const ok=await get('/admin/queues',user)
+  assert.equal(ok.headers.get('cache-control'),'no-store')
+  const data=await ok.json()
+  assert.equal(data.rows.length,8)
+  assert.equal(data.rows[0].expired,1)
+  assert.doesNotMatch(JSON.stringify(data),/private|sensitive/)
+  const offline=await get('/admin/queues',owner)
+  assert.equal(offline.status,503)
+  assert.doesNotMatch(await offline.text(),/private|sensitive|waiting/)
+  const pending=get('/admin/queues',user)
+  await started
+  ops.disable('staff')
+  resume()
+  const denied=await pending
+  assert.equal(denied.status,401)
+  assert.doesNotMatch(await denied.text(),/waiting/)
+  const log=await (await get('/admin/audit',owner)).json()
+  assert.deepEqual(log.rows.filter(r=>r.action==='queues_view').map(r=>r.result),['failed','unknown','success'])
+})
+
+test('no synthesized zeroes, stale or inconsistent queue snapshots',async()=>{
+  const {projectQueues}=await import('./queues-api.mjs')
+  const {queueFixture}=await import('./queue-fixture.mjs')
+  const d=queueFixture()
+  assert.deepEqual(projectQueues(d),d)
+  for(const mutator of [
+    d=>{d.rows.pop()},d=>{d.rows[1]=d.rows[0]},d=>{d.at=new Date(Date.now()-60000).toISOString()},
+    d=>{d.rows[0].signal='secret'},d=>{d.rows[0].seen=null},d=>{d.rows[0].oldest=null},
+    d=>{d.rows[0].expired=6},d=>{d.rows[1].next=null},d=>{d.rows[1].failed='0'},
+    d=>{d.rows[2].plansDue=-1},d=>{d.rows[6].running=0},d=>{d.rows[7].blocked=0},
+  ]){
+    const data=structuredClone(d)
+    mutator(data)
+    assert.throws(()=>projectQueues(data),{status:503})
+  }
+})

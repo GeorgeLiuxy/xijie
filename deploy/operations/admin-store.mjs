@@ -250,16 +250,16 @@ export function openAdminStore(file, clock = Date.now) {
   function contentAccess(token,action,reportId) {
     const ref=reportId && ['report_evidence','report_resolve','image_evidence','image_decide','image_restrict',
       'governance_issue','governance_resolve'].includes(action) ? digest(action.split('_')[0]+'/'+reportId) : null
-    check(['materials_view','analytics','recommend_view','recommend_save','recommend_publish','recommend_stop','recommend_rollback',
+    check(['queues_view','materials_view','analytics','recommend_view','recommend_save','recommend_publish','recommend_stop','recommend_rollback',
       'memory_status','memory_enable','memory_configure','memory_pause','memory_remove',
       'text_status','text_save','text_prepare','text_test','text_publish','text_pause','text_discard','text_remove',
       'theme_view','theme_save','theme_activate','login_policy_view','login_policy_publish','login_policy_rollback',
       'image_list','image_evidence','image_decide','image_restrict','governance_list','governance_issue','governance_resolve',
       'report_list','report_evidence','report_resolve','privacy_case_read','privacy_case_reply','login_draft_save','login_draft_discard'].includes(action),'审计字段无效。')
-    const changing=!['materials_view','analytics','recommend_view','theme_view','login_policy_view','privacy_case_read','report_list','image_list','governance_list','text_status','memory_status'].includes(action)
+    const changing=!['queues_view','materials_view','analytics','recommend_view','theme_view','login_policy_view','privacy_case_read','report_list','image_list','governance_list','text_status','memory_status'].includes(action)
     const actor=transaction(()=>{
       const user=current(token)
-      if (user.role!=='owner' && !['materials_view','analytics','login_policy_view'].includes(action)) {
+      if (user.role!=='owner' && !['queues_view','materials_view','analytics','login_policy_view'].includes(action)) {
         write(user.username,action,'denied',ref)
         return new OperationError('仅主管理员可管理内容。',403)
       }

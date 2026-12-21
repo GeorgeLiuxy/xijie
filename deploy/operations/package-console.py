@@ -10,6 +10,7 @@ import tarfile
 root = Path(__file__).resolve().parents[2]
 files = """accounts.mjs admin-server.mjs admin-store.mjs errors.mjs business.mjs
 materials-api.mjs materials.html materials.js materials.css
+queues-api.mjs queues.html queues.js queues.css
 console.html console.js console.css editor.css editor.html editor.js elynear-ops.service admin.caddy
 login-policy-api.mjs login-settings.html login-settings.js login-settings.css
 control-socket.mjs memory-settings-api.mjs memory-settings.html memory-settings.js

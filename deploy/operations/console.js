@@ -24,6 +24,7 @@ const labels = {
   not_eligible:'未达发货条件', fulfilled:'已发货',
   users:'查询用户', orders:'查询订单', login:'登录', logout:'退出',
   password:'修改密码', provision:'设置员工账号', disable:'停用员工账号', audit:'查看审计',
+  queues_view:'查看处理进度',
   materials_view:'核对礼物素材',
   recommend_save:'保存推荐草稿', recommend_publish:'发布推荐', recommend_stop:'停止推荐',
   recommend_rollback:'回退推荐', theme_save:'保存主题', theme_activate:'切换生效主题',
@@ -69,6 +70,7 @@ const navigationGroups = [
   ['业务查询', [
     ['tabUsers','用户查询','/#users','M16 20v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0 M16 4a3.5 3.5 0 0 1 0 7 M17 14a4 4 0 0 1 3 4v2'],
     ['tabOrders','订单查询','/#orders','M6 3h12v18l-3-2-3 2-3-2-3 2z M9 8h6 M9 12h6'],
+    ['tabQueues','处理进度','/queues','M2 12h5l3-8 4 16 3-8h5'],
     ['tabStats','客户端分析','/analytics','M4 4v16h16 M8 16v-5 M13 16V6 M18 16v-8'],
   ]],
   ['内容运营', [
