@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+  <meta charset="utf-8">
+  <title>礼物素材 · 西界运营中心</title>
+  <link rel="stylesheet" href="/editor.css">
+  <link rel="stylesheet" href="/materials.css">
+  <script type="module" src="/materials.js"></script>
+</head>
+<body>
+<main id="materials">
+  <div class="heading"><h1>礼物素材</h1><button id="refresh">重新核对</button></div>
+  <div class="material-feedback">
+    <p id="materialState" role="status" aria-live="polite">正在核对礼物定义…</p>
+    <button id="reviewDiff" hidden>查看差异</button>
+  </div>
+  <div id="materialContent" hidden>
+    <div class="material-totals" id="materialTotals" aria-label="本版服务初始定义"></div>
+    <div class="material-filters">
+      <label>查找礼物<input type="search" id="materialQuery" placeholder="中文、英文或礼物编号" autocomplete="off"></label>
+      <label>人物寄送<select id="materialUse">
+        <option value="all">全部礼物</option><option value="direct">支持直送</option>
+        <option value="free">免费直送</option><option value="space">直送并摆放</option>
+        <option value="record">直送并存入记录</option><option value="indirect">不支持人物直送</option>
+      </select></label>
+      <label>素材形式<select id="materialArt">
+        <option value="all">全部素材</option><option value="image">原画与实物图</option>
+        <option value="light">专属灯饰</option><option value="symbol">图标</option>
+      </select></label>
+      <label>版本核对<select id="materialCheck">
+        <option value="all">所有状态</option><option value="issues">需要核对</option><option value="source">客户端与服务差异</option>
+        <option value="live">实际库有差异</option><option value="missing">实际库缺项</option>
+        <option value="match">三方一致</option>
+      </select></label>
+    </div>
+    <div class="material-caption"><span id="materialCount" role="status"></span><button id="clearMaterials">清除筛选</button></div>
+    <p>分类和邮资按本版服务初始定义展示。用户实际能否寄出，还要看当前版本、授权和可用资产。点开礼物可逐项比较。</p>
+    <div id="materialList" class="material-list"></div>
+    <p id="noMaterials" hidden>没有符合条件的礼物。请更换关键词或清除筛选。</p>
+  </div>
+  <dialog id="materialRecord" aria-labelledby="materialTitle">
+    <div class="material-head"><h2 id="materialTitle"></h2><button id="closeMaterial" autofocus>关闭</button></div>
+    <div id="materialBody"></div>
+  </dialog>
+</main>
+</body></html>

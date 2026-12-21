@@ -24,6 +24,7 @@ const labels = {
   not_eligible:'未达发货条件', fulfilled:'已发货',
   users:'查询用户', orders:'查询订单', login:'登录', logout:'退出',
   password:'修改密码', provision:'设置员工账号', disable:'停用员工账号', audit:'查看审计',
+  materials_view:'核对礼物素材',
   recommend_save:'保存推荐草稿', recommend_publish:'发布推荐', recommend_stop:'停止推荐',
   recommend_rollback:'回退推荐', theme_save:'保存主题', theme_activate:'切换生效主题',
   analytics:'查询客户端分析', recommend_view:'查看推荐', theme_view:'查看主题',
@@ -71,6 +72,7 @@ const navigationGroups = [
     ['tabStats','客户端分析','/analytics','M4 4v16h16 M8 16v-5 M13 16V6 M18 16v-8'],
   ]],
   ['内容运营', [
+    ['tabMaterials','礼物素材','/materials','M4 9h16v11H4z M2 5h20v4H2z M12 5v15 M12 5Q3 4 7 1q3-1 5 4 M12 5q9-1 5-4-3-1-5 4'],
     ['tabEditor','首页推荐','/campaigns','M4 5h16v14H4z M4 10h16 M10 10v9',true],
     ['tabThemes','彼岸主题','/themes','M3 18l6-9 5 6 3-4 4 7z M18 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0',true],
   ]],

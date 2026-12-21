@@ -77,6 +77,9 @@ test('PostgreSQL 16 migrations, SCRAM, grants, real query projection and safe ro
     ['identity','CREATE TABLE public.rogue(id int)'],
     ['gifts','SELECT product_snapshot FROM public.commerce_quotes'],
     ['gifts','SELECT * FROM public.play_purchases'],
+    ['gifts','SELECT * FROM public.gift_deliveries'],
+    ['gifts','SELECT created_at FROM public.gift_catalog_items'],
+    ['gifts','UPDATE public.gift_catalog_items SET version=2'],
     ['gifts','DELETE FROM public.commerce_orders'],
   ]) assert.throws(()=>asReader(db,query),/permission denied/)
   const account = randomUUID(), order = randomUUID(), quote = randomUUID()
@@ -86,14 +89,20 @@ test('PostgreSQL 16 migrations, SCRAM, grants, real query projection and safe ro
     INSERT INTO accounts(registered_at,updated_at)
       SELECT '2026-01-01'::timestamptz + n * interval '1 day',now() FROM generate_series(1,25) n;`)
   sql('xijie_gifts', `
+    INSERT INTO gift_catalog_items(id,version,snapshot) VALUES('paper-crane',1,'{"id":"paper-crane","name":"纸鹤","private":"never expose"}');
     INSERT INTO gifts_account_write_gates(account_id) VALUES ('${account}');
     INSERT INTO commerce_quotes(id,account_id,acceptance_key,request_hash,product_snapshot,channel,price_amount,currency,expires_at)
       VALUES ('${quote}','${account}',gen_random_uuid(),repeat('0',64),'{"private":true}','google-play',199,'SGD',now()+interval '1 hour');
     INSERT INTO commerce_orders(id,account_id,quote_id,acceptance_key,request_hash,created_at)
       VALUES ('${order}','${account}','${quote}',gen_random_uuid(),repeat('1',64),'2026-12-09 20:00:00+08');`)
   const check = `
-    import { readBusiness } from '/tmp/ops/business.mjs'
+    import { readBusiness, readGiftCatalog } from '/tmp/ops/business.mjs'
     import assert from 'node:assert/strict'
+    const gifts=await readGiftCatalog()
+    assert.equal(gifts.length,1)
+    assert.equal(gifts[0].id,'paper-crane')
+    assert.equal(gifts[0].snapshot.name,'纸鹤')
+    assert.equal('private' in gifts[0].snapshot,false)
     const latest = await readBusiness('users',null)
     assert.equal(latest.rows.length,20)
     assert.equal(latest.rows[0].createdAt,'2026-01-26T00:00:00.000Z')

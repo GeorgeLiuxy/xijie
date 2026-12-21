@@ -10,6 +10,7 @@ out = root / '.tmp/operations-qa'
 out.mkdir(parents=True, exist_ok=True)
 setup = """
 import {startAdmin} from './deploy/operations/admin-server.mjs'
+import {prepareGiftMaterials} from './tools/prepare-gift-materials.mjs'
 import {openAdminStore} from './deploy/operations/admin-store.mjs'
 import {start} from './deploy/world-themes/server.mjs'
 import {start as startEditor} from './deploy/operations/server.mjs'
@@ -26,7 +27,14 @@ staff.close()
 const user={id:randomUUID(),status:'active',createdAt:'2026-04-20T03:00:00Z'}
 const order={id:randomUUID(),accountId:user.id,status:'paid',fulfillment:'fulfilled',
   createdAt:user.createdAt,amountMinor:1200,currency:'CNY'}
-const app=await startAdmin({file,operationsFile,themePort:publisher.server.address().port,themeToken:publisher.token,
+const materialReference=await prepareGiftMaterials()
+let reads=0
+const catalogQuery=async()=>{
+  if (++reads===2) throw Error('Local fixture disconnected')
+  return materialReference.seeds.filter(g=>g.id!=='beacon').map(g=>({id:g.id,version:g.version,
+    snapshot:g.id==='star-lamp'?{...g,cost:74,en:'A prior name'}:g}))
+}
+const app=await startAdmin({file,operationsFile,materialReference,catalogQuery,themePort:publisher.server.address().port,themeToken:publisher.token,
   query:async(kind,id)=>({rows:[kind==='users'?user:order].filter(row=>!id||row.id===id)})})
 console.log(JSON.stringify({url:app.url,password,userId:user.id,orderId:order.id,
   editor:local.adminUrl,token:local.token,studio:publisher.url,theme:publisher.token}))
@@ -91,6 +99,44 @@ def verify(data, tmp):
         expect(p.locator('#studio')).to_be_visible()
         expect(p.locator('#tabThemes')).to_have_attribute('aria-current','page')
         remember_shell()
+        p.click('#tabMaterials')
+        expect(p.locator('.material-entry')).to_have_count(50)
+        expect(p.locator('#materialState')).to_contain_text('实际库有 2 款需核对')
+        expect(p.locator('#materialTotals strong')).to_have_text(['50','21','3','7'])
+        p.wait_for_function("document.querySelectorAll('.material-entry img').length===50 && [...document.querySelectorAll('.material-entry img')].every(i=>i.naturalWidth)")
+        p.screenshot(path=str(out/'workspace-gifts-1280.png'))
+        p.click('#reviewDiff')
+        expect(p.locator('.material-entry')).to_have_count(2)
+        p.click('#clearMaterials')
+        p.select_option('#materialUse','free')
+        expect(p.locator('.material-entry')).to_have_count(3)
+        width('free-gifts')
+        p.click('#clearMaterials')
+        p.select_option('#materialArt','light')
+        expect(p.locator('.material-entry')).to_have_count(4)
+        p.select_option('#materialCheck','live')
+        expect(p.locator('.material-entry')).to_have_count(2)
+        p.fill('#materialQuery','prior name')
+        expect(p.locator('.material-entry')).to_have_count(1)
+        p.click('[data-gift=star-lamp]')
+        expect(p.locator('#materialComparison .changed')).to_have_text(['74','A prior name'])
+        for n in [1280,390,320]:
+            p.set_viewport_size({'width':n,'height':800})
+            expect(p.locator('#materialComparison .changed').first).to_be_in_viewport()
+            assert p.locator('#materialRecord').evaluate('d=>d.scrollWidth<=d.clientWidth+1')
+            p.screenshot(path=str(out/f'workspace-gift-diff-{n}.png'))
+        p.keyboard.press('Escape')
+        expect(p.locator('[data-gift=star-lamp]')).to_be_focused()
+        p.set_viewport_size({'width':1280,'height':920})
+        p.click('#clearMaterials')
+        p.fill('#materialQuery','航标')
+        expect(p.locator('[data-gift=beacon]')).to_contain_text('实际库缺项')
+        p.select_option('#materialCheck','missing')
+        p.click('#refresh')
+        expect(p.locator('#materialState')).to_contain_text('实际库未连接')
+        expect(p.locator('#materialCheck')).to_have_value('all')
+        expect(p.locator('[data-gift=beacon]')).to_contain_text('实际库未核对')
+        p.screenshot(path=str(out/'workspace-gifts-offline.png'))
         p.click('#tabUsers')
         expect(p.locator('#rows')).to_contain_text(data['userId'])
         same_shell()
@@ -233,6 +279,14 @@ def verify(data, tmp):
         same_shell()
         p.click('#exit')
         login('viewer')
+        p.click('#tabMaterials')
+        expect(p.locator('.material-entry')).to_have_count(50)
+        expect(p.locator('#materialState')).to_contain_text('实际库有 2 款需核对')
+        p.fill('#materialQuery','paper-crane')
+        p.click('[data-gift=paper-crane]')
+        expect(p.locator('#materialTitle')).to_have_text('纸鹤留言')
+        expect(p.locator('#materialRecord button')).to_have_count(1)
+        p.click('#closeMaterial')
         p.click('#tabStats')
         expect(p.locator('#statsReport')).to_be_visible()
         for forbidden in ('#tabThemes','#tabAudit','#tabEditor'):

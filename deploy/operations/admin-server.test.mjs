@@ -254,3 +254,43 @@ test('a staff disable while a query is running discards its results',async t=>{
   assert.equal(response.status,401)
   assert.doesNotMatch(await response.text(),/do-not-return/)
 })
+
+test('staff have a read-only audited catalogue, the DB outage is distinct from an empty catalogue', async t=>{
+  const item={id:'postcard',version:1,name:'明信片',en:'Card',cost:0,stackable:true,available:true,category:'emotion',
+    render:'keepsake',effect:'keepsake',icon:'mail',audience:['person'],outcome:'存入记录',outcomeEn:'Saved'}
+  const materialReference={client:[item],seeds:[item],visuals:{postcard:{art:{type:'image'},displayable:false}},categoryLabels:{}}
+  let online=true,calls=0
+  const catalogQuery=async()=>{calls++;if(!online)throw Error('private-location');return []}
+  const {get,post,login}=await setup(t,undefined,{catalogQuery,materialReference})
+  assert.equal((await get('/admin/materials')).status,401)
+  const user=await login('staff')
+  assert.equal((await get('/admin/materials?id=postcard',user)).status,404)
+  assert.equal((await post('/admin/materials',{cost:2},user)).status,404)
+  assert.equal(calls,0)
+  const missing=await (await get('/admin/materials',user)).json()
+  assert.equal(missing.rows[0].state,'missing')
+  assert.equal(missing.connected,true)
+  online=false
+  const manager=await login()
+  const offline=await (await get('/admin/materials',manager)).json()
+  assert.equal(offline.connected,false)
+  assert.equal(offline.rows[0].state,'unknown')
+  assert.doesNotMatch(JSON.stringify(offline),/private-location/)
+  const log=await (await get('/admin/audit',manager)).json()
+  assert.deepEqual(log.rows.filter(r=>r.action==='materials_view').map(r=>r.result),['unknown','success'])
+})
+
+test('disabling an employee during a catalogue read discards the result',async t=>{
+  let begin,end
+  const started=new Promise(resolve=>{begin=resolve}), finish=new Promise(resolve=>{end=resolve})
+  const materialReference={client:[],seeds:[],visuals:{},categoryLabels:{}}
+  const catalogQuery=async()=>{ begin(); await finish; return [{id:'private-item',version:1,snapshot:null}] }
+  const {get,login,ops}=await setup(t,undefined,{catalogQuery,materialReference})
+  const pending=get('/admin/materials',await login('staff'))
+  await started
+  ops.disable('staff')
+  end()
+  const denied=await pending
+  assert.equal(denied.status,401)
+  assert.doesNotMatch(await denied.text(),/private-item/)
+})

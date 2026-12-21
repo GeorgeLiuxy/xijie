@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { openAdminStore } from './admin-store.mjs'
 import { readBusiness } from './business.mjs'
+import { materialsApi } from './materials-api.mjs'
 import { check, OperationError } from './errors.mjs'
 import { openStore, images } from './store.mjs'
 import { contentApi } from './content-api.mjs'
@@ -16,7 +17,7 @@ import { reportsApi } from './reports-api.mjs'
 import { body } from './client-api.mjs'
 
 const assets = new Map([
-  ...['image-reviews','governance','text-settings'].flatMap(name=>[
+  ...['materials','image-reviews','governance','text-settings'].flatMap(name=>[
     ['/'+name,[name+'.html','text/html; charset=utf-8']],
     ['/'+name+'.js',[name+'.js','text/javascript; charset=utf-8']],
     ['/'+name+'.css',[name+'.css','text/css; charset=utf-8']],
@@ -74,9 +75,10 @@ export const databaseFile='/var/lib/elynear-ops/staff.sqlite'
 // The public collector has its own listener, OS account and credential scope.
 export async function startAdmin({file, port=0, hostname, query=readBusiness, clock,
   operationsFile,identityConfigured=false,themePort,themeToken,loginPolicyToken,loginPolicyFetch,reportsToken,reportsFetch,
-  governanceToken,governanceFetch,imageReviewsToken,imageReviewsFetch,textSocket,memorySocket}={}) {
+  governanceToken,governanceFetch,imageReviewsToken,imageReviewsFetch,textSocket,memorySocket,catalogQuery,materialReference}={}) {
   const store=openAdminStore(file,clock)
   const operations=operationsFile ? openStore(operationsFile,clock,identityConfigured) : null
+  const materials=materialsApi(store,catalogQuery,materialReference)
   const content=contentApi({staff:store,operations,themePort,themeToken})
   const loginPolicy=loginPolicyApi(store,loginPolicyToken,loginPolicyFetch)
   const memorySettings=memorySettingsApi(store,memorySocket)
@@ -141,6 +143,7 @@ export async function startAdmin({file, port=0, hostname, query=readBusiness, cl
         const {username,role,csrf}=current
         return send({username,role,csrf})
       }
+      if (method==='GET' && url==='/admin/materials') return send(await materials(token))
       if (method==='GET' && url==='/admin/audit') return send(store.audit(token))
       if (method==='POST' && url==='/admin/memory-settings') return send(await memorySettings(req,token))
       if (method==='POST' && url==='/admin/text-settings') return send(await textSettings(req,token))

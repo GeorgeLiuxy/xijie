@@ -13,6 +13,7 @@ COMMIT;
 \connect xijie_gifts
 BEGIN;
 \ir business-check.sql
+REVOKE SELECT (id,version,snapshot) ON public.gift_catalog_items FROM xijie_ops_reader;
 REVOKE SELECT (id,account_id,quote_id,payment_state,fulfillment_state,created_at)
   ON public.commerce_orders FROM xijie_ops_reader;
 REVOKE SELECT (id,price_amount,currency) ON public.commerce_quotes FROM xijie_ops_reader;

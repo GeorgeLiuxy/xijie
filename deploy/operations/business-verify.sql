@@ -6,7 +6,8 @@ DECLARE
     WHEN 'xijie_identity' THEN ARRAY['accounts.id','accounts.status','accounts.registered_at']
     WHEN 'xijie_gifts' THEN ARRAY['commerce_orders.id','commerce_orders.account_id','commerce_orders.quote_id',
       'commerce_orders.payment_state','commerce_orders.fulfillment_state','commerce_orders.created_at',
-      'commerce_quotes.id','commerce_quotes.price_amount','commerce_quotes.currency']
+      'commerce_quotes.id','commerce_quotes.price_amount','commerce_quotes.currency',
+      'gift_catalog_items.id','gift_catalog_items.version','gift_catalog_items.snapshot']
   END;
 BEGIN
   IF allowed IS NULL OR has_database_privilege(reader,current_database(),'CREATE')

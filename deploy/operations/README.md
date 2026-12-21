@@ -119,3 +119,13 @@ python -X utf8 deploy/operations/verify.py
 ## 正式工作区联调
 
 运行 `python -X utf8 deploy/operations/verify-workspace.py` 在临时目录验证正式会话授权、分析查看、推荐投放、彼岸上传和发布回退。该脚本不写生产。独立开发服务不得直接暴露到公网。多活动排期、同一活动双语共存和彼岸分端独立发布仍未提供。
+
+## 礼物素材核对
+
+主管理员和查询员都可以从「内容运营 → 礼物素材」按编号、中英文名、能否直送、是否摆放及素材形式检索。此处只读，不上下架、不改价、不替换已寄出的礼物。详情先显示变动字段。一个礼物模板支持人物直送，不代表每位用户都有相应授权、余额、背包或客户端入口。
+
+- 本版数据来自客户端目录、摆放规则、实际 GiftIcon 和礼物服务初始目录。打包机使用仓库的 Node 和前端依赖，`python deploy/operations/package-console.py 输出路径.tar` 会生成固定版本的 gift-materials.json。生产包不需要启动 Vite 或读取源码。两个源目录不同步时先核对代码版本。
+- 实际库通过现有只读员工服务账号查询 `xijie_gifts.public.gift_catalog_items` 的 id、version 和 snapshot 三列。比较时只允许公开模板字段，不取持有人、附言、余额或支付凭据。缺少连接、权限不足、结果重复或超过 500 项会显示「未连接」，不会把未知状态计成缺项或一致。
+- 升级前按发布流程核对 `business-grants.sql`、`business-verify.sql`、`business-revoke.sql` 与 Caddy 路径。现有环境需要独立核准并由数据库管理员应用新增三列只读权限。代码合并和打包本身不改变任何真实账号权限。单独回退这项能力时，移除对应菜单、接口和路由，撤销这三列的新增授权，使用旧版权限检查。完整撤销脚本会移除整个查询角色，不能用于单项回退。
+- `GET /admin/materials` 需要有效员工会话，访问会记录审计。库未能核对时审计写入「结果待核对」。服务初始化会跳过已经存在的编号，初始定义更新不会自动改变存量记录。发现差异时先核实实际发布包和库存快照，再决定是否需要版本化变更。
+- 本机回归见 `materials-api.test.mjs`、`admin-server.test.mjs`、`business.test.mjs` 和 `verify-workspace.py`。数据库用例要求本机已有 Node 22 与 PostgreSQL 16 的 Alpine 镜像，并显式启用 `ELYNEAR_TEST_PG_DOCKER=1`。

@@ -11,6 +11,20 @@ let running = 0
 // There is deliberately no generic SQL endpoint. The optional ID is a strictly
 // validated UUID passed as a transaction setting, never spliced into SQL.
 function query(kind, lookup) {
+  if (kind === 'catalog') {
+    // Only the public template fields needed for comparison. No holder, note,
+    // delivery, wallet, order or source outside this table is joined here.
+    return `BEGIN READ ONLY;
+      SELECT row_to_json(item) FROM (
+        SELECT id,version,jsonb_build_object(
+          'id',snapshot->'id','version',snapshot->'version','name',snapshot->'name','en',snapshot->'en',
+          'category',snapshot->'category','icon',snapshot->'icon','cost',snapshot->'cost',
+          'effect',snapshot->'effect','outcome',snapshot->'outcome','outcomeEn',snapshot->'outcomeEn',
+          'audience',snapshot->'audience','stackable',snapshot->'stackable','available',snapshot->'available',
+          'render',snapshot->'render') AS snapshot
+        FROM public.gift_catalog_items ORDER BY id LIMIT 501
+      ) AS item; COMMIT;`
+  }
   const where = lookup ? "WHERE id = current_setting('elynear.lookup')::uuid" : ''
   const select = kind === 'users'
     ? 'SELECT id, status, registered_at AS "createdAt" FROM public.accounts ' + where +
@@ -39,6 +53,14 @@ export async function readBusiness(kind, id) {
   if (!['users','orders'].includes(kind) || (id !== null && (typeof id !== 'string' || !uuid.test(id)))) {
     throw new TypeError('Expected users or orders and a UUID or null')
   }
+  return readRows(kind, id)
+}
+
+export function readGiftCatalog() {
+  return readRows('catalog', null)
+}
+
+async function readRows(kind, id) {
   const file = process.env.PGPASSFILE
   if (!file || !isAbsolute(file) || running >= 2) throw Error('Business reader unavailable')
   running++
@@ -48,7 +70,7 @@ export async function readBusiness(kind, id) {
       '-X', '-qAt', '-w', '-v', 'ON_ERROR_STOP=1', '-h', '127.0.0.1', '-p', '5432',
       '-U', 'xijie_ops_reader', '-d', kind === 'users' ? 'xijie_identity' : 'xijie_gifts', '-c', query(kind,id),
     ], {
-      encoding:'utf8', timeout:5000, maxBuffer:32768, windowsHide:true,
+      encoding:'utf8', timeout:5000, maxBuffer:kind === 'catalog' ? 1024 * 1024 : 32768, windowsHide:true,
       env:{
         PATH:'/usr/bin:/usr/local/bin', PGPASSFILE:file, PGAPPNAME:'elynear-operations-read',
         PGCONNECT_TIMEOUT:'2', PGCLIENTENCODING:'UTF8', PGSSLMODE:'disable', PGGSSENCMODE:'disable',
@@ -57,7 +79,12 @@ export async function readBusiness(kind, id) {
           (id ? ' -c elynear.lookup=' + id : ''),
       },
     })
-    const rows = stdout.trim() ? stdout.trim().split(/\r?\n/).map(line=>parse(line,kind,id)) : []
+    const lines = stdout.trim() ? stdout.trim().split(/\r?\n/) : []
+    if (kind === 'catalog') {
+      if (lines.length > 500) throw Error('Too many gifts')
+      return lines.map(line => JSON.parse(line))
+    }
+    const rows = lines.map(line=>parse(line,kind,id))
     if (rows.length > (id ? 1 : 20)) throw Error('Unexpected result size')
     return {rows}
   } catch {
