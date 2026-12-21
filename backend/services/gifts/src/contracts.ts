@@ -133,7 +133,13 @@ export type DataRequest = {
     accountAccessVersion: number;
 };
 export const voucherEligible = (g: GiftDefinition) => g.available && g.cost > 0 && g.cost <= 8 && ['prop', 'keepsake'].includes(g.effect);
-export const displayable = (g: GiftDefinition) => ['flowers', 'ball', 'cloth', 'cushion', 'sun-mat', 'star-lamp', 'path-lamp', 'beacon', 'blessing-river-lantern'].includes(g.id) || (g.effect === 'prop' && g.render === 'plant' && g.id !== 'feather');
+export function displayZone(g: Pick<GiftDefinition, 'id'|'effect'|'render'>) {
+    if (['star-lamp', 'path-lamp', 'beacon', 'blessing-river-lantern'].includes(g.id)) return 'door'
+    if (['ball', 'cloth', 'cushion', 'sun-mat'].includes(g.id)) return 'seat'
+    if (g.id === 'flowers' || (g.effect === 'prop' && g.render === 'plant' && g.id !== 'feather')) return 'flowers'
+    return null
+}
+export const displayable = (g: GiftDefinition) => displayZone(g) !== null;
 export function permitted(a: Account) { if (a.status !== 'active')
     throw missing(); if (!a.giftStorage?.allowed)
     throw new GiftsError(403, 'GIFT_STORAGE_PERMISSION_REQUIRED'); return a; }

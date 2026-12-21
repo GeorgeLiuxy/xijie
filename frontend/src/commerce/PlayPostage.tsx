@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { createOrdersClient, type OrderServiceContext } from './serviceOrders'
 import { lookupPlayPrice, type StorePrice } from './playCatalog'
+import { RecordHelp } from './RecordHelp'
 import { usePlayBilling } from './PlayBilling'
 import type { PlayState } from './playPayments'
 
@@ -90,6 +91,7 @@ export function PlayPostage({ context, onOrder }: { context: OrderServiceContext
           {state.busy ? (zh ? '处理中…' : 'Checking…') : (zh ? '查询未完成的购买' : 'Check unfinished purchases')}
         </button>}
     </div>
+    {state.purchaseId && <RecordHelp kind="purchase" id={state.purchaseId} zh={zh}/>}
   </div>}
   </>
 }

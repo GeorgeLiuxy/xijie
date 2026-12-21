@@ -39,11 +39,25 @@ async function readHelp(zh: boolean, signal: AbortSignal): Promise<Help> {
   return { kind: 'policy', body }
 }
 
-export function VerificationHelp({ zh, mode }: { zh: boolean; mode: 'export' | 'delete' | 'devices' | 'sign-in' }) {
-  const [open, setOpen] = useState(false), [attempt, setAttempt] = useState(0)
+type HelpMode = 'export' | 'delete' | 'devices' | 'sign-in'
+
+export function VerificationHelp({ zh, mode }: { zh: boolean; mode: HelpMode }) {
+  const [open, setOpen] = useState(false)
+  return <div>
+    <button type="button" aria-expanded={open} className="me-secondary btn-ghost" onClick={() => setOpen(!open)}>
+      {mode==='sign-in' ? zh?'联系支持':'Contact support' : zh ? '无法使用这些验证方式？' : 'Can’t use these verification methods?'}
+    </button>
+    {open && <OperatorContact zh={zh} mode={mode} />}
+  </div>
+}
+
+// Fetch the published contact anonymously. Never pass a receipt number, a
+// signed-in account identifier or a pre-filled message to the destination.
+export function OperatorContact({ zh, mode }: { zh:boolean; mode:HelpMode | 'record' }) {
+  const [attempt, setAttempt] = useState(0)
   const [help, setHelp] = useState<Help>()
   useEffect(() => {
-    if (!open) return
+    setHelp(undefined)
     const controller = new AbortController()
     const timer = window.setTimeout(() => { setHelp({ kind: 'error' }); controller.abort() }, 12_000)
     void readHelp(zh, controller.signal)
@@ -51,15 +65,12 @@ export function VerificationHelp({ zh, mode }: { zh: boolean; mode: 'export' | '
       .catch(() => { if (!controller.signal.aborted) setHelp({ kind: 'error' }) })
       .finally(() => clearTimeout(timer))
     return () => { clearTimeout(timer); controller.abort() }
-  }, [open, attempt, zh])
-  return <div>
-    <button type="button" aria-expanded={open} className="me-secondary btn-ghost" onClick={() => { setHelp(undefined); setOpen(!open) }}>
-      {mode==='sign-in' ? zh?'联系支持':'Contact support' : zh ? '无法使用这些验证方式？' : 'Can’t use these verification methods?'}
-    </button>
-    {open && <div className="mt-2 space-y-2" aria-live="polite">
+  }, [attempt, zh])
+  return <div className="mt-2 space-y-2" aria-live="polite">
       {!help && <p role="status">{zh ? '正在查找运营者公布的联系方式…' : 'Looking up the operator’s published contact…'}</p>}
       {help?.kind === 'contact' && <>
-        <p>{mode==='sign-in' ? zh?'你可以通过以下方式获取登录帮助。':'Contact support for help with sign-in.'
+        <p>{mode==='record' ? zh?'运营者公布的联系方式':'Published operator contact'
+          : mode==='sign-in' ? zh?'你可以通过以下方式获取登录帮助。':'Contact support for help with sign-in.'
           : mode === 'devices' ? zh ? '请联系运营者，询问无法使用原登录方式时如何验证身份和管理登录设备。' : 'Contact the operator for help verifying your identity to manage devices.' : mode === 'export'
           ? zh ? '联系运营者，说明你想导出资料、原验证方式已无法使用，并询问如何核验身份。' : 'Contact the operator to ask how to verify your identity for a data export when your linked sign-in methods are unavailable.'
           : zh ? '联系运营者，说明你想注销账号、原验证方式已无法使用，并询问如何核验身份。' : 'Contact the operator to ask how to verify your identity for account deletion when your linked sign-in methods are unavailable.'}</p>
@@ -75,6 +86,5 @@ export function VerificationHelp({ zh, mode }: { zh: boolean; mode: 'export' | '
         <p role="status">{zh ? '暂时无法读取运营者的联系信息。' : 'The operator’s contact information could not be loaded.'}</p>
         <button type="button" className="me-secondary btn-ghost" onClick={() => { setHelp(undefined); setAttempt(n => n + 1) }}>{zh ? '重新查找联系方式' : 'Retry contact lookup'}</button>
       </>}
-    </div>}
   </div>
 }

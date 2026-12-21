@@ -193,6 +193,7 @@ test('the original purchase layout distinguishes unavailable/loading and opens o
  scope.isFreePlayRelease=()=>false
  scope.orderIndicator=value=>value.status
  scope.OrderStatusIcon='OrderStatusIcon'
+ scope.RecordHelp='RecordHelp'
  const render=vm.runInNewContext(compiled+'\nServiceCheckout',scope),props={context:context(),initialView:'purchase',onClose(){}}
  const tree=values=>{index=0;state=values;return render(props)}
  scope.isFreePlayRelease=()=>true

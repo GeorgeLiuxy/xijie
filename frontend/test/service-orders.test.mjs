@@ -73,6 +73,7 @@ test('original order list separates loading and failure from a real empty result
  scope.usePlayBilling=()=>({client:null,state:{phase:'idle',busy:false}})
  scope.orderIndicator=value=>value.status
  scope.OrderStatusIcon='OrderStatusIcon'
+ scope.RecordHelp='RecordHelp'
  const render=vm.runInNewContext(compiled+'\nServiceOrderHistory',scope),props={context:context(),onClose(){},onUnavailable(){}}
  const tree=values=>{index=0;state=values;return render(props)}
  assert.match(plain(tree([[],null,false,null,null,true,false])),/正在查询/);assert.doesNotMatch(plain(tree([[],null,false,null,null,true,false])),/还没有订单/)

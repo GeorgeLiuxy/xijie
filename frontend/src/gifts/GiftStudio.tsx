@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { RecordHelp } from '../commerce/RecordHelp'
 import { MaterialGuidance } from '../auth/MaterialGuidance'
 import {
   ArrowLeftIcon, ArrowUpRightIcon, BackpackIcon, CheckCircleIcon,
@@ -400,6 +401,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         {confirmed.note && <blockquote>{confirmed.note}</blockquote>}
         {!failed && <div className="gs-delivery-steps"><span className="done">{text('已收件', 'Accepted')}</span><i /><span className="done">{text('运送中', 'In transit')}</span><i /><span className={arrived ? 'done' : ''}>{text('已抵达', 'Delivered')}</span></div>}
         <p className="gs-small" role="status">{failed ? text('没有送到 TA 的空间。', 'Nothing was placed in their space.') : photoStatus ? giftPhotoMessage(photoStatus, zh) : service ? text('当前账号的虚拟试送。寄件已保存，稍后可以回来查看。', 'Virtual delivery in this account. Your parcel is saved for your next visit.') : text('本机虚拟试送。寄件已保存，稍后可以回来查看。', 'Local virtual delivery. Your parcel is saved for your next visit.')}</p>
+        {service && confirmed.serverVersion && <RecordHelp kind="delivery" id={confirmed.id} zh={zh}/>}
       </div>
       </div>
       <div className="gs-confirm-controls">

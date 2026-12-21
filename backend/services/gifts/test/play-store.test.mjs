@@ -9,6 +9,7 @@ import { GiftsDataRights } from "../dist/data-rights.js"
 import { CommerceStore } from "../dist/commerce.js"
 import { createGiftsApp } from "../dist/http.js"
 import { GiftsError, hash } from "../dist/contracts.js"
+import { PlayAdminStore } from "../dist/play-admin-store.js"
 import { PlayStore } from "../dist/play-store.js"
 import { sgdMinor } from "../dist/play-ledger.js"
 import { validateGiftCommerceReferences } from "../../../../deploy/recovery/gifts-commerce.mjs"
@@ -873,12 +874,18 @@ for (const refundFirst of [true, false]) {
     assert.equal(await f.balance(), 0)
     const reversal = (await f.gifts.ledger(f.account,20)).find(t => t.reason === "gift_reversal")
     assert.equal(reversal.entries[0].recapturedUnits,refundFirst ? 3 : 0)
+    const lookup = () => new PlayAdminStore(f.play).delivery({id:job.delivery_id},{role:"support",reviewer:"agent-1"})
+    const trace = await lookup()
+    assert.equal(trace.funding[0].purchaseId,p.id)
+    assert.equal(trace.funding[0].returned,3)
+    assert.equal(trace.funding[0].recaptured,refundFirst ? 3 : 0)
     assert.equal(await f.count("commerce_refunds"), 1)
     assert.equal(await f.count("commerce_verified_evidence"), 2)
     assert.equal((await f.verify()).playShortfallUnits, 0)
     const rights = new GiftsDataRights(f.gifts)
     await rights.erase(f.account, f.requestId)
     assert.equal((await f.verify()).financialOperations.retainedFinancialArchiveCount, 1)
+    await assert.rejects(lookup(),{code:"DELIVERY_NOT_FOUND"})
     if (refundFirst) {
       const record = (await f.pool.query("SELECT * FROM financial_retention_records")).rows[0]
       const tx = record.payload.transactions.find(r => r.policy_version === "play-refund-recapture-v1")

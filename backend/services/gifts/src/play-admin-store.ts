@@ -1,6 +1,6 @@
 import { playHealthError } from "./play-health.js"
 import type { Pool } from 'pg'
-import { GiftsError, identifier, invalid, missing, object, uuid } from './contracts.js'
+import { displayZone, GiftsError, identifier, invalid, missing, object, uuid, type GiftDefinition } from './contracts.js'
 
 export const adminReasons = {
   retry: { provider_recheck: '重新核查平台结果', delivery_check: '核查发货与消费确认' },
@@ -143,6 +143,41 @@ export class PlayAdminStore {
       items: rows.map(({ created, ...row }) => row),
       next: result.rows.length > pageSize ? { created: last.created, id: last.id } : null,
     }
+  }
+
+  async delivery(body: unknown, operator: Operator) {
+    if (operator.role!=='support' && operator.role!=='finance') throw new GiftsError(403,'OPERATOR_PERMISSION_REQUIRED')
+    const delivery=identifier(object(body,['id']).id)
+    // An exact receipt, never a person or account search. Follow the actual
+    // lots of this debit, including mixed sources and refund recaptures.
+    const result=await this.play.gifts.pool.query(`SELECT d.id,d.status,d.quantity,d.cost,d.source,
+      d.gift_snapshot->>'id' AS "giftId",d.gift_snapshot->>'name' AS name,d.gift_snapshot->'version' AS version,
+      d.gift_snapshot->>'effect' AS effect,d.gift_snapshot->>'render' AS render,d.gift_snapshot->'available' AS available,
+      d.created_at AS "createdAt", d.scheduled_arrival_at AS "scheduledAt", d.arrived_at AS "arrivedAt",
+      d.failed_at AS "failedAt", d.debit_transaction_id AS "debitId", d.reversal_transaction_id AS "reversalId",
+      (SELECT jsonb_agg(DISTINCT jsonb_build_object('id',n.gift_snapshot->>'id',
+        'effect',n.gift_snapshot->>'effect','render',n.gift_snapshot->>'render'))
+        FROM gift_deliveries n WHERE d.status='arrived' AND n.status='arrived'
+        AND n.account_id=d.account_id AND n.person_id=d.person_id AND n.created_at>d.created_at
+        AND n.person_snapshot->>'worldId'=d.person_snapshot->>'worldId' AND n.gift_snapshot->>'available'='true') AS newer,
+      (SELECT COALESCE(json_agg(x ORDER BY x.line),'[]'::json) FROM (
+        SELECT e.line_no AS line,e.units,l.source AS origin,l.asset_type AS asset,
+          c.units AS returned,c.recaptured_units AS recaptured,
+          o.id AS "orderId",p.id AS "purchaseId",p.mode,p.status AS "paymentStatus"
+        FROM ledger_entries e
+        JOIN asset_lots l ON l.id=e.lot_id AND l.account_id=e.account_id
+        LEFT JOIN ledger_entries c ON c.account_id=e.account_id AND c.transaction_id=d.reversal_transaction_id
+          AND c.lot_id=e.lot_id AND c.line_no=e.line_no AND c.direction='credit'
+        LEFT JOIN commerce_orders o ON o.account_id=l.account_id AND o.credit_transaction_id=l.issuance_transaction_id
+        LEFT JOIN play_purchases p ON p.order_id=o.id AND p.account_id=o.account_id AND p.erased_at IS NULL
+        WHERE e.account_id=d.account_id AND e.transaction_id=d.debit_transaction_id AND e.direction='debit'
+      ) x) AS funding
+      FROM gift_deliveries d JOIN gifts_account_write_gates g ON g.account_id=d.account_id AND g.erased_at IS NULL
+      WHERE d.id=$1`,[delivery])
+    if (!result.rows.length) throw new GiftsError(404,'DELIVERY_NOT_FOUND')
+    const {newer,effect,render,available,...receipt}=result.rows[0]
+    const zone=available===true?displayZone({id:receipt.giftId,effect,render}):null
+    return {...receipt,zone, newerInZone:!!zone && !!newer?.some((item:GiftDefinition)=>displayZone(item)===zone)}
   }
 
   async detail(body: unknown, operator: Operator) {

@@ -15,6 +15,13 @@ export const adminPage = `<!DOCTYPE html>
 <section id="workspace" hidden>
 <div class="bar"><div><small>GOOGLE PLAY</small><h1>交易与补偿</h1></div><button id="refresh">刷新列表</button></div>
 <p id="health" role="status"></p>
+<details id="trace" hidden>
+<summary>按寄件编号核对礼物与邮资</summary>
+<form id="shipment"><label>寄件编号<textarea id="deliveryId" placeholder="回执 → 寄件编号与帮助" rows="1" maxlength="100" required autocomplete="off" spellcheck="false"></textarea></label>
+<button id="findDelivery" class="primary">核对寄件</button></form>
+<p id="traceStatus" role="status">只需完整寄件编号，无需聊天截图、付款凭证或人物信息。</p>
+<div id="traceBody"></div>
+</details>
 <form id="filters">
 <label>处理队列<select id="queue"><option value="all">全部交易</option><option value="approvals">退款待审批</option><option value="refunding">退款执行中</option><option value="review">待人工核查</option><option value="failed">异常补偿</option><option value="delayed">已到重试时间</option><option value="resolved">差额已处理</option></select></label>
 <label>环境<select id="mode"><option value="">全部环境</option><option value="live">正式</option><option value="test">测试</option></select></label>
@@ -54,6 +61,18 @@ h1,h2,h3,p{margin:0}h1{font-size:29px;letter-spacing:-.03em;line-height:1.3;marg
 p{color:var(--muted);margin:12px 0;overflow-wrap:anywhere}
 #login-form,#command{display:grid;gap:12px}#login-form{margin-top:28px}label{display:grid;gap:5px;color:var(--muted);font-size:13px}input,select{min-width:0;width:100%;color:#142844;font-size:14px}
 .bar{justify-content:space-between}.bar button{align-self:center}
+#trace{border:1px solid var(--line);background:white;padding:7px 16px;border-radius:12px;margin-top:18px}
+#trace summary{padding:10px 0;cursor:pointer;color:var(--blue);font-weight:600}
+#shipment{display:flex;align-items:flex-end;flex-wrap:wrap;gap:10px;padding-top:6px}
+#shipment label{min-width:0;flex:1 1 350px}
+#shipment textarea{min-width:0;width:100%;min-height:44px;font:13px/1.5 monospace;resize:vertical;border:1px solid #cfd7e4;padding:10px 12px;border-radius:7px}
+@media(max-width:500px){#shipment textarea{min-height:64px}}
+#trace button{min-height:44px}
+#traceBody{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,350px),1fr));gap:12px;margin-bottom:10px}
+#traceBody article{padding:0 14px 14px;background:#f7f8fb;border-radius:10px;min-width:0}
+#traceBody button{margin-top:15px}
+#traceBody h3{overflow-wrap:anywhere}
+@media(max-width:470px){#traceBody dl{grid-template-columns:1fr;gap:3px}#traceBody dd{margin-bottom:6px}}
 #filters{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:30px 0 20px}
 #filters label{min-width:125px}.search{flex:1 1 310px}
 .table{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:white}
@@ -82,7 +101,7 @@ const roles = {viewer:'只读',support:'客服',finance:'财务'}
 const errors = {
   SESSION_REQUIRED:'会话已结束，请重新启动工作台。', LOGIN_CODE_EXPIRED:'口令已使用或过期，请重新启动工作台。',
   INVALID_LOGIN_CODE:'登录口令无效。', OPERATOR_PERMISSION_REQUIRED:'当前操作员无此权限。',
-  VALIDATION_FAILED:'请核对查询编号、工单编号或确认码。', CONFIRMATION_REQUIRED:'确认码与交易编号不符。',
+  DELIVERY_NOT_FOUND:'查不到这笔寄件。请核对环境及完整寄件编号。', VALIDATION_FAILED:'请核对查询编号、工单编号或确认码。', CONFIRMATION_REQUIRED:'确认码与交易编号不符。',
   IDEMPOTENCY_CONFLICT:'指令编号已使用，请重新核查交易。', NOT_FOUND:'未找到交易，请刷新列表。',
   PLAY_STATE_CHANGED:'订单状态已变化，请刷新后核查。',
   SECOND_REVIEWER_REQUIRED:'须由原审批人以外的另一位财务独立核实并提交。',
@@ -97,6 +116,7 @@ const warnings = {
   clear_review:'仅在 Google Play 明确确认未退款后提交。系统将重新查单，结果吻合才会释放原预留。超时、平台仍在处理或证据不明时不得解除。',
   resolve:'仅在部分退款或已使用邮资的差额已完成线下对账后登记。此操作不会退款、冲正或修改余额。'
 }
+let traceVersion=0
 let csrf, reasons, row, command, filters, cursor, next, pages=[], revision=0, idleTimer, absoluteTimer, sending=false
 function el(tag,text,cls) {
   const n = document.createElement(tag)
@@ -114,6 +134,10 @@ function clearSession(text='') {
   revision++
   csrf = row = command = reasons = undefined
   $('inspector').close()
+  clearTrace()
+  $('trace').open=false
+  $('trace').hidden=true
+  $('shipment').reset()
   for(const id of ['history','facts','rows','operations']) $(id).replaceChildren()
   for(const id of ['filters','command','login-form']) $(id).reset()
   $('identity').hidden = $('workspace').hidden = true
@@ -144,6 +168,7 @@ async function login(path,body) {
     const data=await request(path,body)
     csrf=data.csrf;reasons=data.reasons
     absoluteTimer=setTimeout(()=>clearSession(errors.SESSION_REQUIRED),Math.max(0,data.remainingMs))
+    $('trace').hidden=!['support','finance'].includes(data.operator.role)
     $('operator').textContent=data.operator.reviewer+' · '+roles[data.operator.role]
     $('code').value=''
     $('login').hidden=true
@@ -217,6 +242,66 @@ async function loadPage(target,stack) {
     $('next').disabled=!next
   } catch(e){ if(current===revision){$('empty').textContent='';note('message',e.message,true)} }
   finally{if(current===revision)$('refresh').disabled=false}
+}
+function clearTrace() {
+  traceVersion++
+  $('findDelivery').disabled=false
+  $('traceBody').replaceChildren()
+  note('traceStatus','只需完整寄件编号，无需聊天截图、付款凭证或人物信息。')
+}
+function showDelivery(d) {
+  const status={in_transit:'运送中',arrived:'已抵达',delivery_failed:'未送到'}[d.status]
+  const zone={door:'门前灯饰位',flowers:'花草位',seat:'座位旁'}[d.zone]
+  const origin={trial:'试用',promotion:'活动',paid:'购买'}
+  const asset={postage:'邮资',inventory:'背包物件',voucher:'赠礼券'}
+  const help=d.status==='delivery_failed' ? d.debitId&&!d.reversalId?'寄送失败，尚未核实原扣减已撤销，请核对账本。'
+      : d.reversalId?'寄送失败，已记录撤销。退款追回可能影响可用余额，请核对各批次。':'寄送失败，本次未记扣减。'
+    : d.status==='in_transit'?'请核对预计抵达时间。送达前不会放入空间。'
+    : !zone?'这份礼物保存在礼物记录里，不单独占用摆放位置。'
+    : d.newerInZone?'同一位置后来有其他礼物抵达。请从原回执进入人物空间查看这份礼物。'
+    :'可从原回执进入人物空间。当前显示还与用户所在世界和客户端版本有关。'
+  note('traceStatus',status+' · '+help)
+  function add(title,fields) {
+    const article=el('article'),dl=el('dl')
+    for(const [name,value] of Object.entries(fields))dl.append(el('dt',name),el('dd',value??'—'))
+    article.append(el('h3',title),dl)
+    $('traceBody').append(article)
+    return article
+  }
+  add(d.name+' × '+d.quantity,{
+    '寄件编号':d.id,'寄出时款式':d.giftId+' · v'+d.version,'摆放规则':zone||'保存在礼物记录',
+    '受理时间':time(d.createdAt),'预计抵达':time(d.scheduledAt),
+    '处理结果':status+' '+time(d.arrivedAt||d.failedAt),'扣减流水':d.debitId,'撤销流水':d.reversalId,
+  })
+  if(!d.funding.length)add('资产核对',{'记录':d.debitId||d.cost?'缺少对应批次，请复核账本':'本次未扣减资产'})
+  d.funding.forEach((line,i)=>{
+    const entry=add('来源 '+(i+1)+' · '+origin[line.origin]+asset[line.asset],{
+      '使用数量':line.units,'已撤销数量':line.returned,'退款追回数量':line.recaptured,
+      '关联订单':line.orderId,'Play 交易':line.purchaseId,
+      '交易进度':line.purchaseId?mode(line)+' · '+states[line.paymentStatus]:null,
+    })
+    if(line.purchaseId)entry.append(button('打开关联交易',()=>inspect(line.purchaseId)))
+  })
+}
+$('deliveryId').oninput=clearTrace
+$('deliveryId').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('shipment').requestSubmit()}}
+$('trace').ontoggle=()=>{if(!$('trace').open){clearTrace();$('shipment').reset()}}
+$('shipment').onsubmit=async e=>{
+  e.preventDefault()
+  const id=$('deliveryId').value.trim().toLowerCase()
+  clearTrace()
+  if(!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id))return note('traceStatus','请使用回执里的完整寄件编号。',true)
+  const current=traceVersion
+  $('findDelivery').disabled=true
+  note('traceStatus','正在核对本次寄件使用的批次…')
+  try{
+    const data=await request('delivery',{id})
+    if(!csrf||current!==traceVersion||!$('trace').open)return
+    if(data.id!==id)throw Error('寄件编号不一致，请重新核对。')
+    showDelivery(data)
+  }catch(error){
+    if(current===traceVersion){$('traceBody').replaceChildren();note('traceStatus',error.message,true)}
+  }finally{if(current===traceVersion)$('findDelivery').disabled=false}
 }
 function refresh() {
   filters={queue:$('queue').value,mode:$('mode').value,state:$('state').value,search:$('search').value.trim()}

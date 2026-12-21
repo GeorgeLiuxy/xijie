@@ -4,6 +4,7 @@ Run from the repository root: python -B frontend/test/visual/verify_play_checkou
 No production session, SDK, store or remote server is contacted.
 """
 import json
+import os
 import subprocess
 from functools import partial
 from http.server import ThreadingHTTPServer
@@ -32,7 +33,7 @@ import { PlayBilling } from '../src/commerce/PlayBilling'
 import { PurchaseEntry } from '../src/commerce/PurchaseEntry'
 import { ServiceCheckout } from '../src/commerce/ServiceCheckoutSheet'
 import { LangProvider } from '../src/i18n'
-import '../src/index.css'
+import './test.css'
 import '../src/commerce/checkout-preview.css'
 function App() {
   const [open, set] = useState('purchase')
@@ -88,6 +89,15 @@ def verify(browser, origin):
                refundStatus="none", refund=None)
 
     offline = False
+    contacts = []
+    policy = str(uuid4())
+    page.add_init_script("""window.copied = []
+        Object.defineProperty(navigator,'clipboard',{value:{writeText:async id=>window.copied.push(id)}})""")
+    def snapshot(name):
+        if os.getenv('ELYNEAR_CHECKOUT_SCREENSHOTS'):
+            folder = Path(os.environ['ELYNEAR_CHECKOUT_SCREENSHOTS'])
+            folder.mkdir(exist_ok=True, parents=True)
+            page.screenshot(path=str(folder / (name+'.png')))
 
     def intercept(route):
         req = route.request
@@ -96,6 +106,14 @@ def verify(browser, origin):
             return route.abort()
         if not path.startswith("/v1/"):
             return route.continue_()
+        if path == "/v1/policies/current":
+            assert req.method == "GET" and "x-xijie-expected-session" not in req.headers
+            assert req.url == origin + path + "?locale=zh-CN"
+            contacts.append(path)
+            if len(contacts) == 1:
+                return route.fulfill(status=503)
+            return route.fulfill(json={"data":[dict(id=policy,kind="privacy_notice",version=9,
+                documentUrl=f"/v1/policies/{policy}/9?locale=zh-CN",publicContact="https://help.example.edu/contact")]})
         assert req.headers["x-xijie-expected-session"] == session
         if offline and path in ("/v1/orders", "/v1/play/products"):
             return route.fulfill(status=503, json={"error": {"code": "UNAVAILABLE"}})
@@ -147,13 +165,32 @@ def verify(browser, origin):
     expect(page.locator(".play-checkout")).to_contain_text("正在等待付款")
     assert page.evaluate("window.credits === 0 && window.launches === 1")
     assert checks == ["/v1/play/intents/" + intent]
+    assert contacts == []
+    page.locator('.record-help summary').tap()
+    expect(page.locator('.record-help bdi')).to_have_text(receipt)
+    button('复制编号').tap()
+    expect(page.locator('.record-help')).to_contain_text('已复制编号')
+    assert page.evaluate('window.copied') == [receipt]
+    button('重新查找联系方式').tap()
+    expect(page.locator('.record-help a')).to_have_attribute('href','https://help.example.edu/contact')
+    expect(page.locator('.record-help')).not_to_contain_text('fixture-receipt')
+    snapshot('pending-help')
     button("关闭").tap()
     progress.update(status="consumed", orderId=order)
     page.evaluate("window.dispatchEvent(new Event('elynearPlayChanged'))")
     page.wait_for_function("window.credits === 1")
     button("Reopen").tap()
     expect(page.locator(".play-checkout")).to_contain_text("邮资已到账")
+    expect(page.locator('.record-help')).to_have_count(0)
     button("查看订单").tap()
+    page.locator('.record-help summary').tap()
+    expect(page.locator('.record-help bdi')).to_have_text(order)
+    button('复制编号').tap()
+    expect(page.locator('.record-help')).to_contain_text('已复制编号')
+    assert page.evaluate('window.copied') == [receipt, order]
+    expect(page.locator('.record-help p[role=status]')).to_be_in_viewport(ratio=1)
+    expect(button('复制编号')).to_have_css('min-height','44px')
+    snapshot('order-help')
     expect(page.locator(".checkout-receipt")).to_contain_text("Google Play")
     button("申请退款").tap()
     expect(page.locator(".checkout-header")).to_contain_text("确认退款申请")
@@ -212,6 +249,7 @@ if __name__ == "__main__":
         (folder / "index.html").write_text('<meta name="viewport" content="width=device-width, initial-scale=1">'
                                            '<div id="root"></div><script type="module" src="/test.tsx"></script>', encoding="utf8")
         (folder / "test.tsx").write_text(ENTRY, encoding="utf8")
+        (folder / "test.css").write_text("@import '../src/index.css';\n@source '../src/';", encoding="utf8")
         subprocess.run(["node", "--input-type=module", "-e", BUILD, str(folder)], cwd=root.parent, check=True)
         handler = partial(StaticApp, directory=str(folder / "dist"))
         with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_playwright() as pw:

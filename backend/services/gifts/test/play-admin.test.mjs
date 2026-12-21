@@ -8,7 +8,7 @@ import pg from 'pg'
 import { readAdminSettings, startPlayAdmin } from '../dist/play-admin-server.js'
 import { PlayAdminStore, validateCommand } from '../dist/play-admin-store.js'
 import { PlayStore } from '../dist/play-store.js'
-import { GiftsStore } from '../dist/store.js'
+import { seededPurchase, deliveryScenario } from './play-admin-fixture.mjs'
 import { hash } from '../dist/contracts.js'
 
 const operator = { role:'finance', reviewer:'staff-12' }
@@ -46,11 +46,11 @@ test('commands are allowlisted and bound to operator, target confirmation and a 
   assert.throws(()=>validateCommand(retry,{...operator,role:'viewer'}),{code:'OPERATOR_PERMISSION_REQUIRED'})
 })
 
-async function open(t,role='finance'){
+async function open(t,role='finance',delivery){
   const events=[],writes=[]
   let clock=Date.now()
   const server=await startPlayAdmin({
-    list:async()=>({items:[]}),detail:async()=>{throw Error('secret-provider-token')},
+    delivery,list:async()=>({items:[]}),detail:async()=>{throw Error('secret-provider-token')},
     operate:async c=>{writes.push(c);return {id:c.id}},
   },{...operator,role},0,e=>events.push(e),()=>clock)
   t.after(()=>server.close())
@@ -202,41 +202,7 @@ test('PostgreSQL operator search, scan alerts, stable pagination, masked evidenc
   assert.equal((await pool.query('SELECT * FROM ledger_entries')).rowCount,0)
 })
 
-async function paidFixture(t) {
-  const pool=await database(t)
-  const account=randomUUID(),token=randomUUID()
-  const config={provider:{mode:'test',packageName:'app.elysium.xijie',productId:'postage_40'},
-    encryptionKey:randomBytes(32),amount:299,purchasesEnabled:true}
-  const gifts=new GiftsStore(pool,{account:async id=>({accountId:id,status:'active'})})
-  let consumption='available'
-  const platform={state:'purchased',refundCount:0}
-  const provider={
-    voided:async()=>({items:[]}),
-    inspect:async value=>({
-      mode:'test',storeOrderId:'GPA.1111-2222-3333-44444',productId:'postage_40',state:platform.state,consumption,
-      obfuscatedAccountId:intent.obfuscatedAccountId,purchaseFingerprint:hash(config.provider.packageName+'\0'+value),
-      totalPaid:{currencyCode:'SGD',units:'2',nanos:990000000},completedAt:new Date().toISOString(),
-    }),
-    consume:async()=>{consumption='consumed'},
-    refund:async()=>{platform.refundCount++;platform.state='refunded'},
-  }
-  const play=new PlayStore(gifts,config,provider)
-  await play.initialize()
-  await play.heartbeat()
-  await play.scan()
-  const intent=await play.intent(account,randomUUID(),{skuId:'postage-40',version:1})
-  const {purchaseId:id}=await play.purchase(account,randomUUID(),{purchaseToken:token,intentId:intent.intentId})
-  const store=new PlayAdminStore(play)
-  const detail=()=>store.detail({id},operator)
-  assert.equal(await play.tick(),true)
-  assert.equal(await play.tick(),true)
-  const paid=await detail()
-  assert.equal(paid.status,'consumed',paid.error)
-  assert.equal(paid.amountMinor,299)
-  assert.ok(paid.creditId)
-  assert.deepEqual(paid.lots,{issued:40,remaining:40,reserved:0})
-  return {id,pool,account,store,detail,paid,play,platform,provider}
-}
+async function paidFixture(t) { return seededPurchase(await database(t),operator) }
 
 test('finance can release a pending refund or accept one exactly once, with ledger-linked outcomes',async t=>{
   const {id,pool,account,store,detail,paid,play,platform}=await paidFixture(t)
@@ -335,4 +301,70 @@ test('a human assertion cannot release held units if the platform still reports 
   assert.equal(after.refund.state,'pending')
   assert.equal(after.resolution,null)
   assert.equal(platform.refundCount,1)
+})
+
+test('only support and finance can inspect a specific delivery, its split funding and later use of the same position',async t=>{
+  const paid=await paidFixture(t)
+  const {send,settle,personId,worldId,conversationId}=await deliveryScenario(paid)
+  const original=await send('star-lamp')
+  const valid={id:original.id}
+  const read=()=>paid.store.delivery(valid,{role:'support',reviewer:'support-id'})
+  await assert.rejects(paid.store.delivery(valid,{role:'viewer',reviewer:'read-id'}),{status:403})
+  await assert.rejects(paid.store.delivery({...valid,accountId:paid.account},operator),{status:422})
+  await assert.rejects(paid.store.delivery({id:paid.paid.orderId},operator),{code:'DELIVERY_NOT_FOUND'})
+  const sent=await read()
+  assert.equal(sent.status,'in_transit')
+  assert.deepEqual(sent.funding.map(row=>[row.units,row.origin,row.purchaseId,row.orderId]),
+    [[1,'trial',null,null],[1,'paid',paid.id,paid.paid.orderId]])
+  assert.equal(sent.debitId,original.debitTransactionId)
+  assert.equal(sent.zone,'door')
+  await settle(original,false,60)
+  const other=await send('path-lamp','trial',randomUUID())
+  await settle(other,false,50)
+  const free=await send('paper-crane')
+  await settle(free,false,40)
+  const paper=await paid.store.delivery({id:free.id},operator)
+  assert.deepEqual(paper.funding,[])
+  assert.equal(paper.zone,null)
+  const failed=await send('path-lamp')
+  await settle(failed,true,30)
+  const reversed=await paid.store.delivery({id:failed.id},operator)
+  assert.equal(reversed.status,'delivery_failed')
+  assert.ok(reversed.reversalId)
+  assert.equal(reversed.funding[0].returned,failed.cost)
+  assert.equal(reversed.funding[0].recaptured,0)
+  assert.equal((await read()).newerInZone,false)
+  const second=await send('blessing-river-lantern','voucher')
+  await settle(second)
+  const arrived=await read()
+  assert.equal(arrived.status,'arrived')
+  assert.equal(arrived.newerInZone,true)
+  for(const privateValue of [paid.account,personId,worldId,conversationId,second.id,'private-','GPA.','fingerprint','encrypted_token']) {
+    assert.equal(JSON.stringify(arrived).includes(privateValue),false)
+  }
+  assert.equal((await paid.detail()).lots.remaining,31)
+})
+
+test('ordinary readers cannot request a delivery through the private operator API',async t=>{
+  const {call,signIn}=await open(t,'viewer')
+  const id=randomUUID()
+  assert.equal((await call('delivery',{id})).status,401)
+  await signIn()
+  assert.equal((await call('delivery',{id})).status,403)
+})
+
+test('delivery results do not survive operator logout during a read and audits contain only a digest',async t=>{
+  let begin,end
+  const entered=new Promise(resolve=>{begin=resolve}),release=new Promise(resolve=>{end=resolve})
+  const {events,call,signIn}=await open(t,'support',async()=>{begin();await release;return {name:'sensitive'}})
+  await signIn()
+  const id=randomUUID(),pending=call('delivery',{id})
+  await entered
+  assert.equal((await call('logout')).status,200)
+  end()
+  const response=await pending
+  assert.equal(response.status,401)
+  assert.doesNotMatch(await response.text(),/sensitive/)
+  assert.equal(events.find(e=>e.action==='delivery').deliveryRef,hash('gift-delivery/'+id))
+  assert.ok(!JSON.stringify(events).includes(id))
 })

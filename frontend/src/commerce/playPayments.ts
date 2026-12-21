@@ -9,7 +9,7 @@ type Status = typeof statuses[number]
 type Ref = { intentId?: string; purchaseId?: string }
 type Progress = Ref & { status: Status; reviewResolved?: boolean; orderId?: string; productId?: string; obfuscatedAccountId?: string; currency?: string; amount?: number }
 type Phase = Exclude<Status, 'created'> | 'idle' | 'clear' | 'opening' | 'retry' | 'unavailable' | 'changed' | 'mismatch'
-export type PlayState = { phase: Phase; orderId?: string; busy: boolean }
+export type PlayState = { phase: Phase; orderId?: string; purchaseId?: string; busy: boolean }
 const product = { productId: 'postage_40' }
 const invalid = () => new OrderServiceError(502, 'INVALID_RESPONSE')
 const validId = (v: unknown): v is string => typeof v === 'string' && uuid.test(v)
@@ -55,11 +55,15 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
   let state: PlayState = { phase: 'idle', busy: false }
   let epoch = 0, active = false, locked = false, queued = false
   let ref: Ref = {}, intentKey: string | undefined
-  let lastCredit = ''
+  let lastCredit = '', verifiedPurchase: string | undefined
   const listeners = new Set<() => void>()
   const requests = new Set<AbortController>()
   function emit(phase: Phase, orderId?: string) {
-    state = { phase, busy: locked, ...(orderId ? { orderId } : {}) }
+    // Only an account-scoped response from this session can supply the
+    // support reference. Persisted progress is only a lookup hint.
+    const show = !orderId && verifiedPurchase && verifiedPurchase === ref.purchaseId &&
+      ['pending','review','verifying','retry'].includes(phase)
+    state = { phase, busy: locked, ...(orderId ? { orderId } : {}), ...(show ? { purchaseId: verifiedPurchase } : {}) }
     listeners.forEach(listener => listener())
   }
   // Only public progress identifiers are retained. Neither tokens nor account
@@ -74,6 +78,8 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
   }
   function dispose() {
     active = false; epoch++; locked = false; queued = false
+    verifiedPurchase = undefined
+    state = {phase:'idle',busy:false}
     requests.forEach(controller => controller.abort())
     requests.clear()
   }
@@ -130,6 +136,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       const { status, orderId } = result
       if (status === 'created') { emit('idle'); return }
       remember(['cancelled','refunded','consumed'].includes(status) ? {} : result)
+      verifiedPurchase = result.purchaseId
       emit(status, orderId)
       if (orderId && ['credited','consumed','refunded'].includes(status)) {
         const change = orderId + (status === 'refunded' ? '/refund' : '/credited')
@@ -138,6 +145,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
     }
     async function submit(value: string, intentId?: string) {
       check()
+      verifiedPurchase = undefined
       emit('verifying')
       const id = await receiptKey(context.accountId, value, intentId)
       const result = readProgress(await request('purchases', { purchaseToken: value, ...(intentId ? { intentId } : {}) }, id), {})

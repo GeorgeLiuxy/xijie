@@ -42,6 +42,9 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
     errors, writes, blocked, accepted, cards, photo_requests = [], [], [], {}, [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
     label = 'name' if zh else 'en'
+    page.add_init_script("""Object.defineProperty(navigator,'clipboard',{value:{
+        writeText:async()=>{throw new Error('Copy disabled')}
+    }})""")
 
     def delivery(gift, note, status='arrived'):
         return dict(id=str(uuid4()), personId=person, conversationId=chat, version=1,
@@ -77,6 +80,9 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
                 blocked.append(path)
                 return route.abort()
             return route.continue_()
+        if path == '/v1/policies/current':
+            assert req.method == 'GET' and 'x-xijie-expected-session' not in req.headers
+            return route.fulfill(status=503)
         if path == '/v1/sessions/current':
             data = dict(id=session, accountId=account, expiresAt='2099-12-10T12:00:00Z')
         elif path == '/v1/accounts/me':
@@ -236,6 +242,19 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         page.locator('.gs-confirm-text blockquote').scroll_into_view_if_needed()
         expect(page.locator('.gs-confirm-text blockquote')).to_be_in_viewport()
         snapshot('message')
+        page.locator('.record-help summary').tap()
+        number = page.locator('.record-help bdi')
+        expect(number).to_have_text(next(iter(accepted.values()))['id'])
+        help_box = page.locator('.record-help')
+        help_box.get_by_role('button',name='复制编号' if zh else 'Copy number').tap()
+        expect(help_box).to_contain_text('手动复制' if zh else 'press and hold')
+        expect(help_box).to_contain_text('暂时无法读取' if zh else 'could not be loaded')
+        expect(number).to_be_in_viewport(ratio=1)
+        expect(help_box.locator('p[role=status]').first).to_be_in_viewport(ratio=1)
+        expect(help_box).not_to_contain_text(note)
+        assert help_box.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+        snapshot('help')
+        page.locator('.record-help summary').tap()
         controls = page.locator('.gs-confirm-actions button')
         assert controls.evaluate_all("""buttons=>buttons.every(b=>{
             const r=b.getBoundingClientRect();

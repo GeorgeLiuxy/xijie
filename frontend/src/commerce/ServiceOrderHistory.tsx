@@ -1,4 +1,5 @@
 import { CaretRight, Receipt, X } from '@phosphor-icons/react'
+import { RecordHelp } from './RecordHelp'
 import { orderIndicator, OrderStatusIcon } from './OrderStatusIcon'
 import { usePurchaseEntry } from './PurchaseEntry'
 import { usePlayBilling } from './PlayBilling'
@@ -78,6 +79,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
           {play.busy ? copy('正在查询…', 'Checking…') : copy('查询未完成的购买', 'Check unfinished purchases')}
         </button>
         {play.phase !== 'idle' && <p className="text-sm text-ink-soft" role="status">{playProgressMessage(play.phase, zh)}</p>}
+        {play.purchaseId && <RecordHelp kind="purchase" id={play.purchaseId} zh={zh}/>}
       </>}
       {!id && !!orders.length && <ul className="checkout-order-list">{orders.map(item => <li key={item.orderId}><button type="button" onClick={() => onSelect ? onSelect(item) : setId(item.orderId)}>
         <div><strong>{orderProductName(item, zh)}</strong><small>{copy(`${item.productSnapshot.units} 邮资`, `${item.productSnapshot.units} postage units`)} · {new Date(item.createdAt).toLocaleDateString(lang)}</small></div>
@@ -101,6 +103,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
           {order.paidAmount && <div><dt>{copy('实付金额', 'Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}
           <div><dt>{copy('订单编号', 'Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div>
         </dl>
+        <RecordHelp kind="order" id={order.orderId} zh={zh}/>
       </>}
       {busy && <p className="checkout-empty" role="status">{copy('正在查询…', 'Checking…')}</p>}
       {error && <p className="checkout-error" role="alert">{copy('暂时无法查看订单。', 'We couldn’t load your orders.')} <button className="checkout-text-action" onClick={() => {

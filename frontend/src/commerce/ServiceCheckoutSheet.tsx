@@ -1,4 +1,5 @@
 import { Check, Stamp, Wallet, WarningCircle, X } from '@phosphor-icons/react'
+import { RecordHelp } from './RecordHelp'
 import { orderIndicator, OrderStatusIcon } from './OrderStatusIcon'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
@@ -199,6 +200,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       {view.kind === 'detail' && order && <>
         <section className="checkout-status" data-status={orderIndicator(order)} role="status"><OrderStatusIcon order={order} /><div><h3>{label(order)}</h3><p>{detailMessage(order)}</p></div></section>
         <dl className="checkout-receipt"><div><dt>{copy('商品','Item')}</dt><dd>{orderProductName(order, zh)}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div></dl>
+        <RecordHelp kind="order" id={order.orderId} zh={zh}/>
       </>}
       {view.kind === 'detail' && pendingElsewhere && <div className="checkout-error" role="status">
         {copy('另有一笔操作的结果还没有确认。', 'Another transaction still needs to be checked.')}

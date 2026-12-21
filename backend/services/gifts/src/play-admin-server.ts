@@ -35,7 +35,7 @@ export function readAdminSettings(independent: Array<string | undefined>, env: N
 }
 
 type Audit = (event: Record<string,unknown>) => void
-type Backend = Pick<PlayAdminStore, 'list' | 'detail' | 'operate'>
+type Backend = Pick<PlayAdminStore, 'list' | 'detail' | 'delivery' | 'operate'>
 const cookiePath = '/api/'
 const lifetime = 60 * 60 * 1000
 const idle = 15 * 60 * 1000
@@ -78,7 +78,7 @@ export async function startPlayAdmin(store: Backend, operator: Operator, port: n
     res.once('finish', () => audit({
       at:new Date(now()).toISOString(), scope:'google_play_admin', reviewer:operator.reviewer,
       role:operator.role, action:res.locals.event, status:res.statusCode, code:res.locals.code,
-      purchaseId:res.locals.purchaseId, commandId:res.locals.commandId,
+      purchaseId:res.locals.purchaseId, commandId:res.locals.commandId, deliveryRef:res.locals.deliveryRef,
     }))
     if (req.method !== 'POST' || req.get('origin') !== origin || !req.is('application/json') ||
         req.get('sec-fetch-site') && req.get('sec-fetch-site') !== 'same-origin') {
@@ -121,14 +121,26 @@ export async function startPlayAdmin(store: Backend, operator: Operator, port: n
     session = undefined
     res.clearCookie(cookieName,cookieOptions).json({data:{closed:true}})
   })
+  async function readWhileActive(query:Promise<unknown>) {
+    const owner=session
+    const result=await query
+    if (!owner || owner!==session || now()>=owner.until || now()-owner.last>=idle) throw new GiftsError(401,'SESSION_REQUIRED')
+    return result
+  }
   app.post('/api/list', async(req,res) => {
     res.locals.event = 'list'
-    res.json({data:await store.list(req.body)})
+    res.json({data:await readWhileActive(store.list(req.body))})
   })
   app.post('/api/detail', async(req,res) => {
     res.locals.event = 'detail'
     res.locals.purchaseId = identifier(object(req.body,['id']).id)
-    res.json({data:await store.detail(req.body,operator)})
+    res.json({data:await readWhileActive(store.detail(req.body,operator))})
+  })
+  app.post('/api/delivery', async(req,res) => {
+    res.locals.event='delivery'
+    if (operator.role!=='support' && operator.role!=='finance') throw new GiftsError(403,'OPERATOR_PERMISSION_REQUIRED')
+    res.locals.deliveryRef=hash('gift-delivery/'+identifier(object(req.body,['id']).id))
+    res.json({data:await readWhileActive(store.delivery(req.body,operator))})
   })
   app.post('/api/operate', async(req,res) => {
     res.locals.event = 'operate'

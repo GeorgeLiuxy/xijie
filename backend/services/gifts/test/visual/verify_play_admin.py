@@ -14,7 +14,7 @@ import {randomUUID,randomBytes} from 'node:crypto'
 import {readFile,readdir} from 'node:fs/promises'
 import {once} from 'node:events'
 import pg from 'pg'
-import {PlayStore} from './dist/play-store.js'
+import {seededPurchase,deliveryScenario} from './test/play-admin-fixture.mjs'
 import {PlayAdminStore} from './dist/play-admin-store.js'
 import {startPlayAdmin} from './dist/play-admin-server.js'
 const connectionString=process.env.XIJIE_TEST_DATABASE_URL
@@ -26,9 +26,13 @@ await db.query('CREATE SCHEMA '+schema)
 let app
 try{
  for(const name of (await readdir('db')).filter(n=>n.endsWith('.sql')).sort())await pool.query(await readFile('db/'+name,'utf8'))
- const store=new PlayStore({pool},{provider:{mode:'test',packageName:'app.elysium.xijie'},encryptionKey:randomBytes(32)},{})
- await store.initialize()
- await store.heartbeat()
+ const paid=await seededPurchase(pool)
+ const store=paid.play
+ const gifts=await deliveryScenario(paid)
+ const parcel=await gifts.send('star-lamp')
+ await gifts.settle(parcel,false,40)
+ const newer=await gifts.send('path-lamp')
+ await gifts.settle(newer)
  const id=randomUUID()
  const insert="INSERT INTO play_purchases(id,mode,package_name,fingerprint,encrypted_token,product_id,status,last_error,shortfall_units,store_order_id) VALUES($1,'test','app.elysium.xijie',$2,'private-value','postage_40',$3,$4,$5,$6)"
  await pool.query(insert,[id,randomBytes(32).toString('hex'),'review','REFUND_SHORTFALL',9,'GPA.1234-5678-9000-11111'])
@@ -38,7 +42,7 @@ try{
  await pool.query("UPDATE play_purchases SET refund_sent_at=now(),refund_approved_at=now(),refund_requested_at=now() WHERE id=$1",[checkId])
  await pool.query("INSERT INTO play_actions(id,purchase_id,action,reviewer,reason_code) VALUES($1,$2,'refund','prior-approver','customer_request.FIN-1400')",[randomUUID(),checkId])
  app=await startPlayAdmin(new PlayAdminStore(store),{role:'finance',reviewer:'finance-test'},0,()=>{})
- console.log(JSON.stringify({origin:app.origin,code:app.loginCode,id,checkId}))
+ console.log(JSON.stringify({origin:app.origin,code:app.loginCode,id,checkId,delivery:parcel.id,paid:paid.id}))
  process.stdin.resume()
  await once(process.stdin,'end')
 }finally{
@@ -66,7 +70,26 @@ def verify(target):
             get = page.locator
             get("#code").fill(info["code"])
             get("#login-form button").click()
-            expect(get("#rows tr")).to_have_count(3)
+            expect(get("#rows tr")).to_have_count(4)
+            get("#trace summary").click()
+            get("#deliveryId").fill(info["delivery"])
+            get("#findDelivery").click()
+            expect(get("#traceStatus")).to_contain_text("同一位置后来有其他礼物抵达")
+            expect(get("#traceBody article")).to_have_count(3)
+            expect(get("#traceBody")).not_to_contain_text("private-")
+            expect(get("#traceBody")).to_contain_text("试用邮资")
+            expect(get("#traceBody")).to_contain_text("购买邮资")
+            if target:
+                page.screenshot(path=str(target / "delivery-trace.png"))
+            get("#traceBody button").click()
+            expect(get("#facts")).to_contain_text(info["paid"])
+            expect(get("#facts")).to_contain_text("剩余 31")
+            get("#close").click()
+            get("#deliveryId").fill(info["id"])
+            expect(get("#traceBody article")).to_have_count(0)
+            get("#findDelivery").click()
+            expect(get("#traceStatus")).to_contain_text("查不到这笔寄件")
+            get("#trace summary").click()
             get("#queue").select_option("review")
             expect(get("#rows tr")).to_have_count(2)
             expect(get("#rows")).not_to_contain_text("GPA.1234")
@@ -106,7 +129,18 @@ def verify(target):
             get("#queue").select_option("rechecking")
             expect(get("#rows")).to_contain_text("等待平台复查")
             page.reload()
-            expect(get("#rows tr")).to_have_count(3)
+            expect(get("#rows tr")).to_have_count(4)
+            page.set_viewport_size({"width": 320, "height": 720})
+            get("#trace summary").click()
+            get("#deliveryId").fill(info["delivery"])
+            get("#findDelivery").click()
+            expect(get("#traceBody article")).to_have_count(3)
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+            assert get("#deliveryId").evaluate("e=>e.scrollHeight<=e.clientHeight+1 && e.scrollWidth<=e.clientWidth+1")
+            get("#trace").evaluate("e=>e.scrollIntoView()")
+            if target:
+                page.screenshot(path=str(target / "delivery-mobile.png"))
+            get("#trace summary").click()
             page.set_viewport_size({"width": 375, "height": 720})
             get("#search").fill(info["id"])
             get("#filters button").click()
