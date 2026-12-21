@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, unlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile, unlink } from 'node:fs/promises'
 import { request } from 'node:http'
 import { checkImage, checkMusic, limit, musicLimit, scenes, themeStore, times, validate } from './themes.mjs'
 import { start } from './server.mjs'
@@ -196,6 +196,16 @@ test('concurrent publishers cannot both replace the same base revision', async t
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
   assert.equal(results.find(r => r.status === 'rejected').reason.status, 409)
   await assert.rejects(store.activate('builtin', 'builtin'), { status: 409 })
+})
+
+test('rejects an archive under a public alias before creating any nested folder', async t => {
+  const { dir, privateDir } = await fixture(t)
+  const alias = join(privateDir, 'static-link')
+  await symlink(join(dir, '..'), alias, 'junction')
+  await assert.rejects(themeStore(dir, join(alias, 'world-themes', 'temp', 'drafts')), /独立/)
+  await assert.rejects(themeStore(dir, join(alias, 'other', 'drafts')), /独立/)
+  assert.deepEqual((await readdir(dir)).sort(), ['builtin', 'builtin.json'])
+  assert.deepEqual(await readdir(join(dir, '..')), ['world-themes'])
 })
 
 test('private drafts stay outside the static tree, even when a child reuses one of their images', async t => {

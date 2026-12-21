@@ -149,19 +149,36 @@ function inside(root, path) {
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
 }
 
+// Resolve the existing part before mkdir. On macOS /var and /private/var
+// can identify the same directory, including when the leaf does not exist yet.
+async function prospectivePath(path) {
+  let existing = path
+  while (true) {
+    try { return join(await realpath(existing), relative(existing, path)) }
+    catch (error) {
+      const parent = dirname(existing)
+      if (error.code !== 'ENOENT' || parent === existing) throw error
+      existing = parent
+    }
+  }
+}
+
 export async function themeStore(publicDir, privateDir) {
   const root = await realpath(publicDir)
   const vault = resolve(privateDir ?? join(homedir(), '.elynear', 'world-themes', sha(root).slice(0, 20)))
-  const staticRoots = [
+  const candidates = [
     basename(root) === 'world-themes' ? dirname(root) : root,
     fileURLToPath(new URL('../../frontend/', import.meta.url)),
     fileURLToPath(new URL('../../dist/', import.meta.url)),
   ]
+  const staticRoots = [...candidates, ...await Promise.all(candidates.map(prospectivePath))]
   function separate(path) {
     check(!inside(path, root) && !staticRoots.some(folder => inside(folder, path)), '管理库必须独立于静态目录及前端目录')
   }
   separate(vault)
-  await mkdir(vault, { recursive: true, mode: 0o700 })
+  const canonical = await prospectivePath(vault)
+  separate(canonical)
+  await mkdir(canonical, { recursive: true, mode: 0o700 })
   const archive = await realpath(vault)
   separate(archive)
   await directory(archive)

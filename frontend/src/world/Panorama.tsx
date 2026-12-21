@@ -19,6 +19,7 @@ export type PanoramaProps = {
   onZoomOut: () => void
   onApproachEnd?: () => void
   resetKey: number
+  controlsHidden?: boolean
 }
 
 export function Panorama(props: PanoramaProps) {
@@ -32,7 +33,9 @@ export function Panorama(props: PanoramaProps) {
   useLayoutEffect(() => { engine.current?.update(props) })
   return <canvas ref={canvas} className="world-panorama" tabIndex={props.paused ? -1 : 0}
     style={{ touchAction: 'none' }}
-    aria-label={props.zh ? '拖动环顾全景，双指缩放，也可使用方向键和加减键' : 'Drag to look around. Pinch to zoom or use the arrow and plus or minus keys.'} />
+    aria-label={props.controlsHidden
+      ? props.zh ? '轻触画面或按回车键，恢复漫游控件' : 'Tap the view or press Enter to show controls.'
+      : props.zh ? '拖动环顾全景，双指缩放，也可使用方向键和加减键' : 'Drag to look around. Pinch to zoom or use the arrow and plus or minus keys.'} />
 }
 
 type Contact = { x: number; y: number; startX: number; startY: number; time: number }

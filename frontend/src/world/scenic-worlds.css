@@ -122,6 +122,25 @@
 .scenic-view .visit-interface { transition: opacity .22s; }
 .scenic-view[data-reading=true] .visit-interface { opacity: 0; visibility: hidden; }
 .scenic-view .visit-icon > svg { width: 21px; height: 21px; }
+.scenic-poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; pointer-events:none }
+.scenic-loading[data-poster=true] {
+  inset:var(--pano-head) 12px auto;
+  top:calc(var(--pano-head) + 59px);
+  margin:auto;
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  align-items:center;
+  gap:4px 10px;
+  padding:6px 12px;
+  border-radius:20px;
+  width:fit-content;
+  max-width:calc(100% - 24px);
+  background:#13223be0;
+  color:#fff;
+  font-size:13px;
+}
+.scenic-loading[data-poster=true] button { margin:0; padding:0 14px; }
 .scenic-loading {
   position: absolute;
   inset: 30% 20px auto;

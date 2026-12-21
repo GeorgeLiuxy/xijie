@@ -4,6 +4,7 @@ import { isZh, useI18n } from '../i18n'
 import { useBrowserBackStep, useNativeBack } from '../mobile/back'
 import { fxPrefs, haptic, I } from '../ui'
 import { Panorama } from './Panorama'
+import { daylightWeights } from './panoramaMath'
 import { reportIssue } from '../operations/activity'
 import { useWorldHotspot } from './useWorldHotspot'
 import { useWorldClock, WorldClock } from './WorldClock'
@@ -24,6 +25,7 @@ export function ScenicWorlds({ startVisit, guest = false }: { startVisit: Return
   const trigger = useRef<HTMLButtonElement>(null)
   const chosen = useRef<HTMLButtonElement | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
+  const opener = useRef<HTMLButtonElement | null>(null)
   const title = zh ? '漫游世界' : 'Scenic worlds'
 
   function back() {
@@ -43,8 +45,12 @@ export function ScenicWorlds({ startVisit, guest = false }: { startVisit: Return
     const frame = modal.closest<HTMLElement>('.app-device-frame') ?? modal.closest<HTMLElement>('.atlas-root')!
     const measure = () => {
       const rect = frame.getBoundingClientRect()
+      // Top-layer coordinates are viewport pixels, but the dialog inherits
+      // the reading zoom from its atlas. Keep the enlarged text within frame.
+      const zoom = modal.currentCSSZoom || 1
       Object.assign(modal.style, {
-        top: rect.top + 'px', left: rect.left + 'px', width: rect.width + 'px', height: rect.height + 'px',
+        top: rect.top / zoom + 'px', left: rect.left / zoom + 'px',
+        width: rect.width / zoom + 'px', height: rect.height / zoom + 'px',
         borderRadius: getComputedStyle(frame).borderRadius,
       })
     }
@@ -61,9 +67,16 @@ export function ScenicWorlds({ startVisit, guest = false }: { startVisit: Return
     }
   }, [open])
   useLayoutEffect(() => {
-    if (!open || quiet) return
-    const target = world ? dialog.current?.querySelector<HTMLButtonElement>(reading ? '.scenic-note button' : '.scenic-view .scenic-back')
-      : chosen.current ?? dialog.current?.querySelector<HTMLButtonElement>('.scenic-back')
+    if (!open) return
+    const find = (selector: string) => dialog.current?.querySelector<HTMLElement>(selector)
+    const previous = opener.current
+    const target = !world ? chosen.current ?? find('.scenic-back')
+      : reading ? find('.scenic-note button')
+      : quiet ? find('.world-panorama')
+      : previous?.isConnected && !previous.inert && previous.dataset.visible !== 'false' ? previous
+      : previous?.classList.contains('visit-pin') ? find('.scenic-read')
+      : find('.scenic-view .scenic-back')
+    if (!reading && !quiet) opener.current = null
     target?.focus({ preventScroll: true })
   }, [open, world, reading, quiet])
   if (!theme?.worlds?.length) return null
@@ -92,18 +105,20 @@ export function ScenicWorlds({ startVisit, guest = false }: { startVisit: Return
         </button>)}
       </div>
       {world && <ScenicView world={world} time={world.time} zh={zh} back={back} reading={reading} quiet={quiet}
-        onRead={() => setReading(true)} onQuiet={() => setQuiet(value => !value)} />}
+        onRead={button => { opener.current = button; setReading(true) }}
+        onQuiet={button => { if (button) opener.current = button; setQuiet(value => !value) }} />}
     </dialog>}
   </>
 }
 
 function ScenicView({ world, time, zh, back, reading, quiet, onRead, onQuiet }: {
   world: ScenicWorld; time: WorldTime; zh: boolean; back: () => void; reading: boolean; quiet: boolean
-  onRead: () => void; onQuiet: () => void
+  onRead: (button: HTMLButtonElement) => void; onQuiet: (button?: HTMLButtonElement) => void
 }) {
   const root = useRef<HTMLDivElement>(null)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [posterReady, setPosterReady] = useState(false)
   const [reset, setReset] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [audioFailed, setAudioFailed] = useState(false)
@@ -130,13 +145,19 @@ function ScenicView({ world, time, zh, back, reading, quiet, onRead, onQuiet }: 
     if (!audio) return
     if (!audio.paused) { audio.pause(); return }
     setAudioFailed(false)
+    // A failed media element holds its network error until the source reloads.
+    if (audio.error) audio.load()
     try { await audio.play() } catch (error) {
       if ((error as Error).name !== 'AbortError') setAudioFailed(true)
     }
   }
-  return <div ref={root} className="world-place scenic-view" data-panorama="true" data-scene={world.id}
+  const weights = daylightWeights(clock.hour)
+  const poster = [world.images.day, world.images.sunset, world.images.night][weights.indexOf(Math.max(...weights))]
+  return <div ref={root} className="world-place scenic-view" data-panorama-frame data-panorama="true" data-scene={world.id}
     data-quiet={quiet} data-reading={reading} lang={zh ? 'zh' : 'en'}>
-    {!failed && <Panorama scene={world.id} images={world.images} hour={clock.hour} season={clock.season} near={false} calm={fxPrefs.calm}
+    {failed && <img className="scenic-poster" alt="" src={poster} referrerPolicy="no-referrer"
+      onLoad={() => setPosterReady(true)} onError={event => { event.currentTarget.hidden = true; setPosterReady(false) }}/>}
+    {!failed && <Panorama controlsHidden={quiet} scene={world.id} images={world.images} hour={clock.hour} season={clock.season} near={false} calm={fxPrefs.calm}
       paused={reading} hotspot={world.hotspot} zh={zh} resetKey={reset} onPoint={hotspot.position} onReady={setReady}
       onFailure={() => { reportIssue('panorama_load'); setFailed(true); if (quiet) onQuiet() }} onTap={onQuiet} onZoomOut={() => setReset(n => n + 1)} />}
     <div className="visit-shade"/>
@@ -146,16 +167,17 @@ function ScenicView({ world, time, zh, back, reading, quiet, onRead, onQuiet }: 
     <div className="visit-interface" inert={quiet || reading}>
       <header className="visit-header">
         <button className="visit-icon scenic-back" onClick={back} aria-label={zh ? '返回漫游世界' : 'Back to scenic worlds'}><I.Back /></button>
-        <button className="visit-icon scenic-read" aria-label={read} onClick={onRead}><BookOpenText size={20}/></button>
+        <button className="visit-icon scenic-read" aria-label={read} onClick={event => onRead(event.currentTarget)}><BookOpenText size={20}/></button>
         {world.music && <button className="visit-icon visit-sound scenic-music" aria-pressed={playing} onClick={toggleMusic}
           aria-label={playing ? (zh ? '暂停音乐' : 'Pause music') : (zh ? '播放音乐' : 'Play music')}>
           {playing ? <SpeakerHigh size={20}/> : <SpeakerSlash size={20}/>}
         </button>}
-        {ready && <button className="visit-icon" onClick={onQuiet} aria-label={zh ? '安静看看' : 'Hide controls'}><Eye size={20}/></button>}
+        {ready && <button className="visit-icon" onClick={event => onQuiet(event.currentTarget)} aria-label={zh ? '安静看看' : 'Hide controls'}><Eye size={20}/></button>}
       </header>
-      {!ready && <div className="scenic-loading" role="status">
-        {failed ? (zh ? '全景暂时无法打开' : 'Panorama unavailable') : (zh ? '正在进入世界…' : 'Entering the world…')}
-        {failed && <button onClick={() => setFailed(false)}>{zh ? '重新加载' : 'Try again'}</button>}
+      {!ready && <div className="scenic-loading" data-poster={failed && posterReady} role="status">
+        {failed && posterReady ? (zh ? '正在看静态画面，暂时无法环顾' : 'Still view. Panning is unavailable.')
+          : failed ? (zh ? '全景暂时无法打开' : 'Panorama unavailable') : (zh ? '正在进入世界…' : 'Entering the world…')}
+        {failed && <button onClick={() => { setPosterReady(false); setFailed(false) }}>{zh ? '重新加载' : 'Try again'}</button>}
       </div>}
       {audioFailed && <div className="visit-clock-notice" role="status">{zh ? '音乐暂时无法播放' : 'Music unavailable'}</div>}
       {ready && <>
@@ -163,11 +185,11 @@ function ScenicView({ world, time, zh, back, reading, quiet, onRead, onQuiet }: 
         <WorldClock clock={clock} zh={zh}/>
       </>}
       <div className="visit-main">
-        {ready && <button ref={hotspot.button} className="visit-pin" onClick={onRead}>
+        {ready && <button ref={hotspot.button} className="visit-pin" onClick={event => onRead(event.currentTarget)}>
           <span aria-hidden="true"/>{read}<CaretRight size={13}/>
         </button>}
         <div className="visit-content visit-arrival is-current">
-          <div className="visit-brand">ELYNEAR · 360°</div>
+          <div className="visit-brand">{failed ? 'ELYNEAR' : 'ELYNEAR · 360°'}</div>
           <h2>{title}</h2>
         </div>
       </div>
