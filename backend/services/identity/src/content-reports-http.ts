@@ -28,8 +28,8 @@ export class ContentReportsController{
  }
  @Get('ops/governance')
  async actionsQueue(@Req()r:Request,@Query()q:Record<string,unknown>){
-  reportOperator(this.config,r.get('Authorization'),'governance:read')
-  return this.actions().list(governancePage(q,true))
+  const operator=reportOperator(this.config,r.get('Authorization'),'governance:read')
+  return this.actions().list(governancePage(q,true),undefined,operator)
  }
  @Post('ops/governance')
  async issueAction(@Req()r:Request,@Body()body:unknown){
@@ -56,7 +56,7 @@ export class ContentReportsController{
  }
  @Get('content-reports')async list(@Req()r:Request,@Query()q:Record<string,unknown>){const s=await this.session(r),p=page(q);return this.reports().list(s.accountId,p.limit,p.cursor)}
  @Get('content-reports/:id')async read(@Req()r:Request,@Param('id')id:string){const s=await this.session(r);return{data:await this.reports().read(s.accountId,reportId(id))}}
- @Get('ops/content-reports')async operations(@Req()r:Request,@Query()q:Record<string,unknown>){reportOperator(this.config,r.get('Authorization'),'reports:read');const p=page(q,true);return this.reports().operations(p.status,p.limit,p.cursor)}
+ @Get('ops/content-reports')async operations(@Req()r:Request,@Query()q:Record<string,unknown>){const operator=reportOperator(this.config,r.get('Authorization'),'reports:read');const p=page(q,true);return this.reports().operations(p.status,p.limit,p.cursor,operator)}
  @Get('ops/content-reports/:id/evidence')async evidence(@Req()r:Request,@Param('id')id:string){const operator=reportOperator(this.config,r.get('Authorization'),'reports:evidence');if(Object.keys(r.query).length)throw new ReportError(400,'INVALID_ARGUMENT');return{data:await this.reports().evidence(reportId(id),operator)}}
  @Post('ops/content-reports/:id/resolve')@HttpCode(200)async resolve(@Req()r:Request,@Param('id')id:string,@Body()body:unknown){const operator=reportOperator(this.config,r.get('Authorization'),'reports:resolve'),m=/^"v([1-9][0-9]*)"$/.exec(r.get('If-Match')??'');if(!m||!Number.isSafeInteger(Number(m[1])))throw new ReportError(428,'PRECONDITION_REQUIRED');return{data:await this.reports().resolve(reportId(id),reportId(r.get('Idempotency-Key')),Number(m[1]),resolutionInput(body),operator)}}
 }

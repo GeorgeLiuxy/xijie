@@ -38,9 +38,14 @@ function project(r) {
     (r.appealNote===null||validText(r.appealNote,500)) && [null,'accept','reject'].includes(r.appealDecision) &&
     (r.resolutionReason===null||validText(r.resolutionReason)))
   const {id,sourceId,sourceType,action,version:rev,createdAt,expiresAt,status,reason,appealNote,appealDecision,resolutionReason}=r
-  return {id,sourceId,sourceType,action,version:rev,createdAt,expiresAt,status,reason,appealNote,appealDecision,resolutionReason}
+  valid(r.expiredWhilePending===undefined || typeof r.expiredWhilePending==='boolean' &&
+    (!r.expiredWhilePending || status==='appealed' && expiresAt!==null))
+  valid(r.needsAnotherReviewer===undefined || typeof r.needsAnotherReviewer==='boolean' && (!r.needsAnotherReviewer || status==='appealed'))
+  return {id,sourceId,sourceType,action,version:rev,createdAt,expiresAt,status,reason,appealDecision,resolutionReason,
+    ...(r.expiredWhilePending?{expiredWhilePending:true}:{}),
+    ...(r.needsAnotherReviewer?{needsAnotherReviewer:true,appealNote:null}:{appealNote})}
 }
-export function governanceApi(staff,secret,send=fetch) {
+export function governanceApi(staff,credential,send=fetch) {
   return async (req,session)=>{
     const v=await body(req)
     check(actions.has(v?.action),'请选择治理操作。')
@@ -48,6 +53,7 @@ export function governanceApi(staff,secret,send=fetch) {
     const finish=staff.contentAccess(session,actions.get(v.action),uuid(ref)?ref:undefined)
     let dispatched=false,result
     try{
+      const secret=typeof credential==='function'?credential(staff.session(session).username):credential
       check(typeof secret==='string' && /^[a-f0-9]{64}$/.test(secret),'账号治理暂未启用。',503)
       const {path,headers,payload}=command(v)
       dispatched=true
@@ -55,6 +61,8 @@ export function governanceApi(staff,secret,send=fetch) {
         headers:{Authorization:'Bearer '+secret,...headers},body:payload?JSON.stringify(payload):undefined,
         signal:AbortSignal.timeout(16000)})
       if(!response.ok){
+        if(response.status===409 && (await response.json().catch(()=>null))?.error?.code==='INDEPENDENT_REVIEW_REQUIRED')
+          throw new OperationError('这次申诉需要另一位审核员复核，请转交。',409)
         if([400,422,428].includes(response.status))throw new OperationError('请检查处置依据、期限和说明。',400)
         if(response.status===404)throw new OperationError('未能核实记录或责任归属，请返回原审核记录核对。',404)
         if([409,412].includes(response.status))throw new OperationError('当前记录已处理、已变化或不符合处置条件，请刷新核对。',response.status)

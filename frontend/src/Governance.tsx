@@ -293,6 +293,7 @@ export function Governance({
       dateStyle: "medium",
       timeStyle: "short",
     })
+  const reference = (id: string) => "#" + id.slice(-8).toUpperCase()
   const secondary =
     "w-full min-h-11 rounded-full ring-1 ring-line text-sm disabled:opacity-50"
   return (
@@ -330,6 +331,9 @@ export function Governance({
                   }}
                 >
                   <h3 className="font-semibold">{labels[selected.action]}</h3>
+                  <p className="text-xs opacity-80">
+                    {reference(selected.id)} · {date(selected.createdAt)}
+                  </p>
                   <p dir="auto" className="whitespace-pre-wrap">
                     {selected.reason}
                   </p>
@@ -416,12 +420,19 @@ export function Governance({
                           : zh
                             ? "内容举报"
                             : "Content report"}{" "}
-                        · {date(r.createdAt)}
+                        · {date(r.createdAt)} · <bdi>{reference(r.id)}</bdi>
                       </p>
                       <p dir="auto" className="whitespace-pre-wrap">
                         {r.reason}
                       </p>
-                      {["active", "appealed"].includes(r.status) &&
+                      {r.expiredWhilePending && (
+                        <p>
+                          {zh
+                            ? "这项限制已到期。申诉仍在审核中，结果会显示在这里。"
+                            : "This restriction has ended. The appeal is still under review. The decision will appear here."}
+                        </p>
+                      )}
+                      {!r.expiredWhilePending && ["active", "appealed"].includes(r.status) &&
                         (r.action === "warning" ||
                           (r.action === "suspend"
                             ? state.enforcement.suspended

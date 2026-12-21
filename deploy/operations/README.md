@@ -37,6 +37,12 @@
 4. 提交超时先复查状态。仍在当前页面时可重试原决定，保留原请求编号和完整载荷。处理中的记录由后台任务重试。来源版本变化时，需要重新查证，禁止用过期版本强行结案。未确认处置成功前，用户端只显示处理中。
 5. 举报人在「我 → 举报记录」刷新进度。对初次不予限制的举报，原内容仍可访问时可补充说明申请一次复核。账号注销会清理关联的举报、复核、说明及处理记录。员工审计使用举报编号摘要关联查证和决定，不写入原文或反馈。
 
+### 举报复核和账号申诉的交接
+
+举报和账号处置都用与 APP 一致的短编号（井号加末八位大写字符）。原举报与复核申请各有自己的编号。在核对时同时确认提交时间和类型。短编号仅供当面核对，不能凭此查阅隐私、确认身份或执行操作。实际请求使用完整标识、当前版本和经验证的会话。
+
+原处理人看到「需换人复核」时，请通知另一位有权限的同事用自己的账号打开队列。系统不会自动分配或发出通知。请勿转发截图、证据或申诉正文。原处理人无法查阅本次复核的补充说明或作决定，换浏览器无效。原处置到期后依然需要答复。举报限制和账号处置分别处理，撤销一项不会解除其他措施。
+
 ### 图片审核与违规治理
 
 「内容审核」下设举报审核、图片审核、违规治理。仅主管理员可用。图片默认隐藏，列表不加载缩略图。选中待审或已通过的记录后点击「查看图片」，只读取这一版经规范化的 WebP。不要下载、截图或复制用户资料。切换记录、隐藏标签页或离开工作台会收起图片。原有[私网工具](../media-review/README.md)仍可用于维护。
@@ -50,10 +56,13 @@
 
 - Identity 应用 043 至 045 迁移，Media 应用 006、007。身份 API 和独立 `dist/reports-worker.js` 使用同一个身份库、`CONTENT_REPORTS_ENABLED=true`、`XIJIE_CONVERSATIONS_URL`、`XIJIE_SOCIAL_URL` 和独立审核服务令牌 `XIJIE_CONTENT_REVIEW_SERVICE_TOKEN`。该服务令牌只分发给以上两个进程及会话、动态、媒体服务。生产配置使用受信内网 HTTPS。
 - 先升级六个业务服务的会话校验及身份服务的注销、导出和恢复程序，再为 Identity API 启用 `GOVERNANCE_ENABLED=true` 和 `XIJIE_MEDIA_URL`。媒体使用[私人照片策略](../media-review/README.md)。直发不会产生人工决定，只有包含人工违规决定的有效审计记录可用作归属凭据。生产变更前备份、验证各服务权限，并确认用户已获告知。已有生效治理记录时，切勿单独关闭开关或退回无法执行处置的旧服务。
+- 老版本单一审核身份的安装方式如下。使用相同上游身份的主管理员都不能复核该身份做出的决定。开放复核前必须按下文核对独立身份和旧记录。
 - 运营服务从仅 root 可读的 `/etc/elynear-ops/safety.env` 读取 `ELYNEAR_IMAGE_REVIEW_TOKEN`（与 Media 的人工审核凭据配对）和独立 `ELYNEAR_GOVERNANCE_TOKEN`（在 Identity 的运营凭据中配置其摘要及 `governance:read`、`governance:write`）。两者只用于固定的本机上游。公开网关不可转发内部审核接口。任何凭据都不得放入 Web 包或 APK。
 - 运营服务通过仅 root 可读的 `/etc/elynear-ops/reports.env` 加载 `ELYNEAR_REPORTS_OPERATOR_TOKEN`，独立生成 32 字节随机数，以 64 位小写十六进制保存。Identity 的 `CONTENT_REVIEW_OPERATORS_FILE` 是私有 JSON 数组，每项包含 `id`、令牌文本的 SHA-256 十六进制摘要 `tokenHash` 和权限 `scopes`。运营端需要 `reports:read`、`reports:evidence`、`reports:resolve`。内测机使用 systemd LoadCredential，在各进程启动前将摘要文件安装到其专属 0700 运行目录，文件模式 0600。禁止把运营令牌写进网页、命令参数、日志或公开配置。
+- 多人使用时，运营服务设置 `ELYNEAR_REVIEW_OWNERS_FILE` 指向私有 JSON 数组文件的绝对路径。每项有规范小写的员工 `username`，以及至少一个独立的 `reportsToken` 或 `governanceToken`。每名经办人、每个用途各用不同的 64 位小写十六进制令牌。只在服务进程私有目录挂载单链接的常规文件，模式 0400 或 0600，属主为进程用户或 root 且服务可读。文件不可访问、存在重复、非法字段或超出上限时拒绝启动。设置后不再回落到旧共享令牌，未映射的员工或用途不能操作。配置变更后需重启生效。图片审核保持原独立配置。
+- 在 Identity 的 `CONTENT_REVIEW_OPERATORS_FILE` 内为每一对人员与用途登记唯一稳定的审核标识、对应摘要和该用途的权限。轮换令牌保留标识。不允许给同一人员同一用途配置多个身份。升级前查清历史原处理人，涉及旧共享身份时逐案核对实际经办人，确保复核人没有参与原决定。身份不清时暂停该个案并人工核验。仅改名或换令牌不能消除原处理人的回避要求。先验证 Identity 拒绝原处理人，随后验证运营服务的映射与两名独立人员的交接。不要把新运营台单独接到缺少校验的旧版 Identity。
 - 员工站通过 `POST /admin/content-reports`、`/admin/image-reviews` 和 `/admin/governance` 校验主管理员、请求来源、会话和 CSRF。提交图片决定或限制举报内容前会核对会话和版本绑定的 15 分钟查证凭据。应用站只放行用户自己的 `/v1/content-reports`、`/v1/accounts/me/governance` 及用户操作子路径。保持 `/v1/ops/*` 和 `/internal/*` 对公网不可达。
-- 用 `node --test deploy/operations/reports-api.test.mjs` 和 `python deploy/operations/verify-reports.py` 回归权限与浏览器交互。后者使用本机运营服务和模拟的上游。发布前另用独立虚构账号验证实际内容已不可见、反馈可回读及注销清理。
+- 用 `node --test deploy/operations/reports-api.test.mjs` 和 `python deploy/operations/verify-reports.py` 回归权限与浏览器交互。后者使用本机运营服务和模拟的上游。使用仅限回环地址的一次性测试库，构建 Identity 并设置 `XIJIE_TEST_DATABASE_URL` 后执行 `python deploy/operations/verify-appeals.py`，可从两个 Chrome 会话经运营台和 Identity 在 PostgreSQL 验证复核交接、账号状态与用户反馈。上游内容使用合成素材。发布前另用独立虚构账号验证实际内容已不可见、反馈可回读及注销清理。
 
 ## 首页推荐和客户端分析联调
 

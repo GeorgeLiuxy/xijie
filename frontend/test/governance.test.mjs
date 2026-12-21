@@ -138,3 +138,20 @@ test("malformed decisions, ambiguous pagination and invalid status never appear 
   for (let i = 0; i < 3; i++)
     await assert.rejects(client.list(cursor), { code: "INVALID_RESPONSE" })
 })
+
+test("a pending appeal can outlast this restriction while a different one remains active", async () => {
+  const active = row()
+  const waiting = {...row(), status:"appealed", canAppeal:false, appealNote:"Review",
+    expiresAt:new Date(Date.now()-1000).toISOString(), expiredWhilePending:true}
+  let rows = [waiting, active]
+  const { client } = await harness(async () => list(rows))
+  const result = await client.list()
+  assert.equal(result.enforcement.publishingRestricted, true)
+  assert.equal(result.data[0].expiredWhilePending, true)
+  assert.equal(result.data[1].expiredWhilePending, undefined)
+  for (const bad of [{...active,expiredWhilePending:true},{...waiting,expiredWhilePending:"false"},
+    {...waiting,action:"warning",expiresAt:null}]) {
+    rows = [bad]
+    await assert.rejects(client.list(), { code:"INVALID_RESPONSE" })
+  }
+})

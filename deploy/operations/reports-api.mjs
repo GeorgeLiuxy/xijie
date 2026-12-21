@@ -63,8 +63,11 @@ function project(input, value, session, secret, now) {
         ['post','message','comment','contribution'].includes(r.subjectType) && reasons.includes(r.reason) &&
         typeof r.createdAt==='string' && Number.isFinite(Date.parse(r.createdAt)))
       const {id,subjectType,reason,status,version:rev,createdAt,appealOf,sourceVersion,recoveryBlocked} = r
+      valid(r.needsAnotherReviewer===undefined || typeof r.needsAnotherReviewer==='boolean' &&
+        (!r.needsAnotherReviewer || appealOf!==null && status!=='resolved'))
       if (status==='resolved') valid(['dismiss','restrict_visibility'].includes(r.decision) && plain(r.resolution??''))
       return {id,subjectType,reason,status,version:rev,createdAt,appealOf,sourceVersion,recoveryBlocked,
+        ...(r.needsAnotherReviewer?{needsAnotherReviewer:true}:{}),
         ...(status==='resolved'?{decision:r.decision,resolution:r.resolution??'',governanceEligible:r.governanceEligible===true && r.decision==='restrict_visibility' && !recoveryBlocked}:{})}
     })
     return {data,meta:{nextCursor:value.meta.nextCursor}}
@@ -83,13 +86,14 @@ function project(input, value, session, secret, now) {
     ...(row.status==='resolved'?{resolution:row.resolution??''}:{})}}
 }
 
-export function reportsApi(staff,secret,send=fetch,clock=Date.now) {
+export function reportsApi(staff,credential,send=fetch,clock=Date.now) {
   return async (req,session) => {
     const input = await body(req)
     check(access.has(input?.action),'请选择审核操作。')
     const finish = staff.contentAccess(session,access.get(input.action),uuid(input.id)?input.id:undefined)
     let result, dispatched = false
     try {
+      const secret=typeof credential==='function'?credential(staff.session(session).username):credential
       check(hash(secret),'内容审核服务尚未启用。',503)
       const {suffix,headers,payload} = command(input,session,secret,clock())
       dispatched = true
@@ -100,6 +104,8 @@ export function reportsApi(staff,secret,send=fetch,clock=Date.now) {
         if (res.status===404 && ['NOT_FOUND','SOURCE_UNAVAILABLE'].includes(code))
           throw new OperationError('原内容或举报记录已不可用，请核对当前进度。',404)
         if (res.status===412) throw new OperationError('内容或审核进度有变化，请刷新后再次核对。',412)
+        if (res.status===409 && code==='INDEPENDENT_REVIEW_REQUIRED')
+          throw new OperationError('这次复核需要另一位审核员处理，请转交。',409)
         if (res.status===409) throw new OperationError(code==='RESTORE_REVIEW_REQUIRED'?
           '记录需要恢复核验，暂不能处置。':'已有审核决定或处理正在进行，请刷新核对。',409)
         if ([400,422,428].includes(res.status)) throw new OperationError('请检查审核内容及版本。',400)

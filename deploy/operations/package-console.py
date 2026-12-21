@@ -18,7 +18,7 @@ text-settings-api.mjs text-settings.html text-settings.js text-settings.css
 privacy-cases.mjs privacy-cases.html privacy-cases.js privacy-help.html privacy-help.js privacy.css
 image-reviews-api.mjs image-reviews.html image-reviews.js image-reviews.css
 governance-api.mjs governance.html governance.js governance.css
-reports-api.mjs reports.html reports.js reports.css
+review-owners.mjs reports-api.mjs reports.html reports.js reports.css
 delivery.mjs analytics.mjs store.mjs client-api.mjs content-api.mjs elynear-delivery.service app-operations.caddy
 business-setup.sh business-check.sql business-grants.sql business-verify.sql
 business-revoke.sql install.sh enable-edge.sh probe.sh""".split()

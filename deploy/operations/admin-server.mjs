@@ -2,6 +2,7 @@ import { createServer } from 'node:http'
 import { isIP } from 'node:net'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { reviewOwners } from './review-owners.mjs'
 import { openAdminStore } from './admin-store.mjs'
 import { readBusiness } from './business.mjs'
 import { queuesApi } from './queues-api.mjs'
@@ -76,7 +77,8 @@ export const databaseFile='/var/lib/elynear-ops/staff.sqlite'
 // The public collector has its own listener, OS account and credential scope.
 export async function startAdmin({file, port=0, hostname, query=readBusiness, clock,
   operationsFile,identityConfigured=false,themePort,themeToken,loginPolicyToken,loginPolicyFetch,reportsToken,reportsFetch,
-  governanceToken,governanceFetch,imageReviewsToken,imageReviewsFetch,textSocket,memorySocket,catalogQuery,materialReference}={}) {
+  reviewOwnersFile,governanceToken,governanceFetch,imageReviewsToken,imageReviewsFetch,textSocket,memorySocket,catalogQuery,materialReference}={}) {
+  const credentials=reviewOwners(reviewOwnersFile,[themeToken,loginPolicyToken,imageReviewsToken])
   const store=openAdminStore(file,clock)
   const operations=operationsFile ? openStore(operationsFile,clock,identityConfigured) : null
   const queues=queuesApi(store,textSocket)
@@ -86,8 +88,8 @@ export async function startAdmin({file, port=0, hostname, query=readBusiness, cl
   const memorySettings=memorySettingsApi(store,memorySocket)
   const textSettings=textSettingsApi(store,textSocket)
   const images=imageReviewsApi(store,imageReviewsToken,imageReviewsFetch,clock)
-  const governance=governanceApi(store,governanceToken,governanceFetch)
-  const reports=reportsApi(store,reportsToken,reportsFetch,clock)
+  const governance=governanceApi(store,credentials?credentials('governanceToken'):governanceToken,governanceFetch)
+  const reports=reportsApi(store,credentials?credentials('reportsToken'):reportsToken,reportsFetch,clock)
   const server=createServer({maxHeaderSize:12288, requestTimeout:180000, headersTimeout:8000},async(req,res)=>{
     res.setHeader('Cache-Control','no-store')
     res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -213,5 +215,5 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
     operationsFile:'/var/lib/elynear-delivery/operations.sqlite',identityConfigured:true,
     themeToken:process.env.WORLD_THEMES_TOKEN,loginPolicyToken:process.env.XIJIE_LOGIN_POLICY_TOKEN,
     imageReviewsToken:process.env.ELYNEAR_IMAGE_REVIEW_TOKEN,governanceToken:process.env.ELYNEAR_GOVERNANCE_TOKEN,
-    reportsToken:process.env.ELYNEAR_REPORTS_OPERATOR_TOKEN})
+    reviewOwnersFile:process.env.ELYNEAR_REVIEW_OWNERS_FILE,reportsToken:process.env.ELYNEAR_REPORTS_OPERATOR_TOKEN})
 }

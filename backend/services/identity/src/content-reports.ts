@@ -178,6 +178,21 @@ export const governanceEligible = (r: any) =>
   ((r.subject_type === "post" && r.source_kind === "user") ||
     (r.subject_type === "comment" && r.source_kind === "self"))
 
+// The reviewer belongs to the original decision. It never comes from a
+// browser parameter and is never included in either queue or user DTO.
+const originalDecision = `(SELECT root.reviewer_id FROM content_reports root
+  WHERE root.id=r.appeal_of AND root.account_id=r.account_id
+    AND root.owner_account_id=r.owner_account_id AND root.subject_id=r.subject_id
+    AND root.subject_type=r.subject_type AND root.appeal_of IS NULL
+    AND root.state='resolved' AND root.decision='dismiss') AS original_reviewer`
+export function needsAnotherReviewer(original: unknown, operator?: string) {
+  return typeof original !== "string" || !original || !operator ||
+    original.toLowerCase() === operator.toLowerCase()
+}
+function requireIndependentReview(row: {appeal_of: string|null; original_reviewer: string|null}, operator: string) {
+  if (row.appeal_of && needsAnotherReviewer(row.original_reviewer, operator))
+    throw new ReportError(409, "INDEPENDENT_REVIEW_REQUIRED")
+}
 const hasAppeal =
   "EXISTS(SELECT 1 FROM content_reports child WHERE child.appeal_of=r.id) AS has_appeal"
 const eligible = (r: any) =>
@@ -406,7 +421,7 @@ export class ReportStore {
       meta: { nextCursor: rows.length > limit ? rows[limit - 1].id : null },
     }
   }
-  async operations(status: string | undefined, limit: number, cursor?: string) {
+  async operations(status: string | undefined, limit: number, cursor?: string, operator?: string) {
     // Resolve the existing UUID cursor to a stable pair in PostgreSQL. A
     // report may move out of the pending queue between pages, so the anchor
     // must not be filtered by its current state.
@@ -417,8 +432,9 @@ export class ReportStore {
     const rows = (
       await this.pool.query(
         `SELECT id,subject_type,subject_id,reason,state,version,created_at,
-                appeal_of,decision,resolution,recovery_blocked,source_version,source_kind,source_domain
-           FROM content_reports
+                appeal_of,decision,resolution,recovery_blocked,source_version,source_kind,source_domain,
+                ${originalDecision}
+           FROM content_reports r
           WHERE ($1::text IS NULL OR state=$1)
             AND ($2::uuid IS NULL OR (${time},id) ${comparison}
                  (SELECT ${time},id FROM content_reports WHERE id=$2))
@@ -446,6 +462,8 @@ export class ReportStore {
           version: r.version,
           createdAt: r.created_at.toISOString(),
           appealOf: r.appeal_of,
+          ...(r.appeal_of && r.state !== "resolved" && needsAnotherReviewer(r.original_reviewer, operator)
+            ? { needsAnotherReviewer: true } : {}),
           recoveryBlocked: r.recovery_blocked,
           governanceEligible: governanceEligible(r),
           sourceVersion: r.source_version,
@@ -463,11 +481,12 @@ export class ReportStore {
     input: ReturnType<typeof resolutionInput>,
     operator: string,
   ) {
-    if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(operator)) throw invalid()
+    if (typeof operator !== "string" || !/^[a-zA-Z0-9_.-]{1,80}$/.test(operator)) throw invalid()
     const current = (
-      await this.pool.query("SELECT * FROM content_reports WHERE id=$1", [id])
+      await this.pool.query(`SELECT r.*,${originalDecision} FROM content_reports r WHERE r.id=$1`, [id])
     ).rows[0]
     if (!current) throw missing()
+    requireIndependentReview(current, operator)
     const fp = hash({ id, version, input, operator })
     const previous = await this.old(
       this.pool,
@@ -497,11 +516,12 @@ export class ReportStore {
     await this.tx(async (db) => {
       await this.participants(db, current.account_id, current.owner_account_id)
       const r = (
-        await db.query("SELECT * FROM content_reports WHERE id=$1 FOR UPDATE", [
+        await db.query(`SELECT r.*,${originalDecision} FROM content_reports r WHERE r.id=$1 FOR UPDATE OF r`, [
           id,
         ])
       ).rows[0]
       if (!r) throw missing()
+      requireIndependentReview(r, operator)
       const old = await this.old(db, r.account_id, "resolve", key, fp)
       if (old) return
       if (r.recovery_blocked)
@@ -605,10 +625,10 @@ export class ReportStore {
       }
   }
   async evidence(id: string, operator: string) {
-    if (!/^[a-zA-Z0-9_.-]{1,80}$/.test(operator)) throw invalid()
+    if (typeof operator !== "string" || !/^[a-zA-Z0-9_.-]{1,80}$/.test(operator)) throw invalid()
     const r = (
       await this.pool.query(
-        `SELECT r.* FROM content_reports r
+        `SELECT r.*,${originalDecision} FROM content_reports r
     JOIN accounts reporter ON reporter.id=r.account_id AND reporter.status='active'
     JOIN accounts owner ON owner.id=r.owner_account_id AND owner.status='active'
     WHERE r.id=$1 AND r.state<>'resolved' AND NOT r.recovery_blocked`,
@@ -616,6 +636,7 @@ export class ReportStore {
       )
     ).rows[0]
     if (!r) throw missing()
+    requireIndependentReview(r, operator)
     if (!this.dependencies.evidence)
       throw new ReportError(503, "SOURCE_UNAVAILABLE")
     const evidence = await this.dependencies.evidence(
@@ -631,7 +652,7 @@ export class ReportStore {
     return this.tx(async (db) => {
       await this.participants(db, r.account_id, r.owner_account_id)
       const latest = (
-        await db.query("SELECT * FROM content_reports WHERE id=$1 FOR UPDATE", [
+        await db.query(`SELECT r.*,${originalDecision} FROM content_reports r WHERE r.id=$1 FOR UPDATE OF r`, [
           id,
         ])
       ).rows[0]
@@ -644,6 +665,7 @@ export class ReportStore {
         throw missing()
       if (latest.version !== r.version)
         throw new ReportError(412, "VERSION_CONFLICT")
+      requireIndependentReview(latest, operator)
       matchSource(evidence.source, latest)
       await db.query(
         "INSERT INTO content_report_audit(account_id,report_id,actor,action) VALUES($1,$2,$3,'evidence_read')",

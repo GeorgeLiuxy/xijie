@@ -48,9 +48,10 @@ async function fixture(t){
 test('governance HTTP scopes, session enforcement, appeal and erasure use one active owner',async t=>{
  const f=await fixture(t),owner=await f.login('synthetic-owner'),other=await f.login('synthetic-peer')
  const token=()=>randomBytes(32).toString('hex')
- const admin=token(),reader=token(),review=token(),service=token(),caseId=randomUUID(),mediaId=randomUUID()
+ const admin=token(),second=token(),reader=token(),review=token(),service=token(),caseId=randomUUID(),mediaId=randomUUID()
  const temp=await mkdtemp(join(tmpdir(),'governance-test-')),file=join(temp,'operators.json')
  await writeFile(file,JSON.stringify([
+  {id:'appeals',tokenHash:sha(second),scopes:['governance:read','governance:write']},
   {id:'admin',tokenHash:sha(admin),scopes:['governance:read','governance:write']},
   {id:'reader',tokenHash:sha(reader),scopes:['reports:resolve','governance:read']}
  ]),{mode:0o600})
@@ -85,7 +86,8 @@ test('governance HTTP scopes, session enforcement, appeal and erasure use one ac
  assert.equal((await get(ops,user(owner))).status,403)
  assert.equal((await post(ops,operator(reader),issue)).status,403)
  assert.equal((await post(ops,operator(admin),{...issue,accountId:other.accountId})).status,400)
- const created=await post(ops,operator(admin),issue)
+ const issueHeaders={...operator(admin),'Idempotency-Key':randomUUID()}
+ const created=await post(ops,issueHeaders,issue)
  assert.equal(created.status,201)
  const action=(await created.json()).data
  assert.equal(action.sourceId,caseId)
@@ -105,8 +107,22 @@ test('governance HTTP scopes, session enforcement, appeal and erasure use one ac
  const resolve=ops+'/'+action.id+'/resolve',decision={decision:'accept',reason:'已复核'}
  assert.equal((await post(resolve,operator(admin),decision)).status,428)
  assert.equal((await post(resolve,{...operator(admin),'If-Match':'"v1"'},decision)).status,412)
- assert.equal((await post(resolve,{...operator(admin),'If-Match':'"v2"'},decision)).status,200)
+ const ownQueue=await (await get(ops+'?status=appealed',operator(admin))).json()
+ assert.equal(ownQueue.data[0].needsAnotherReviewer,true)
+ assert.equal(ownQueue.data[0].appealNote,null)
+ const retry=await (await post(ops,issueHeaders,issue)).json()
+ assert.equal(retry.data.needsAnotherReviewer,true)
+ assert.equal(retry.data.appealNote,null)
+ const denied=await post(resolve,{...operator(admin),'If-Match':'"v2"'},decision)
+ assert.equal(denied.status,409)
+ assert.equal((await denied.json()).error.code,'INDEPENDENT_REVIEW_REQUIRED')
+ assert.equal((await context(owner)).enforcement.suspended,true)
+ assert.equal((await post(resolve,{...operator(second),'If-Match':'"v2"'},decision)).status,200)
  assert.equal((await context(owner)).enforcement.suspended,false)
+ const afterReview=await (await post(ops,issueHeaders,issue)).json()
+ assert.equal(afterReview.data.status,'overturned')
+ assert.equal(afterReview.data.appealNote,null)
+ assert.equal(afterReview.data.needsAnotherReviewer,undefined)
  const snapshot=await f.store.ownSnapshot(owner.accountId,'account_data')
  assert.equal(snapshot.data.governance[0].appealNote,note.note)
  assert.ok(!JSON.stringify(snapshot).includes(caseId))

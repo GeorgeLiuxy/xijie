@@ -18,7 +18,7 @@ export async function mountPage(page) {
     timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23',
   })
   const caption = item => labels[item.subjectType]+' · '+labels[item.reason]
-  const short = id => id.slice(0,8)
+  const short = id => '#'+id.slice(-8).toUpperCase()
   let status='open', cursors=[null], next, current, busy=false, locked=false
   let proof, expiry, generation=0, pending, missing=false, decisionEdited=false
   const dialog=$('confirm')
@@ -66,7 +66,7 @@ export async function mountPage(page) {
     detail('')
     try{await fn()}
     catch(e){
-      if(!locked)notify(e.status===403?'没有审核权限，请重新登录。':e.status?e.message:'暂时无法获取审核记录，请刷新队列。','error')
+      if(!locked)notify(e.status?e.message:'暂时无法获取审核记录，请刷新队列。','error')
     }finally{
       main.inert=false
       main.removeAttribute('aria-busy')
@@ -90,6 +90,7 @@ export async function mountPage(page) {
   function progressMessage(item){
     if(!item||item.status==='resolved')return ''
     if(item.recoveryBlocked)return '这条记录需要恢复核验，暂不能处置。'
+    if(item.needsAnotherReviewer)return '原处理人不能复核自己的决定。请由另一位审核员登录并核对原举报。'
     return item.status==='reviewing'?'处置正在执行。仅当原内容已更新时，才可核对新版本并再次限制。':''
   }
   function reset(){
@@ -118,7 +119,7 @@ export async function mountPage(page) {
     $('metadata').textContent='编号 '+short(item.id)+' · '+time.format(new Date(item.createdAt))+' 提交'
     $('appeal').textContent=item.appealOf?'复核申请 · 原举报 '+short(item.appealOf):''
     const resolved=item.status==='resolved'
-    $('access').hidden=resolved||item.recoveryBlocked
+    $('access').hidden=resolved||item.recoveryBlocked||!!item.needsAnotherReviewer
     $('outcome').hidden=!resolved
     $('resultTitle').textContent=resolved?labels[item.decision]+' · 已反馈给举报人':''
     $('result').textContent=resolved?item.resolution||'没有附加说明。':''
@@ -150,7 +151,7 @@ export async function mountPage(page) {
       top.append(title)
       if(r.appealOf||r.recoveryBlocked){
         const tag=document.createElement('em')
-        tag.textContent=r.recoveryBlocked?'待核验':'复核'
+        tag.textContent=r.recoveryBlocked?'待核验':r.needsAnotherReviewer?'需换人复核':'复核'
         top.append(tag)
       }
       const info=document.createElement('small')
@@ -190,6 +191,7 @@ export async function mountPage(page) {
     $('decision').hidden=false
   }
   async function reveal(){
+    if(!current || current.needsAnotherReviewer)return
     const gen=generation
     const id=current.id
     $('reveal').textContent='正在核对…'
@@ -224,7 +226,7 @@ export async function mountPage(page) {
   }
   function review(event){
     event.preventDefault()
-    if(locked||busy||pending||!current||(!proof&&!missing))return
+    if(locked||busy||pending||!current||current.needsAnotherReviewer||(!proof&&!missing))return
     const choice=$('action').value
     const text=$('reply').value.trim()
     if(!text){detail('请填写给举报人的处理说明。');$('reply').focus();return}

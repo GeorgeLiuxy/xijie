@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import type { Pool, PoolClient } from "pg"
-import { ReportError, governanceEligible, reportId } from "./content-reports.js"
+import { ReportError, governanceEligible, needsAnotherReviewer, reportId } from "./content-reports.js"
 
 const invalid = () => new ReportError(400, "INVALID_ARGUMENT")
 const missing = () => new ReportError(404, "NOT_FOUND")
@@ -84,6 +84,9 @@ const statusSql = `CASE
  WHEN g.appeal_note IS NOT NULL AND g.appeal_decision IS NULL THEN 'appealed'
  WHEN g.expires_at <= statement_timestamp() THEN 'expired'
  ELSE 'active' END`
+const measureStatus = `${statusSql} AS status, g.expires_at <= statement_timestamp() AS deadline_passed`
+const issuer = `(SELECT e.actor FROM governance_events e
+  WHERE e.action_id=g.id AND e.operation='issue' AND e.version=1) AS issuer`
 const dto = (r: any, ops = false) => ({
   id: r.id,
   version: r.version,
@@ -94,14 +97,22 @@ const dto = (r: any, ops = false) => ({
   createdAt: r.created_at.toISOString(),
   expiresAt: r.expires_at?.toISOString() ?? null,
   status: r.status,
+  ...(r.status === "appealed" && r.deadline_passed ? { expiredWhilePending: true } : {}),
   appealNote: r.appeal_note,
   appealDecision: r.appeal_decision,
   resolutionReason: r.resolution_reason,
   canAppeal: r.status === "active" && r.appeal_note === null,
 })
+function staffDto(r: any, operator?: string) {
+  const row = dto(r, true)
+  if (r.appeal_note === null || !needsAnotherReviewer(r.issuer, operator)) return row
+  // Replayed commands return the current record. Keep the issuer's view
+  // consistent with the queue, even after another reviewer has decided.
+  return { ...row, appealNote: null, ...(r.status === "appealed" ? { needsAnotherReviewer: true } : {}) }
+}
 export async function exportGovernance(db: PoolClient, account: string) {
   const result = await db.query(
-    `SELECT g.*,${statusSql} AS status FROM governance_actions g WHERE account_id=$1 ORDER BY created_at,id`,
+    `SELECT g.*,${measureStatus} FROM governance_actions g WHERE account_id=$1 ORDER BY created_at,id`,
     [account],
   )
   return { governance: result.rows.map((r) => dto(r)) }
@@ -127,6 +138,7 @@ function command(
   key: string,
   payload: object,
 ): Command {
+  if (typeof actor !== "string" || !/^[a-zA-Z0-9_.-]{1,80}$/.test(actor)) throw invalid()
   return {
     actor,
     operation,
@@ -156,12 +168,12 @@ export class GovernanceStore {
       )
     ).rows[0]
   }
-  async list({ limit, status, cursor }: Page, account?: string) {
+  async list({ limit, status, cursor }: Page, account?: string, operator?: string) {
     const pending = status === "appealed",
       order = pending ? "ASC" : "DESC"
     const rows = (
       await this.pool.query(
-        `SELECT g.*,${statusSql} AS status FROM governance_actions g
+        `SELECT g.*,${measureStatus},${issuer} FROM governance_actions g
    JOIN accounts a ON a.id=g.account_id AND a.status='active'
    WHERE ($1::uuid IS NULL OR g.account_id=$1)
     AND ($2::text IS NULL OR (${statusSql})=$2 OR ($2='closed' AND (${statusSql}) IN ('released','overturned','expired')))
@@ -183,7 +195,7 @@ export class GovernanceStore {
     )
       throw new ReportError(409, "CURSOR_EXPIRED")
     return {
-      data: rows.slice(0, limit).map((r) => dto(r, !account)),
+      data: rows.slice(0, limit).map((r) => account ? dto(r) : staffDto(r, operator)),
       page: { nextCursor: rows.length > limit ? rows[limit - 1].id : null },
       ...(account ? { enforcement: await this.enforcement(account) } : {}),
     }
@@ -191,7 +203,7 @@ export class GovernanceStore {
   private async replay(db: Pool | PoolClient, c: Command) {
     const row = (
       await db.query(
-        `SELECT g.*,e.request_hash,${statusSql} AS status
+        `SELECT g.*,e.request_hash,${measureStatus},${issuer}
     FROM governance_events e JOIN governance_actions g ON g.id=e.action_id
     JOIN accounts a ON a.id=g.account_id AND a.status='active'
     WHERE e.actor=$1 AND e.operation=$2 AND e.command_id=$3`,
@@ -246,7 +258,7 @@ export class GovernanceStore {
         )
       }
       await db.query("COMMIT")
-      return dto(row, c.operation !== "appeal")
+      return c.operation === "appeal" ? dto(row) : staffDto(row, c.actor)
     } catch (e) {
       await db.query("ROLLBACK")
       throw e
@@ -303,7 +315,7 @@ export class GovernanceStore {
   async issue(operator: string, key: string, input: Issue) {
     const c = command(operator, "issue", key, input)
     const previous = await this.replay(this.pool, c)
-    if (previous) return dto(previous, true)
+    if (previous) return staffDto(previous, operator)
     // Only the internal evidence service supplies an upload owner. No database
     // locks span the network request. Rejected/invalidated decisions are final.
     const source =
@@ -326,7 +338,7 @@ export class GovernanceStore {
           `INSERT INTO governance_actions AS g
     (account_id,source_type,source_id,subject_type,subject_id,source_version,action,reason,expires_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $9::int>0 THEN statement_timestamp()+$9*interval '24 hours' END)
-    ON CONFLICT DO NOTHING RETURNING g.*,${statusSql} AS status`,
+    ON CONFLICT DO NOTHING RETURNING g.*,${measureStatus}`,
           [
             source.account,
             input.sourceType,
@@ -353,7 +365,7 @@ export class GovernanceStore {
           await db.query(
             `UPDATE governance_actions g SET appeal_note=$3,version=version+1
     WHERE id=$1 AND account_id=$2 AND appeal_note IS NULL AND NOT released
-     AND (expires_at IS NULL OR expires_at>statement_timestamp()) RETURNING g.*,${statusSql} AS status`,
+     AND (expires_at IS NULL OR expires_at>statement_timestamp()) RETURNING g.*,${measureStatus}`,
             [id, account, note],
           )
         ).rows[0]
@@ -393,7 +405,7 @@ export class GovernanceStore {
       async (db) => {
         const current = (
           await db.query(
-            `SELECT version,${statusSql} AS status FROM governance_actions g WHERE id=$1 AND account_id=$2 FOR UPDATE`,
+            `SELECT version,${measureStatus},${issuer} FROM governance_actions g WHERE id=$1 AND account_id=$2 FOR UPDATE OF g`,
             [id, account],
           )
         ).rows[0]
@@ -405,11 +417,13 @@ export class GovernanceStore {
           (input.decision === "release" ? "active" : "appealed")
         )
           throw new ReportError(409, "INVALID_TRANSITION")
+        if (current.status === "appealed" && needsAnotherReviewer(current.issuer, operator))
+          throw new ReportError(409, "INDEPENDENT_REVIEW_REQUIRED")
         return (
           await db.query(
             `UPDATE governance_actions g SET released=$2='release',
      appeal_decision=CASE WHEN $2='release' THEN appeal_decision ELSE $2 END,
-     resolution_reason=$3,version=version+1 WHERE id=$1 RETURNING g.*,${statusSql} AS status`,
+     resolution_reason=$3,version=version+1 WHERE id=$1 RETURNING g.*,${measureStatus},${issuer}`,
             [id, input.decision, input.reason],
           )
         ).rows[0]

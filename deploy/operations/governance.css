@@ -14,3 +14,4 @@
   #layout.creating {grid-template-columns:minmax(0,1fr)}
   #decision .choices {grid-template-columns:minmax(0,1fr)}
 }
+#queue button .handoff {display:block;color:#865614;font-weight:600}

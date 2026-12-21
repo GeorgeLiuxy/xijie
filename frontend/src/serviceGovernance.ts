@@ -9,6 +9,7 @@ export type Measure = {
   reason: string
   createdAt: string
   expiresAt: string | null
+  expiredWhilePending?: boolean
   appealNote: string | null
   appealDecision: "accept" | "reject" | null
   resolutionReason: string | null
@@ -52,6 +53,9 @@ function measure(v: any): Measure {
     ![null, "accept", "reject"].includes(v.appealDecision) ||
     (v.resolutionReason !== null && typeof v.resolutionReason !== "string") ||
     (v.appealNote !== null && typeof v.appealNote !== "string") ||
+    (v.expiredWhilePending !== undefined &&
+      (typeof v.expiredWhilePending !== "boolean" ||
+        (v.expiredWhilePending && (v.status !== "appealed" || v.expiresAt === null)))) ||
     typeof v.canAppeal !== "boolean" ||
     (v.canAppeal && (v.status !== "active" || v.appealNote !== null))
   )

@@ -36,6 +36,7 @@ export async function mountPage(page) {
     minute: "2-digit",
     hourCycle: "h23",
   })
+  const reference = id => "#" + id.slice(-8).toUpperCase()
   const date = (value) => time.format(new Date(value))
   const source =
     /^#(image|report)\/([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.exec(
@@ -164,12 +165,12 @@ export async function mountPage(page) {
     } else {
       $("metadata").textContent =
         "编号 " +
-        item.id.slice(0, 8) +
+        reference(item.id) +
         " · " +
         date(item.createdAt) +
         " 生效" +
         (item.expiresAt ? " · 原定 " + date(item.expiresAt) + " 结束" : "") +
-        "（北京时间）"
+        "（北京时间）" + (item.expiredWhilePending ? " · 本条限制已到期，申诉仍需答复。" : "")
       $("original").textContent = item.reason
       $("appealDetail").hidden = !item.appealNote
       $("appealNote").textContent = item.appealNote ?? ""
@@ -179,6 +180,10 @@ export async function mountPage(page) {
           ? "解除说明"
           : (labels[item.appealDecision] ?? "处理结果")
       $("resolution").textContent = item.resolutionReason ?? ""
+    }
+    if (!creating && item.needsAnotherReviewer) {
+      $("detailNotice").textContent = "原处理人不能复核自己的决定。请由另一位审核员登录并处理该申诉。"
+      return
     }
     const available = creating
       ? ["warning", "restrict", "suspend"]
@@ -224,11 +229,17 @@ export async function mountPage(page) {
         caption = document.createElement("small")
       title.textContent = labels[item.action] + " · " + labels[item.sourceType]
       caption.textContent =
-        item.id.slice(0, 8) +
+        reference(item.id) +
         " · " +
         date(item.createdAt) +
         (status === "closed" ? " · " + labels[item.status] : "")
       button.append(title, caption)
+      if (item.needsAnotherReviewer) {
+        const hint = document.createElement("small")
+        hint.className = "handoff"
+        hint.textContent = "需换人复核"
+        button.append(hint)
+      }
       button.onclick = () => {
         if (item.id === current?.id || !leave()) return
         notify("")
@@ -248,7 +259,7 @@ export async function mountPage(page) {
   }
   function review(event) {
     event.preventDefault()
-    if (busy || pending || locked || !session) return
+    if (busy || pending || locked || !session || current?.needsAnotherReviewer) return
     const decision = $("choice").value,
       reason = $("reply").value.trim()
     if (!reason || /\p{C}/u.test(reason.replace(/[\r\n\t]/g, ""))) {
