@@ -48,6 +48,17 @@ class Local(SimpleHTTPRequestHandler):
         super().do_GET()
 
 
+def clock_targets(page):
+    assert page.locator('.scenic-view .visit-times button').evaluate_all("""buttons=>{
+        const slider=document.querySelector('.scenic-view .visit-track input').getBoundingClientRect()
+        return buttons.length===5 && buttons.every(b=>{
+            const r=b.getBoundingClientRect(), x=r.left+r.width/2
+            return r.width>=44 && r.height>=44 && r.top>=slider.bottom && r.bottom<=innerHeight &&
+                [r.top+2, r.bottom-2].every(y=>b.contains(document.elementFromPoint(x,y)))
+        })
+    }""")
+
+
 def hit(page, selector):
     result = page.locator(selector).evaluate_all("""buttons => buttons.map(b=>{
         const r=b.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2
@@ -186,6 +197,7 @@ def test(browser, origin, locale, large=False, loss=False, offline=False, native
                 page.wait_for_timeout(390)
                 snapshot(f'scene{index+1}-{width}')
                 controls = hit(page, '.scenic-view .visit-header button, .scenic-view .visit-center')
+                clock_targets(page)
                 print(label, title, width, controls[-1])
                 reset.tap(timeout=2200)
             music = get('.scenic-music')
@@ -219,11 +231,17 @@ def test(browser, origin, locale, large=False, loss=False, offline=False, native
             # A direct tap focuses the canvas for panning. Keyboard activation
             # returns to the button that hid the controls.
             expect(quiet if large else get('.scenic-view .world-panorama')).to_be_focused()
-            if not index:
-                get('.scenic-view .visit-times button').first.tap()
-                expect(get('.scenic-view time')).to_have_text('00:00')
+            # Check each draft independently. A different image crop can make
+            # controls illegible even when a previous scene worked at night.
+            for preset, clock, suffix in [(3,'18:00','dusk'), (0,'00:00','midnight')]:
+                get('.scenic-view .visit-times button').nth(preset).tap(position={'x':22,'y':41})
+                expect(get('.scenic-view time')).to_have_text(clock)
+                expect(get('.scenic-view input[type=range]')).to_have_attribute(
+                    'aria-valuetext', clock+' '+(('黄昏' if zh else 'Dusk') if preset else ('深夜' if zh else 'Late night')))
                 page.wait_for_timeout(500)
-                snapshot('midnight')
+                hit(page, '.scenic-view .visit-header button, .scenic-view .visit-center, .scenic-view .visit-times button')
+                snapshot(suffix if not index else f'{suffix}{index+1}')
+            if not index:
                 music.tap()
                 expect(music).to_have_attribute('aria-pressed','true')
                 track = get('.scenic-view audio').element_handle()

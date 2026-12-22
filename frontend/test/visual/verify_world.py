@@ -56,30 +56,39 @@ def verify(page, origin):
     track = get(".visit-track input").bounding_box()
     for stop in get(".visit-times button").all():
         rect = stop.bounding_box()
-        assert rect["width"] >= 44 and rect["y"] >= track["y"] + track["height"]
+        assert rect["width"] >= 44 and rect["height"] >= 44 and rect["y"] >= track["y"] + track["height"]
     expect(get(".visit-near-actions")).to_have_count(0)
     # Wait for the arrival transition, then check geometry independently of the
     # image tolerances used for moving lamp light, water and text rasterization.
     page.wait_for_timeout(1250)
     for selector, expected in {
         ".visit-header": (22, 24, 346, 44),
-        ".visit-pin": (232.5, 539.8, 123, 44),
+        # The two shortcuts already in 1afd3a8 reserve the strip below the pin.
+        ".visit-pin": (232.5, 517.4, 123, 44),
         ".visit-center": (328, 636, 40, 40),
         ".visit-clock": (18, 709, 354, 112),
     }.items():
         rect = get(selector).bounding_box()
         actual = [rect[k] for k in ("x", "y", "width", "height")]
         assert max(abs(a-b) for a,b in zip(actual, expected)) <= 3, (selector, actual)
+    shortcuts = get(".visit-shortcuts")
+    expect(shortcuts.locator("button")).to_have_count(2)
+    assert pin.bounding_box()["y"] + pin.bounding_box()["height"] + 8 <= shortcuts.bounding_box()["y"]
     image = Image.open(io.BytesIO(page.screenshot())).convert("RGB")
     reference = Image.open(Path(__file__).with_name("cabin-v2.png")).convert("RGB")
     assert image.size == reference.size
     diff = ImageChops.difference(image, reference)
-    for label, box, limit in [
-        ("camera", (0, 85, 390, 530), 6),
-        ("caption", (0, 530, 390, 709), 8),
-        ("clock", (0, 709, 390, 844), 5),
+    # Preserve the original panorama and clock checks. The older reference
+    # predates the two shortcuts. Compare the caption against an independent
+    # preview build of 1afd3a8, captured before the touch target changes.
+    with_shortcuts = Image.open(Path(__file__).with_name("cabin-shortcuts.png")).convert("RGB")
+    caption_diff = ImageChops.difference(image, with_shortcuts)
+    for label, region, box, limit in [
+        ("camera", diff, (0, 85, 390, 530), 6),
+        ("caption", caption_diff, (0, 530, 390, 709), 8),
+        ("clock", diff, (0, 709, 390, 844), 5),
     ]:
-        error = max(ImageStat.Stat(diff.crop(box)).mean)
+        error = max(ImageStat.Stat(region.crop(box)).mean)
         print(f"{label} maximum channel MAE {error:.2f} / 255")
         assert error < limit, (label, error)
     get(".visit-header .visit-icon").last.tap()

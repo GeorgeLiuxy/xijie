@@ -119,8 +119,14 @@
 .visit-track input::-moz-range-thumb { width:20px;height:25px;border:none }
 .visit-track:focus-within .visit-clock-thumb { outline:2px solid #fff7;outline-offset:5px }
 /* Keep the three touch regions separate, including the transparent range input. */
-.visit-times { justify-content:space-between;margin:-3px -22px -11px }
-.visit-times button { width:44px;height:33px;padding-bottom:5px;opacity:.88;border-radius:16px }
+/* Add room below the sun/moon icons, never over the slider. Only borrow
+   space from the lower gutter outside the system gesture area. */
+.visit-times {
+  --clock-tail:clamp(0px,calc(var(--pano-safe,23px) - var(--pano-bottom,0px)),11px);
+  justify-content:space-between;
+  margin:-3px -22px calc(-11px - var(--clock-tail));
+}
+.visit-times button { width:44px;height:44px;padding-bottom:16px;opacity:.88;border-radius:16px }
 .visit-times button:hover { background-color:#fff1 }
 .visit-times button:active { transform:scale(1.2) }
 .visit-clock-notice {
@@ -151,6 +157,7 @@
 }
 @container (max-height:680px) {
   .visit-clock { bottom:var(--pano-safe,max(12px,env(safe-area-inset-bottom)));padding-top:7px;padding-bottom:6px }
+  .visit-times { margin-bottom:calc(-6px - var(--clock-tail)) }
 }
 @container (orientation:landscape) and (max-height:540px) {
   .visit-clock { width:max(42%,min(260px,calc(100% - 32px)));left:auto;right:16px;transform:none;padding-inline:18px }
