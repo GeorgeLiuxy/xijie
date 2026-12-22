@@ -17,7 +17,9 @@ async function load(path, dependencies = {}) {
 }
 const catalog = await load('gifts/catalog.ts')
 const { createGiftEffects } = await load('post/cinematic/giftEffects.ts', { three: THREE, '../../gifts/catalog': catalog })
-const gifts = ['paper-crane', 'family-letter', 'postcard', 'star-lamp', 'blessing-river-lantern', 'path-lamp', 'beacon', 'hearth']
+const gifts = catalog.giftCatalog
+  .filter(item => item.available && item.audience.includes('person') && !['fuel', 'build'].includes(item.effect))
+  .map(item => item.id)
 
 function bounds(object) {
   const volume = new THREE.Box3().setFromObject(object, true)
@@ -27,7 +29,8 @@ function bounds(object) {
   return volume
 }
 
-test('paper gifts and lights have distinct solid geometry, with normals and a footprint', () => {
+test('all the direct gifts for a person have distinct solid geometry, with normals and a footprint', () => {
+  assert.equal(gifts.length, 21)
   const designs = new Set()
   for (const giftId of gifts) {
     const object = createGiftEffects([{ giftId, quantity: 1 }])

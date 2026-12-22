@@ -7,7 +7,7 @@ import {
   FlowerIcon, ForkKnifeIcon, FrameCornersIcon, GiftIcon as PresentIcon,
   HammerIcon, HouseSimpleIcon, ImagesIcon, LampIcon, MagicWandIcon,
   MusicNotesIcon, NotePencilIcon, PackageIcon, PawPrintIcon, PlanetIcon,
-  PlantIcon, RainbowIcon, RocketLaunchIcon, SparkleIcon, SquareIcon,
+  PlantIcon, RainbowIcon, SparkleIcon, SquareIcon,
   StackIcon, StampIcon, SunHorizonIcon, SunIcon, TagIcon, TentIcon,
   TicketIcon, TreeIcon, UmbrellaIcon, WavesIcon, WaveformIcon,
 } from '@phosphor-icons/react'
@@ -18,6 +18,7 @@ import crane from './art/paper-crane.webp'
 import postcard from './art/postcard.webp'
 import letter from './art/family-letter.webp'
 import { GiftLight, isLight } from './GiftLight'
+import { GiftIllustration, isIllustrated } from './GiftIllustration'
 
 const illustrations = new Map([
   ['paper-crane', crane], ['postcard', postcard], ['family-letter', letter], ['ball', ball], ['cloth', cloth],
@@ -39,7 +40,7 @@ const glyphs: Record<string, Icon> = {
   sunset: SunHorizonIcon, music: MusicNotesIcon, tent: TentIcon,
   'notebook-pen': NotePencilIcon, 'wand-sparkles': MagicWandIcon,
   'battery-charging': BatteryChargingIcon, package: PackageIcon,
-  ticket: TicketIcon, 'radio-tower': BroadcastIcon, ship: RocketLaunchIcon,
+  ticket: TicketIcon, 'radio-tower': BroadcastIcon, ship: TicketIcon,
   construction: HammerIcon,
 }
 
@@ -51,6 +52,7 @@ export function GiftIcon({ id, className = '', ...props }: { id: string; classNa
       decoding="async" onError={() => setMissing(src)} />
   }
   if (isLight(id)) return <GiftLight id={id} className={'gift-icon gift-icon-light ' + className} />
+  if (isIllustrated(id)) return <GiftIllustration id={id} className={'gift-icon gift-icon-photo gift-icon-illustration ' + className} />
   const definition = getGift(id)
   const Glyph = definition ? glyphs[definition.icon] ?? PresentIcon : PackageIcon
   return <Glyph className={'gift-icon ' + className} weight="duotone" aria-hidden="true" {...props} />

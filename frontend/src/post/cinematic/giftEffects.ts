@@ -45,6 +45,15 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     stripe: new THREE.MeshPhysicalMaterial({ color: 0xddd6bd, roughness: .94, sheen: .55, bumpMap: fabricGrain, bumpScale: .005, side: THREE.DoubleSide }),
     green: new THREE.MeshStandardMaterial({ color: 0x465c35, roughness: .83, side: THREE.DoubleSide }),
     leaf: new THREE.MeshStandardMaterial({ color: 0x6b7b48, roughness: .79, side: THREE.DoubleSide }),
+    teal: new THREE.MeshStandardMaterial({color:0x368b83,roughness:.77,side:THREE.DoubleSide,bumpMap:fabricGrain,bumpScale:.006}),
+    ivory: new THREE.MeshStandardMaterial({color:0xf6d495,roughness:.8,side:THREE.DoubleSide,bumpMap:fabricGrain,bumpScale:.004}),
+    indigo: new THREE.MeshStandardMaterial({color:0x514d95,roughness:.84,side:THREE.DoubleSide}),
+    oak: new THREE.MeshStandardMaterial({color:0xca7944,roughness:.78,bumpMap:woodGrain,bumpScale:.009}),
+    glaze: new THREE.MeshPhysicalMaterial({color:0x5aae96,roughness:.32,clearcoat:.56,side:THREE.DoubleSide}),
+    berry: new THREE.MeshStandardMaterial({color:0xea685e,roughness:.73,side:THREE.DoubleSide,bumpMap:fabricGrain,bumpScale:.005}),
+    amber: new THREE.MeshStandardMaterial({color:0xf6a92c,roughness:.55,metalness:.18}),
+    flame: new THREE.MeshStandardMaterial({color:0xf5782c,emissive:0xed3d12,emissiveIntensity:1.27}),
+    vinyl: new THREE.MeshStandardMaterial({color:0x22233b,roughness:.26,metalness:.42}),
     ceramic: new THREE.MeshPhysicalMaterial({ color: 0xbca98c, roughness: .4, clearcoat: .3 }),
     soil: new THREE.MeshStandardMaterial({ color: 0x443b2d, roughness: 1 }),
     petal: new THREE.MeshStandardMaterial({ color: 0xcfae9f, roughness: .72, side: THREE.DoubleSide }),
@@ -85,6 +94,96 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     return object
   }
 
+  const v = (x: number, y: number, z: number) => new THREE.Vector3(x,y,z)
+  function tube(group: THREE.Group, material: Material, width: number, ...points: THREE.Vector3[]) {
+    return mesh(group, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 28, width, 7), material)
+  }
+  function medallion(group: THREE.Group, radius: number, depth: number, material: Material, x: number, y: number, z: number) {
+    const piece = mesh(group, new THREE.CylinderGeometry(radius, radius, depth, 36), material, x, y, z)
+    piece.rotation.x = Math.PI/2
+    return piece
+  }
+  function inlay(group: THREE.Group, radius: number, points: number, material: Material, x: number, y: number, z: number) {
+    const shape = new THREE.Shape()
+    for (let i=0;i<points*2;i++) {
+      const a=i*Math.PI/points, r=i%2 ? radius*.34 : radius
+      if (!i) shape.moveTo(0,r)
+      else shape.lineTo(r*Math.sin(a),r*Math.cos(a))
+    }
+    shape.closePath()
+    return mesh(group,new THREE.ExtrudeGeometry(shape,{depth:.004,bevelEnabled:false}),material,x,y,z)
+  }
+  function panel(group: THREE.Group, w: number, h: number, d: number, material: Material, x: number, y: number, z: number, r=.018) {
+    const a=w/2, b=h/2
+    const shape=new THREE.Shape()
+    shape.moveTo(-a+r,-b)
+    shape.lineTo(a-r,-b);shape.quadraticCurveTo(a,-b,a,-b+r)
+    shape.lineTo(a,b-r);shape.quadraticCurveTo(a,b,a-r,b)
+    shape.lineTo(-a+r,b);shape.quadraticCurveTo(-a,b,-a,b-r)
+    shape.lineTo(-a,-b+r);shape.quadraticCurveTo(-a,-b,-a+r,-b)
+    const piece=new THREE.ExtrudeGeometry(shape,{depth:d,bevelSize:.002,bevelThickness:.002,bevelSegments:2,curveSegments:4})
+    return mesh(group,piece,material,x,y,z-d/2)
+  }
+
+  function wish(group: THREE.Group) {
+    const {paper,indigo,bronze,red,glow}=materials
+    panel(group,.31,.57,.012,paper,0,.4,0)
+    panel(group,.263,.522,.004,indigo,0,.4,.01)
+    inlay(group,.102,4,glow,0,.424,.015).scale.y=1.28
+    inlay(group,.031,4,bronze,.072,.543,.015)
+    inlay(group,.025,4,bronze,-.083,.327,.015)
+    medallion(group,.027,.01,bronze,0,.617,.015)
+    medallion(group,.012,.012,materials.dark,0,.617,.018)
+    tube(group,red,.009,v(0,.617,.028),v(-.054,.708,.033),v(-.039,.763,.006),v(.022,.772,-.011),v(.057,.741,-.032),v(.046,.696,-.031),v(0,.617,-.018))
+    tube(group,bronze,.006,v(-.105,.215,.018),v(-.052,.256,.018),v(.03,.205,.018),v(.099,.25,.018))
+    ellipsoid(group,bronze,[0,.115,.01],[.03,.036,.022])
+    for(let i=-2;i<=2;i++)rod(group,v(0,.115,.01),v(i*.019,.01,0),.007,red)
+    group.rotation.z=-.11
+  }
+
+  function postmark(group: THREE.Group) {
+    const {wood,bronze,paper,red,dark,coral}=materials
+    // A real turned handle, with a small stamped envelope resting at its foot.
+    const profile=[[0,.12],[.15,.12],[.15,.159],[.064,.18],[.056,.255],[.084,.3],
+      [.104,.345],[.103,.384],[.091,.414],[.065,.435],[0,.439]].map(([r,h])=>new THREE.Vector2(r,h))
+    mesh(group,new THREE.LatheGeometry(profile,28),wood,-.093,0,-.005)
+    mesh(group,new THREE.CylinderGeometry(.153,.146,.041,32),dark,-.093,.103,-.005)
+    mesh(group,new THREE.CylinderGeometry(.145,.142,.025,32),red,-.093,.072,-.005)
+    for(const [r,y] of [[.147,.158],[.064,.196],[.065,.265]])ring(group,r,.008,bronze,y).position.x=-.093
+    const card=new THREE.Group()
+    group.add(card)
+    panel(card,.27,.168,.01,paper,0,.085,0,.008)
+    rod(card,v(-.129,.164,.01),v(0,.065,.01),.004,materials.paperEdge)
+    rod(card,v(0,.065,.01),v(.129,.164,.01),.004,materials.paperEdge)
+    mesh(card,new THREE.TorusGeometry(.053,.006,6,26),red,.056,.072,.014)
+    inlay(card,.039,5,coral,.056,.072,.015)
+    for (const y of [.035,.055]) box(card,.118,.006,.003,red,-.058,y,.012)
+    card.position.set(.082,.007,.163)
+    card.rotation.set(-.22,.09,.05)
+    // Place the stamp on the same surface as the envelope.
+    for(const part of group.children) if(part!==card)part.position.y-=.059
+  }
+
+  function satchel(group: THREE.Group) {
+    const {teal,paper,bronze,wood,oak,dark,ivory}=materials
+    tube(group,wood,.022,v(-.138,.37,0),v(-.135,.48,0),v(-.072,.566,0),v(.072,.566,0),v(.135,.48,0),v(.138,.37,0))
+    panel(group,.57,.384,.173,teal,0,.20,0,.057)
+    panel(group,.505,.306,.026,ivory,0,.198,.091,.048)
+    panel(group,.563,.224,.029,teal,0,.281,.124,.048)
+    for(const side of [-1,1]){
+      const x=.224*side
+      medallion(group,.013,.009,bronze,x,.34,.149)
+      rod(group,v(side*.03,.19,.144),v(x,.19,.144),.004,paper)
+    }
+    panel(group,.091,.304,.015,wood,0,.232,.152,.023)
+    panel(group,.124,.108,.014,bronze,0,.187,.172,.013)
+    panel(group,.091,.075,.009,dark,0,.187,.185,.008)
+    panel(group,.066,.065,.011,oak,0,.178,.193,.009)
+    box(group,.012,.055,.012,bronze,0,.211,.202)
+    panel(group,.114,.082,.006,paper,-.153,.206,.155,.006)
+    for (const side of [-1,1]) rod(group,v(-.153+side*.05,.241,.162),v(-.153,.196,.162),.004,wood)
+  }
+
   function ball(group: THREE.Group) {
     mesh(group, new THREE.SphereGeometry(.25, 28, 20), materials.red, 0, .25, 0)
     const points = Array.from({ length: 65 }, (_, index) => {
@@ -98,7 +197,91 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     valve.rotation.z = .2
   }
 
+  function cushion(group: THREE.Group) {
+    const {teal,ivory,amber}=materials
+    // Both pieces of fabric meet on the same sewn edge. A depression around
+    // the centre button pulls the stuffed faces inwards.
+    function surface(u: number,l: number,sign: number) {
+      const edge=Math.max(0,(1-u*u)*(1-l*l))
+      const button=Math.exp(-(u*u+l*l)*23)
+      const z=(.137-.079*button)*Math.sqrt(edge)
+      return v(u*(.29+.033*l*l),l*(.227+.026*u*u),sign*z)
+    }
+    for (const side of [-1,1]) {
+      const face = new THREE.PlaneGeometry(2,2,28,26)
+      const vertices=face.attributes.position
+      for (let i=0;i<vertices.count;i++){
+        const p=surface(vertices.getX(i)*side,vertices.getY(i),side)
+        vertices.setXYZ(i,p.x,p.y,p.z)
+      }
+      face.computeVertexNormals()
+      mesh(group,face,teal)
+      medallion(group,.037,.022,amber,0,0,side*.073)
+      for (const d of [-1,1]) ellipsoid(group,materials.dark,[d*.013,0,side*.085],[.004,.004,.002])
+    }
+    // Stitch through the padded front and back in a single draw call.
+    const thread: number[] = []
+    for (const sign of [-1,1]) for (const edge of [-1,1]) {
+      for (const horizontal of [true,false]) for (let i = 0; i < 11; i++) {
+        const start = -.83 + i * .153
+        const point = (u: number, w: number) => {
+          const p = horizontal ? surface(u,w*edge,sign) : surface(w*edge,u,sign)
+          p.z += sign * .003
+          return p.toArray()
+        }
+        const a = point(start,.82), b = point(start+.091,.82)
+        const c = point(start+.091,.86), d = point(start,.86)
+        thread.push(...a,...b,...c,...c,...d,...a)
+      }
+    }
+    const stitches = new THREE.BufferGeometry()
+    stitches.setAttribute('position',new THREE.Float32BufferAttribute(thread,3))
+    stitches.computeVertexNormals()
+    mesh(group,stitches,ivory)
+    const seam:THREE.Vector3[]=[]
+    for(const [x,y] of [[1,1],[-1,1],[-1,-1],[1,-1]]) {
+      for(let i=0;i<12;i++) {
+        seam.push(x===y ? surface(x*(1-i/6),y,1) : surface(x,y*(1-i/6),1))
+      }
+      const corner=surface(x,y,1)
+      ellipsoid(group,amber,corner.toArray(),[.014,.014,.014])
+      rod(group,corner,v(x*.35,y*.28,0),.008,materials.oak)
+    }
+    mesh(group,new THREE.TubeGeometry(new THREE.CatmullRomCurve3(seam,true),80,.009,6,true),ivory)
+    group.rotation.set(-.33,-.08,.135)
+  }
+
+  function umbrella(group: THREE.Group) {
+    const { bronze, berry, ivory, wood }=materials
+    rod(group,v(0,.102,0),v(0,.8,0),.012,bronze)
+    tube(group,wood,.02,v(0,.2,0),v(0,.092,0),v(-.035,.032,0),v(-.086,.024,0),v(-.131,.06,0),v(-.14,.112,0))
+    ellipsoid(group,bronze,[-.14,.112,0],[.021,.024,.021])
+    for (let rib=0;rib<8;rib++) {
+      // Bow the fabric out between each pair of curved, load-bearing ribs.
+      const point=(u:number,t:number)=>{
+        const a=(rib+u)*Math.PI/4
+        const r=.395*Math.sin(t*1.48)
+        const h=.762-.249*(1-Math.cos(t*1.48))+.037*Math.sin(Math.PI*u)*t*t
+        return v(r*Math.cos(a),h,r*Math.sin(a))
+      }
+      const web=new THREE.PlaneGeometry(1,1,8,12)
+      const pos=web.attributes.position
+      for(let i=0;i<pos.count;i++){
+        const p=point(pos.getX(i)+.5,.5-pos.getY(i))
+        pos.setXYZ(i,p.x,p.y,p.z)
+      }
+      web.computeVertexNormals()
+      mesh(group,web,rib%2 ? berry : ivory)
+      tube(group,bronze,.004,...[0,.23,.46,.69,.92,1].map(t=>point(0,t)))
+      rod(group,v(0,.445,0),point(0,.46),.004,bronze)
+      ellipsoid(group,wood,point(0,1).toArray(),[.013,.018,.013])
+    }
+    ellipsoid(group,wood,[0,.8,0],[.016,.026,.016])
+    group.rotation.set(.06,-.08,-.19)
+  }
+
   function cloth(group: THREE.Group, giftId: string) {
+    if (giftId === 'cushion') { cushion(group); return }
     const width = giftId === 'camera-strap' ? .26 : .76
     const depth = .61
     const heightAt = (x: number, z: number) => .07 + Math.sin(x * 11 + z * 2) * .024 + Math.sin(z * 16) * .015 + .045 * Math.exp(-((x + .2) ** 2) * 48)
@@ -133,7 +316,8 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
 
   function flowers(group: THREE.Group) {
     const profile = [[.075, 0], [.11, .025], [.135, .13], [.095, .27], [.09, .3]].map(([radius, y]) => new THREE.Vector2(radius, y))
-    mesh(group, new THREE.LatheGeometry(profile, 20), materials.ceramic)
+    mesh(group, new THREE.LatheGeometry(profile, 24), materials.glaze)
+    ring(group,.125,.006,materials.ivory,.158)
     ring(group, .09, .008, materials.bronze, .3)
     for (let flower = 0; flower < 3; flower++) {
       const angle = flower * Math.PI * 2 / 3
@@ -145,11 +329,11 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       }
       const blossom = new THREE.Group()
       blossom.position.copy(head)
-      blossom.rotation.set(.14 * flower, 0, .13 * (flower - 1))
+      blossom.rotation.set(.82 + .18 * flower, .28 * (flower - 1), .23 * (flower - 1))
       group.add(blossom)
       for (let petal = 0; petal < 7; petal++) {
         const direction = petal / 7 * Math.PI * 2
-        const petalMesh = ellipsoid(blossom, flower === 1 ? materials.petalLight : materials.petal, [Math.cos(direction) * .064, .006, Math.sin(direction) * .064], [.07, .022, .043])
+        const petalMesh = ellipsoid(blossom, flower === 1 ? materials.petalLight : materials.berry, [Math.cos(direction) * .064, .006, Math.sin(direction) * .064], [.07, .022, .043])
         petalMesh.rotation.y = -direction
         petalMesh.rotation.z = Math.cos(direction) * -.2
       }
@@ -242,12 +426,50 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       return
     }
     if (giftId === 'hearth') {
-      box(group,.52,.06,.25,materials.wood,0,.03)
-      box(group,.44,.31,.04,dark,0,.21,-.085)
-      for (const x of [-.187,.187]) box(group,.067,.3,.18,materials.ceramic,x,.21)
-      box(group,.5,.054,.235,materials.wood,0,.382)
-      for (const x of [-.075,0,.075]) ellipsoid(group,glow,[x,.165,.02],[.037,x ? .062 : .11,.03]).rotation.z = x * 4
-      for (const y of [.09,.133]) box(group,.235,.039,.042,materials.wood,0,y,.06).rotation.z = y > .1 ? .15 : -.15
+      const { oak, wood, ivory, glaze, flame } = materials
+      panel(group,.54,.052,.265,dark,0,.028,0,.009)
+      panel(group,.53,.065,.245,oak,0,.423,0,.011)
+      box(group,.44,.344,.024,dark,0,.224,-.086)
+      // Brick lintel with a real opening extending all the way back to the flue.
+      const lintel = new THREE.Shape()
+      lintel.moveTo(-.223,.052)
+      lintel.lineTo(-.223,.392)
+      lintel.lineTo(.223,.392)
+      lintel.lineTo(.223,.052)
+      lintel.lineTo(.149,.052)
+      lintel.lineTo(.149,.197)
+      lintel.absarc(0,.197,.149,0,Math.PI,false)
+      lintel.lineTo(-.149,.052)
+      lintel.closePath()
+      mesh(group,new THREE.ExtrudeGeometry(lintel,{depth:.17,bevelEnabled:false}),wood,0,0,-.079)
+      mesh(group,new THREE.TorusGeometry(.154,.01,8,32,Math.PI),ivory,0,.197,.093)
+      for (const s of [-1,1]) {
+        box(group,.019,.147,.014,ivory,s*.154,.125,.094)
+        for (let row=0; row<4; row++) {
+          const width = row === 3 ? .094 : .061
+          box(group,width,.059,.014,oak,s*(.227-width/2),.089+row*.068,.093)
+        }
+      }
+      for (const x of [-.169,-.056,.056,.169]) box(group,.107,.035,.014,oak,x,.371,.093)
+      // Curved tips share a root behind two crossed logs. The smaller,
+      // hotter centre sits on the fire facing the room.
+      const fire = new THREE.Shape()
+      fire.moveTo(-.071,0)
+      fire.bezierCurveTo(-.121,.048,-.081,.091,-.057,.119)
+      fire.quadraticCurveTo(-.055,.074,-.034,.085)
+      fire.bezierCurveTo(-.007,.108,.016,.155,.003,.19)
+      fire.bezierCurveTo(.072,.157,.067,.092,.055,.062)
+      fire.quadraticCurveTo(.09,.086,.087,.119)
+      fire.quadraticCurveTo(.129,.045,.062,0)
+      fire.closePath()
+      const fireShape = new THREE.ExtrudeGeometry(fire,{depth:.029,bevelThickness:.006,bevelSize:.005,bevelSegments:2,curveSegments:8})
+      mesh(group,fireShape,flame,0,.094,-.018)
+      mesh(group,fireShape,glow,.009,.093,.019).scale.set(.53,.62,.5)
+      rod(group,v(-.119,.076,.042),v(.107,.114,.071),.021,wood)
+      rod(group,v(-.109,.117,.073),v(.115,.076,.09),.021,oak)
+      mesh(group,new THREE.CylinderGeometry(.04,.034,.073,18),glaze,.123,.492,.009)
+      mesh(group,new THREE.CircleGeometry(.032,18),wood,.123,.529,.009).rotation.x=-Math.PI/2
+      mesh(group,new THREE.TorusGeometry(.021,.006,7,16),glaze,.164,.495,.009)
       return
     }
     drum(.08, .126, .05, dark, .025)
@@ -272,8 +494,85 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     group.rotation.x = -.12
   }
 
+  function filmRoll(group: THREE.Group) {
+    const {vinyl,amber,coral,bronze,paper,blue,indigo}=materials
+    const x=-.122
+    mesh(group,new THREE.CylinderGeometry(.145,.145,.443,32),vinyl,x,.239)
+    mesh(group,new THREE.CylinderGeometry(.148,.148,.315,32),amber,x,.237)
+    mesh(group,new THREE.CylinderGeometry(.15,.15,.041,32),coral,x,.123)
+    for(const h of [.03,.451]){
+      mesh(group,new THREE.CylinderGeometry(.158,.158,.048,32),vinyl,x,h)
+      ring(group,.155,.004,bronze,h).position.x=x
+    }
+    mesh(group,new THREE.CylinderGeometry(.068,.068,.051,24),materials.dark,x,.49)
+    ring(group,.062,.008,paper,.515).position.x=x
+    medallion(group,.069,.012,paper,x,.263,.15)
+    inlay(group,.051,4,bronze,x,.263,.159)
+    // A short curving strip of film, no photographs or personal metadata.
+    const path=(u:number)=>v(x+.116+.36*u,.206,.073+.07*Math.sin(u*4.35))
+    for(let i=0;i<4;i++) {
+      const a=path(i/4), b=path((i+1)/4)
+      const strip=new THREE.Group()
+      strip.position.copy(a).lerp(b,.5)
+      strip.rotation.y=Math.atan2(a.z-b.z,b.x-a.x)
+      group.add(strip)
+      const w=a.distanceTo(b)
+      box(strip,w+.004,.234,.013,vinyl)
+      box(strip,w-.01,.145,.016,i%2 ? indigo : blue)
+      for(const side of [-1,1])for(const px of [-w*.25,w*.25]) {
+        box(strip,.019,.012,.015,paper,px,side*.091)
+      }
+    }
+  }
+
+  function nameplate(group: THREE.Group) {
+    const {oak,bronze,ivory,paper,dark}=materials
+    for(const side of [-1,1]) {
+      rod(group,v(side*.23,.285,0),v(0,.458,0),.01,bronze)
+    }
+    medallion(group,.033,.026,bronze,0,.46,0)
+    panel(group,.65,.35,.065,oak,0,.18,0,.054)
+    panel(group,.6,.308,.016,bronze,0,.19,.044,.04)
+    panel(group,.57,.282,.012,dark,0,.19,.062,.034)
+    for(const side of [-1,1]) {
+      medallion(group,.014,.01,bronze,.242*side,.28,.076)
+      rod(group,v(-.125+side*.096,.184,.078),v(-.125,.27,.078),.013,ivory)
+      box(group,.016,.079,.014,ivory,-.125+side*.07,.153,.078)
+    }
+    box(group,.156,.014,.02,ivory,-.125,.11,.078)
+    box(group,.034,.064,.02,bronze,-.125,.14,.078)
+    box(group,.19,.018,.014,paper,.123,.207,.076)
+    box(group,.116,.013,.014,paper,.086,.164,.076)
+  }
+
+  function records(group: THREE.Group) {
+    const {oak,wood,bronze,berry,vinyl,amber,dark,indigo}=materials
+    for (const side of [-1,1]) {
+      box(group,.032,.256,.28,wood,side*.272,.128)
+      for(let row=0;row<3;row++)box(group,.532,.073,.028,oak,0,.04+.084*row,.127*side)
+    }
+    box(group,.55,.024,.255,wood,0,.012)
+    panel(group,.159,.062,.01,bronze,0,.15,.149,.01)
+    box(group,.11,.017,.008,wood,0,.15,.159)
+    const sleeve=panel(group,.374,.383,.039,berry,-.063,.274,-.057,.011)
+    sleeve.rotation.z=.129
+    panel(group,.373,.394,.024,indigo,.019,.249,-.097,.01)
+    const disc=new THREE.Group()
+    group.add(disc)
+    disc.position.set(.035,.355,.041)
+    disc.rotation.x=-.109
+    medallion(disc,.214,.025,vinyl,0,0,0)
+    for(const sign of [-1,1]) {
+      for (let i=0;i<5;i++)mesh(disc,new THREE.TorusGeometry(.105+i*.023,.0026,5,44),dark,0,0,sign*.013)
+      medallion(disc,.084,.004,amber,0,0,sign*.015)
+      medallion(disc,.014,.004,vinyl,0,0,sign*.019)
+    }
+  }
+
   function frame(group: THREE.Group, giftId: string) {
-    const width = .52, height = giftId === 'nameplate' ? .25 : .45
+    if (giftId === 'nameplate') { nameplate(group); return }
+    if (giftId === 'film-roll') { filmRoll(group); return }
+    const width = .52, height = .45
     box(group, width, height, .045, materials.dark, 0, height / 2 + .055, 0)
     box(group, width - .055, height - .055, .01, materials.paper, 0, height / 2 + .055, .028)
     for (const side of [-1, 1]) {
@@ -289,15 +588,19 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
 
   function furniture(group: THREE.Group, giftId: string) {
     if (giftId === 'station-clock') {
-      mesh(group, new THREE.CylinderGeometry(.045, .07, .46, 12), materials.dark, 0, .25, 0)
+      mesh(group, new THREE.CylinderGeometry(.045, .07, .39, 12), materials.dark, 0, .215, -.009)
       box(group, .25, .04, .19, materials.dark, 0, .02, 0)
       const dial = mesh(group, new THREE.CylinderGeometry(.19, .19, .045, 28), materials.bronze, 0, .59, 0)
       dial.rotation.x = Math.PI / 2
       const face = mesh(group, new THREE.CircleGeometry(.167, 28), materials.paper, 0, .59, .024)
       face.rotation.z = 0
-      box(group, .007, .12, .004, materials.dark, 0, .635, .028)
-      const hand = box(group, .09, .007, .004, materials.dark, .032, .586, .029)
-      hand.rotation.z = -.35
+      rod(group,v(0,.59,.034),v(-.073,.649,.034),.01,materials.dark)
+      rod(group,v(0,.59,.036),v(.096,.679,.036),.008,materials.dark)
+      rod(group,v(0,.59,.041),v(.046,.47,.041),.004,materials.red)
+      medallion(group,.017,.014,materials.red,0,.59,.048)
+      mesh(group,new THREE.TorusGeometry(.181,.012,8,40),materials.dark,0,.59,.018)
+      ring(group,.066,.008,materials.bronze,.123).position.z=-.009
+      ring(group,.048,.006,materials.bronze,.375).position.z=-.009
       for (let mark = 0; mark < 12; mark++) {
         const angle = mark / 12 * Math.PI * 2
         const tick = box(group, .007, .018, .003, materials.ink, Math.sin(angle) * .143, .59 + Math.cos(angle) * .143, .027)
@@ -305,16 +608,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       }
       return
     }
-    if (giftId === 'umbrella') {
-      rod(group, new THREE.Vector3(0, .025, 0), new THREE.Vector3(0, .63, 0), .012, materials.bronze)
-      const canopy = mesh(group, new THREE.SphereGeometry(.35, 24, 10, 0, Math.PI * 2, 0, Math.PI / 2), materials.cotton, 0, .54, 0)
-      canopy.scale.y = .42
-      for (let rib = 0; rib < 8; rib++) {
-        const angle = rib / 8 * Math.PI * 2
-        rod(group, new THREE.Vector3(0, .676, 0), new THREE.Vector3(Math.cos(angle) * .35, .54, Math.sin(angle) * .35), .003, materials.bronze)
-      }
-      return
-    }
+    if (giftId === 'umbrella') { umbrella(group); return }
     if (giftId === 'scratch-tree') {
       box(group, .44, .04, .37, materials.cotton, 0, .02, 0)
       mesh(group, new THREE.CylinderGeometry(.055, .055, .47, 14), materials.wood, -.08, .275, 0)
@@ -322,12 +616,20 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       box(group, .32, .045, .29, materials.cotton, -.08, .53, 0)
       return
     }
-    if (giftId === 'bookshelf' || giftId === 'record-rack') {
-      for (const side of [-1, 1]) box(group, .035, .57, .23, materials.wood, side * .25, .285, 0)
-      for (const y of [.035, .28, .55]) box(group, .52, .03, .23, materials.wood, 0, y, 0)
-      for (let book = 0; book < 6; book++) {
-        const volume = box(group, .035, .16 + (book % 3) * .013, .15, book % 2 ? materials.ink : materials.paperEdge, -.18 + book * .064, .135, .015)
-        volume.rotation.z = book === 4 ? -.11 : 0
+    if (giftId === 'record-rack') { records(group); return }
+    if (giftId === 'bookshelf') {
+      const spines=[materials.berry,materials.amber,materials.teal,materials.ivory,materials.indigo,materials.coral]
+      for (const side of [-1, 1]) box(group, .035, .607, .23, materials.wood, side * .25, .3035, 0)
+      for (const y of [.058, .319, .58]) box(group, .52, .03, .23, materials.oak, 0, y, 0)
+      box(group,.58,.036,.26,materials.oak,0,.61)
+      box(group,.5,.512,.011,materials.dark,0,.315,-.114)
+      for(let row=0;row<2;row++)for(let i=0;i<6;i++){
+        const volume=new THREE.Group(), h=.153+((i+row*2)%4)*.018
+        volume.position.set(-.194+i*.066+Number(i===5)*.033,.074+row*.26,.023)
+        group.add(volume)
+        if(i===5)volume.rotation.z=.14
+        box(volume,.059,h,.155,spines[row ? 5-i : i],0,h/2)
+        for(const y of [.031,h-.027])box(volume,.041,.007,.004,materials.bronze,0,y,.079)
       }
       return
     }
@@ -335,8 +637,8 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       for (const z of [-.12, .12]) box(group, .035, .27, .035, materials.dark, x, .135, z)
       box(group, .035, .28, .035, materials.dark, x, .37, -.13)
     }
-    for (let slat = 0; slat < 4; slat++) box(group, .59, .028, .055, materials.wood, 0, .28, -.1 + slat * .068)
-    for (const y of [.41, .49]) box(group, .59, .055, .025, materials.wood, 0, y, -.13)
+    for (let slat = 0; slat < 4; slat++) box(group, .59, .028, .055, materials.oak, 0, .28, -.1 + slat * .068)
+    for (const y of [.41, .49]) box(group, .59, .055, .025, materials.oak, 0, y, -.13)
   }
 
   function keepsake(group: THREE.Group, giftId: string) {
@@ -347,6 +649,9 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       geometry.computeVertexNormals()
       mesh(group, geometry, material)
     }
+    if (giftId === 'spark-wish-slip') { wish(group); return }
+    if (giftId === 'postmark') { postmark(group); return }
+    if (giftId === 'folded-bag') { satchel(group); return }
     if (giftId === 'family-letter') {
       // Half-open envelope. The insert and its seal sit behind the front folds.
       box(group, .44, .264, .024, blue, 0, .132, -.014)
@@ -441,7 +746,9 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       case 'scene': scene(group); break
       case 'package': parcel(group, gift.effect === 'fuel'); break
     }
-    const bounds = new THREE.Box3().setFromObject(group)
+    // Rotated cloth, tags and umbrellas need their true lowest vertex.
+    // A rotated axis-aligned bounding box leaves them hovering over the shadow.
+    const bounds = new THREE.Box3().setFromObject(group, true)
     const size = bounds.getSize(new THREE.Vector3())
     const scale = Math.min(.61 / size.x, .8 / size.y, .5 / size.z)
     group.scale.setScalar(scale)
@@ -469,7 +776,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     index++
   }
   if (count) {
-    const bounds = new THREE.Box3().setFromObject(root)
+    const bounds = new THREE.Box3().setFromObject(root, true)
     const size = bounds.getSize(new THREE.Vector3())
     const scale = Math.min(1.6 / size.x, 1 / size.y, 1.3 / size.z)
     const center = bounds.getCenter(new THREE.Vector3())

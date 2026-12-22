@@ -15,6 +15,8 @@ from gift_photo_fixture import JourneyPhoto
 
 
 PAPER = ('paper-crane', 'postcard', 'family-letter')
+DRAWINGS = ('spark-wish-slip', 'postmark', 'flowers', 'cushion', 'umbrella', 'nameplate', 'bench',
+            'bookshelf', 'hearth', 'film-roll', 'record-rack', 'station-clock', 'folded-bag')
 LIGHTS = ('blessing-river-lantern', 'star-lamp', 'path-lamp', 'beacon')
 
 
@@ -27,7 +29,7 @@ def catalog():
             item['effect'] not in ('build', 'fuel') and 'person' in item['audience']}
 
 
-def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False, replay=None):
+def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False, replay=None, drawing=False):
     zh = locale == 'zh-CN'
     page = browser.new_page(locale=locale, is_mobile=True, has_touch=True, reduced_motion='no-preference' if motion else 'reduce',
                             viewport={'width': width, 'height': 568 if width == 320 else 844}, timezone_id='Asia/Singapore')
@@ -105,7 +107,9 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         elif path == f'/v1/conversations/{chat}/messages':
             data = [initial, *cards]
         elif path == '/v1/wallet':
-            data = dict(version=1, asOf=now, balances=[])
+            paid = sum(d['cost'] for d in accepted.values()) if drawing else 0
+            balance = dict(assetType='postage', assetId='postage', source='trial', availableUnits=40-paid, nearestExpiryAt=None)
+            data = dict(version=1+len(writes), asOf=now, balances=[balance] if drawing else [])
         elif path == '/v1/gift-catalog':
             data = [dict(g, unitPostage=g['cost'], acceptsVoucher=False, availableSources=['trial']) for g in items.values()]
         elif path == '/v1/gift-deliveries':
@@ -113,7 +117,7 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
                 body, key = req.post_data_json, req.headers['idempotency-key']
                 assert req.headers['x-xijie-expected-session'] == session
                 assert body['personId'] == person and body['giftId'] == focused
-                assert body['quantity'] == 1 and body['source'] == 'trial' and items[focused]['cost'] == 0
+                assert body['quantity'] == 1 and body['source'] == 'trial' and (drawing or items[focused]['cost'] == 0)
                 writes.append((key, body))
                 if key not in accepted:
                     accepted[key] = delivery(focused, body['note'])
@@ -285,44 +289,89 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
             print('PASS', locale, code, 'filter', len(free))
             assert not errors and not writes
             return
-        visible = page.locator('.gs-item').evaluate_all('(list) => list.map(el=>el.getAttribute("aria-label"))')
-        print(locale, code, 'quick gifts', visible)
-        snapshot('choices')
-        for gift in PAPER:
-            assert items[gift][label] in visible, ('no free choice', gift, visible)
-        item = page.locator('.gs-item', has_text=items[focused][label]).first
-        if missing:
-            expect(item.locator('svg')).to_be_visible()
-            assert blocked
+        artwork = f'svg[data-illustration="{focused}"]'
+        if drawing:
+            page.locator('.gs-compact-more').tap()
+            page.locator('.gs-category-scroll button').nth(1).tap()
+            expect(page.locator('.gs-item')).to_have_count(len(items))
+            expect(page.locator('.gs-item svg[data-illustration]')).to_have_count(len(DRAWINGS))
+            expect(page.locator('.gs-item-art > :is(img,svg[data-light],svg[data-illustration])')).to_have_count(len(items))
+            expect(page.locator('.gs-header h1')).to_contain_text(name)
+            assert page.locator('.gs-header h1,.gs-grid b').evaluate_all(
+                '(list) => list.every(el=>el.scrollWidth<=el.clientWidth+1 && el.scrollHeight<=el.clientHeight+1)')
+            snapshot('all')
+            page.locator('.gs-search input').fill(items[focused][label])
+            item = page.locator('.gs-item', has_text=items[focused][label]).first
+            expect(item.locator(artwork)).to_be_in_viewport()
+            if not zh:
+                expect(page.locator('.gs-filter-row span')).to_have_text('1 gift')
+            item.tap()
+            expect(page.locator('.gs-selected-art '+artwork)).to_be_visible()
+            # Verify gradient IDs from the selection and search result are independent.
+            assert page.locator('.gift-studio '+artwork).evaluate_all('''nodes=>{
+              const ids=nodes.flatMap(n=>[...n.querySelectorAll('[id]')].map(e=>e.id));
+              return nodes.length>=2 && ids.length>0 && ids.length===new Set(ids).size
+            }''')
+            expect(page.locator('.gs-outcome')).to_contain_text(
+                ('放在' if zh else 'placed') if focused in ('flowers','cushion') else ('礼物记录' if zh else 'gift records'))
         else:
-            expect(item.locator('img')).to_have_js_property('naturalWidth', 288)
-        item.tap()
+            visible = page.locator('.gs-item').evaluate_all('(list) => list.map(el=>el.getAttribute("aria-label"))')
+            print(locale, code, 'quick gifts', visible)
+            snapshot('choices')
+            for gift in PAPER:
+                assert items[gift][label] in visible, ('no free choice', gift, visible)
+            item = page.locator('.gs-item', has_text=items[focused][label]).first
+            if missing:
+                expect(item.locator('svg')).to_be_visible()
+                assert blocked
+            else:
+                expect(item.locator('img')).to_have_js_property('naturalWidth', 288)
+            item.tap()
         note = ('愿风吹到你那里。' * 12 if zh else 'Thinking of the sea we saw that day. ' * 3).strip()
         page.locator('.gs-note-field textarea').fill(note)
         assert page.locator('.gs-note-field textarea').evaluate('el=>el.scrollWidth===el.clientWidth && el.clientHeight>55')
-        snapshot('note')
         send = page.locator('.gs-send-row .gs-primary')
-        expect(send).to_contain_text('0')
-        send.scroll_into_view_if_needed()
+        expect(send).to_contain_text(str(items[focused]['cost']))
+        if drawing:
+            # Playwright can otherwise scroll an unreachable button through an
+            # overflow:hidden parent. Test the screen a thumb actually sees.
+            page.wait_for_function("""() => ['.gs-selected-head h3','.gs-note-field textarea',
+                  '.gs-send-row .gs-primary','.gs-bottom-nav button'].every(selector=>{
+                const el=document.querySelector(selector), r=el.getBoundingClientRect();
+                const hit=(y)=>el.contains(document.elementFromPoint(r.left+r.width/2,y));
+                return r.width>0 && hit(r.top+2) && hit(r.bottom-2)
+            })""")
+        else:
+            send.scroll_into_view_if_needed()
+        snapshot('note')
         expect(send).to_be_in_viewport()
-        send.evaluate('(button)=>{button.click();button.click()}')
+        if drawing:
+            send.tap()
+        else:
+            send.evaluate('(button)=>{button.click();button.click()}')
         if lost:
             expect(send).to_contain_text('继续寄送' if zh else 'Continue sending')
             expect(page.locator('.gs-note-field textarea')).to_have_value(note)
             send.tap()
-        live = page.get_by_role('status').filter(has_text='礼物已抵达' if zh else 'Gift delivered')
-        expect(live).to_be_visible()
-        expect(live.locator('svg.wing-mark')).to_have_count(1)
-        expect(page.locator('.gm-card')).to_have_count(0)
+        if not drawing:
+            live = page.get_by_role('status').filter(has_text='礼物已抵达' if zh else 'Gift delivered')
+            expect(live).to_be_visible()
+            expect(live.locator('svg.wing-mark')).to_have_count(1)
+            expect(page.locator('.gm-card')).to_have_count(0)
         assert len(accepted) == 1 and len(writes) == (2 if lost else 1)
         assert writes[0] == writes[-1] and writes[0][1]['note'] == note
-        expect(live).to_have_css('opacity', '1')
-        snapshot('sent')
-        live.get_by_role('button').tap()
+        if not drawing:
+            expect(live).to_have_css('opacity', '1')
+            snapshot('sent')
+            live.get_by_role('button').tap()
         expect(page.locator('.gs-confirmation')).to_be_visible()
         expect(page.locator('.gs-confirm-text blockquote')).to_have_text(note)
-        expect(page.locator('.gs-bill')).to_contain_text('免费心意' if zh else 'Free gift')
-        expect(page.locator('.gs-delivery-seal ' + ('svg' if missing else 'img'))).to_be_visible()
+        if drawing:
+            expect(page.locator('.gs-bill')).to_contain_text(str(items[focused]['cost']))
+            expect(page.locator('.gs-delivery-seal '+artwork)).to_be_visible()
+        else:
+            expect(page.locator('.gs-bill')).to_contain_text('免费心意' if zh else 'Free gift')
+            expect(page.locator('.gs-delivery-seal ' + ('svg' if missing else 'img'))).to_be_visible()
         snapshot('receipt')
         page.locator('.gs-confirm-text blockquote').scroll_into_view_if_needed()
         expect(page.locator('.gs-confirm-text blockquote')).to_be_in_viewport()
@@ -364,6 +413,8 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
             expect(slides.locator('svg.journey-object')).to_be_in_viewport()
             expect(slides.locator('.journey-gift .gift-icon')).to_have_count(0 if i==1 else 1)
             assert slides.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+            if drawing and i!=1:
+                expect(slides.locator('.journey-gift '+artwork)).to_be_in_viewport()
             snapshot('wing-'+str(i+1))
             expect(forward).to_be_in_viewport()
             if i == 1:
@@ -375,9 +426,32 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
             forward.tap()
         expect(slides).to_have_count(0)
         assert not photo_requests, photo_requests
+        if drawing:
+            # Reduced motion is a deliberate, manual opt-in to static 3D.
+            page.locator('.gs-confirm-actions button').last.tap()
+            expect(slides).to_be_visible()
+            page.locator('.gift-journey header button').last.tap()
+            cinema = page.locator('.cinema')
+            canvas = cinema.locator('canvas.cinema-canvas')
+            expect(cinema.locator('.cinema-hint')).to_be_visible(timeout=15000)
+            expect(cinema.locator('.cinema-hud span')).to_have_text(items[focused][label])
+            expect(cinema.get_by_role('checkbox')).to_have_count(0)
+            for phase in (0,1,2):
+                expect(canvas).to_have_attribute('data-phase',str(phase))
+                if phase != 1:
+                    snapshot('model-'+str(phase))
+                cinema.locator('.pp-row button').first.tap()
+            expect(cinema).to_have_count(0)
+            assert photo_requests == ['GET']
         visit = page.get_by_role('button', name='去 TA 的空间看看' if zh else 'Visit their space', exact=True)
         visit.tap()
-        expect(page.locator('.pgs-record-title')).to_contain_text(items[focused][label])
+        if focused in ('cushion','flowers'):
+            expect(page.locator('.pgs-caption strong')).to_contain_text(items[focused][label])
+            expect(page.locator('.pgs-prop[aria-expanded=true]')).to_have_count(1)
+        else:
+            expect(page.locator('.pgs-record-title')).to_contain_text(items[focused][label])
+            if drawing:
+                expect(page.locator('.pgs-record-title '+artwork)).to_be_visible()
         snapshot('space')
         page.locator('.pgs-receipt').tap()
         expect(page.locator('.gs-confirmation')).to_be_visible()
@@ -391,6 +465,8 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         card = page.locator('.gm-card')
         expect(card).to_have_count(1)
         expect(card).to_contain_text(items[focused][label])
+        if drawing:
+            expect(card.locator(artwork)).to_be_visible()
         snapshot('chat')
         card.tap()
         expect(page.locator('.gs-confirmation')).to_be_visible()
@@ -417,6 +493,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('build', type=Path)
     parser.add_argument('--screenshots', type=Path)
+    parser.add_argument('--drawings-only', action='store_true')
     parser.add_argument('--replay-only', action='store_true')
     args = parser.parse_args()
     items = catalog()
@@ -425,6 +502,12 @@ if __name__ == '__main__':
         browser = pw.chromium.launch()
         origin = f'http://127.0.0.1:{server.server_port}'
         try:
+            if args.drawings_only:
+                assert set(items)==set(PAPER) | set(LIGHTS) | set(DRAWINGS) | {'cloth'}
+                for n, gift in enumerate(DRAWINGS):
+                    run(browser,origin,'en-US' if n%2 else 'zh-CN',320 if n%2 else 390,n%4 in (1,2),
+                        ('tide','isles','courtyard')[n%3],gift,lost=n==9,drawing=True)
+                raise SystemExit(0)
             if args.replay_only:
                 for n, mode in enumerate(('keep','new','replace','skip','context','private')):
                     run(browser, origin, 'en-US' if n%2 else 'zh-CN',320 if n%2 else 390,n in (1,2,4),

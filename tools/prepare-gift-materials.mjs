@@ -20,11 +20,12 @@ async function artwork(element) {
     return { type: 'image', file: src.slice(1), base64: (await readFile(path)).toString('base64') }
   }
   if (!markup.startsWith('<svg ') || /<script|\bhref=|<foreignObject/i.test(markup)) throw new Error('Unexpected gift icon')
-  const light = markup.includes('data-light=')
+  const type = markup.includes('data-light=') ? 'light' : markup.includes('data-illustration=') ? 'illustration' : 'symbol'
+  const component = { light:'GiftLight', illustration:'GiftIllustration', symbol:'GiftIcon' }[type]
   const svg = markup.replace('var(--lamp-core)', '#fff6c6').replace('var(--lamp-glass)', '#ffd189')
     .replace('class="gift-light-halo"', 'opacity="0"').replaceAll('currentColor', '#244a54')
     .replace('<svg ', '<svg ' + (markup.includes('xmlns=') ? '' : 'xmlns="http://www.w3.org/2000/svg" '))
-  return { type: light ? 'light' : 'symbol', file: 'frontend/src/gifts/' + (light ? 'GiftLight' : 'GiftIcon') + '.tsx',
+  return { type, file: 'frontend/src/gifts/' + component + '.tsx',
     base64: Buffer.from(svg).toString('base64') }
 }
 

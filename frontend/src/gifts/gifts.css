@@ -69,7 +69,7 @@
 .gs-item-art { width:48px; height:46px; display:grid; place-items:center; margin:0 0 5px; color:var(--gift-color); background:radial-gradient(ellipse at 50% 72%,color-mix(in srgb,var(--gift-color) 9%,transparent),transparent 65%); }
 .gs-item-art .gift-icon { width:32px; height:32px; }
 .gs-item-art .gift-icon-photo { width:48px; height:44px; }
-.gs-item b { font-size:11px; line-height:1.5; font-weight:500; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gs-item b { font-size:11px; line-height:1.5; font-weight:500; max-width:100%; white-space:normal; overflow-wrap:anywhere; text-wrap:balance; }
 .gs-item > small { font:12px/1.5 var(--font-sans); color:var(--color-ink); }
 .gs-item > em { position:absolute; left:5px; top:4px; font:11px/1.5 var(--font-sans); color:var(--color-ink); background:var(--color-sun-tint); padding:1px 4px; border-radius:4px; }
 .gs-item.unavailable .gs-item-art { opacity:.53; }
@@ -288,9 +288,35 @@
   .gift-studio .gs-context { display:none; }
   .gift-studio .gs-selection { padding-top:6px; }
 }
-@media (max-height:550px) {
-  .gift-studio .gs-view-catalog { overflow-y:auto; display:block; }
-  .gift-studio .gs-grid-scroll { max-height:180px; min-height:125px; }
+/* Keep a full row reachable when a note grows, including in a short sheet.
+   Let a swipe continue from the grid into the form, but never into the chat. */
+.gift-studio:not(.gs-compact) .gs-view-catalog { overflow-y:auto; overscroll-behavior:contain; }
+.gift-studio:not(.gs-compact) .gs-grid-scroll { flex:1 0 148px; overscroll-behavior-y:auto; }
+.gift-studio:not(.gs-compact) .gs-header h1 { white-space:normal; overflow-wrap:anywhere; max-height:3lh; overflow:auto; }
+.gift-studio:not(.gs-compact) .gs-context > span { min-width:0; overflow-wrap:anywhere; }
+.gift-studio:not(.gs-compact) .gs-item > small { margin-top:auto; }
+.gift-studio:not(.gs-compact) .gs-selected-head h3 { overflow-wrap:anywhere; }
+.gift-studio:not(.gs-compact):lang(en) .gs-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+@media (max-width:390px), (max-height:690px) {
+  .gift-studio:not(.gs-compact) .gs-header { gap:6px; padding-right:14px; }
+  .gift-studio:not(.gs-compact) .gs-header h1 { font-size:20px; line-height:1.3; }
+  .gift-studio.gs-large:not(.gs-compact) .gs-header h1 { font-size:24px; }
+  .gift-studio:not(.gs-compact) .gs-credit { padding-inline:6px; max-width:42%; overflow-wrap:anywhere; }
+  .gift-studio:not(.gs-compact) .gs-credit b { display:inline; font-size:17px; }
+  .gift-studio:not(.gs-compact) .gs-credit small { display:inline; margin-left:4px; }
+  .gift-studio:not(.gs-compact) .gs-credit-link { margin-top:2px; }
+  .gift-studio.gs-large:not(.gs-compact):lang(en) .gs-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media (max-width:355px) {
+  .gift-studio:not(.gs-compact) .gs-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .gift-studio:not(.gs-compact):not(.gs-large) .gs-credit-link { font-size:12px; gap:2px; }
+  .gift-studio:not(.gs-compact):not(.gs-large) .gs-credit { max-width:46%; padding-inline:4px; }
+  .gift-studio:not(.gs-compact):not(.gs-large) .gs-send-row .gs-primary { padding-inline:5px; font-size:13px; }
+}
+@media (max-height:650px) {
+  .gift-studio:not(.gs-compact) .gs-form-status:empty { min-height:7px; }
+  .gift-studio:not(.gs-compact) .gs-note-field textarea { max-height:calc(4lh + 14px); }
+  .gift-studio:not(.gs-compact) .gs-outcome { margin-block:4px; }
 }
 
 /* A short, contextual choice uses the same catalogue and send form. */

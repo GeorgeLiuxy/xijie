@@ -1,5 +1,5 @@
 const states = {unknown:'实际库未核对',match:'三方一致',missing:'实际库缺项',invalid:'实际库记录异常',extra:'仅实际库存在',different:'实际库有差异'}
-const artTypes = {image:'原画与实物图',light:'专属灯饰',symbol:'图标'}
+const artTypes = {image:'原画与实物图',light:'专属灯饰',illustration:'专属插画',symbol:'通用图标'}
 const zones = {flowers:'花草位',seat:'座位旁',door:'门前灯饰位'}
 const audience = {person:'人物',pet:'宠物',object:'旧物'}
 const effects = {keepsake:'留念',prop:'物件',scene:'场景',service:'服务',build:'共建',fuel:'航行'}

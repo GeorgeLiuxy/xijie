@@ -8,6 +8,7 @@ import boat from '../study/assets/tide/landfall.webp'
 import { I } from '../ui'
 import { getGift } from './catalog'
 import { GiftIcon } from './GiftIcon'
+import { GiftIllustration } from './GiftIllustration'
 import { GiftLight, isLight } from './GiftLight'
 import { useArrivalClock, useGiftState } from './GiftLedger'
 import { hasArrived, receiptMatchesPerson } from './store'
@@ -109,10 +110,11 @@ function Prop({ item, world }: { item: Placed; world: WorldId }) {
     case 'plant': return <Florals green={item.shape === 'plant'} crowded={item.line.quantity > 1}/>
     case 'lantern': return isLight(item.line.giftId)
       ? <GiftLight id={item.line.giftId} mount={world === 'courtyard' ? 'wall' : 'rail'} /> : null
+    case 'cushion': return <GiftIllustration id="cushion" />
     case 'ball':
     case 'cloth': return <img src={item.shape === 'ball' ? ball : cloth} alt="" draggable={false}/>
     default: return <svg viewBox="0 0 72 46" aria-hidden="true">
-      <path d="M4 28Q12 13 27 5Q42 3 66 11L61 28 43 40Q19 39 4 33Z" fill={item.shape === 'mat' ? '#bc9c6e' : '#91a69b'} stroke="#60766d" strokeWidth=".8"/>
+      <path d="M4 28Q12 13 27 5Q42 3 66 11L61 28 43 40Q19 39 4 33Z" fill="#bc9c6e" stroke="#60766d" strokeWidth=".8"/>
       <path d="M6 29Q21 32 42 34L64 13M42 34l1 5" fill="none" stroke="#d6cbb6" strokeWidth="1.6"/>
       <path d="m19 19 29 5m-22-12 29 5" stroke="#e7dec4" opacity=".6" strokeWidth="2"/>
     </svg>

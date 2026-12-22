@@ -249,11 +249,29 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', refresh) }
   }, [pending])
 
+  // The sheet can be shorter than the filters, one row of gifts and the note.
+  // Move only this scrollport, on a choice or an edit. An asset refresh must
+  // never pull a reader away from the catalogue or scroll the chat beneath it.
+  function revealSelection(editing = false) {
+    if (compact) return
+    requestAnimationFrame(() => {
+      const main = root.current?.querySelector<HTMLElement>('.gs-view-catalog')
+      const selection = main?.querySelector<HTMLElement>('.gs-selection')
+      if (!main || !selection || main.scrollHeight <= main.clientHeight) return
+      const viewport = main.getBoundingClientRect()
+      const top = (editing ? selection.querySelector('.gs-note-field') : selection)?.getBoundingClientRect().top
+      if (top == null) return
+      const clipped = selection.getBoundingClientRect().bottom - viewport.bottom
+      main.scrollTop += Math.max(0, Math.min(clipped, top - viewport.top - 4))
+    })
+  }
+
   function choose(item: GiftDefinition, fromBag = false) {
     if (lock.current || pendingIntent) return
     updateDraft({ giftId: item.id, quantity: 1, ...(fromBag ? { source: 'inventory' as const } : {}) })
     setError('')
     if (compact) setCompactStep('confirm')
+    else revealSelection()
     if (fromBag) {
       setConfirmedId(null)
       setTab('catalog')
@@ -438,7 +456,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           <button disabled={busy || !!pendingIntent} aria-pressed={category === 'all'} onClick={() => changeCategory('all')}>{text('全部', 'All')}<small>{browseCatalog.length}</small></button>
           {categories.filter(key => !playRelease || category === key || browseCatalog.some(item => item.category === key)).map(key => <button disabled={busy || !!pendingIntent} key={key} aria-pressed={category === key} onClick={() => changeCategory(key)}>{categoryLabels[key][zh ? 0 : 1]}</button>)}
         </div>
-        <div className="gs-filter-row"><span>{text(`${items.length} 件礼物`, `${items.length} gifts`)}</span><select value={filter} disabled={busy || !!pendingIntent} onChange={event => setFilter(event.target.value as Filter)} aria-label={text('获得方式', 'How to get it')}><option value="all">{text('全部方式', 'All sources')}</option><option value="free">{text('免费心意', 'Free thoughts')}</option><option value="owned">{text('背包已有', 'In my bag')}</option></select></div>
+        <div className="gs-filter-row"><span>{text(`${items.length} 件礼物`, `${items.length} ${items.length === 1 ? 'gift' : 'gifts'}`)}</span><select value={filter} disabled={busy || !!pendingIntent} onChange={event => setFilter(event.target.value as Filter)} aria-label={text('获得方式', 'How to get it')}><option value="all">{text('全部方式', 'All sources')}</option><option value="free">{text('免费心意', 'Free thoughts')}</option><option value="owned">{text('背包已有', 'In my bag')}</option></select></div>
       </div>}
       {(!compact || !compactConfirm) && <div className="gs-grid-scroll scroll-quiet">
         <div className="gs-grid">
@@ -455,7 +473,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <div className="gs-selected-head"><span className={'gs-selected-art gs-tint-' + gift.category}><GiftIcon id={gift.id} /></span><div className="min-w-0 flex-1"><h3>{nameOf(gift)}</h3><small>{effectLabel(gift)}</small></div><button className="min-h-11 shrink-0 px-1 text-[13px] text-ink-soft" disabled={busy || !!pendingIntent} onClick={discard}>{text('取消赠礼', 'Cancel gift')}</button></div>
         <p className="gs-outcome">{outcomeOf(gift)}</p>
         {gift.available && !goalGift && <>
-          <label className="gs-note-field"><span>{text('捎句话', 'A note')}</span><textarea rows={1} value={note} maxLength={120} disabled={busy || !!pendingIntent} onChange={event => updateDraft({ note: event.target.value })} placeholder={text('想说的话，可以留空', 'Add a few words, if you like')} /></label>
+          <label className="gs-note-field"><span>{text('捎句话', 'A note')}</span><textarea rows={1} value={note} maxLength={120} disabled={busy || !!pendingIntent} onChange={event => { updateDraft({ note: event.target.value }); revealSelection(true) }} placeholder={text('想说的话，可以留空', 'Add a few words, if you like')} /></label>
           {service && <MaterialGuidance field="gift" zh={zh} />}
           {gift.cost > 0 && (stock > 0 || canUseReturn || !!pendingIntent) && <div className="gs-sources" role="group" aria-label={text('使用方式', 'Postage source')}>
             {(stock > 0 || pendingIntent?.body.source === 'inventory') && <button disabled={busy || !!pendingIntent} aria-pressed={source === 'inventory'} onClick={() => { updateDraft({ source: 'inventory' }); setError('') }}><BackpackIcon />{text('背包', 'Bag')} {stock}</button>}
@@ -528,7 +546,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     { id: 'received', cn: '收到的', en: 'Received', icon: PresentIcon },
   ]
   const visibleTabs = playRelease && !ownGoals.length ? tabs.filter(item => item.id !== 'goals') : tabs
-  return <div ref={root} className={'gift-studio' + (large ? ' gs-large' : '') + (compact ? ' gs-compact' + (compactConfirm ? ' gs-compact-confirm' : ' gs-compact-choose') : '')} role={inContext ? undefined : 'dialog'} aria-modal={inContext ? undefined : true} aria-label={text(`给${target.name}挑礼物`, `Gifts for ${target.name}`)} onKeyDown={event => {
+  return <div ref={root} lang={zh ? 'zh-CN' : 'en'} className={'gift-studio' + (large ? ' gs-large' : '') + (compact ? ' gs-compact' + (compactConfirm ? ' gs-compact-confirm' : ' gs-compact-choose') : '')} role={inContext ? undefined : 'dialog'} aria-modal={inContext ? undefined : true} aria-label={text(`给${target.name}挑礼物`, `Gifts for ${target.name}`)} onKeyDown={event => {
     if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault(); event.stopPropagation()
       if (busy || lock.current) return
