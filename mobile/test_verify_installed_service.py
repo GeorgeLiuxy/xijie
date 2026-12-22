@@ -91,7 +91,10 @@ class InstalledPackage(TestCase):
         certificate = target['sha256_cert_fingerprints'][0].replace(':', '')
         play = f'package:{PACKAGE} installer=com.android.vending'
         verify_play_source(play + '\n' + play.replace(PACKAGE, PACKAGE + '.localtest'), [certificate])
+        verify_play_source(f'package:{PACKAGE}  installer=com.android.vending\r\n', [certificate])
+        verify_play_source(f'package:{PACKAGE}\tinstaller=com.android.vending', [certificate])
         for source, signers in [(play.replace(PACKAGE, PACKAGE + '.localtest'), [certificate]),
+                                (play + '\n' + play.replace('com.android.vending', 'null'), [certificate]),
                                 (play + '.other', [certificate]), (play, []), (play, ['0' * 64]),
                                 (play, [certificate, certificate])]:
             with self.assertRaises(ValueError):

@@ -37,7 +37,11 @@ def installed_path(output, package):
 
 
 def verify_play_source(installer, certificates):
-    if f'package:{PACKAGE} installer=com.android.vending' not in installer.splitlines():
+    # pm list packages -i can pad columns and returns substring matches for
+    # other packages installed alongside this one. Require one exact record.
+    selected = [fields for line in installer.splitlines()
+                if (fields := line.split()) and fields[0] == 'package:' + PACKAGE]
+    if selected != [['package:' + PACKAGE, 'installer=com.android.vending']]:
         raise ValueError('Play installation source has not been confirmed.')
     links = json.loads((HERE.parent / 'deploy/production/play-v1/assetlinks.json').read_text(encoding='utf8'))
     expected = {fingerprint.replace(':', '').lower() for link in links
