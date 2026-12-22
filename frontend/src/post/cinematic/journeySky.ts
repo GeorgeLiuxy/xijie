@@ -15,8 +15,11 @@ export function journeySky(
   const uniforms = {
     art: { value: null as THREE.Texture | null },
     angle: {
-      value: world === "courtyard" ? 0.461 : world === "tide" ? 0.446 : 0.5,
+      value: world === "courtyard" ? 0.461 : world === "tide" ? 0.416 : 0.5,
     },
+    // Frame the tide scene so the dip is over open water, clear of the boat
+    // and the steps. This affects only the replay, never the user's panorama.
+    horizon: { value: world === "tide" ? 0.595 : 0.64 },
     focus: { value: 0 },
     enter: { value: 0 },
     sunset: { value: accents },
@@ -41,12 +44,12 @@ export function journeySky(
       varying vec3 direction;
       uniform sampler2D art;
       uniform vec3 sunset;
-      uniform float angle,focus,enter,available,evening;
+      uniform float angle,horizon,focus,enter,available,evening;
       void main(){
         vec3 look=normalize(direction);
         float latitude=asin(clamp(look.y,-1.,1.));
         float bearing=atan(look.x,-look.z);
-        vec2 uv=vec2(fract(bearing*2.32/6.283185+angle+.014*enter),.64+latitude*2.39/3.14159265);
+        vec2 uv=vec2(fract(bearing*2.32/6.283185+angle+.014*enter),horizon+latitude*2.39/3.14159265);
         vec3 sky = mix(vec3(.01,.023,.05),sunset*1.2,exp(-7.*abs(look.y+.13)));
         float haze=.12+.73*focus;
         vec3 plate=texture2D(art,uv,haze*2.75).rgb;

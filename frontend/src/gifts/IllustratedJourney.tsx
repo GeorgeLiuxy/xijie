@@ -105,31 +105,13 @@ function LightPath({ page, world }: { page: number, world: WorldId }) {
         <path d={arcs[page][1]} strokeWidth="1" strokeDasharray="1 6" />
       </g>
       {page !== 1 && (
-        <g>
-          <ellipse
-            cx="200"
-            cy="340"
-            rx={page === 0 ? 80 : 141}
-            ry="25"
-            fill={"url(#" + id + "-light)"}
-          />
-          <ellipse
-            cx="200"
-            cy="340"
-            rx={page === 0 ? 57 : 110}
-            ry="12"
-            stroke="#ffecaaad"
-            fill="none"
-          />
-          <ellipse
-            cx="200"
-            cy="340"
-            rx={page === 0 ? 67 : 122}
-            ry="16"
-            stroke="#ffecaa55"
-            fill="none"
-          />
-        </g>
+        <ellipse
+          cx="200"
+          cy="340"
+          rx={page === 0 ? 80 : 141}
+          ry="25"
+          fill={"url(#" + id + "-light)"}
+        />
       )}
       {spark(98, 181, 1.05)}
       {spark(311, 211, 0.7)}

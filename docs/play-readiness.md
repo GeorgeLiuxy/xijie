@@ -27,7 +27,7 @@ Google 后台记录截至 2026 年 12 月 21 日，本地代码、联调及构�
 ## 12 月 22 日体验更新后的本地复验
 
 - 沿用本地 1.0.3（20261221）未签名候选版本号。独立服务构建、APK、AAB 中的 119 个前端文件逐一比对一致。[验包](../mobile/verify-release.py)与 25 项移动端脚本测试通过。此次没有使用正式签名、推送配置或设备，不能据此确认商店安装、通知到达、链接归属和升级兼容。
-- TypeScript 和前端 934 项测试通过。用实际打入包内的网页跑了 6 组中英文入口、2 组 Play 历史只读和 4 组普通心愿回归，覆盖立体显示与无 WebGL。寄件和回放的多视角检查见[分阶段记录](experience-stages.md)。
+- TypeScript 和前端 935 项测试通过。用实际打入包内的网页跑了 6 组中英文入口、2 组 Play 历史只读和 4 组普通心愿回归，覆盖立体显示与无 WebGL。寄件和回放的多视角检查见[分阶段记录](experience-stages.md)。
 - Gifts 服务 157 项测试通过。[跨服务流程](../frontend/test/visual/verify_play_service.mjs)经本地 HTTP 和隔离 PostgreSQL 核对入账和退款。另跑了[购买页](../frontend/test/visual/verify_play_checkout.py)和[运营台](../backend/services/gifts/test/visual/verify_play_admin.py)，覆盖待确认、重试、转交、历史记录、重开和结案。Google 及原生购买环节使用模拟输入。未向真实用户发放邮资，未产生真实订单。
 - 正式变更前仍需单独批准。除下文 Gifts 011 外，本轮的会话服务依赖[工作进程状态表 029](../backend/services/conversations/db/029_worker_presence.sql)。先核对历史版本与备份、部署顺序和权限，验证工作进程心跳。售后申请入口默认关闭。商家收款资料由账号持有人处理，隔离环境、许可订单、RTDN 及退款通知仍待验证。
 

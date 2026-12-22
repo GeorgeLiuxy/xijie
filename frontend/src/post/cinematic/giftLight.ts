@@ -3,7 +3,7 @@ import * as THREE from "three"
 // Sample the actual selected objects once, including their placement in a set.
 // The shader uses the unscaled vertices to join each outline to the common hinge.
 // No readback, user image, second render target or per-frame buffer is needed.
-export function giftLight(gifts: THREE.Group) {
+export function giftLight(gifts: THREE.Group, calm = false) {
   const meshes: THREE.Mesh[] = []
   const sources: THREE.Vector3[] = []
   gifts.updateMatrixWorld(true)
@@ -52,18 +52,19 @@ export function giftLight(gifts: THREE.Group) {
       frame: { value: 0 },
       pixel: { value: 1 },
       extent: { value: 1 },
-      leaving: { value: 0 },
+      rise: { value: 0 },
+      glint: { value: 0 },
     },
     vertexShader: `
       uniform vec3 hinge, foot;
-      uniform float frame, pixel, extent, yaw, leaving;
+      uniform float frame, pixel, extent, yaw, rise, glint;
       attribute float seed;
       varying float power;
       varying float cool;
       varying float lead;
       void main(){
         lead=seed<0.?1.:0.;
-        float p=lead>.5?smoothstep(.05,.42,frame):smoothstep(.32*seed,.67+.32*seed,frame);
+        float p=lead>.5?rise:smoothstep(.32*seed,.67+.32*seed,frame);
         float s=sin(yaw), c=cos(yaw);
         vec3 anchor=position*extent;
         anchor.xz=mat2(c,-s,s,c)*anchor.xz;
@@ -77,8 +78,7 @@ export function giftLight(gifts: THREE.Group) {
           spot+=vec3(.19*cos(curl)+(cool-.5)*.37, .19+.09*sin(2.*curl),.21*sin(curl))*bow;
         gl_Position=projectionMatrix*modelViewMatrix*vec4(spot,1.);
         power=bow*(.39+.61*fract(seed*29.));
-        if(lead>.5)
-          power=leaving*smoothstep(-.46,-.15,frame)*(1.-smoothstep(.3,.43,frame));
+        if(lead>.5) power=glint;
         gl_PointSize=clamp(power*pixel*(4.+lead*10.)/gl_Position.w,1.,48.);
       }`,
     fragmentShader: `
@@ -117,7 +117,13 @@ export function giftLight(gifts: THREE.Group) {
       u.yaw.value = gifts.rotation.y
       u.pixel.value = pixel
       u.extent.value = outward ? 0.76 : 1
-      u.leaving.value = outward ? 1 : 0
+      // The still opening shows the source and open wings together. With
+      // motion the same spark leaves the object and leads into the hinge.
+      u.rise.value = calm ? 0 : THREE.MathUtils.smoothstep(time, 0.65, 1.31)
+      u.glint.value = outward
+        ? THREE.MathUtils.smoothstep(time, 0.24, 0.58) *
+          (1 - THREE.MathUtils.smoothstep(time, 1.34, 1.61))
+        : 0
     },
   }
 }

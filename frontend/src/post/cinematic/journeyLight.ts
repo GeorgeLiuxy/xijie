@@ -5,6 +5,12 @@ const v = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z)
 const fade = (n: number) => THREE.MathUtils.smoothstep(n, 0, 1)
 export const floor = -0.73
 
+// A moving replay starts with the chosen gift. The small light reaches the
+// meeting point before the two hands open. A still needs both in one frame.
+export function wingOpening(time: number, calm: boolean) {
+  return calm ? 1 : fade((time - 1.13) / 0.66)
+}
+
 // A single spatial curve for the two trailing threads and the wing hinge.
 // It leaves the foreground, dips through an arch and glides back over the gift.
 const path = new THREE.CatmullRomCurve3([
@@ -92,9 +98,9 @@ function thread(side: number) {
     p.y -= intro * (0.48 * intro - 0.1)
     return p
   }
-  const draw = (t: number, accent: number) => {
+  const draw = (t: number, accent: number, opening: number) => {
     obj.material.uniforms.intensity.value =
-      (1 - fade((t - 8.3) / 2.4)) * (0.95 + 0.5 * accent)
+      opening * (1 - fade((t - 8.3) / 2.4)) * (0.95 + 0.5 * accent)
     for (let i = 0; i < count; i++) {
       const k = i / (count - 1),
         tick = t - k * 1.24
@@ -137,23 +143,22 @@ function stillWater() {
       varying vec2 point;
       void main(){
         float r=length(point);
-        float a=atan(point.y,point.x);
-        float base=exp(-r*r*2.1);
-        float contact=exp(-r*r*10.);
-        float focus=.75+.25*cos(a*3.-time*.55);
+        float base=exp(-r*r*3.3);
+        float contact=exp(-r*r*11.);
         float waves=0.;
         for(int i=0;i<3;i++){
           float span=time*.39-float(i)*.14;
           if(span<0. || span>=1.) continue;
-          float d=abs(r-.18-span*1.69);
-          waves += (1.-smoothstep(.0,.023,d))*(1.-span);
+          float d=abs(r-.1-span*1.38);
+          waves += (1.-smoothstep(.0,.025,d))*(1.-span);
         }
-        float line=1.-smoothstep(.0,.016,abs(r-.78));
-        float halo=exp(-6.5*abs(r-.77));
-        float alpha=opacity*(base*.34+contact*.56+focus*(line*.7+halo*.39))+waves*ripple;
+        // Only an actual wing dip can leave rings. Elsewhere keep the contact
+        // shadow and a little diffuse light, even in the final photograph.
+        float reflected=waves*ripple;
+        float alpha=opacity*(base*.24+contact*.66)+reflected;
         vec3 tint=mix(vec3(.55,.87,.99),vec3(1.,.70,.32),warm);
-        vec3 glow=mix(tint,vec3(1.,.88,.64),min(1.,line+base));
-        gl_FragColor=vec4(mix(glow,vec3(.045,.024,.024),contact),min(1.,alpha));
+        vec3 ground=mix(tint,vec3(.045,.024,.024),contact);
+        gl_FragColor=vec4(mix(ground,vec3(.91,.95,1.),min(1.,reflected*2.)),min(1.,alpha));
         #include <colorspace_fragment>
       }`,
   })
@@ -212,7 +217,7 @@ function fireflies(world: WorldId) {
   const tmp = new THREE.Vector3()
   return {
     clouds,
-    draw(t: number, boost: number, scale: number) {
+    draw(t: number, boost: number, scale: number, opening: number) {
       clouds.material.uniforms.pixel.value = scale
       for (let i = 0; i < count; i++) {
         const n = (i * 0.618034) % 1
@@ -227,7 +232,7 @@ function fireflies(world: WorldId) {
             tmp.y + Math.cos(i * 61) * d - age * 0.13,
             tmp.z + 0.12 * Math.sin(i * 8),
           )
-          intensity.setX(i, (0.7 + boost) * glow * (1 - age) * 1.5)
+          intensity.setX(i, opening * (0.7 + boost) * glow * (1 - age) * 1.5)
         } else {
           points.setXYZ(
             i,
@@ -235,7 +240,10 @@ function fireflies(world: WorldId) {
             ((i * 97.61 + t * 0.047) % 4) - 2,
             Math.cos(i * 39.7) * 2 - 1.5,
           )
-          intensity.setX(i, glow * (i % 9 === 2 ? 1.9 : 0.82))
+          intensity.setX(
+            i,
+            (0.26 + 0.74 * opening) * glow * (i % 9 === 2 ? 1.9 : 0.82),
+          )
         }
       }
       points.needsUpdate = true
@@ -349,15 +357,17 @@ export function sceneLight(world: WorldId) {
     position: THREE.Vector3,
     size: number,
     giftScale: number,
+    opening = wingOpening(time, false),
   ) {
     trees?.update(time)
-    warm.draw(time, boost)
-    cool.draw(time, boost)
-    flies.draw(time, boost, scale)
+    warm.draw(time, boost, opening)
+    cool.draw(time, boost, opening)
+    flies.draw(time, boost, scale, opening)
+    halo.visible = opening > 0
     halo.position.copy(position)
     halo.position.z -= 0.11
-    halo.scale.setScalar(size * 1.63)
-    halo.material.uniforms.power.value = 0.79 + boost * 0.45
+    halo.scale.setScalar(Math.max(0.001, size * 1.63))
+    halo.material.uniforms.power.value = opening * (0.79 + boost * 0.45)
     star.material.uniforms.power.value =
       fade((time - 8.7) / 0.8) * (1.3 + 0.3 * Math.sin(time * 5))
     const water = disc.material.uniforms
@@ -365,7 +375,7 @@ export function sceneLight(world: WorldId) {
     // A single disturbance as the lower wingtip dips. No water in the trees or clouds.
     water.ripple.value =
       world === "tide"
-        ? 0.9 * fade((time - 5.82) / 0.27) * (1 - fade((time - 8.12) / 2.2))
+        ? 0.9 * fade((time - 5.82) / 0.27) * (1 - fade((time - 7.08) / 1.46))
         : 0
     water.warm.value = world === "tide" ? 0.13 : 0.89
     disc.position.z = world === "tide" ? -0.38 * (1 - giftScale) : 0

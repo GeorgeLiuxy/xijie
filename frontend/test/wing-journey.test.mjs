@@ -12,6 +12,7 @@ import {
 } from "../src/gifts/journeyStory.ts"
 import {
   sceneLight,
+  wingOpening,
   wingPosition,
   floor,
 } from "../src/post/cinematic/journeyLight.ts"
@@ -67,6 +68,40 @@ test("the replay is bounded and the same scenes have day, night and accessible c
   assert.equal(journeyPhase(journeySeconds), 2)
 })
 
+test("a moving journey starts on the object, while the first still shows the glint and open wings together", () => {
+  const gift = new THREE.Group()
+  const source = new THREE.Object3D()
+  source.name = "first-light"
+  gift.add(source)
+  const hinge = new THREE.Vector3()
+  const moving = giftLight(gift)
+  const { rise, glint } = moving.dust.material.uniforms
+  const scene = sceneLight("tide")
+  for (const t of [0, 0.6, 1.04]) {
+    const pos = wingPosition(t, hinge)
+    moving.update(t, pos, 12)
+    scene.update(t, 0.5, 12, pos, 0, 0.76)
+    assert.equal(wingOpening(t, false), 0)
+    assert.equal(moving.dust.visible, t > 0)
+    if (t > 0) assert.equal(glint.value, 1)
+    if (t === 0.6) assert.equal(rise.value, 0)
+    if (t === 1.04) assert.ok(rise.value > 0 && rise.value < 1)
+    scene.group.traverse((obj) => {
+      const u = obj.material?.uniforms
+      if (u?.power || u?.intensity) assert.equal((u.power ?? u.intensity).value, 0)
+    })
+  }
+  moving.update(1.35, hinge, 12)
+  assert.equal(rise.value, 1)
+  assert.ok(wingOpening(1.35, false) > 0 && wingOpening(1.35, false) < 1)
+  assert.equal(wingOpening(1.8, false), 1)
+  const still = giftLight(gift, true)
+  still.update(1.35, hinge, 12)
+  assert.equal(wingOpening(1.35, true), 1)
+  assert.equal(still.dust.material.uniforms.rise.value, 0)
+  assert.ok(still.dust.material.uniforms.glint.value > 0.9)
+})
+
 test("wings take a continuous spatial route, dip towards the water and settle above the original gift", () => {
   const a = new THREE.Vector3(),
     b = new THREE.Vector3()
@@ -83,7 +118,7 @@ test("wings take a continuous spatial route, dip towards the water and settle ab
   assert.ok(wingPosition(6.2, b).y - floor < 0.29)
   for (const world of ["courtyard", "isles", "tide"]) {
     const effect = sceneLight(world)
-    for (const t of [0, 3.25, 6.25, 9.3, journeySeconds]) {
+    for (const t of [0, 3.25, 6.25, 7.6, 8.6, 9.3, journeySeconds]) {
       effect.update(t, 0.5, 16, wingPosition(t, b), 1, 1)
       effect.group.traverse((object) => {
         if (!object.geometry) return
@@ -93,7 +128,7 @@ test("wings take a continuous spatial route, dip towards the water and settle ab
         if (object.material.uniforms?.ripple)
           assert.equal(
             object.material.uniforms.ripple.value > 0,
-            world === "tide" && t > 5.82 && t < 10.32,
+            world === "tide" && t > 5.82 && t < 8.54,
           )
       })
     }

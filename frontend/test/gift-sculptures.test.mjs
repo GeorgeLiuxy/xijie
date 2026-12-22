@@ -74,7 +74,7 @@ test('one point of light belongs to a physical detail on each gift and disappear
     for (const [time,visible] of [[0,false],[.75,true],[1.35,true],[2.2,true],[5,false],[8.6,true],[9.78,false],[10.8,false]]) {
       update(time,hinge,12)
       assert.equal(dust.visible,visible,id)
-      if (visible) assert.equal(dust.material.uniforms.leaving.value, Number(time < 5))
+      if (visible) assert.equal(dust.material.uniforms.glint.value > 0, time < 1.61)
     }
   }
   assert.equal(locations.size, gifts.length)

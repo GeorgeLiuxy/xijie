@@ -4,7 +4,7 @@ import { journeyPhase, journeySeconds } from "../../gifts/journeyStory"
 import { createGiftEffects } from "./giftEffects"
 import { giftLight } from "./giftLight"
 import { journeySky } from "./journeySky"
-import { floor, sceneLight, wingPosition } from "./journeyLight"
+import { floor, sceneLight, wingOpening, wingPosition } from "./journeyLight"
 import { makeWings } from "./wings"
 
 type Frame = { phase: number, progress: number }
@@ -37,7 +37,7 @@ export function createCinematic(
   const wings = makeWings(schedule)
   const light = sceneLight(world)
   const gifts = createGiftEffects(items)
-  const sparks = giftLight(gifts)
+  const sparks = giftLight(gifts, calm)
   const key = new THREE.DirectionalLight(0xffe2bd, 2.18)
   key.position.set(-3, 5, 4)
   const rim = new THREE.DirectionalLight(0xd0e7ff, 1.72)
@@ -77,7 +77,8 @@ export function createCinematic(
     const returning = fade((time - 6.54) / 2.12)
     const far = passing - returning
     const settle = fade((time - 8.28) / 1.94)
-    const size = 1.1 - 0.28 * passing - 0.36 * returning
+    const opening = wingOpening(time, calm)
+    const size = opening * (1.1 - 0.28 * passing - 0.36 * returning)
     const pos = wingPosition(time, at)
     const heading = wingPosition(time + 0.18, toward).sub(pos)
     const speed = heading.length()
@@ -90,11 +91,12 @@ export function createCinematic(
         0.15 * Math.sin(time * 2.17) -
         settle * 0.27,
     )
-    wings.group.scale.setScalar(size)
+    wings.group.visible = opening > 0
+    wings.group.scale.setScalar(Math.max(0.001, size))
     wings.beat(
       time,
       calm ? 0 : (0.45 + Math.min(0.55, speed * 2.5)) * (1 - 0.85 * settle),
-      0.33 * (1 - fade(time / 1.48)),
+      calm ? 0 : 0.24 * (1 - fade((time - 1.16) / 0.78)),
       boost,
     )
     gifts.visible = far < 0.999
@@ -106,7 +108,7 @@ export function createCinematic(
     accent.position.z += 0.46
     accent.intensity = 0.53 + 0.42 * boost
     sparks.update(time, pos, pixel)
-    light.update(time, boost, pixel, pos, size, giftScale)
+    light.update(time, boost, pixel, pos, size, giftScale, opening)
     horizon.uniforms.focus.value =
       1 - fade((time - 0.74) / 2.12) + returning * 0.17
     horizon.uniforms.enter.value = passing
