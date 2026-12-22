@@ -1,63 +1,73 @@
-import { useEffect, useRef } from "react"
-import { createPassage } from "../post/passage"
-import lens from "../post/assets/lens.webp"
+import { useId } from "react"
 
-// Use the same optics as the flight. The aperture stays at its earned size
-// between contributions. It does not drift forward on a looping timer.
-export function RelayLens({ sky, level }: { sky: string; level: number }) {
-  const canvas = useRef<HTMLCanvasElement>(null),
-    desired = useRef(level)
-  const wake = useRef<() => void>(() => {})
-  useEffect(() => {
-    desired.current = level
-    wake.current()
-  }, [level])
-  useEffect(() => {
-    const el = canvas.current
-    if (!el) return
-    const calm = matchMedia("(prefers-reduced-motion: reduce)")
-    const engine = createPassage(el, lens, sky, true)
-    if (!engine) return
-    let raf = 0,
-      previous = 0,
-      position = desired.current
-    const waitUntil = performance.now() + 5000
-    function draw(now: number) {
-      raf = 0
-      const dt = previous ? Math.min((now - previous) / 1000, 0.12) : 0.016
-      previous = now
-      const delta = desired.current - position
-      position =
-        calm.matches || Math.abs(delta) < 0.0008
-          ? desired.current
-          : position + delta * (1 - Math.exp(-dt * 3.9))
-      engine!.draw(position, 0)
-      if (
-        position !== desired.current ||
-        (el!.style.opacity !== "1" && now < waitUntil)
-      )
-        raf = requestAnimationFrame(draw)
-    }
-    function schedule() {
-      if (!raf) {
-        previous = 0
-        raf = requestAnimationFrame(draw)
-      }
-    }
-    wake.current = schedule
-    const size = () => {
-      engine.resize(el.clientWidth, el.clientHeight)
-      schedule()
-    }
-    const ro = new ResizeObserver(size)
-    ro.observe(el)
-    size()
-    return () => {
-      ro.disconnect()
-      cancelAnimationFrame(raf)
-      wake.current = () => {}
-      engine.dispose()
-    }
-  }, [sky])
-  return <canvas className="rw-optics" ref={canvas} aria-hidden="true" />
+// Four people, four strands. Only accepted contributions reach the centre.
+// Keep the destination visible even if the device has no WebGL context.
+export function RelayLens({
+  sky,
+  lit,
+  anchors,
+}: {
+  sky: string
+  lit: number
+  anchors: number[][]
+}) {
+  const id = useId()
+  const curves = [
+    "C89 50 127 145 200 138",
+    "C124 170 147 211 200 138",
+    "C250 229 239 175 200 138",
+    "C319 49 247 52 200 138",
+  ]
+  return (
+    <div
+      className="rw-plate"
+      aria-hidden="true"
+      style={{ backgroundImage: `url(${sky})` }}
+    >
+      <svg viewBox="0 0 400 300" preserveAspectRatio="none">
+        <defs>
+          <radialGradient id={id}>
+            <stop stopColor="#ffefbc" stopOpacity=".85" />
+            <stop offset=".36" stopColor="#ffe195" stopOpacity=".24" />
+            <stop offset="1" stopColor="#fdf2df" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        <circle cx="200" cy="138" fill={`url(#${id})`} r={21 + lit * 9} />
+        {anchors.map(([x, y], index) => {
+          const d = `M${x} ${y}${curves[index]}`
+          const color = ["#ffcb82", "#ff9793", "#bbb4ff", "#9ddfff"][index]
+          return (
+            <g key={index}>
+              <path
+                d={d}
+                stroke="#fff8de"
+                opacity=".48"
+                strokeDasharray="1 6"
+              />
+              <g>
+                <path
+                  d={d}
+                  stroke={color}
+                  pathLength={100}
+                  strokeDasharray="100"
+                  strokeDashoffset={lit > index ? 0 : 100}
+                  strokeWidth="5"
+                  opacity=".23"
+                />
+                <path
+                  d={d}
+                  stroke={color}
+                  pathLength={100}
+                  strokeDasharray="100"
+                  strokeDashoffset={lit > index ? 0 : 100}
+                  strokeWidth="1.25"
+                />
+              </g>
+            </g>
+          )
+        })}
+        <circle cx="200" cy="138" r={3 + lit} fill="#fff0cd" />
+      </svg>
+    </div>
+  )
 }

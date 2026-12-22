@@ -8,6 +8,7 @@ import type { Flight } from "./types"
 
 import { homeFlight, relayUrl } from "./client"
 
+import { worldPreview } from "../worlds"
 import "./home-card.css"
 
 export function RelayHomeCard({ world }: { world?: WorldId }) {
@@ -46,21 +47,22 @@ export function RelayHomeCard({ world }: { world?: WorldId }) {
     <>
     <a
       className="rw-home"
+      style={{ backgroundImage: `linear-gradient(95deg,#18242b 5%,#172228d6 54%,transparent),url(${worldPreview(flight.world,true)})` }}
       href={flight ? relayUrl(flight.id) : relayUrl() + "?world=" + world}
     >
       <span>
         <small>ELY / SHARED DEPARTURE</small>
         <b>
           {flight && flight.seat !== 0 ? (zh ? "我的回程邮票" : "My return postage")
-            : flight ? (full ? (zh ? "航班已开窗" : "Passage open") : (zh ? "继续这班联运" : "Your shared flight"))
-            : (zh ? "发起虫洞联运" : "Open a shared flight")}
+            : flight ? (full ? (zh ? "四处信标都亮了" : "Passage open") : (zh ? "继续一起寄送" : "Your shared gift"))
+            : (zh ? "一起寄出一件礼物" : "Send a gift together")}
         </b>
         <em>
           {flight
             ? `${destination(flight.world, lang).place}　·　${flight.count}/${flight.capacity}`
             : zh
-              ? "寄一件礼物，邀人一起打开虫洞"
-              : "Send a gift and open a passage together"}
+              ? "寄一件礼物，邀人一起点亮信标"
+              : "Send a gift and light the beacons together"}
         </em>
       </span>
       <i aria-hidden="true">↗</i>

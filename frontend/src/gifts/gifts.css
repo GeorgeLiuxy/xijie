@@ -368,3 +368,5 @@
 .gs-selected-art .gift-icon-light { width:32px; height:32px; }
 .gs-mini-art .gift-icon-light { width:38px; height:38px; }
 .gs-delivery-seal .gift-icon-light { width:54px; height:54px; }
+.gs-delivery-steps span.current { font-weight:600; color:var(--color-ink); }
+.gs-confirm-actions svg.wing-mark { width:19px; height:19px; }

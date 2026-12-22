@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { isZh, useI18n } from '../i18n'
 import { fxPrefs } from '../ui'
+import { makeWings } from '../post/cinematic/wings'
+import { WingMark } from '../brand/WingMark'
 import type { WorldId } from '../i18n'
 import type { GoalKind } from './types'
 
@@ -119,13 +121,11 @@ export function GiftGoalScene({ kind, current, target, parts, world }: Props) {
     }
 
     const partModels = new Map<string, Part>()
-    const cells: { material: THREE.MeshStandardMaterial; charge: number }[] = []
+    const lights: { material: THREE.MeshStandardMaterial; glow: number }[] = []
     const pages: { root: THREE.Group; angle: number; destination: number }[] = []
-    let portal: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial> | undefined
-    let gate: THREE.Group | undefined
-    let portalLight: THREE.PointLight | undefined
+    let wings: ReturnType<typeof makeWings> | undefined
+    let opening = 0
     let houseLight: THREE.PointLight | undefined
-    let portalAmount = 0
     const finishAngles: number[] = []
 
     if (kind !== 'flight') {
@@ -216,53 +216,25 @@ export function GiftGoalScene({ kind, current, target, parts, world }: Props) {
     }
 
     if (kind === 'flight') {
-      gate = new THREE.Group(); collection.add(gate)
-      const shell = mesh(gate, new THREE.TorusGeometry(1.43, .13, 12, 80), m.dark)
-      shell.rotation.z = .08
-      mesh(gate, new THREE.TorusGeometry(1.29, .032, 8, 80), m.bronze, 0, 0, .07)
-      mesh(gate, new THREE.TorusGeometry(1.58, .025, 8, 80), m.bronze, 0, 0, -.015)
+      // One warm and one cool light for every two units confirmed by the
+      // service. No invitation text, avatar or account data enters the scene.
+      wings = makeWings(schedule)
+      wings.group.rotation.z = wings.tilt
+      wings.group.scale.setScalar(1.78)
+      collection.add(wings.group)
+      mesh(collection, new THREE.TorusGeometry(1.53, .009, 6, 112), m.bronze)
+      mesh(collection, new THREE.TorusGeometry(1.45, .006, 6, 112), m.bronze)
       for (let index = 0; index < 20; index++) {
-        const angle = index / 20 * Math.PI * 2 + Math.PI / 2
-        const cell = new THREE.Group()
-        cell.position.set(Math.cos(angle) * 1.44, Math.sin(angle) * 1.44, .12)
-        cell.rotation.z = angle - Math.PI / 2
-        gate.add(cell)
-        const glow = new THREE.MeshStandardMaterial({ color: 0x344f54, emissive: 0x80d1c8, emissiveIntensity: 0, roughness: .35, metalness: .28 })
-        box(cell, .095, .24, .09, m.dark)
-        box(cell, .068, .15, .042, glow, 0, 0, .06)
-        for (const y of [-.105, .105]) box(cell, .103, .025, .102, m.bronze, 0, y, 0)
-        cells.push({ material: glow, charge: 0 })
+        const side = index % 2 === 0 ? -1 : 1
+        const angle = (Math.floor(index / 2) + .5) * Math.PI / 10
+        const x = side * 1.49 * Math.sin(angle), y = -1.49 * Math.cos(angle)
+        const light = new THREE.MeshStandardMaterial({
+          color: 0x374750, emissive: side < 0 ? 0xff9959 : 0x72daff, emissiveIntensity: 0, roughness: .26,
+        })
+        mesh(collection, new THREE.TorusGeometry(.096,.012,6,20),m.bronze,x,y,.04)
+        oval(collection, light, [x,y,.04],[.081,.081,.081])
+        lights.push({material:light,glow:0})
       }
-      for (let index = 0; index < 4; index++) {
-        const angle = index / 4 * Math.PI * 2 + Math.PI / 4
-        const brace = box(gate, .20, .11, .32, m.dark, Math.cos(angle) * 1.44, Math.sin(angle) * 1.44, -.18)
-        brace.rotation.z = angle
-      }
-      for (let depth = 1; depth <= 4; depth++) {
-        const material = new THREE.MeshStandardMaterial({ color: 0x406f74, emissive: 0x407e88, emissiveIntensity: .17, metalness: .52, roughness: .5 })
-        mesh(gate, new THREE.TorusGeometry(1.23 - depth * .045, .018, 6, 64), material, 0, 0, -depth * .25)
-      }
-      const portalMaterial = new THREE.ShaderMaterial({
-        transparent: true, depthWrite: false, side: THREE.DoubleSide,
-        uniforms: { time: { value: 0 }, amount: { value: 0 } },
-        vertexShader: 'varying vec2 portalUv; void main(){portalUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
-        fragmentShader: `varying vec2 portalUv; uniform float time; uniform float amount;
-          void main(){vec2 p=portalUv*2.-1.;float r=length(p);float a=atan(p.y,p.x);
-            float wave=sin(a*7.+r*23.-time*1.6+sin(a*3.-time*.4)*1.4);
-            float thread=pow(max(0.,sin(r*45.-a*3.+time*1.7)),12.);
-            float rim=pow(clamp(r,0.,1.),7.);float core=pow(1.-clamp(r,0.,1.),2.);
-            vec3 colour=mix(vec3(.035,.12,.18),vec3(.38,.79,.82),rim*.7+thread*.23);
-            colour+=vec3(.19,.29,.45)*core+vec3(.10,.32,.36)*wave*wave*.18;
-            float alpha=(1.-smoothstep(.92,1.,r))*amount;
-            gl_FragColor=vec4(colour*amount*1.7,alpha);}`,
-      })
-      portal = mesh(gate, new THREE.CircleGeometry(1.245, 80), portalMaterial, 0, 0, -.22) as THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>
-      portal.visible = false; portal.castShadow = false; portal.receiveShadow = false
-      portalLight = new THREE.PointLight(0x7dcdd4, 0, 5, 2)
-      portalLight.position.z = .7; gate.add(portalLight)
-      // A narrow backing rim makes the passage read as a volume from the side.
-      const back = mesh(gate, new THREE.CylinderGeometry(1.46, 1.46, .16, 80, 1, true), m.dark, 0, 0, -.1)
-      back.rotation.x = Math.PI / 2
     }
 
     if (kind === 'album') {
@@ -335,23 +307,24 @@ export function GiftGoalScene({ kind, current, target, parts, world }: Props) {
       }
       if (houseLight) houseLight.intensity = present.has('灯') ? 1.5 * ease(partModels.get('灯')!.progress) : 0
 
-      const activeCells = Math.floor(ratio * 20 + 1e-6)
-      cells.forEach((cell, index) => {
-        const destination = index < activeCells ? 1 : 0
-        cell.charge = reduced ? destination : THREE.MathUtils.damp(cell.charge, destination, 7, delta)
-        if (Math.abs(cell.charge - destination) > .003) changing = true
-        cell.material.emissiveIntensity = cell.charge * 2.3
-        cell.material.color.setHex(index < activeCells ? 0x9fc8be : 0x344f54)
-      })
-      const completed = total > 0 && count >= total
-      portalAmount = reduced ? Number(completed) : THREE.MathUtils.damp(portalAmount, Number(completed), 4.5, delta)
-      if (portal) {
-        portal.visible = completed && portalAmount > .005
-        portal.material.uniforms.time.value = reduced ? 0 : now / 1000
-        portal.material.uniforms.amount.value = portalAmount
+      if (wings) {
+        const lit = Math.floor(ratio * lights.length + 1e-6)
+        lights.forEach((light, index) => {
+          const destination = index < lit ? 1 : 0
+          // If a contribution is withdrawn, the light must go out immediately.
+          light.glow = reduced || !destination ? destination : THREE.MathUtils.damp(light.glow, destination, 8, delta)
+          if (Math.abs(light.glow - destination) > .003) changing = true
+          light.material.emissiveIntensity = light.glow * 2.65
+          light.material.color.setHex(index < lit ? 0x969696 : 0x203039)
+        })
+        opening = reduced || opening>ratio ? ratio : THREE.MathUtils.damp(opening,ratio,6,delta)
+        if (Math.abs(ratio-opening)>.002) changing = true
+        else opening = ratio
+        // The halves remain apart until the last reviewed wish is counted.
+        const separation = ratio===1 ? .16*(1-opening) : .063+.16*(1-opening)
+        wings.beat(.34+opening*.44, reduced ? 0 : .26*(1-opening), separation, .16*opening)
+        wings.group.rotation.x = -.08
       }
-      if (portalLight) portalLight.intensity = completed ? portalAmount * 3 : 0
-      if (gate) gate.rotation.z = reduced ? 0 : Math.sin(now / 6500) * .025
 
       const openPages = Math.floor(ratio * 6 + 1e-6)
       pages.forEach((page, index) => {
@@ -366,7 +339,7 @@ export function GiftGoalScene({ kind, current, target, parts, world }: Props) {
       camera.position.set(Math.sin(yaw) * Math.cos(pitch) * distance, focus.y + Math.sin(pitch) * distance, Math.cos(yaw) * Math.cos(pitch) * distance)
       camera.lookAt(focus)
       renderer.render(scene, camera)
-      if (!reduced && (changing || kind === 'flight')) schedule()
+      if (!reduced && changing) schedule()
     }
     function schedule() {
       if (!frame && !disposed && !lost && !hidden && onscreen) frame = requestAnimationFrame(render)
@@ -436,6 +409,10 @@ export function GiftGoalScene({ kind, current, target, parts, world }: Props) {
       element.removeEventListener('pointerup', up); element.removeEventListener('pointercancel', up)
       element.removeEventListener('webglcontextlost', contextLost); element.removeEventListener('webglcontextrestored', contextRestored)
       if (pointer && element.hasPointerCapture(pointer.id)) element.releasePointerCapture(pointer.id)
+      wings?.group.traverse(object => {
+        if (object instanceof THREE.Mesh) { geometries.add(object.geometry); materials.add(object.material) }
+      })
+      wings?.dispose()
       geometries.forEach(geometry => geometry.dispose()); materials.forEach(material => material.dispose())
       textures.forEach(texture => texture.dispose()); key.shadow.map?.dispose(); renderer.dispose()
       scene.clear()
@@ -445,7 +422,7 @@ export function GiftGoalScene({ kind, current, target, parts, world }: Props) {
   useEffect(() => { invalidate.current() }, [current, target, parts])
   const description = kind === 'home'
     ? (zh ? `小屋已安放${parts.length}个部件：${parts.join('、')}` : `A shared home with ${parts.length} installed parts`)
-    : kind === 'flight' ? (zh ? `航班补给 ${current}/${target}${current >= target && target > 0 ? '，通道已开启' : '，等待补给'}` : `Flight supplies ${current}/${target}`)
+    : kind === 'flight' ? (zh ? `已点亮 ${current}/${target} 盏灯${current >= target && target > 0 ? '，双翼已合拢' : '，等待同行者'}` : `${current} of ${target} lights lit`)
       : (zh ? `共同回忆册，已收入 ${current}/${target} 段回忆` : `Shared memory book, ${current}/${target} memories`)
   return <div ref={container} data-goal-scene={kind} style={{ height: 220, width: '100%', position: 'relative', overflow: 'hidden', background: 'radial-gradient(ellipse at 50% 35%, #263940 0%, #142229 62%, #111d23 100%)' }}>
     <canvas ref={canvas} tabIndex={unavailable ? -1 : 0} role="img" aria-label={description}
@@ -455,7 +432,18 @@ export function GiftGoalScene({ kind, current, target, parts, world }: Props) {
         event.preventDefault(); setInteracted(true); keyboard.current(event.key)
       }} style={{ width: '100%', height: '100%', display: 'block', cursor: 'grab', touchAction: 'pan-y', opacity: unavailable ? 0 : 1 }} />
     {unavailable
-      ? <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeContent: 'center', padding: 24, textAlign: 'center', color: '#d2d9d1', fontSize: 13, lineHeight: 1.7 }}>{description}<br /><span style={{ color: '#91a4a5', fontSize: 11 }}>{zh ? '立体预览暂不可用，心愿进度已保留' : '3D preview unavailable. Your progress is preserved.'}</span></div>
+      ? <div role="status" className="absolute inset-0 grid place-content-center p-6 text-center text-[13px] leading-relaxed text-[#d2d9d1]">
+          {kind==='flight' && <div className="mb-2 flex justify-center" aria-hidden="true">
+            {current===target && target>0
+              ? <WingMark className="h-16 w-16"/>
+              : <div className="grid grid-cols-10 gap-2">
+                  {Array.from({length:20},(_,i)=><i key={i} className="h-2.5 w-2.5 rounded-full border border-[#ecc99377]"
+                    style={{background:i<current?(i%2?'#88d9ff':'#ffb776'):'transparent'}}/>)}
+                </div>}
+          </div>}
+          {description}
+          <span className="text-xs text-[#afc2c4]">{zh ? '立体预览暂不可用，心愿进度已保留' : '3D preview unavailable. Your progress is preserved.'}</span>
+        </div>
       : !interacted && <span aria-hidden="true" style={{ position: 'absolute', bottom: 12, left: 16, color: '#bac7c3', fontSize: 10, letterSpacing: '.06em', pointerEvents: 'none', opacity: .8 }}>{zh ? '左右拖动 · 看看另一面' : 'DRAG TO LOOK AROUND'}</span>}
   </div>
 }

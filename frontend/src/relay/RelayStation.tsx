@@ -18,9 +18,8 @@ import { homeFlight, relayUrl, request } from "./client"
 
 import { FuelPort } from "./FuelPort"
 
-import lens from "../post/assets/lens.webp"
-
-import hangar from "../post/assets/hangar.webp"
+import { WingMark } from "../brand/WingMark"
+import { worldPreview } from "../worlds"
 
 import "./relay.css"
 
@@ -210,8 +209,8 @@ function Station() {
       if (f.seat === null) {
         setNotice(
           msg(
-            "这班刚刚满员，可观看航程。",
-            "This flight just filled. You can watch the passage.",
+            "四处信标刚刚都亮了，可以一起看了。",
+            "All four beacons are lit. Come watch the journey.",
           ),
         )
         return
@@ -243,20 +242,18 @@ function Station() {
     try {
       if (navigator.share)
         await navigator.share({
-          title: msg("一起开一班虫洞邮船", "Join a wormhole flight"),
+          title: msg("一起寄出一份心意", "Send a gift together"),
           text: inviteText,
           url: relayUrl(id),
         })
       else {
         await navigator.clipboard.writeText(inviteText + "\n" + relayUrl(id))
-        setNotice(msg("航票和寄件说明已复制。", "Invitation link copied."))
+        setNotice(msg("邀请链接和寄件说明已复制。", "Invitation link copied."))
       }
     } catch (e) {
       if ((e as Error).name !== "AbortError") setManualShare(true)
     }
   }
-
-  const scene = flight ? routes[flight.world] : routes[world]
 
   const worldName = destination(flight?.world ?? world, lang)
 
@@ -268,9 +265,9 @@ function Station() {
   const left = flight ? flight.capacity - flight.count : 0
   const inviteText = [
     flight?.message,
-    full ? msg(`「${cargoName}」已启航，一起看它抵达${worldName.place}。`, `Follow the ${cargoName} to ${worldName.place}.`) :
-      msg(`「${cargoName}」要寄到${worldName.place}，发出时还差 ${left} 份补给。捎一句祝愿，你也能寄一件回程礼物。`,
-          `Help send the ${cargoName} to ${worldName.place}. ${left} charges left at sharing. Enclose a wish and get postage for your own parcel.`),
+    full ? msg(`「${cargoName}」已出发，一起看它抵达${worldName.place}。`, `Follow the ${cargoName} to ${worldName.place}.`) :
+      msg(`「${cargoName}」要寄到${worldName.place}，发出邀请时还差 ${left} 位同行者。捎一句祝愿，你也能寄一件回程礼物。`,
+          `Help send the ${cargoName} to ${worldName.place}. ${left} more ${left === 1 ? 'person was' : 'people were'} needed when this invitation was shared. Enclose a wish and get postage for your own parcel.`),
   ].filter(Boolean).join("\n")
 
   const controls = (label: string) => (
@@ -313,8 +310,8 @@ function Station() {
       >
         ‹
       </a>
-      <span>ELYNEAR　/　{msg("联运港", "SHARED PORT")}</span>
-      <strong>{id ? id.slice(0, 6).toUpperCase() : "PORT 07"}</strong>
+      <span>ELYNEAR　/　{msg("同行寄送", "TOGETHER")}</span>
+      <strong>{id ? id.slice(0, 6).toUpperCase() : "GIFT"}</strong>
     </header>
   )
 
@@ -322,7 +319,7 @@ function Station() {
     <p className="rw-notice" role="status">
       {notice ||
         (failed
-          ? msg("连接中断，正在恢复旅途进度。", "Reconnecting to flight.")
+          ? msg("连接中断，正在恢复旅途进度。", "Reconnecting…")
           : null)}
     </p>
   )
@@ -334,8 +331,8 @@ function Station() {
       <div className="rw-sheet">
         <h2>
           {failed
-            ? msg("未读到这张航票", "Flight unavailable")
-            : msg("读取航票…", "Opening ticket…")}
+            ? msg("未读到这份邀请", "Invitation unavailable")
+            : msg("读取邀请…", "Opening invitation…")}
         </h2>
         {failed && (
           <button onClick={() => setRetry((x) => x + 1)}>
@@ -350,20 +347,21 @@ function Station() {
         <div
           className="rw-portintro"
           style={{
-            backgroundImage: `linear-gradient(0deg,#10181bef,transparent 75%),url(${hangar})`,
+            backgroundImage: `linear-gradient(0deg,#10181bef,transparent 88%),url(${worldPreview(world,true)})`,
           }}
         >
+          <WingMark className="rw-wing-start"/>
           <small>01　/　OUTBOUND</small>
-          <h1>{msg("给这件礼物开一班船", "A flight for your gift")}</h1>
+          <h1>{msg("一起送它出发", "A gift to send together")}</h1>
           <p>
             {msg(
-              "你投下第一份补给，邀三位同行者接通航道。",
-              "Start the route and invite three fellow travellers.",
+              "点亮第一处信标，邀三位同行者一起点亮余下三处。",
+              "Light the first beacon and invite three others to light the rest.",
             )}
           </p>
         </div>
         <div className="rw-sheet">
-          {controls(msg("装入第一件寄件", "Load your parcel"))}
+          {controls(msg("选择礼物和目的地", "Choose a gift and destination"))}
           <label className="rw-note-input">
             {msg(
               "给同行者的话（公开，可留空）",
@@ -380,12 +378,12 @@ function Station() {
             />
           </label>
           <button className="rw-primary" disabled={busy} onClick={create}>
-            {msg("封件 · 发起联运", "Seal & open flight")}
+            {msg("封好礼物，邀请同行", "Seal gift and invite others")}
           </button>
           <p className="rw-fine">
             {msg(
-              "航票公开航线、物件、补给数和你写下的这句话。试航中寄送的都是虚拟物件。",
-              "Invites show the route, cargo, fuel and your note. All parcels are virtual.",
+              "邀请链接会显示目的地、礼物、同行人数和你的留言。这里寄送的都是虚拟礼物。",
+              "Your invitation shows the destination, gift, number of people and your note. All gifts are virtual.",
             )}
           </p>
           {info}
@@ -402,12 +400,11 @@ function Station() {
           zh={zh}
           calm={calm}
           world={target.world}
-          parcelId={flight.id}
-          lensArt={lens}
-          convoy
-          opening={0.79}
-          consignment={msg("四处信标已合频，编队获准离港。","All four beacons are linked. Follow the outbound parcel into port.")}
-          onLand={(_stamps, _skipped, photo) => {setDeliveryPhoto(photo ?? "");setScreen("receipt")}}
+          night
+          name={target.gift === "cloth" ? msg("条纹方巾","Woven scarf") : msg("旧红球","Red ball")}
+          items={[{giftId:target.gift,quantity:1}]}
+          captureMode="new"
+          onLand={photo => {setDeliveryPhoto(photo ?? "");setScreen("receipt")}}
         />
       </div>
     )
@@ -424,18 +421,18 @@ function Station() {
         </div>
         <div className="rw-sheet">
           <small>POSTMARK　/　{flight.id.slice(0, 6).toUpperCase()}</small>
-          <h2>{msg("停靠处投递留影", "Delivery print")}</h2>
+          <h2>{deliveryPhoto ? msg("旅途留影", "Journey keepsake") : msg("寄件回执", "Gift receipt")}</h2>
           <p>
             {site.place}　·　
             {ownReceipt
               ? msg("你的回程捎件", "Your return parcel")
-              : msg("本班寄件", "Outbound parcel")}
+              : msg("合寄礼物", "Shared gift")}
           </p>
-          {!ownReceipt && flight.wishes.some(Boolean) && <ul className="rw-letters" aria-label={msg("随船抵达的祝愿","Wishes aboard")}>
+          {!ownReceipt && flight.wishes.some(Boolean) && <ul className="rw-letters" aria-label={msg("一路同行的祝愿","Wishes along the way")}>
             {flight.wishes.map((wish,i)=>wish && <li key={i}><small>0{i+1}</small>{wishes[wish][zh?0:1]}</li>)}
           </ul>}
           <button className="rw-primary" onClick={() => setScreen("station")}>
-            {msg("回到航票", "Back to ticket")}
+            {msg("返回合寄", "Back to shared gift")}
           </button>
         </div>
       </>
@@ -447,13 +444,13 @@ function Station() {
         <h1>{msg("让回程带上一件", "Send something back")}</h1>
         <p>
           {msg(
-            "邮票含一次虚拟回程捎件。选好后占一个舱位，不再消耗燃料。航班开窗后，可查看寄件留影。",
-            "One virtual return parcel is included. The delivery print opens with the flight.",
+            "这枚邮票可以捎回一件虚拟礼物，无需再次点亮信标。四处信标点亮后，就能看这段旅途。",
+            "The stamp covers one virtual return gift. See its journey when all four beacons are lit.",
           )}
         </p>
-        {controls(msg("回程收件地与物件", "Return destination & cargo"))}
+        {controls(msg("回程收件地与物件", "Return destination and gift"))}
         <button className="rw-primary" disabled={busy} onClick={redeem}>
-          {msg("盖销邮票，装入回程舱", "Redeem & load parcel")}
+          {msg("用掉邮票，捎回礼物", "Use stamp and send gift")}
         </button>
         <button className="rw-minor" onClick={() => setScreen("station")}>
           {msg("稍后再用", "Keep for later")}
@@ -465,19 +462,19 @@ function Station() {
     content = (
       <>
         <div className="rw-mission">
-          <small>TRANSIT WINDOW　/　{worldName.planet}</small>
+          <small>TOGETHER　/　{worldName.planet}</small>
           <h1>
             {full
-              ? msg("虫洞已开窗", "Passage open")
+              ? msg("四处信标都亮了", "Passage open")
               : me === 0
-                ? msg("等这班船出发", "Awaiting departure")
+                ? msg("等大家点亮信标", "Awaiting departure")
                 : helper
-                  ? msg("信号已接通", "Signal received")
-                  : msg("帮这件礼物穿过虫洞", "Send this gift through")}
+                  ? msg("你的信标亮了", "Your beacon is lit")
+                  : msg("一起送它出发", "Send this gift together")}
           </h1>
           <p>
-            {worldName.place}　·　{msg("还差", "Remaining")}{" "}
-            {flight.capacity - flight.count} {msg("份补给", "charges")}
+            {worldName.place}　·　{full ? msg("四人同行", "Four travelling together") :
+              msg(`还差 ${left} 位同行者`, `${left} more ${left === 1 ? "person" : "people"} needed`)}
           </p>
           {flight.message && (
             <blockquote className="rw-publicnote">{flight.message}</blockquote>
@@ -485,7 +482,7 @@ function Station() {
         </div>
         <FuelPort
           flight={flight}
-          sky={scene.plates.planet}
+          sky={worldPreview(flight.world, true)}
           zh={zh}
           busy={busy}
           onFuel={assist}
@@ -494,8 +491,8 @@ function Station() {
           <div className="rw-line">
             <b>
               {full
-                ? msg("四处信标已合频", "All beacons aligned")
-                : msg("航道接通", "Beacons online")}
+                ? msg("四人同行", "All four together")
+                : msg("已点亮的信标", "Beacons lit")}
             </b>
             <span>{String(flight.count).padStart(2, "0")} / 04</span>
           </div>
@@ -511,14 +508,14 @@ function Station() {
               </p>
               <h2>
                 {flight.returnParcel
-                  ? msg("回程舱已留给你", "Your cargo is booked")
+                  ? msg("回程礼物已选好", "Your return gift is ready")
                   : msg("给你的一张回程邮票", "Your return postage")}
               </h2>
               <p>
                 {flight.returnParcel
                   ? destination(flight.returnParcel.world, lang).place
                   : msg(
-                      "可随本班回程捎一件礼物，满班后仍可使用。",
+                      "可在回程捎一件礼物。四处信标都亮了以后，邮票也能用。",
                       "One virtual return parcel. Valid even after departure.",
                     )}
               </p>
@@ -560,23 +557,23 @@ function Station() {
             <p className="rw-desc">
               {me === 0
                 ? msg(
-                    "你的寄件已装船。每位同行者接通一处信标，四处就位后启航。",
-                    "Your cargo is aboard. Four signals open the passage.",
+                    "礼物已封好。每位同行者点亮一处信标，四处都亮了就出发。",
+                    "Your gift is sealed. It sets out when all four beacons are lit.",
                   )
                 : full
                   ? msg(
-                      "你来时这班已满，仍可看它抵达。",
-                      "This flight is full. Watch the arrival.",
+                      "已经有四位同行者了，你也可以一起看。",
+                      "All four people have joined. You can watch too.",
                     )
                   : msg(
-                      "送出一份燃料，航线多一处信标；你会收到一次回程捎件的邮资。",
-                      "Send fuel to light one beacon and receive one return postage.",
+                      "捎一句祝愿，点亮一处信标。还会得到一枚回程邮票。",
+                      "Light one beacon with a wish and receive a return stamp.",
                     )}
             </p>
           )}
           {full && (
             <button className="rw-primary" onClick={() => {setDeliveryPhoto("");setOwnReceipt(false);setScreen("flight")}}>
-              {msg("随船穿越虫洞", "Follow the flight")}
+              {msg("跟着光，去看这段旅途", "Follow the light")}
             </button>
           )}
           {!full && me !== null && (
@@ -585,18 +582,18 @@ function Station() {
               onClick={share}
             >
               {helper
-                ? msg("把航票递给下一位", "Pass the ticket on")
-                : msg("邀请同行 · 分享航票", "Invite a traveller")}
+                ? msg("把邀请递给下一位", "Pass the invitation on")
+                : msg("邀请同行 · 分享链接", "Invite a traveller")}
             </button>
           )}
           {full && (
             <button className="rw-minor" onClick={share}>
-              {msg("分享这班航程", "Share this flight")}
+              {msg("分享这段旅途", "Share this journey")}
             </button>
           )}
           {full && me !== 0 && (
             <a className="rw-minor" href={relayUrl() + "?new=1"}>
-              {msg("发起我自己的下一班", "Open my own flight")}
+              {msg("我也发起一次合寄", "Start my own shared gift")}
             </a>
           )}
           {full && me === 0 && (
@@ -610,12 +607,12 @@ function Station() {
                 setScreen("station")
               }}
             >
-              {msg("准备下一班", "Prepare another flight")}
+              {msg("再寄一件", "Send another gift")}
             </button>
           )}
           {manualShare && (
             <label className="rw-link">
-              {msg("复制这张航票", "Copy this ticket")}
+              {msg("复制邀请链接", "Copy invitation link")}
               <input
                 readOnly
                 value={inviteText + " " + relayUrl(id)}
@@ -626,8 +623,8 @@ function Station() {
           {info}
           <p className="rw-fine">
             {msg(
-              "试航规则 · 每个浏览器每班一次。邮票仅用于虚拟寄件。",
-              "Pilot: one contribution per browser per flight. Virtual postage only.",
+              "每次合寄，同一浏览器只能参与一次。邮票仅用于虚拟寄件。",
+              "One contribution per browser on each journey. Virtual postage only.",
             )}
           </p>
         </div>
@@ -638,7 +635,7 @@ function Station() {
     <main className="rw-stage">
       <article
         className="rw-phone"
-        aria-label={msg("虫洞联运", "Shared flight")}
+        aria-label={msg("同行寄送", "Send together")}
       >
         {header}
         {content}

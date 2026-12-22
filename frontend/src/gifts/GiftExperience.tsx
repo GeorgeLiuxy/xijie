@@ -62,7 +62,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
   const photoOperation = useRef(false), mounted = useRef(true)
   const photoOwner = useRef(owner); photoOwner.current = owner
   const photoService = useRef(service?.photos); photoService.current = service?.photos
-  const watchPhoto = useRef<{version:number;revision:number} | null>(null)
+  const watchPhoto = useRef<{version:number;revision:number;replacing:boolean} | null>(null)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => { closeJourney(); setNotice(''); setCapture(null) }, [owner, service?.photos?.revision, service?.photos?.save])
   const waiting = capture && service?.photos?.reviewStatus?.[capture.id] === 'MEDIA_REVIEW_PENDING'
@@ -95,7 +95,7 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
         if (!compatibleJourney(fresh)) throw new MediaError(409, 'JOURNEY_UNAVAILABLE')
         const photo = still ? null : await photos.prepare(fresh)
         if (current()) {
-          watchPhoto.current = photo ? { version: photo.version, revision: photos.revision } : null
+          watchPhoto.current = photo ? { version: photo.version, revision: photos.revision, replacing: !!photo.photo } : null
           setIllustrated(still)
           setWatch(fresh)
         }
@@ -201,16 +201,18 @@ function ScopedGiftExperience({ owner, target, onClose, onVisitSpace, onBackToCh
       <div className="pp-game gift-journey-stage">{illustrated
         ? <IllustratedJourney world={watch.target.world} giftId={watch.lines[0].giftId}
             name={zh ? watch.lines[0].snapshot.name : watch.lines[0].snapshot.en} zh={zh} onClose={closeJourney}/>
-        : <PostalFlight active zh={zh}
+        : <PostalFlight active illustrations zh={zh}
         calm={fxPrefs.calm}
-        world={watch.target.world} parcelId={watch.id} items={watch.lines.map(line => ({ giftId: line.giftId, quantity: line.quantity }))}
-        consignment={zh ? `随${watch.lines[0]?.snapshot.name ?? '寄件'}前往${target.name}的空间` : `Following your parcel to ${target.name}`}
-        onLand={(_stamps, skipped, photo) => {
+        key={watch.id} world={watch.target.world} night={night} items={watch.lines.map(line => ({ giftId: line.giftId, quantity: line.quantity }))}
+        name={zh ? watch.lines[0].snapshot.name : watch.lines[0].snapshot.en}
+        captureMode={service ? watchPhoto.current ? watchPhoto.current.replacing ? 'replace' : 'new' : 'none'
+          : watch.deliveryPhoto ? 'replace' : 'new'}
+        onLand={(photo, captureFailed) => {
           closeJourney()
           if (service) {
             if (!watchPhoto.current) return
             if (photo) void saveJourney(watch, photo)
-            else if (!skipped) setNotice(zh ? '这次投递留影未能生成，可以重新观看旅途。' : 'This arrival photo could not be captured. You can watch the journey again.')
+            else if (captureFailed) setNotice(zh ? '这次投递留影未能生成，可以重新观看旅途。' : 'This arrival photo could not be captured. You can watch the journey again.')
           } else if (photo) void saveGiftPhoto(owner, watch.id, photo).catch(() => setNotice(zh ? '寄件回执已保存，这次投递留影未能存入本机。' : 'Your receipt is saved, but the arrival photo could not be stored.'))
         }} />}</div>
     </div>}

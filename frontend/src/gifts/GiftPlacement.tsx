@@ -23,5 +23,5 @@ export function GiftPlacement({ owner, person, onOpen }: { owner: string; person
     {pieces.length > 0 ? <div className="gift-space-pieces">{pieces.map((piece, index) => <span key={piece.parcel.id + '-' + index}>
       <GiftIcon id={piece.giftId} /><b>{zh ? piece.snapshot.name : piece.snapshot.en}</b>{piece.quantity > 1 && <em>×{piece.quantity}</em>}
     </span>)}</div> : <p>{zh ? '一件熟悉的小东西，也能让这里更像家。' : 'A familiar little object can make this place feel like home.'}</p>}
-  </button>{link&&<button className="gift-space-goal" onClick={()=>onOpen(link.id)}><span>✧</span><span><b>{zh?(link.kind==='home'?'一起搭的住所':link.kind==='album'?'一起留下的回忆':'一起寄成的航票'):'Our shared wish'}</b><small>{goal?`${goal.current} / ${goal.target} · ${goal.completed?(zh?'已完成 · 查看成果':'Complete · View result'):(zh?'每份贡献都保留在这里':'Every contribution stays here')}`:(zh?'查看共同进展':'View shared progress')}</small></span><i>›</i></button>}</>
+  </button>{link&&<button className="gift-space-goal" onClick={()=>onOpen(link.id)}><span>✧</span><span><b>{zh?(link.kind==='home'?'一起搭的住所':link.kind==='album'?'一起留下的回忆':'一起点亮的灯'):'Our shared wish'}</b><small>{goal?`${goal.current} / ${goal.target} · ${goal.completed?(zh?'已完成 · 查看成果':'Complete · View result'):(zh?'每份贡献都保留在这里':'Every contribution stays here')}`:(zh?'查看共同进展':'View shared progress')}</small></span><i>›</i></button>}</>
 }

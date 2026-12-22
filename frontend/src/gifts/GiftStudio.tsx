@@ -4,7 +4,7 @@ import { MaterialGuidance } from '../auth/MaterialGuidance'
 import {
   ArrowLeftIcon, ArrowUpRightIcon, BackpackIcon, CheckCircleIcon,
   CircleNotchIcon, GiftIcon as PresentIcon, HouseSimpleIcon,
-  ImageIcon, MagnifyingGlassIcon, PackageIcon, PaperPlaneTiltIcon,
+  ImageIcon, MagnifyingGlassIcon, PackageIcon, PaperPlaneTiltIcon, WarningCircleIcon,
   SparkleIcon, TicketIcon,
 } from '@phosphor-icons/react'
 import { isZh, useI18n } from '../i18n'
@@ -14,6 +14,7 @@ import { categoryLabels, getGift, giftCatalog } from './catalog'
 import { acceptsPostage, hasArrived, receiptMatchesPerson, sendGift, targetMatchesPerson } from './store'
 import type { GiftCategory, GiftDefinition, GiftReceipt, GiftSendInput, GiftTarget, GoalKind } from './types'
 import { GiftIcon } from './GiftIcon'
+import { WingMark } from '../brand/WingMark'
 import { giftPlacementLabel } from './PersonalGiftScene'
 import { getGiftDraft, useGiftDraft } from './giftDraft'
 import { useGiftState } from './GiftLedger'
@@ -344,7 +345,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     const labels = {
       keepsake: ['留一段记忆', 'A keepsake'], prop: ['留在空间', 'Stays in the space'],
       scene: ['改变一处风景', 'A change of scenery'], build: ['共同建设', 'Build together'],
-      service: ['创作服务', 'Creative service'], fuel: ['航班补给', 'Flight supplies'],
+      service: ['创作服务', 'Creative service'], fuel: ['一起点灯', 'Light a wish'],
     }
     return labels[item.effect][zh ? 0 : 1]
   }
@@ -360,7 +361,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     return <button className="gs-receipt-row" key={receipt.id} onClick={() => setConfirmedId(receipt.id)}>
       <span className={'gs-mini-art gs-tint-' + receipt.lines[0].snapshot.category}><GiftIcon id={receipt.lines[0].giftId} /></span>
       <span><b>{nameOf(receipt.lines[0].snapshot)}{receipt.lines[0].quantity > 1 ? ` ×${receipt.lines[0].quantity}` : ''}</b><small>{new Date(receipt.createdAt).toLocaleDateString(zh ? 'zh-CN' : 'en')} · {receipt.note || t(`world.${receipt.target.world}`)}</small></span>
-      <em className={arrived ? 'arrived' : ''}>{receipt.status === 'delivery_failed' ? text('投递未完成', 'Delivery failed') : arrived ? text('已抵达', 'Arrived') : text('运送中', 'In transit')}<ArrowUpRightIcon /></em>
+      <em className={arrived ? 'arrived' : ''}>{receipt.status === 'delivery_failed' ? text('投递未完成', 'Delivery failed') : arrived ? text('已抵达', 'Arrived') : text('投递中', 'In transit')}<ArrowUpRightIcon /></em>
     </button>
   }
 
@@ -387,9 +388,9 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         </figure>}
         {confirmed.deliveryPhoto
           ? <img className="gs-delivery-photo" src={confirmed.deliveryPhoto} alt={text('抵达时的投递留影', 'Photo of the arrival')} />
-          : <div className={'gs-delivery-seal gs-tint-' + first.snapshot.category} aria-hidden="true">{arrived ? <GiftIcon id={first.giftId} /> : <PackageIcon className="gift-icon" weight="duotone" />}</div>}
+          : <div className={'gs-delivery-seal gs-tint-' + first.snapshot.category} aria-hidden="true">{arrived ? <GiftIcon id={first.giftId} /> : failed ? <WarningCircleIcon className="gift-icon" weight="duotone"/> : <WingMark className="gift-icon"/>}</div>}
         <span className="gs-confirm-place">{t(`world.${confirmed.target.world}`)}<small>{receiptPlace}</small></span>
-        <b>{!failed && <CheckCircleIcon />}{failed ? text('投递未完成', 'Delivery failed') : arrived ? text('已抵达', 'Delivered') : text('投递中', 'In transit')}</b>
+        <b>{arrived && <CheckCircleIcon />}{failed ? text('投递未完成', 'Delivery failed') : arrived ? text('已抵达', 'Delivered') : text('投递中', 'In transit')}</b>
       </div>
       <div className="gs-confirm-text">
         <div className="gs-eyebrow">ELY / {confirmed.id.slice(0, 6).toUpperCase()}</div>
@@ -399,7 +400,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           ? (arrived ? text(`已放在${placement}。`, `Placed ${placement.toLowerCase()}.`) : text(`抵达后，会放在${placement}。`, `On arrival, it will be placed ${placement.toLowerCase()}.`))
           : (arrived ? text('已收进礼物记录，随时可以回来重温。', 'Saved in your gift records, ready to revisit.') : text('抵达后，会收进礼物记录。', 'It will be saved in your gift records on arrival.'))}</p>
         {confirmed.note && <blockquote>{confirmed.note}</blockquote>}
-        {!failed && <div className="gs-delivery-steps"><span className="done">{text('已收件', 'Accepted')}</span><i /><span className="done">{text('运送中', 'In transit')}</span><i /><span className={arrived ? 'done' : ''}>{text('已抵达', 'Delivered')}</span></div>}
+        {!failed && <div className="gs-delivery-steps"><span className="done">{text('已寄出', 'Sent')}</span><i /><span className={arrived ? 'done' : 'current'} aria-current={arrived ? undefined : 'step'}>{text('投递中', 'In transit')}</span><i /><span className={arrived ? 'done' : ''}>{text('已抵达', 'Delivered')}</span></div>}
         <p className="gs-small" role="status">{failed ? text('没有送到 TA 的空间。', 'Nothing was placed in their space.') : photoStatus ? giftPhotoMessage(photoStatus, zh) : service ? text('当前账号的虚拟试送。寄件已保存，稍后可以回来查看。', 'Virtual delivery in this account. Your parcel is saved for your next visit.') : text('本机虚拟试送。寄件已保存，稍后可以回来查看。', 'Local virtual delivery. Your parcel is saved for your next visit.')}</p>
         {service && confirmed.serverVersion && <RecordHelp kind="delivery" id={confirmed.id} zh={zh}/>}
       </div>
@@ -409,7 +410,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <div className="gs-confirm-actions">
           {onBackToChat && onVisitSpace && <button onClick={() => onVisitSpace(confirmed)}>{visitLabel}</button>}
           <button onClick={() => { setConfirmedId(null); setTab('catalog') }}>{text('继续挑选', 'Choose another')}</button>
-          {!failed && <button disabled={watchBusy || !!service && !arrived} onClick={() => onWatch(confirmed)}><PaperPlaneTiltIcon />
+          {!failed && <button disabled={watchBusy || !!service && !arrived} onClick={() => onWatch(confirmed)}>{arrived && !retryCapture && <WingMark className="h-5 w-5 shrink-0"/>}
             {service && !arrived ? text('抵达后可观看', 'Watch after arrival')
               : retryCapture ? text('继续保存留影', 'Resume saving photo') : text('观看这次旅途', 'Watch the journey')}
           </button>}
@@ -493,7 +494,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     ]
     content = <section className="gs-content-scroll scroll-quiet">
       {!playRelease && <div className="gs-section-heading"><span className="gs-eyebrow">SOMETHING WE MAKE</span><h2>{text('给心愿，找个同行人', 'Find someone to share a wish')}</h2><p>{text('从一个具体的愿望开始，看看大家能一起留下什么。', 'Start with a wish and see what you can make together.')}</p></div>}
-      {onOpenGoal && ownGoals.length > 0 && <div className="gs-existing-goals"><h3>{text('继续我们的心愿', 'Continue a shared wish')}</h3>{ownGoals.slice().reverse().map(goal => <button key={goal.id} onClick={() => onOpenGoal(goal.id)}><span className="gs-existing-symbol">{goal.kind === 'flight' ? <PaperPlaneTiltIcon /> : goal.kind === 'home' ? <HouseSimpleIcon /> : <ImageIcon />}</span><span><b>{goal.kind === 'flight' ? text('共同航班', 'Shared departure') : goals.find(item => item.kind === goal.kind)?.[zh ? 'cn' : 'en']}</b><small>{text('发起于', 'Started')} {new Date(goal.createdAt).toLocaleDateString(zh ? 'zh-CN' : 'en')}</small></span><ArrowUpRightIcon /></button>)}</div>}
+      {onOpenGoal && ownGoals.length > 0 && <div className="gs-existing-goals"><h3>{text('继续我们的心愿', 'Continue a shared wish')}</h3>{ownGoals.slice().reverse().map(goal => <button key={goal.id} onClick={() => onOpenGoal(goal.id)}><span className="gs-existing-symbol">{goal.kind === 'flight' ? <SparkleIcon /> : goal.kind === 'home' ? <HouseSimpleIcon /> : <ImageIcon />}</span><span><b>{goal.kind === 'flight' ? text('一起点灯', 'Light a wish') : goals.find(item => item.kind === goal.kind)?.[zh ? 'cn' : 'en']}</b><small>{text('发起于', 'Started')} {new Date(goal.createdAt).toLocaleDateString(zh ? 'zh-CN' : 'en')}</small></span><ArrowUpRightIcon /></button>)}</div>}
       {!playRelease && <>
         {goals.map(goal => <button className={'gs-goal-card gs-goal-' + goal.kind} key={goal.kind} onClick={() => onGoal(goal.kind)}><small>{goal.marker}</small><span className="gs-goal-symbol">{goal.kind === 'home' ? <HouseSimpleIcon /> : <ImageIcon />}</span><h3>{zh ? goal.cn : goal.en}</h3><p>{zh ? goal.desc : goal.english}</p><span className="gs-goal-open">{text('开始一个共同目标', 'Start a shared wish')}<ArrowUpRightIcon /></span></button>)}
         <p className="gs-local-note">{service ? text('发起前可以预览公开内容。朋友投稿通过你的审核后，才计入完成进度。', 'Preview what you share before starting. Contributions count toward progress after you approve them.') : text('发起前预览公开内容。每份贡献计入同一个目标。', 'Preview what you share before starting. Every contribution joins the same goal.')}</p>

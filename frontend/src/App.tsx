@@ -63,6 +63,7 @@ import { appendGiftMessages, personaReturn } from './gifts/messages'
 import { recordPreviewLogin, recordPreviewMemory, syncInviteRewards } from './gifts/client'
 import type { GiftOpenOptions, GiftReceipt } from './gifts/types'
 import { GiftWishGlow } from './gifts/GiftWishGlow'
+import { WingMark } from './brand/WingMark'
 import { isNativeRuntime, useNativeBack } from './mobile/back'
 import { useOfflineHome } from './mobile/offlineHome'
 import { threadWriter } from './mobile/offlineThreads'
@@ -1778,7 +1779,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
           </div>
 
           {sentReceipt && quickPerson && !overlayOpen && !serviceNotice && !memoryStore.notice && !socialStore.notice &&
-            <Toast key={sentReceipt.id} dark={night} text={sentReceipt.status === 'delivery_failed'
+            <Toast key={sentReceipt.id} dark={night}
+              mark={sentReceipt.status !== 'delivery_failed' && <WingMark className="h-6 w-6 shrink-0"/>}
+              text={sentReceipt.status === 'delivery_failed'
               ? isZh(lang) ? '投递未完成' : 'Delivery failed'
               : hasArrived(sentReceipt) ? isZh(lang) ? '礼物已抵达' : 'Gift delivered'
               : isZh(lang) ? '礼物已寄出，正在投递' : 'Gift sent and in transit'}

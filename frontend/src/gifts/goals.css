@@ -138,3 +138,16 @@
 @media(max-width: 520px) { .gg-standalone { padding: 0; } .gg-device { height: 100vh; height: 100dvh; width: 100%; max-width: 480px; border: 0; border-radius: 0; } }
 @media(prefers-reduced-motion: reduce) { .gg-overlay, .gg-overlay * { animation: none !important; transition: none !important; } }
 .calm .gg-overlay, .calm .gg-overlay * { animation: none !important; transition: none !important; }
+
+/* Give the title its own line so the uppermost pair of lights stays visible
+   with a long public name, large text or a WebGL fallback. */
+.gg-hero-interactive:has([data-goal-scene=flight]) {
+  display: flex;
+  flex-direction: column;
+}
+.gg-hero-interactive:has([data-goal-scene=flight]) .gg-hero-caption {
+  position: relative;
+  order: -1;
+  padding-bottom: 7px;
+}
+.gg-hero-interactive:has([data-goal-scene=flight]) .gg-hero-caption h1 { max-width: none; }

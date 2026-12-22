@@ -24,7 +24,6 @@
   text-decoration: none;
   border-radius: 14px;
   background: #162027;
-  background-image: linear-gradient(95deg,#18242b 5%,#172228c2 54%,transparent),url(../post/assets/lens.webp);
   background-size: cover,60% auto;
   background-position: center,100% 46%;
   background-repeat: no-repeat;

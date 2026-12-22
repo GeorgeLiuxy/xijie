@@ -29,7 +29,7 @@ export function useArrivalClock(receipts: GiftReceipt[]) {
 }
 
 const goalTitles = {
-  flight: ['共同航班', 'Shared departure'],
+  flight: ['一起点灯', 'Light a wish'],
   home: ['共同住所', 'Shared home'],
   album: ['共同记忆册', 'Shared memory book'],
 }

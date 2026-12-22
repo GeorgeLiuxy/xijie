@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 from verify_world import StaticApp
+from gift_photo_fixture import JourneyPhoto
 
 
 PAPER = ('paper-crane', 'postcard', 'family-letter')
@@ -26,7 +27,7 @@ def catalog():
             item['effect'] not in ('build', 'fuel') and 'person' in item['audience']}
 
 
-def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False):
+def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False, replay=None):
     zh = locale == 'zh-CN'
     page = browser.new_page(locale=locale, is_mobile=True, has_touch=True, reduced_motion='no-preference' if motion else 'reduce',
                             viewport={'width': width, 'height': 568 if width == 320 else 844}, timezone_id='Asia/Singapore')
@@ -55,7 +56,7 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
                     debitTransactionId=str(uuid4()) if items[gift]['cost'] else None, reversalTransactionId=None)
 
     if history:
-        for gift in LIGHTS:
+        for gift in (set(LIGHTS) | {focused}):
             accepted[gift] = delivery(gift, items[gift][label], history if gift == focused else 'arrived')
         if reversed_debit:
             accepted[focused]['reversalTransactionId'] = str(uuid4())
@@ -64,6 +65,8 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         other['personId'] = other['personSnapshot']['id'] = str(uuid4())
         other['conversationId'] = str(uuid4())
         accepted['someone-else'] = other
+    fixture = JourneyPhoto(accepted[focused]['id'], session, replay in ('keep','replace')) if replay and replay!='private' else None
+    lose_scenery = missing
     if missing:
         page.add_init_script("""const acquire=HTMLCanvasElement.prototype.getContext;
             HTMLCanvasElement.prototype.getContext=function(name, ...rest){
@@ -76,10 +79,12 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         if not req.url.startswith(origin + '/'):
             return route.abort()
         if not path.startswith('/v1/'):
-            if missing and (focused in path or '/case-' in path and not any('/case-' in p for p in blocked)) and path.endswith('.webp'):
+            if missing and (focused in path or lose_scenery and '/world-themes/builtin/' in path) and path.endswith('.webp'):
                 blocked.append(path)
                 return route.abort()
             return route.continue_()
+        if fixture and fixture.handle(route,path):
+            return
         if path == '/v1/policies/current':
             assert req.method == 'GET' and 'x-xijie-expected-session' not in req.headers
             return route.fulfill(status=503)
@@ -143,7 +148,7 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         if history:
             page.locator('.gs-compact-footer button').tap()
             rows = page.locator('.gs-receipt-row')
-            expect(rows).to_have_count(len(LIGHTS))
+            expect(rows).to_have_count(len(set(LIGHTS)|{focused}))
             for gift in LIGHTS:
                 expect(rows.filter(has_text=items[gift][label]).locator(f'svg[data-light="{gift}"]')).to_have_count(1)
             snapshot('lights')
@@ -151,14 +156,93 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
             expect(page.locator('.gs-confirmation')).to_be_visible()
             if history == 'delivery_failed':
                 expect(page.locator('.gs-delivery-steps')).to_have_count(0)
+                expect(page.locator('.gs-confirmation .wing-mark')).to_have_count(0)
                 expect(page.locator('.gs-bill')).to_contain_text('扣减已撤销' if reversed_debit else 'Reversal unconfirmed')
                 expect(page.locator('.gs-confirm-actions button')).to_have_count(2)
                 expect(page.locator('.gs-confirm-text h2')).to_have_text('这份心意没能送达' if zh else 'Your gift could not be delivered')
             elif history == 'in_transit':
+                expect(page.locator('.gs-confirmation .wing-mark')).to_have_count(1)
+                expect(page.locator('.gs-delivery-steps [aria-current=step]')).to_be_visible()
                 expect(page.locator('.gs-confirm-actions button').last).to_be_disabled()
                 expect(page.locator('.gs-confirm-actions button').last).to_have_text('抵达后可观看' if zh else 'Watch after arrival')
             else:
                 expect(page.locator('.gs-confirm-actions button').last).to_be_enabled()
+            if replay:
+                page.locator('.gs-confirm-actions button').last.tap()
+                if not motion:
+                    expect(page.locator('.illustrated-journey')).to_be_visible()
+                    assert not photo_requests
+                    page.locator('.gift-journey header button').last.tap()
+                cinema = page.locator('.cinema')
+                canvas = cinema.locator('canvas.cinema-canvas')
+                expect(cinema.locator('.cinema-hint')).to_be_visible(timeout=15000)
+                expect(cinema.locator('.cinema-hud span')).to_have_text(items[focused][label])
+                box = cinema.get_by_role('checkbox')
+                if replay in ('keep','replace'):
+                    expect(box).not_to_be_checked()
+                    if replay=='replace':
+                        box.check()
+                elif fixture:
+                    expect(box).to_be_checked()
+                else:
+                    expect(box).to_have_count(0)
+                if motion:
+                    pause = cinema.locator('.cinema-pause')
+                    pulse = cinema.locator('.cinema-hold')
+                    pulse.focus()
+                    page.keyboard.down('Space')
+                    expect(pulse).to_have_attribute('aria-pressed','true')
+                    page.keyboard.up('Space')
+                    expect(pulse).to_have_attribute('aria-pressed','false')
+                    pause.tap()
+                    expect(pulse).to_be_disabled()
+                    value = cinema.get_by_role('progressbar').get_attribute('aria-valuenow')
+                    area = canvas.bounding_box()
+                    page.mouse.move(area['x']+60,area['y']+50)
+                    page.mouse.down()
+                    page.mouse.move(area['x']+106,area['y']+78,steps=4)
+                    page.mouse.up()
+                    page.wait_for_timeout(250)
+                    expect(cinema.get_by_role('progressbar')).to_have_attribute('aria-valuenow',value)
+                    snapshot('pause')
+                    if replay=='skip':
+                        cinema.locator('.pp-row button').last.tap()
+                    elif replay=='context':
+                        canvas.evaluate("el=>el.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext()")
+                        expect(cinema.locator('.cinema-load button')).to_be_visible()
+                        cinema.locator('.cinema-load button').tap()
+                        expect(cinema.locator('.cinema-hint')).to_be_visible(timeout=15000)
+                        page.locator('.gift-journey header button').first.tap()
+                    else:
+                        pause.tap()
+                        for phase in (1,2):
+                            expect(canvas).to_have_attribute('data-phase',str(phase),timeout=24000)
+                            snapshot('motion-'+str(phase))
+                else:
+                    expect(cinema.locator('.cinema-hold')).to_have_count(0)
+                    for phase in (0,1,2):
+                        expect(canvas).to_have_attribute('data-phase',str(phase))
+                        page.wait_for_timeout(300)
+                        assert cinema.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+                        snapshot('still-3d-'+str(phase))
+                        cinema.locator('.pp-row button').first.tap()
+                expect(page.locator('.gs-confirmation')).to_be_visible(timeout=22000)
+                if replay in ('new','replace'):
+                    expect(page.locator('.gs-delivery-photo')).to_be_visible(timeout=10000)
+                    assert fixture.writes == ['allocate','upload','complete','bind'], fixture.writes
+                    assert fixture.number == (3 if replay=='replace' else 2)
+                    if args.screenshots:
+                        (args.screenshots / (focused+'-capture.jpg')).write_bytes(fixture.uploaded)
+                elif fixture:
+                    page.wait_for_timeout(350)
+                    assert fixture.writes == []
+                    if replay=='keep':
+                        assert fixture.number==2
+                else:
+                    assert photo_requests == ['GET']
+                assert not writes and not errors, errors
+                print('PASS', locale, code, focused, replay)
+                return
             if motion:
                 page.locator('.gs-confirm-actions button').last.tap()
                 expect(page.locator('.cinema-hint')).to_be_visible(timeout=15000)
@@ -228,6 +312,7 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
             send.tap()
         live = page.get_by_role('status').filter(has_text='礼物已抵达' if zh else 'Gift delivered')
         expect(live).to_be_visible()
+        expect(live.locator('svg.wing-mark')).to_have_count(1)
         expect(page.locator('.gm-card')).to_have_count(0)
         assert len(accepted) == 1 and len(writes) == (2 if lost else 1)
         assert writes[0] == writes[-1] and writes[0][1]['note'] == note
@@ -266,21 +351,26 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         expect(slides).to_be_visible()
         if missing:
             expect(slides.locator('.journey-reload')).to_be_visible()
+            lose_scenery = False
             slides.locator('.journey-reload').tap()
         previous, forward = slides.locator('.journey-controls button').first, slides.locator('.journey-controls button').last
         expect(previous).to_be_disabled()
-        for i, art in enumerate(['case', 'hatch', 'loader', 'pallet', code + '-bulk', code + '-last']):
-            expect(slides.locator('small')).to_contain_text(f'{i+1} / 6')
-            img = slides.locator('.journey-object')
-            img.evaluate('el => el.decode()')
-            assert '/' + art + '-' in img.get_attribute('src')
-            expect(img).to_be_in_viewport()
+        backdrop = slides.locator('.journey-backdrop')
+        backdrop.evaluate('el => el.decode()')
+        assert '/'+code+'-' in backdrop.get_attribute('src')
+        for i in range(3):
+            expect(slides.locator('small')).to_contain_text(f'{i+1} / 3')
+            expect(slides.locator('.journey-plate')).to_have_attribute('data-step',str(i))
+            expect(slides.locator('svg.journey-object')).to_be_in_viewport()
+            expect(slides.locator('.journey-gift .gift-icon')).to_have_count(0 if i==1 else 1)
+            assert slides.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+            snapshot('wing-'+str(i+1))
             expect(forward).to_be_in_viewport()
             if i == 1:
                 previous.tap()
                 expect(previous).to_be_disabled()
                 forward.tap()
-            if i == 5:
+            if i == 2:
                 snapshot('journey')
             forward.tap()
         expect(slides).to_have_count(0)
@@ -327,6 +417,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('build', type=Path)
     parser.add_argument('--screenshots', type=Path)
+    parser.add_argument('--replay-only', action='store_true')
     args = parser.parse_args()
     items = catalog()
     with ThreadingHTTPServer(('127.0.0.1', 0), partial(StaticApp, directory=str(args.build.resolve()))) as server, sync_playwright() as pw:
@@ -334,6 +425,11 @@ if __name__ == '__main__':
         browser = pw.chromium.launch()
         origin = f'http://127.0.0.1:{server.server_port}'
         try:
+            if args.replay_only:
+                for n, mode in enumerate(('keep','new','replace','skip','context','private')):
+                    run(browser, origin, 'en-US' if n%2 else 'zh-CN',320 if n%2 else 390,n in (1,2,4),
+                        ('courtyard','isles','tide')[n%3], PAPER[n%3], history='arrived', motion=n>=3, replay=mode)
+                raise SystemExit(0)
             run(browser, origin, 'zh-CN', 390, False, filter_free=True)
             for i, gift in enumerate(LIGHTS):
                 run(browser, origin, 'en-US' if i % 2 else 'zh-CN', 320 if i % 2 else 390, i > 1,
