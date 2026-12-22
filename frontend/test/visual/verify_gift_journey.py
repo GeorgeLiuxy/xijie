@@ -29,7 +29,50 @@ def catalog():
             item['effect'] not in ('build', 'fuel') and 'person' in item['audience']}
 
 
-def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False, replay=None, drawing=False):
+def check_space(page, items, label, focused, snapshot):
+    """An older receipt can show its own object without replacing the latest."""
+    caption = page.locator('.pgs-caption')
+    props = page.locator('.pgs-prop')
+    expect(props).to_have_count(3)
+    expect(caption.locator('strong')).to_contain_text(items[focused][label])
+    snapshot('focused')
+    for selector in ('.pgs-dismiss', '.pgs-receipt'):
+        assert page.locator(selector).evaluate("""el=>{
+            const r=el.getBoundingClientRect()
+            return [r.top+2,r.bottom-2].every(y=>el.contains(document.elementFromPoint(r.left+r.width/2,y)))
+        }"""), selector
+    caption.locator('.pgs-dismiss').tap()
+    expect(caption).to_have_count(0)
+    expect(page.locator('.pgs-prop:focus')).to_have_count(1)
+    expect(props.locator('[data-light="beacon"]')).to_have_count(1)
+    expect(props.locator('[data-illustration="cushion"]')).to_have_count(1)
+    expect(props.locator('img')).to_have_count(0)
+    snapshot('current')
+    hits = props.evaluate_all("""buttons=>buttons.map(b=>{
+        const r=b.getBoundingClientRect(), art=b.querySelector('.pgs-object').getBoundingClientRect()
+        const at=(x,y)=>b.contains(document.elementFromPoint(x,y))
+        const label=document.querySelector('.moments-identity > span').getBoundingClientRect()
+        const separate=art.bottom<=label.top || art.top>=label.bottom || art.right<=label.left || art.left>=label.right
+        return [b.getAttribute('aria-label'), r.width>=44 && r.height>=44,
+          at(r.left+r.width/2,r.top+r.height/2),
+          at(art.left+art.width/2,art.top+art.height/2),
+          at(art.left+art.width/2,art.bottom-3),separate]
+    })""")
+    assert all(all(entry[1:]) for entry in hits), hits
+    for css, gift in (('bouquet','flowers'),('cushion','cushion'),('lantern','beacon')):
+        button = page.locator('.pgs-'+css)
+        button.tap()
+        expect(button).to_have_attribute('aria-expanded','true')
+        expect(caption.locator('strong')).to_contain_text(items[gift][label])
+        if css!='lantern':
+            page.keyboard.press('Escape')
+            expect(caption).to_have_count(0)
+            expect(button).to_be_focused()
+    caption.locator('.pgs-receipt').tap()
+    expect(page.locator('.gs-confirmation')).to_contain_text(items['beacon'][label])
+
+
+def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False, replay=None, drawing=False, placement=False):
     zh = locale == 'zh-CN'
     page = browser.new_page(locale=locale, is_mobile=True, has_touch=True, reduced_motion='no-preference' if motion else 'reduce',
                             viewport={'width': width, 'height': 568 if width == 320 else 844}, timezone_id='Asia/Singapore')
@@ -38,6 +81,9 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
     account, session, world, person, chat = [str(uuid4()) for _ in range(5)]
     now = '2026-12-19T02:00:00.000Z'
     name = '小岚' if zh else 'Kai'
+    if placement and not zh:
+        name = 'Kai Clementine Everly'
+        page.add_init_script("""localStorage.setItem('elysium.v1',JSON.stringify({large:true}))""")
     initial = dict(id=str(uuid4()), conversationId=chat, sequence='1', version=1, createdAt=now,
                    kind='text', text='See you', author=dict(kind='self'))
     summary = dict(kind='direct', personId=person, conversationId=chat, title=name,
@@ -58,8 +104,13 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
                     debitTransactionId=str(uuid4()) if items[gift]['cost'] else None, reversalTransactionId=None)
 
     if history:
-        for gift in (set(LIGHTS) | {focused}):
+        gifts = ('flowers', 'cloth', 'cushion', *LIGHTS) if placement else sorted(set(LIGHTS) | {focused})
+        for seq, gift in enumerate(gifts):
             accepted[gift] = delivery(gift, items[gift][label], history if gift == focused else 'arrived')
+            if placement:
+                arrival = f'2026-12-19T02:00:0{seq}.000Z'
+                accepted[gift].update(createdAt=arrival, scheduledArrivalAt=arrival, arrivedAt=arrival,
+                                      note=('我想把这盏光留给你。' if zh else 'A little light for your window. ') * 3)
         if reversed_debit:
             accepted[focused]['reversalTransactionId'] = str(uuid4())
         # A parcel to another person with the same display name cannot appear here.
@@ -152,7 +203,7 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         if history:
             page.locator('.gs-compact-footer button').tap()
             rows = page.locator('.gs-receipt-row')
-            expect(rows).to_have_count(len(set(LIGHTS)|{focused}))
+            expect(rows).to_have_count(len(gifts))
             for gift in LIGHTS:
                 expect(rows.filter(has_text=items[gift][label]).locator(f'svg[data-light="{gift}"]')).to_have_count(1)
             snapshot('lights')
@@ -258,6 +309,11 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
                 assert photo_requests == ['GET']
             snapshot(history)
             page.locator('.gs-confirm-actions button').first.tap()
+            if placement:
+                check_space(page, items, label, focused, snapshot)
+                assert not errors and not writes and not photo_requests
+                print('PASS', locale, code, focused, 'cover and receipt')
+                return
             light = page.locator(f'.pgs-prop svg[data-light="{focused}"]')
             if history == 'arrived':
                 expect(light).to_be_visible()
@@ -494,6 +550,7 @@ if __name__ == '__main__':
     parser.add_argument('build', type=Path)
     parser.add_argument('--screenshots', type=Path)
     parser.add_argument('--drawings-only', action='store_true')
+    parser.add_argument('--placements-only', action='store_true')
     parser.add_argument('--replay-only', action='store_true')
     args = parser.parse_args()
     items = catalog()
@@ -502,6 +559,12 @@ if __name__ == '__main__':
         browser = pw.chromium.launch()
         origin = f'http://127.0.0.1:{server.server_port}'
         try:
+            if args.placements_only:
+                for locale,width in [('zh-CN',390),('en-US',320)]:
+                    for code in ('isles','tide','courtyard'):
+                        for gift in ('blessing-river-lantern','cloth'):
+                            run(browser,origin,locale,width,locale=='en-US',code,gift,history='arrived',placement=True)
+                raise SystemExit(0)
             if args.drawings_only:
                 assert set(items)==set(PAPER) | set(LIGHTS) | set(DRAWINGS) | {'cloth'}
                 for n, gift in enumerate(DRAWINGS):

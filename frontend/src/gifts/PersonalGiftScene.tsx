@@ -28,7 +28,7 @@ const anchors: Record<WorldId, Record<Zone, Spot>> = {
   },
   tide: {
     flowers: [17, 76.8, 37, '船头的木扶手上', 'On the bow rail'],
-    seat: [41, 77.2, 36, '船舷扶手上', 'On the gunwale'],
+    seat: [36.5, 77.2, 36, '船舷扶手上', 'On the gunwale'],
     door: [67, 77.9, 36, '船舷内侧', 'On the inner rail'],
   },
   isles: {
@@ -140,13 +140,19 @@ export function PersonalGiftScene({ owner, person, focusReceiptId, onOpen }: {
   const failed = focused?.status === 'delivery_failed'
   const recordOnly = focused && (failed || hasArrived(focused, now) && (previousWorld || !focused.lines.some(line => decoration(line.snapshot))))
   const panelId = useId()
+  function dismiss() {
+    // The same spot can now show a newer gift. Keep keyboard focus in the
+    // spot when the previous receipt's panel closes.
+    scene.current?.querySelector<HTMLButtonElement>('.pgs-prop[aria-expanded=true]')?.focus({ preventScroll: true })
+    setChoice(null)
+  }
   useEffect(() => setChoice(undefined), [owner, person.id, person.localId, focusReceiptId])
   useEffect(() => {
     if (!selectedId) return
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !scene.current?.contains(event.target)) setChoice(null)
     }
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setChoice(null) }
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss() }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('keydown', escape)
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape) }
@@ -166,20 +172,24 @@ export function PersonalGiftScene({ owner, person, focusReceiptId, onOpen }: {
       </button>
     })}
     {selected && spot && <div id={panelId} className={'pgs-caption ' + (spot[0] < 46 ? 'pgs-end' : 'pgs-start')} role="region" aria-label={zh ? '礼物说明' : 'Gift details'}>
-      <button type="button" className="pgs-dismiss" onClick={() => setChoice(null)} aria-label={zh ? '收起说明' : 'Close details'}><I.X/></button>
-      <strong>{zh ? selected.line.snapshot.name : selected.line.snapshot.en}{selected.line.quantity > 1 && ` ×${selected.line.quantity}`}</strong>
-      <p>{person.name} · {zh ? spot[3] : spot[4]}</p>
-      {selected.receipt.note && <blockquote>{selected.receipt.note}</blockquote>}
+      <button type="button" className="pgs-dismiss" onClick={dismiss} aria-label={zh ? '收起说明' : 'Close details'}><I.X/></button>
+      <div className="pgs-details">
+        <strong>{zh ? selected.line.snapshot.name : selected.line.snapshot.en}{selected.line.quantity > 1 && ` ×${selected.line.quantity}`}</strong>
+        <p>{person.name} · {zh ? spot[3] : spot[4]}</p>
+        {selected.receipt.note && <blockquote>{selected.receipt.note}</blockquote>}
+      </div>
       <button type="button" className="pgs-receipt" onClick={() => onOpen(selected.receipt.id)}>{zh ? '查看回执' : 'View receipt'}<I.Chevron/></button>
     </div>}
     {recordOnly && focused && <div id={panelId} className="pgs-caption pgs-start pgs-keepsake" role="region" aria-label={zh ? '礼物记录' : 'Gift record'}>
-      <button type="button" className="pgs-dismiss" onClick={() => setChoice(null)} aria-label={zh ? '收起说明' : 'Close details'}><I.X/></button>
-      {focused.lines[0] && <strong className="pgs-record-title"><GiftIcon id={focused.lines[0].giftId} />
-        <span>{zh ? focused.lines[0].snapshot.name : focused.lines[0].snapshot.en}</span>
-      </strong>}
-      <p>{failed ? (zh ? '这份心意没能送达，回执已保留。' : 'Delivery failed. You can still view the receipt.') : previousWorld
-        ? (zh ? `这份心意送往${t(`world.${focused.target.world}`)}，已保存在礼物记录里。` : `Sent to ${t(`world.${focused.target.world}`)} and saved in your gift records.`)
-        : (zh ? '这份心意已收进礼物记录' : 'This keepsake is saved in your gift records.')}</p>
+      <button type="button" className="pgs-dismiss" onClick={dismiss} aria-label={zh ? '收起说明' : 'Close details'}><I.X/></button>
+      <div className="pgs-details">
+        {focused.lines[0] && <strong className="pgs-record-title"><GiftIcon id={focused.lines[0].giftId} />
+          <span>{zh ? focused.lines[0].snapshot.name : focused.lines[0].snapshot.en}</span>
+        </strong>}
+        <p>{failed ? (zh ? '这份心意没能送达，回执已保留。' : 'Delivery failed. You can still view the receipt.') : previousWorld
+          ? (zh ? `这份心意送往${t(`world.${focused.target.world}`)}，已保存在礼物记录里。` : `Sent to ${t(`world.${focused.target.world}`)} and saved in your gift records.`)
+          : (zh ? '这份心意已收进礼物记录' : 'This keepsake is saved in your gift records.')}</p>
+      </div>
       <button type="button" className="pgs-receipt" onClick={() => onOpen(focused.id)}>{zh ? '查看回执' : 'View receipt'}<I.Chevron/></button>
     </div>}
     {pending && <div className="pgs-pending" role="status">{previousWorld

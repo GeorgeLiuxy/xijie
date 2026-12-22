@@ -606,7 +606,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
               </div>
             )}
           </div>
-          <div className="relative -mt-[48px] px-5 flex items-end justify-end gap-3">
+          <div className="moments-identity pointer-events-none relative -mt-[48px] px-5 flex items-end justify-end gap-3" data-world={owner?.world}>
             <span className="mb-[54px] min-w-0 truncate rounded-full bg-paper px-3 py-0.5 font-serif text-[21px] text-ink">{owner ? owner.name : user.nick}</span>
             {owner ? <Lens world={owner.world} avatar={owner.avatar} name={owner.name} size={76} dark={night} glow /> : <MeAvatar nick={user.nick} size={76} />}
           </div>
