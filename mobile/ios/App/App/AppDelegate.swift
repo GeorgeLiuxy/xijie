@@ -58,6 +58,41 @@ final class AppViewController: CAPBridgeViewController {
 // Capacitor initiates the first navigation with load(URLRequest). Supply only
 // the signed app's root document, leaving WebKit in charge of HTTPS and cookies.
 private final class AppWebView: WKWebView {
+    private var launchMark: UIImageView?
+    private var launchObservation: NSKeyValueObservation?
+
+    // Keep the same butterfly visible while WebKit starts its content process.
+    // Only the first local navigation needs the mark. It must never cover a
+    // subsequent reload, capture preview or authorization handoff.
+    private func showLaunchMark() {
+        guard url == nil, launchMark == nil, let emblem = UIImage(named: "LaunchEmblem") else { return }
+        let mark = UIImageView(image: emblem)
+        mark.isAccessibilityElement = false
+        mark.isUserInteractionEnabled = false
+        launchMark = mark
+        addSubview(mark)
+        setNeedsLayout()
+        launchObservation = observe(\.isLoading, options: [.new]) { [weak self] _, change in
+            guard change.newValue == false else { return }
+            DispatchQueue.main.async { self?.hideLaunchMark() }
+        }
+    }
+
+    private func hideLaunchMark() {
+        launchObservation = nil
+        launchMark?.removeFromSuperview()
+        launchMark = nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let mark = launchMark else { return }
+        // Match the shared launch layer's min(172px, 46vw, 40vh).
+        let side = min(172, bounds.width * 0.46, bounds.height * 0.40)
+        mark.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        mark.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+
     private func isAppRoot(_ url: URL) -> Bool {
         guard let configured = Bundle.main.object(forInfoDictionaryKey: "XijieServiceOrigin") as? String,
               let origin = NativeAuthOrigin(configured) else { return false }
@@ -77,6 +112,7 @@ private final class AppWebView: WKWebView {
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [
                   "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"
               ]) else { return super.load(request) }
+        showLaunchMark()
         return loadSimulatedRequest(request, response: response, responseData: data)
     }
 }

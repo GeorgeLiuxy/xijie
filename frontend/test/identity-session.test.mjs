@@ -16,7 +16,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => resolve =
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)) }
 const actor = () => ({ session: { id: randomUUID(), accountId: randomUUID(), expiresAt: '2099-01-01T00:00:00Z' }, account: { id: '', displayName: 'Synthetic' } })
 
-async function harness({ deletionEntry = false, native = false, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
+async function harness({ deletionEntry = false, native = false, nativePlatform = 'android', timers, providerRead, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
   let si = 0, ri = 0, ei = 0, ci = 0, currentActor, last
   const states = [], refs = [], effects = [], callbacks = [], queued = [], storage = new Map(), requests = [], nativeCalls = [], assigned = [], listeners = new Map()
   const context = vm.createContext({ AbortController, AbortSignal, DOMException, TextEncoder, URLSearchParams, URL, Date, crypto: globalThis.crypto,
@@ -28,13 +28,14 @@ async function harness({ deletionEntry = false, native = false, userAgent = 'Moz
     document:{documentElement:{lang:uiLanguage},addEventListener(){},removeEventListener(){}},
     fetch: async (path, init = {}) => {
       requests.push({ path, init })
-      if (path === '/v1/auth/providers') return Response.json({ data: providers, meta: { loginPolicy } })
+      if (path === '/v1/auth/providers') return providerRead ? providerRead() : Response.json({ data: providers, meta: { loginPolicy } })
       if (identityRead && ['/v1/sessions/current', '/v1/accounts/me'].includes(path)) return identityRead(path, init)
       if (path === '/v1/sessions/current') return currentActor ? data(currentActor.session) : denied()
       if (path === '/v1/accounts/me') return currentActor ? data(currentActor.account) : denied()
       return fetcher(path, init)
     },
   })
+  if (timers) Object.assign(context.window, timers)
   const synthetic = values => new vm.SyntheticModule(Object.keys(values), function () { for (const [key, value] of Object.entries(values)) this.setExport(key, value) }, { context })
   const react = synthetic({
     useState(initial) { const i = si++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], next => states[i] = typeof next === 'function' ? next(states[i]) : next] },
@@ -50,7 +51,7 @@ async function harness({ deletionEntry = false, native = false, userAgent = 'Moz
   const identifierModule=new vm.SourceTextModule(identifierCode,{context})
   await identifierModule.link(()=>assert.fail('Unexpected identifier import'));await identifierModule.evaluate()
   imports[identifierPath]=identifierModule
-  imports['../operations/platform'] = synthetic({platform: () => native ? 'android' : 'web'})
+  imports['../operations/platform'] = synthetic({platform: () => native ? nativePlatform : 'web'})
   const module = new vm.SourceTextModule(code, { context, initializeImportMeta(meta) { meta.env = { VITE_XIJIE_MARKET:webMarket } } }); await module.link(name => imports[name] ?? assert.fail('Unexpected import: ' + name)); await module.evaluate()
   const render = () => { si = ri = ei = ci = 0; last = module.namespace.useIdentitySession(false, deletionEntry); while (queued.length) queued.shift()(); return last }
   render(); await settle(); render()
@@ -167,6 +168,129 @@ test('native login uses the package market, web login uses its build and old nat
   ]) {
     const h = await harness({native, userAgent, webMarket})
     assert.equal(h.requests.find(r=>r.path==='/v1/auth/providers').init.headers['X-Xijie-Market'], expected)
+    h.unmount()
+  }
+})
+
+const accountPolicy = { revision: 3, channels: ['account', 'google', 'guest'], preferred: 'account',
+  registration: 'open', resetEnabled: true, maintenance: false }
+const googleProvider = { id: 'google', enabled: true, nativeHandoffEnabled: true, nativeSdkEnabled: true }
+const googleCaps = { version: 1, browserProviders: ['google'], googleNative: true, googleLink: true,
+  wechatNative: { configured: false, installed: false } }
+async function retryChannels(h) {
+  h.current.retryProviders()
+  h.render()
+  await settle()
+  h.render()
+}
+
+test('a side-by-side host without a return target never offers a false Google sign-in or starts an attempt', async () => {
+  for (const published of [true, false]) {
+    const channels = published ? accountPolicy.channels : ['account', 'guest']
+    const h = await harness({ native: true, nativePlatform: 'android', loginPolicy: { ...accountPolicy, channels },
+      providers: [googleProvider], nativeHandler(method) {
+        assert.equal(method, 'getCapabilities')
+        // Even an inconsistent host advertising an SDK must not override the missing return route.
+        return { ...googleCaps, hasReturnTarget: false }
+      } })
+    assert.equal(h.current.providerState, 'ready')
+    assert.equal(h.current.googleNeedsOtherApp, published)
+    assert.equal(h.current.googleNative, false)
+    assert.equal(h.current.googleLinkAvailable, false)
+    assert.equal(h.current.reauthProviders.google, false)
+    assert.equal(h.current.providers.google, false)
+    assert.equal(h.current.loginPolicy.preferred, 'account')
+    assert.ok(h.current.loginPolicy.channels.includes('guest'))
+    const count = h.requests.length
+    await assert.rejects(h.current.startProvider('google', 'sign_in', new AbortController().signal),
+      error => error.code === 'AUTH_PROVIDER_UNAVAILABLE')
+    assert.equal(h.requests.length, count)
+    assert.equal(h.current.pending, null)
+    h.unmount()
+  }
+})
+
+test('temporary native errors keep account and guest available and Google can recover on retry', async () => {
+  for (const invalid of [undefined, { ...googleCaps, googleNative: 'true' }, { ...googleCaps, hasReturnTarget: 'true' },
+    { ...googleCaps, browserProviders: ['google', 'google'] }]) {
+    let ready = false
+    const h = await harness({ native: true, loginPolicy: accountPolicy, providers: [googleProvider],
+      nativeHandler(method) {
+        if (method === 'getPending') return { pending: false }
+        assert.equal(method, 'getCapabilities')
+        if (ready) return googleCaps
+        if (!invalid) throw Error('Bridge interrupted')
+        return invalid
+      } })
+    assert.equal(h.current.providerState, 'failed')
+    assert.equal(h.current.loginPolicy.preferred, 'account')
+    assert.ok(h.current.loginPolicy.channels.includes('guest'))
+    assert.equal(h.current.providers.google, false)
+    await assert.rejects(h.current.startProvider('google', 'sign_in', new AbortController().signal),
+      e => e.code === 'AUTH_PROVIDER_UNAVAILABLE')
+    ready = true
+    await retryChannels(h)
+    assert.equal(h.current.providerState, 'ready')
+    assert.equal(h.current.providers.google, true)
+    assert.equal(h.current.googleNative, true)
+    assert.equal(h.current.googleLinkAvailable, true)
+    assert.ok(h.nativeCalls.every(([name]) => ['getCapabilities', 'getPending'].includes(name)))
+    h.unmount()
+  }
+})
+
+test('a stalled capability read expires, clears its timer and cannot override a later result', async () => {
+  const stalled = deferred(), scheduled = new Map()
+  let tries = 0
+  const h = await harness({ native: true, loginPolicy: accountPolicy, providers: [googleProvider],
+    timers: {
+      setTimeout(fn, ms) { scheduled.set(fn, ms); return fn },
+      clearTimeout(fn) { scheduled.delete(fn) },
+    },
+    nativeHandler: method => method === 'getCapabilities'
+      ? ++tries === 1 ? stalled.promise : googleCaps : { pending: false } })
+  const timeout = [...scheduled].find(([, ms]) => ms === 6000)?.[0]
+  assert.equal(typeof timeout, 'function')
+  timeout()
+  await settle()
+  assert.equal(h.render().providerState, 'failed')
+  assert.equal(scheduled.has(timeout), false)
+  await retryChannels(h)
+  stalled.resolve({ ...googleCaps, browserProviders: [] })
+  await settle()
+  assert.equal(h.render().providers.google, true)
+  assert.equal([...scheduled.values()].includes(6000), false)
+  h.unmount()
+})
+
+test('a rejected provider refresh retires old native sign-in, linking and reauthentication grants', async () => {
+  let failed = false
+  const h = await harness({ native: true, nativeHandler: method => method === 'getCapabilities' ? googleCaps : { pending: false },
+    providerRead: () => failed ? new Response(null, { status: 503 }) : Response.json({ data: [googleProvider], meta: { loginPolicy: accountPolicy } }) })
+  assert.equal(h.current.googleNative, true)
+  failed = true
+  await retryChannels(h)
+  assert.equal(h.current.providerState, 'failed')
+  assert.equal(h.current.googleNative, false)
+  assert.equal(h.current.googleLinkAvailable, false)
+  assert.equal(h.current.reauthProviders.google, false)
+  assert.equal(h.current.providers.google, false)
+  h.unmount()
+})
+
+test('a missing or disabled channel does not invite futile retries or an Android picker on iOS', async () => {
+  for (const [nativePlatform, channels, caps, enabled] of [
+    ['ios', ['account', 'guest'], null, false],
+    ['ios', accountPolicy.channels, googleCaps, true],
+    ['android', accountPolicy.channels, { ...googleCaps, browserProviders: [] }, false],
+    ['android', ['account', 'guest'], null, false],
+  ]) {
+    const h = await harness({ native: true, nativePlatform, providers: [googleProvider],
+      loginPolicy: { ...accountPolicy, channels }, nativeHandler: method => method === 'getCapabilities' ? caps : { pending: false } })
+    assert.equal(h.requests.find(r => r.path === '/v1/auth/providers').init.headers['X-Xijie-Platform'], nativePlatform)
+    assert.equal(h.current.providerState, 'ready')
+    assert.equal(h.current.providers.google, enabled)
+    assert.equal(h.current.googleNative, false)
     h.unmount()
   }
 })

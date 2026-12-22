@@ -62,6 +62,11 @@ test('market editions promote only enabled methods and preserve published manual
   const {request,manage,capabilities} = await setup(t, true)
   const {policy,marketPriorities} = await manage()
   assert.equal(policy.preferred,'market')
+  assert.deepEqual(marketPriorities.global.android, ['google','email','apple','account'])
+  assert.deepEqual(marketPriorities.global.ios, ['apple','email','google','account'])
+  assert.deepEqual(marketPriorities.global.web, ['email','google','apple'])
+  assert.deepEqual(marketPriorities.mainland.android, ['sms','wechat','account'])
+  assert.deepEqual(marketPriorities.mainland.ios, ['sms','wechat','apple','account'])
   const view = async (platform, market) => (await request('/v1/auth/providers',{
     'X-Xijie-Platform':platform,'X-Xijie-Login-Version':'2',...(market ? {'X-Xijie-Market':market} : {}),
   })).meta.loginPolicy
@@ -77,11 +82,32 @@ test('market editions promote only enabled methods and preserve published manual
   assert.deepEqual((await view('android')).channels,policy.channels.map(row=>row.id))
   assert.equal((await view('web','unknown')).promotedChannels,undefined)
   capabilities.targets = capabilities.targets.filter(id=>id!=='google')
-  assert.deepEqual((await view('android','global')).promotedChannels,['email','apple'])
+  assert.deepEqual((await view('android','global')).promotedChannels,['email','apple','account'])
   capabilities.targets.push('google')
   await manage({expectedRevision:0,actor:'operator',policy:{...policy,preferred:'auto'}})
   assert.equal((await view('ios','global')).promotedChannels,undefined)
   assert.deepEqual((await view('ios','mainland')).channels,policy.channels.map(row=>row.id))
+})
+
+test('mobile recommendations keep returning users visible without adding unavailable credentials or changing a manual lead', async t => {
+  const {request,manage} = await setup(t, true)
+  const {policy} = await manage()
+  const view = async platform => (await request('/v1/auth/providers', {
+    'X-Xijie-Platform':platform, 'X-Xijie-Login-Version':'2', 'X-Xijie-Market':'global',
+  })).meta.loginPolicy
+  for (const channel of policy.channels) {
+    channel.enabled = ['account','google','guest'].includes(channel.id)
+    if (channel.id === 'google') channel.platforms = ['android']
+  }
+  policy.resetEnabled = false
+  await manage({expectedRevision:0,actor:'operator',policy})
+  assert.deepEqual((await view('android')).promotedChannels, ['google','account'])
+  assert.deepEqual((await view('ios')).promotedChannels, ['account'])
+  assert.deepEqual((await view('ios')).channels, ['account','guest'])
+  await manage({expectedRevision:1,actor:'operator',policy:{...policy,preferred:'account'}})
+  const manual = await view('android')
+  assert.equal(manual.preferred, 'account')
+  assert.equal(manual.promotedChannels, undefined)
 })
 
 test('publishing cannot strand an account behind a login channel it never used',async t=>{

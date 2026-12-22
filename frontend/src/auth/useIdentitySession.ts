@@ -51,6 +51,35 @@ export class IdentityRequestError extends Error {
   }
 }
 
+// A stalled native bridge must not hold the account and guest entrances indefinitely.
+// The native call cannot be cancelled, so discard results from a retired request.
+async function readNativeCapabilities(signal: AbortSignal) {
+  if (signal.aborted) throw cancelled()
+  let timer: number | undefined
+  let abort: () => void
+  const stopped = new Promise<never>((_, reject) => {
+    abort = () => reject(cancelled())
+    signal.addEventListener('abort', abort, { once: true })
+    timer = window.setTimeout(() => reject(new Error('Native capability timeout')), 6000)
+  })
+  try {
+    const caps = await Promise.race([nativeAuth<NativeCapabilities>('getCapabilities'), stopped])
+    if (caps?.version !== 1 || !Array.isArray(caps.browserProviders)
+      || caps.browserProviders.some(id => !['apple', 'google', 'wechat'].includes(id))
+      || new Set(caps.browserProviders).size !== caps.browserProviders.length
+      || typeof caps.wechatNative?.configured !== 'boolean' || typeof caps.wechatNative.installed !== 'boolean'
+      || (caps.hasReturnTarget !== undefined && typeof caps.hasReturnTarget !== 'boolean')
+      || (caps.googleNative !== undefined && typeof caps.googleNative !== 'boolean')
+      || (caps.googleLink !== undefined && typeof caps.googleLink !== 'boolean')) {
+      throw new Error('Invalid native capabilities')
+    }
+    return caps
+  } finally {
+    window.clearTimeout(timer)
+    signal.removeEventListener('abort', abort!)
+  }
+}
+
 async function request(path: string, signal: AbortSignal, options: RequestInit = {}) {
   if(signal.aborted)throw cancelled()
   const combined=AbortSignal.any([signal,AbortSignal.timeout(20000)])
@@ -118,6 +147,7 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   const [returnedFromSwitch, setReturnedFromSwitch] = useState(false)
   const [reauthenticated, setReauthenticated] = useState(0)
   const [googleLinkAvailable, setGoogleLinkAvailable] = useState(false)
+  const [googleNeedsOtherApp, setGoogleNeedsOtherApp] = useState(false)
   const [googleLinkRevision, setGoogleLinkRevision] = useState(0)
   const activeRead = useRef<AbortController | null>(null)
   const reconnectRead = useRef(false)
@@ -169,15 +199,27 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         let browser:SocialProvider[]=[]
         let googleSdk=false, wechatSdk=false
         let supportsGoogleLink=false
+        let missingReturnTarget = false
+        let retryNative = false
         if(native){
           try{
-            const caps=await nativeAuth<NativeCapabilities>('getCapabilities')
-            if(caps?.version!==1||!Array.isArray(caps.browserProviders)||caps.browserProviders.some(id=>!['apple','google','wechat'].includes(id))||new Set(caps.browserProviders).size!==caps.browserProviders.length||!caps.wechatNative||typeof caps.wechatNative.configured!=='boolean'||typeof caps.wechatNative.installed!=='boolean')throw new Error('Invalid native capabilities')
-            browser=caps.browserProviders
-            googleSdk=client==='android' && market==='global' && caps.googleNative===true && browser.includes('google')
-            supportsGoogleLink=caps.googleLink===true
-            wechatSdk=caps.wechatNative.configured&&caps.wechatNative.installed
-          }catch(error){if(['UNIMPLEMENTED','UNAVAILABLE'].includes((error as {code?:string})?.code??''))browser=['apple','wechat']}
+            const caps = await readNativeCapabilities(controller.signal)
+            missingReturnTarget = caps.hasReturnTarget === false
+            if (!missingReturnTarget) {
+              browser=caps.browserProviders
+              googleSdk=client==='android' && market==='global' && caps.googleNative===true && browser.includes('google')
+              supportsGoogleLink=caps.googleLink===true
+              wechatSdk=caps.wechatNative.configured&&caps.wechatNative.installed
+            }
+          } catch (error) {
+            if (['UNIMPLEMENTED', 'UNAVAILABLE'].includes((error as {code?:string})?.code ?? '')) {
+              // Older hosts only supported the Apple and WeChat handoff.
+              browser = ['apple', 'wechat']
+            } else {
+              retryNative = !deletionEntry && items.some(item => item.enabled && item.nativeHandoffEnabled
+                && (!policy || policy.channels.includes(item.id as SocialProvider)))
+            }
+          }
         }
         if(controller.signal.aborted)return
         const transports:Partial<Record<SocialProvider,'browser'|'wechat_sdk'|'google_sdk'>>={}
@@ -201,9 +243,26 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         setLoginPolicy(policy)
         setReauthProviders(reauth)
         setGoogleLinkAvailable(supportsGoogleLink && enabled.google)
-        nativeTransports.current=transports;setNativeEnabled(native&&Object.keys(transports).length>0);setProviders(enabled);setProviderState('ready')
+        setGoogleNeedsOtherApp(missingReturnTarget && client === 'android' && market === 'global' && !deletionEntry
+          && items.some(item => item.id === 'google' && item.enabled && item.nativeHandoffEnabled)
+          && (!policy || policy.channels.includes('google')))
+        nativeTransports.current = transports
+        setNativeEnabled(native && (Object.keys(transports).length > 0 || !!pendingRef.current?.native || !!nativeOperation.current))
+        setProviders(enabled)
+        setProviderState(retryNative ? 'failed' : 'ready')
       }
-    }).catch(()=>{if(!controller.signal.aborted){setProviders({apple:false,wechat:false,google:false});setProviderState('failed')}})
+    }).catch(() => {
+      if (controller.signal.aborted) return
+      const disabled = { apple: false, wechat: false, google: false }
+      setProviders(disabled)
+      setReauthProviders(disabled)
+      setGoogleLinkAvailable(false)
+      setGoogleNeedsOtherApp(false)
+      nativeTransports.current = {}
+      // Do not interrupt polling for a previously started authorization.
+      if (!pendingRef.current?.native && !nativeOperation.current) setNativeEnabled(false)
+      setProviderState('failed')
+    })
     return()=>controller.abort()
   },[phoneOnly,deletionEntry,providerRetry,hasSignedIn && view.kind === 'signed-out'])
 
@@ -395,7 +454,8 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
     currentScope()
     if(isNativeRuntime()){
       if(!nativeEnabled)throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
-      const route=nativeTransports.current[provider]??'browser'
+      const route = nativeTransports.current[provider]
+      if (!route) throw new IdentityRequestError(503,'AUTH_PROVIDER_UNAVAILABLE')
       const transport=route==='google_sdk' && (useBrowser || purpose==='reauthenticate' || purpose==='link_google') ? 'browser' : route
       const intent={provider,purpose,...(transport!=='browser'?{transport}:{}),...(view.kind==='signed-in'?{expectedSessionId:view.session.id,previousAccountId:view.account.id}:{})}
       let saved=await nativeAuth('prepare',intent)
@@ -608,7 +668,7 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   const playIntro = !hasSignedIn && !initialEntry.callback && !initialEntry.attempt
   const cancelProvider=async()=>{if(pending?.native)await perform('cancel');else if(isNativeRuntime()&&nativeOperation.current){const old=nativeOperation.current;await nativeAuth('clear',{...(old.attemptId?{attemptId:old.attemptId}:{}),startKey:old.startKey});if(nativeOperation.current===old)nativeOperation.current=null}}
   const retryProviders = useCallback(() => setProviderRetry(n => n + 1), [])
-  return { googleNative:nativeTransports.current.google==='google_sdk', view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,reauthProviders,loginPolicy,providerState,retryProviders,startProvider,cancelProvider,providerProgress,password,reauthenticated,googleLinkAvailable:googleLinkAvailable && providers.google && providerState==='ready',googleLinkRevision,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
+  return { googleNeedsOtherApp, googleNative:nativeTransports.current.google==='google_sdk', view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,reauthProviders,loginPolicy,providerState,retryProviders,startProvider,cancelProvider,providerProgress,password,reauthenticated,googleLinkAvailable:googleLinkAvailable && providers.google && providerState==='ready',googleLinkRevision,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
 }
 
 export type IdentitySession = ReturnType<typeof useIdentitySession>

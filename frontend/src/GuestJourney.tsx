@@ -3,7 +3,7 @@ import { isZh, useI18n } from './i18n'
 import type { Person } from './model'
 import type { MemoryService } from './serviceMemories'
 import { I, Sheet } from './ui'
-import { useBrowserBackStep, useNativeBack } from './mobile/back'
+import { isNativeRuntime, useBrowserBackStep, useNativeBack } from './mobile/back'
 import { acceptGuestPerson, beginGuestTransfer, clearGuestJournal, completeGuestPerson, completeGuestTransfer, GuestJournalChanged, guestMemoryTitle, readGuestJournal, saveGuestOriginal, saveGuestPerson, watchGuestJournal, type GuestJournal, type GuestPersonSeed } from './guestJournal'
 
 const fieldClass = 'mt-1 w-full rounded-xl border border-line bg-paper px-3 py-2 text-[15px] text-ink'
@@ -139,7 +139,11 @@ function GuestEditor({ open, onClose, onSignIn, status, journal, layer }: GuestJ
           {(!journal || editing === 'person') ? <form onSubmit={event => void preserve(event, 'person')} className="mt-5 space-y-3 rounded-2xl border border-line p-4">
             <label className="block text-[13px]">{zh ? '称呼' : 'Name'}<input aria-label={zh ? '称呼' : 'Name'} value={name} maxLength={80} onChange={event => setName(event.target.value)} className={fieldClass} required /></label>
             <label className="block text-[13px]">{zh ? '一段故事' : 'A story'}<textarea aria-label={zh ? '一段故事' : 'A story'} value={story} maxLength={20000} onChange={event => setStory(event.target.value)} className={fieldClass} rows={3} required /></label>
-            <p id="guest-save-privacy" className="text-[13px] leading-relaxed text-ink-soft">{zh ? '带入账号前，共用这台设备和浏览器的人也能在这里查看、编辑或清除你保存的内容。' : 'Until you bring this into an account, anyone using this browser on this device can view, edit or clear what you save here.'}</p>
+            <p id="guest-save-privacy" className="text-[13px] leading-relaxed text-ink-soft">
+              {isNativeRuntime()
+                ? zh ? '带入账号前，能在这台设备上打开西界的人也能查看、编辑或清除你的草稿。' : 'Until you transfer your draft to an account, anyone who can open Elynear on this device can view, edit or delete it.'
+                : zh ? '带入账号前，共用这台设备和浏览器的人也能在这里查看、编辑或清除你保存的内容。' : 'Until you bring this into an account, anyone using this browser on this device can view, edit or clear what you save here.'}
+            </p>
             <button type="submit" aria-describedby="guest-save-privacy" disabled={busy || !name.trim() || !story.trim()} className={action + ' btn-dark w-full'}>{zh ? '保存人物草稿' : 'Save profile draft'}</button>
           </form> : <article className="mt-5 rounded-2xl border border-line bg-paper p-4">
             <h2 className="font-serif text-[21px] [overflow-wrap:anywhere]">{journal.name}</h2>

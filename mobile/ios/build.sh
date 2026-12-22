@@ -27,8 +27,12 @@ trap 'rmdir "$lock"' EXIT
 XIJIE_IOS_BUILD_PID=$$ node "$ios_dir/prepare.mjs" "$origin"
 args=(-project "$project" -scheme App -derivedDataPath "$ios_dir/DerivedData")
 if [[ $mode == simulator ]]; then
-  xcodebuild "${args[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+  # Sign only for local execution. SpringBoard validates the launch resources
+  # even in Simulator. This does not select a team or a distribution identity.
+  xcodebuild "${args[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' \
+    CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
   app="$ios_dir/DerivedData/Build/Products/Debug-iphonesimulator/App.app"
+  codesign --verify --strict "$app"
 else
   suffix=""
   [[ ${XIJIE_MARKET:-global} != mainland ]] || suffix="-mainland"
@@ -42,10 +46,12 @@ else
   codesign --verify --strict "$app"
 fi
 
-python3 - "$app" "$origin" "$mode" "${4:-}" "${5:-}" "$ios_dir/App/Generated/AppEntry.html" <<'PY'
+python3 -B - "$app" "$origin" "$mode" "${4:-}" "${5:-}" "$ios_dir/App/Generated/AppEntry.html" "$ios_dir/.." <<'PY'
 import json, os, plistlib, subprocess, sys
 from pathlib import Path
 from urllib.parse import urlsplit
+sys.path.insert(0, sys.argv[7])
+from service_entry import verify_entry, verify_service_client, web_hashes
 
 app = Path(sys.argv[1])
 origin = sys.argv[2].rstrip("/")
@@ -56,10 +62,22 @@ assert info["CFBundleIdentifier"] == config["appId"] == "app.elysium.xijie"
 assert info["XijieServiceOrigin"] == config["server"]["url"] == origin
 assert config["loggingBehavior"] == "none" and config["ios"]["limitsNavigationsToAppBoundDomains"]
 assert config["ios"]["appendUserAgent"] == "ElynearMarket/" + os.environ.get("XIJIE_MARKET", "global")
-for relative in [info["CFBundleExecutable"], "public/index.html", "public/release-offline.html", "AppEntry.html", "Assets.car", "PrivacyInfo.xcprivacy"]:
+assert info["UILaunchStoryboardName"] == "LaunchScreen"
+for relative in [info["CFBundleExecutable"], "public/index.html", "public/release-offline.html", "AppEntry.html",
+                 "Assets.car", "PrivacyInfo.xcprivacy", "LaunchScreen.storyboardc/Info.plist",
+                 "LaunchEmblem.png", "LaunchEmblem@2x.png", "LaunchEmblem@3x.png"]:
     assert (app / relative).stat().st_size > 0, relative
 assert any((app / "public/assets").glob("*.js"))
 assert (app / "AppEntry.html").read_bytes() == Path(sys.argv[6]).read_bytes()
+market = os.environ.get("XIJIE_MARKET", "global")
+entry = (app / "AppEntry.html").read_bytes()
+verify_entry(entry, "service", market)
+verify_service_client(entry)
+public = app / "public"
+files = web_hashes(public)
+verify_entry((public / "index.html").read_bytes(), "service", market, files)
+if files != web_hashes(Path(sys.argv[6]).parent / "public"):
+    raise ValueError("The iOS public directory differs from the prepared service build.")
 if sys.argv[3] == "archive":
     assert info["CFBundleShortVersionString"] == sys.argv[4] and info["CFBundleVersion"] == sys.argv[5]
     signed = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(app)]))

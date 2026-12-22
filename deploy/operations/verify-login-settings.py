@@ -14,7 +14,7 @@ const file=process.argv[1], pass=randomUUID(), store=openAdminStore(file)
 await store.bootstrap('manager',pass)
 await store.provision('observer','viewer',pass)
 const all=['android','ios','web']
-const marketPriorities={global:{android:['google','email','apple'],ios:['apple','email','google'],web:['email','google','apple']},mainland:{android:['sms','wechat'],ios:['sms','wechat','apple'],web:['sms','wechat']}}
+const marketPriorities={global:{android:['google','email','apple','account'],ios:['apple','email','google','account'],web:['email','google','apple']},mainland:{android:['sms','wechat','account'],ios:['sms','wechat','apple','account'],web:['sms','wechat']}}
 const availability={account:all,email:[],sms:all,password:all,apple:['ios','web'],google:all,wechat:[],guest:all,reset:all}
 const channels=['sms','password','google','apple','wechat','account','email','guest'].map(id=>({id,enabled:!!availability[id].length,platforms:availability[id]}))
 const snapshots=[{policy:{channels,registration:'open',preferred:'auto',resetEnabled:true,maintenance:false},actor:'system'}]
@@ -75,8 +75,14 @@ def run(browser, url, password):
     owner.click('#securityTab')
     owner.select_option('#preferred','market')
     expect(owner.locator('#options .lead')).to_contain_text('Google')
+    expect(owner.locator('#options .alternatives')).to_contain_text('账号登录')
+    owner.click('[data-platform=ios]')
+    expect(owner.locator('#options .lead')).to_contain_text('Apple')
+    expect(owner.locator('#options .alternatives')).to_contain_text('账号登录')
+    owner.click('[data-platform=android]')
     owner.select_option('#market','mainland')
     expect(owner.locator('#options .lead')).to_contain_text('短信')
+    expect(owner.locator('#options .alternatives')).to_contain_text('账号登录')
     owner.select_option('#preferred','email')
     expect(owner.locator('#options .lead')).to_have_text('使用邮箱继续')
     expect(owner.locator('#options .alternatives')).to_contain_text('账号登录')

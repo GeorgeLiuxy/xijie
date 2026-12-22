@@ -491,12 +491,13 @@ test('main Android policy adds Google without dropping local access, guests or p
   await publish(['account','google','guest'])
   const caps=await visitor('auth/providers')
   assert.deepEqual(caps.meta.loginPolicy.channels,['google','account','guest'])
-  assert.deepEqual(caps.meta.loginPolicy.promotedChannels,['google'])
+  assert.deepEqual(caps.meta.loginPolicy.promotedChannels,['google','account'])
   assert.ok(caps.data.some(c=>c.id==='google' && c.enabled && c.nativeHandoffEnabled && c.nativeSdkEnabled))
   for(const platform of ['ios','web']){
     const other=client(platform)
     const view=await other('auth/providers')
     assert.deepEqual(view.meta.loginPolicy.channels,['account','guest'])
+    assert.deepEqual(view.meta.loginPolicy.promotedChannels,platform==='ios'?['account']:[])
     assert.equal(view.data.find(c=>c.id==='google').enabled,false)
     await other('auth/native-attempts',request('browser',random()),503)
   }

@@ -103,9 +103,10 @@ try {
     if ($Market -eq 'mainland') { $label="mainland-$label" }
     $apk = Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.apk"
     $aab = Join-Path $mobileRoot "artifacts/xijie-$VersionCode-$label.aab"
-    Copy-Item -LiteralPath (Join-Path $mobileRoot "android/app/build/outputs/apk/release/$apkName") -Destination $apk -Force
-    Copy-Item -LiteralPath (Join-Path $mobileRoot 'android/app/build/outputs/bundle/release/app-release.aab') -Destination $aab -Force
-    $checks = @($apk, '--aab', $aab, '--origin', $appOrigin.GetLeftPart([UriPartial]::Authority),
+    # A failed verification must leave the last checked package pair and report intact.
+    $candidateApk = Join-Path $mobileRoot "android/app/build/outputs/apk/release/$apkName"
+    $candidateAab = Join-Path $mobileRoot 'android/app/build/outputs/bundle/release/app-release.aab'
+    $checks = @($candidateApk, '--aab', $candidateAab, '--save-artifacts', '--origin', $appOrigin.GetLeftPart([UriPartial]::Authority),
                 '--version-code', $VersionCode, '--version-name', $VersionName, '--market', $Market, '--web-root', $webOutput)
     if ($Play) { $checks += '--play' }
     if (-not $Unsigned) {

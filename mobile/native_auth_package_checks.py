@@ -318,6 +318,64 @@ def verify_no_advertising_id(data):
         assert marker not in data, 'Advertising ID reference detected. Review the Play declaration before distribution.'
 
 
+def verify_plugin_registration(activity, store, *, play, push):
+    """Inspect the packaged startup instructions, not just the set of defined classes."""
+    def body(code, signature):
+        methods = re.findall(r'^\.method [^\n]* ' + re.escape(signature) + r'\s*$(.*?)^\.end method',
+                             code, re.MULTILINE | re.DOTALL)
+        assert len(methods) == 1, 'Missing or duplicate DEX method: ' + signature
+        return methods[0]
+
+    def registrations(code):
+        # Match the class and the register passed to registerPlugin in the same instruction pair.
+        instructions = [line.strip() for line in code.splitlines() if line.strip() and not line.strip().startswith('.')]
+        pairs = re.findall(
+            r'^const-class ([vp]\d+), Lapp/elysium/figma/dev/(\w+Plugin);\n'
+            r'invoke-virtual \{p0, \1\}, L(?:app/elysium/figma/dev/MainActivity|com/getcapacitor/BridgeActivity);'
+            r'->registerPlugin\(Ljava/lang/Class;\)V$', '\n'.join(instructions), re.MULTILINE)
+        return [plugin for _, plugin in pairs]
+
+    startup = body(activity, 'onCreate(Landroid/os/Bundle;)V')
+    before, call, _ = startup.partition('invoke-super {p0, p1}, Lcom/getcapacitor/BridgeActivity;->onCreate(Landroid/os/Bundle;)V')
+    assert call, 'Missing Capacitor activity startup.'
+    plugins = registrations(before)
+    for name in ('WindowSurfacePlugin', 'NativeAuthPlugin', 'DataExportPlugin', 'ChatCapturePlugin',
+                 'OfflineHomePlugin', 'OfflineCachePlugin'):
+        assert plugins.count(name) == 1, 'Missing or duplicate startup registration: ' + name
+    assert plugins.count('ChatPushPlugin') == int(push), 'Push bridge registration mismatch.'
+    register = 'register(Lapp/elysium/figma/dev/MainActivity;)V'
+    assert before.count('invoke-static {p0}, Lapp/elysium/figma/dev/StorePlugins;->' + register) == 1, 'Missing store registration call.'
+    store_plugins = registrations(body(store, register))
+    assert 'PlayCatalogPlugin' not in plugins and store_plugins == (['PlayCatalogPlugin'] if play else []), 'Play bridge registration mismatch.'
+    return sorted(plugins + store_plugins)
+
+
+def verify_auth_preparation(code):
+    """The bridge must advertise and prepare handoffs under the same package rule."""
+    methods = re.findall(r'^\.method [^\n]*\n.*?^\.end method', code, re.M | re.S)
+    def select(name):
+        matches = [method for method in methods if name in method.split('\n', 1)[0]]
+        assert len(matches) == 1, 'Missing or duplicate native auth method: ' + name
+        return matches[0]
+
+    target = select(' hasReturnTarget()Z')
+    names = re.findall(r'const-string(?:/jumbo)?\s+[vp]\d+,\s*"([^"\n]+)"', target)
+    assert '->getPackageName()' in target and set(names) == {
+        'app.elysium.figma.dev', 'app.elysium.xijie'}, 'Unexpected Android return destinations.'
+    for operation in ('getCapabilities', 'prepare'):
+        wrapper = select(' ' + operation + '(Lcom/getcapacitor/PluginCall;)V')
+        # An unconditional early rejection can leave the entire implementation
+        # in the APK and still prevent the first real sign-in from starting.
+        before, call, _ = wrapper.partition('NativeAuthPlugin;->run(')
+        assert call and '->reject(' not in before and 'return-void' not in before, 'Blocked native ' + operation
+        handler = select(' lambda$' + operation + '$')
+        assert '->hasReturnTarget()Z' in handler, 'Missing package check in ' + operation
+        if operation == 'getCapabilities':
+            assert '"hasReturnTarget"' in handler, 'Missing return capability.'
+        else:
+            assert 'NativeAuthState;->save(' in handler, 'Missing persistent authorization preparation.'
+
+
 def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False, push=False, google_audience=None):
     assert not (push and offline_preview), 'Offline previews cannot register for push.'
     assert not any(name.lower().endswith('google-services.json') or 'firebase-adminsdk-' in name.lower()
@@ -329,6 +387,8 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
                    b'Lapp/elysium/figma/dev/WechatAuthActivity;', ('L' + application_id.replace('.', '/') + '/wxapi/WXEntryActivity;').encode()]
     descriptors.extend([b'Lapp/elysium/figma/dev/GooglePicker;', b'Landroidx/credentials/CredentialManager;',
                         b'Lcom/google/android/libraries/identity/googleid/GetSignInWithGoogleOption;'])
+    descriptors.extend(('Lapp/elysium/figma/dev/' + name + ';').encode()
+                       for name in ('OfflineHomeScope', 'OfflineCacheScope', 'OfflineCacheStore'))
     defined = set()
     for name in names:
         data = package.read(name)
@@ -369,25 +429,27 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
         with zipfile.ZipFile(target, 'w') as archive:
             for name in names:
                 archive.writestr(name[len(prefix):], package.read(name))
-        result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.NativeAuthPlugin', str(target)], capture_output=True)
-        assert result.returncode == 0, 'Official apkanalyzer could not read NativeAuthPlugin code.'
-        code = result.stdout.decode('utf-8', errors='strict')
+        def disassemble(name):
+            result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.' + name,
+                                     str(target)], capture_output=True)
+            assert result.returncode == 0, 'Official apkanalyzer could not read ' + name
+            return result.stdout.decode('utf-8', errors='strict').replace('\r\n', '\n')
+
+        plugins = verify_plugin_registration(disassemble('MainActivity'), disassemble('StorePlugins'), play=play, push=push)
+        for name in plugins:
+            assert ('Lapp/elysium/figma/dev/' + name + ';').encode() in defined, 'Missing packaged plugin class: ' + name
+        code = disassemble('NativeAuthPlugin')
+        verify_auth_preparation(code)
         if google_audience is not None:
-            result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.GooglePicker', str(target)], capture_output=True)
-            assert result.returncode == 0, 'Cannot inspect Google account picker.'
-            verify_google_picker(code, result.stdout.decode('utf-8', errors='strict'), google_audience)
+            verify_google_picker(code, disassemble('GooglePicker'), google_audience)
         if push:
-            result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.ChatPushPlugin', str(target)], capture_output=True)
-            assert result.returncode == 0, 'Cannot inspect push bridge.'
-            bridge = result.stdout.decode('utf-8', errors='strict')
+            bridge = disassemble('ChatPushPlugin')
             for method in ('status', 'enable', 'bind', 'disable', 'clear', 'consume'):
                 assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', bridge, re.M), 'Missing push bridge method: ' + method
             for marker in ('xijie:push-changed', 'installationId', 'tokenChanged', 'FirebaseMessaging;->getToken'):
                 assert marker in bridge, 'Push bridge missing ' + marker
         if play:
-            result = subprocess.run([str(analyzer), 'dex', 'code', '--class', 'app.elysium.figma.dev.PlayCatalogPlugin', str(target)], capture_output=True)
-            assert result.returncode == 0, 'Cannot inspect Play bridge.'
-            bridge = result.stdout.decode('utf-8', errors='strict')
+            bridge = disassemble('PlayCatalogPlugin')
             for method in ('lookup', 'prepare', 'buy', 'owned'):
                 assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', bridge, re.M), 'Missing Play bridge method: ' + method
             for marker in ('launchBillingFlow', 'setObfuscatedAccountId', 'queryPurchasesAsync', 'enablePendingPurchases', 'enableAutoServiceReconnection'):
@@ -400,7 +462,7 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
     assert 'google_sdk' in code and '/v1/auth/native-google/' in code, 'Missing native Google sign-in transport.'
     for method in ('prepare', 'launch', 'getPending', 'resume', 'clear'):
         assert re.search(r'^\.method public ' + method + r'\(Lcom/getcapacitor/PluginCall;\)V$', code, re.M), 'Native auth method missing: ' + method
-    return {'nativeAuthBridgeCompiled': True, 'officialWechatSdkClassesCompiled': True,
+    return {'nativeAuthBridgeCompiled': True, 'startupPluginRegistrations': plugins, 'officialWechatSdkClassesCompiled': True,
             'advertisingIdMarkerScanDexCount': len(names) if application_id == 'app.elysium.xijie' else 'NOT_RUN',
             'nativeGoogleCapabilityCodeVerified': True, 'nativeWechatPrivateRecoveryCompiled': True,
             'realProviderAuthorization': 'NOT_RUN'}

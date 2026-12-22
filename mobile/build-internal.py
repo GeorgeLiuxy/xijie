@@ -12,14 +12,20 @@ from zipfile import ZipFile
 from urllib.parse import urlsplit
 
 from internal_version import artifact_name, build_lock, check_contents, check_version
+from internal_signing import check_original_key, internal_home, require_signer
 from native_auth_package_checks import aapt_manifest, verify_auth_manifest, verify_auth_dex
+from service_entry import verify_entry, verify_service_client, verify_staged_web
 
 base = Path(__file__).resolve().parent
 args = argparse.ArgumentParser(description=__doc__)
 args.add_argument('--web-root', type=Path, help='Optional matching service build (defaults to rebuilding Vite).')
 args.add_argument('--revision', help='Optional expected web revision for the controlled internal version.')
 args.add_argument('--jdk', type=Path, required=True)
-args.add_argument('--sdk', type=Path, default=Path(os.environ.get('ANDROID_HOME') or Path.home()/'AppData/Local/Android/Sdk'))
+args.add_argument('--sdk', type=Path, default=Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+                  or Path.home()/('AppData/Local/Android/Sdk' if os.name == 'nt' else 'Library/Android/sdk')))
+signing = args.add_mutually_exclusive_group()
+signing.add_argument('--check-signer', action='store_true', help='Check the existing internal certificate without building.')
+signing.add_argument('--unsigned', action='store_true', help='Check a separate, non-installable APK without the signing key.')
 args.add_argument('--offline', action='store_true')
 args.add_argument('--verify-only', action='store_true', help='Build and validate without replacing the last distributed APK.')
 args.add_argument('--market', choices=['global','mainland'], default='global')
@@ -43,11 +49,23 @@ web = opts.web_root.resolve(strict=True) if opts.web_root else base/'.tmp'/('int
 tools = opts.sdk/'build-tools/36.0.0'
 output = base/'artifacts'
 reference = output/'xijie-figma-usb-debug.apk'
+home = internal_home(base, Path.home(), os.environ.get('XIJIE_INTERNAL_ANDROID_HOME'))
+if not opts.unsigned:
+    try:
+        check_original_key(home, opts.jdk, version)
+    except ValueError as error:
+        args.error(str(error))
+    if opts.check_signer:
+        print('PASS original internal signing certificate. No APK or device needed.')
+        raise SystemExit(0)
+windows = os.name == 'nt'
+aapt = tools/('aapt2.exe' if windows else 'aapt2')
+signer = tools/('apksigner.bat' if windows else 'apksigner')
+assert (opts.jdk/'bin'/('java.exe' if windows else 'java')).is_file() and aapt.is_file() and signer.is_file()
 (base/'.tmp').mkdir(exist_ok=True)
-assert reference.is_file() and (base/'.android-user-home/debug.keystore').is_file(), 'Missing original test APK or key'
-assert (opts.jdk/'bin/java.exe').is_file() and (tools/'aapt2.exe').is_file()
+output.mkdir(exist_ok=True)
 env = dict(os.environ, JAVA_HOME=str(opts.jdk), ANDROID_HOME=str(opts.sdk), ANDROID_SDK_ROOT=str(opts.sdk),
-           ANDROID_USER_HOME=str(base/'.android-user-home'), CAP_PUBLISH='false',
+           ANDROID_USER_HOME=str(base/'.tmp/unsigned-android-home' if opts.unsigned else home), CAP_PUBLISH='false',
            TEMP=str(base/'.tmp'), TMP=str(base/'.tmp'))
 for key in ('XIJIE_ANDROID_KEYSTORE', 'XIJIE_ANDROID_KEY_ALIAS', 'XIJIE_ANDROID_STORE_PASSWORD', 'XIJIE_ANDROID_KEY_PASSWORD'):
     env.pop(key, None)
@@ -58,10 +76,10 @@ def run(*cmd):
 
 
 def cert(path):
-    signature = run(tools/'apksigner.bat', 'verify', '--verbose', '--print-certs', path)
+    signature = run(signer, 'verify', '--verbose', '--print-certs', path)
     assert 'Verified using v2 scheme (APK Signature Scheme v2): true' in signature
     digests = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})$', signature, re.M)
-    assert len(digests) == 1
+    require_signer(version, digests)
     return digests[0]
 
 
@@ -73,7 +91,7 @@ def stage(path):
     (path/'capacitor.plugins.json').write_text('[]', encoding='utf8')
     public = path/'public'
     for rel in ['index.html', 'elynear.png', 'apple-touch-icon.png', 'world-themes/builtin.json',
-                'assets', 'legal', 'world-themes/builtin']:
+                'assets', 'legal', 'experience', 'robots.txt', 'world-themes/builtin']:
         item = web/rel
         assert item.exists(), 'Incomplete web release: ' + rel
         for src in (item.rglob('*') if item.is_dir() else [item]):
@@ -87,11 +105,17 @@ def stage(path):
 
 
 def verify(apk, assets):
-    assert cert(reference) == cert(apk), 'Signing certificate changed'
-    badging = run(tools/'aapt2.exe', 'dump', 'badging', apk)
+    if opts.unsigned:
+        result = subprocess.run([str(signer), 'verify', str(apk)], env=env, capture_output=True)
+        assert result.returncode and b'DOES NOT VERIFY' in result.stderr + result.stdout, 'Expected an unsigned APK'
+    else:
+        cert(apk)
+        if reference.is_file():
+            cert(reference)
+    badging = run(aapt, 'dump', 'badging', apk)
     assert 'application-debuggable' not in badging and f"application-label:'{app_label}'" in badging
     assert f"versionCode='{code}'" in badging and f"versionName='{name}-internal.{code}'" in badging
-    manifest = run(tools/'aapt2.exe', 'dump', 'xmltree', apk, '--file', 'AndroidManifest.xml')
+    manifest = run(aapt, 'dump', 'xmltree', apk, '--file', 'AndroidManifest.xml')
     tree = aapt_manifest(manifest)
     push = bool(env.get('XIJIE_FIREBASE_CONFIG', '').strip())
     verify_auth_manifest(tree, app_id, push=push)
@@ -107,9 +131,9 @@ def verify(apk, assets):
     assert any(x['tag']=='action' and x['attrs'].get('android:name')=='android.intent.action.VIEW' for x in elements)
     assert {x['attrs'].get('android:name') for x in elements if x['tag']=='category'} == {
         'android.intent.category.DEFAULT','android.intent.category.BROWSABLE'}
-    resources = run(tools/'aapt2.exe','dump','resources',apk)
+    resources = run(aapt,'dump','resources',apk)
     xml = re.search(r'xml/network_security_config\s+\(\) \(file\) (\S+) type=XML',resources)
-    network = run(tools/'aapt2.exe','dump','xmltree',apk,'--file',xml.group(1))
+    network = run(aapt,'dump','xmltree',apk,'--file',xml.group(1))
     assert '127.0.0.1' not in network and 'cleartextTrafficPermitted' in network and 'false' in network
     with ZipFile(apk) as z:
         for src in assets.rglob('*'):
@@ -121,7 +145,11 @@ def verify(apk, assets):
                         'native-launch', 'launch-emblem', 'OfflineHome', 'OfflineCache', 'data-offline-thread',
                         '/v1/conversations/changes', '选择季节', '看看手记', '先听我说'):
             assert feature.encode() in js, 'Missing main-site web capability or revision: ' + feature
-        assert not any(value.encode() in js for value in ('elysium.auth.preview.', '登录演示', '使用本机账号', '演示验证码', '购买演示'))
+        files = {n.removeprefix('assets/public/'): sha256(z.read(n)).digest()
+                 for n in z.namelist() if n.startswith('assets/public/') and not n.endswith('/')}
+        verify_entry(z.read('assets/public/index.html'), 'service', opts.market, files)
+        verify_staged_web(web, files)
+        verify_service_client(js)
         dex = [z.read(f) for f in z.namelist() if f.endswith('.dex')]
         assert any(b'getClientInfo' in data for data in dex)
         assert any(b'OfflineCachePlugin' in data and b'OfflineCacheStore' in data for data in dex)
@@ -130,8 +158,10 @@ def verify(apk, assets):
             assert any(b'ChatPushService;' in data for data in dex)
         assert not any(b'BEGIN PRIVATE KEY' in data for data in dex + [js])
         assert any(version['googleWebClientId'].encode() in data for data in dex) == (opts.market == 'global')
-        verify_auth_dex(z, opts.sdk, application_id=app_id, play=False, push=push)
-    print('PASS internal HTTPS, signature, network, manifest, complete bundled web release and operations bridge')
+        verify_auth_dex(z, opts.sdk, application_id=app_id, play=False, push=push,
+                        google_audience=version['googleWebClientId'] if opts.market == 'global' else '')
+    print('PASS internal HTTPS, callback, network, manifest, bundled service and native plugins.',
+          'UNSIGNED. Not installable.' if opts.unsigned else 'Original internal signer verified.')
 
 
 def build_web():
@@ -148,17 +178,19 @@ with build_lock(base/'.tmp/internal-build.lock'), TemporaryDirectory(prefix='int
         build_web()
     assets = Path(tmp)
     stage(assets)
-    cmd = [str(base/'android/gradlew.bat'),'--no-daemon','--console=plain','--max-workers=2',
+    cmd = [str(base/'android'/('gradlew.bat' if windows else 'gradlew')),'--no-daemon','--console=plain','--max-workers=2',
            '-PxijieInternalAssetsDir='+assets.as_posix(), ':app:assembleInternal']
+    if opts.unsigned:
+        cmd.append('-PxijieUnsignedInternal=true')
     if opts.offline:
         cmd.append('--offline')
     subprocess.run(cmd, check=True, env=env, cwd=base/'android')
-    apk = base/'android/app/build/outputs/apk/internal/app-internal.apk'
+    apk = base/'android/app/build/outputs/apk/internal'/('app-internal-unsigned.apk' if opts.unsigned else 'app-internal.apk')
     verify(apk, assets)
     target = output/artifact_name(version, opts.market)
 
     def previous_code(path):
-        old = run(tools/'aapt2.exe', 'dump', 'badging', path).splitlines()[0]
+        old = run(aapt, 'dump', 'badging', path).splitlines()[0]
         package = re.match(r"package: name='([^']+)' versionCode='([0-9]+)'", old)
         assert package, 'Cannot determine package or versionCode: ' + path.name
         if package[1] != app_id:
@@ -166,7 +198,7 @@ with build_lock(base/'.tmp/internal-build.lock'), TemporaryDirectory(prefix='int
             return None
         previous = int(package[2])
         if path == target or previous == code:
-            assert cert(path) == cert(apk), 'Unexpected previous signer: ' + path.name
+            cert(path)
         return previous
 
     try:
@@ -177,6 +209,12 @@ with build_lock(base/'.tmp/internal-build.lock'), TemporaryDirectory(prefix='int
     # signed file already installed on devices and referenced in release records.
     if opts.verify_only:
         print('Checked candidate without replacing the distributed APK:', sha256(apk.read_bytes()).hexdigest())
+    elif opts.unsigned:
+        target = output/'unsigned'/f'elynear-{name}-internal.{code}-{opts.market}-unsigned.apk'
+        target.parent.mkdir(exist_ok=True)
+        staged = Path(tmp)/target.name
+        copyfile(apk, staged)
+        staged.replace(target)
     elif target.exists() and previous_code(target) == code:
         print('Verified identical APK contents. Keeping original signed artifact.')
     else:
@@ -187,5 +225,5 @@ with build_lock(base/'.tmp/internal-build.lock'), TemporaryDirectory(prefix='int
     if not opts.verify_only:
         print(target, sha256(target.read_bytes()).hexdigest())
     print('Web entry SHA-256',sha256((web/'index.html').read_bytes()).hexdigest())
-    if not opts.verify_only:
+    if not opts.verify_only and not opts.unsigned:
         print('After release, record as published:', json.dumps(record, sort_keys=True))

@@ -11,6 +11,7 @@ import zipfile
 from contextlib import ExitStack
 from native_auth_package_checks import aapt_manifest, verify_auth_manifest, verify_auth_dex
 from model_splits import SplitTools, TREES, check_tree, verify_light_payload
+from service_entry import verify_entry
 
 sys.stdout.reconfigure(encoding='utf-8')
 
@@ -61,7 +62,8 @@ if args.split_models:
     light_payload = verify_light_payload(artifact)
 sdk = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
            or Path(os.environ['LOCALAPPDATA']) / 'Android' / 'Sdk')
-aapt = sdk / 'build-tools/36.0.0/aapt2.exe'
+tools_dir = sdk / 'build-tools/36.0.0'
+aapt = tools_dir / ('aapt2.exe' if os.name == 'nt' else 'aapt2')
 
 def run(*args):
     result = subprocess.run([str(x) for x in args], capture_output=True)
@@ -113,9 +115,9 @@ with ExitStack() as stack:
     if args.bundled_preview:
         assert 'url' not in config['server']
         assert config['server']['androidScheme'] + '://' + config['server']['hostname'] == expected_origin
-        entry = package.read('assets/public/index.html').decode('utf-8')
-        scripts = re.findall(r'<script\b[^>]*\bsrc="/(assets/[^"]+\.js)"', entry)
-        assert scripts and all(f'assets/public/{script}' in package.namelist() for script in scripts)
+        profile = verify_entry(package.read('assets/public/index.html'), 'preview',
+                               os.environ.get('VITE_XIJIE_MARKET') or 'global',
+                               {k.removeprefix('assets/public/') for k in package.namelist() if k.startswith('assets/public/')})
     else:
         assert config['server']['url'] == expected_origin
     assert config['server']['errorPath'] == 'usb-offline.html'
@@ -202,7 +204,7 @@ assert 'base-config cleartextTrafficPermitted="false"' in debug_xml
 gradle = (root / 'android/app/build.gradle').read_text()
 assert "withBuildType('release')" in gradle and 'variant.enable = releaseRequested' in gradle
 assert "implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'" in gradle, 'The official SDK dependency must remain pinned.'
-signature = run(sdk / 'build-tools/36.0.0/apksigner.bat', 'verify', '--verbose', artifact)
+signature = run(tools_dir / ('apksigner.bat' if os.name == 'nt' else 'apksigner'), 'verify', '--verbose', artifact)
 assert 'Verifies' in signature
 
 for name, text in [('apk-badging.txt', badging), ('apk-manifest.txt', manifest), ('apk-network-config.txt', network), ('apk-signature.txt', signature)]:
@@ -217,6 +219,9 @@ report = {
     'minSdk': 24, 'targetSdk': 36, 'adjustResize': True,
     'developmentUrl': expected_origin,
     'bundledPreview': args.bundled_preview,
+    'authMode': 'preview' if args.bundled_preview else 'remote debug page',
+    'entryProfile': profile if args.bundled_preview else 'NOT_BUNDLED',
+    'deviceLoginVerified': 'NOT_RUN',
     'offlineReconnectUrl': retry_links[0],
     'cleartextScope': 'debug only, 127.0.0.1 without subdomains',
     'webViewDebugging': True, 'additionalPlugins': plugins if args.offline_models else [],

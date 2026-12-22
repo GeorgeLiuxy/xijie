@@ -10,8 +10,10 @@ const methods = ['account', 'email', ...legacy] as const
 type Platform = typeof platforms[number]
 type Method = typeof methods[number]
 const marketPriorities = {
-  global: { android: ['google','email','apple'], ios: ['apple','email','google'], web: ['email','google','apple'] },
-  mainland: { android: ['sms','wechat'], ios: ['sms','wechat','apple'], web: ['sms','wechat'] },
+  // Keep the existing Elynear ID within reach when a returning user changes phones.
+  // The public view still intersects these preferences with the published and available channels.
+  global: { android: ['google','email','apple','account'], ios: ['apple','email','google','account'], web: ['email','google','apple'] },
+  mainland: { android: ['sms','wechat','account'], ios: ['sms','wechat','apple','account'], web: ['sms','wechat'] },
 } satisfies Record<string, Record<Platform, Method[]>>
 type Market = keyof typeof marketPriorities
 type Availability = Record<Method | 'reset', Platform[]>

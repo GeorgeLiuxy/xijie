@@ -38,4 +38,6 @@ bash mobile/ios/build.sh archive https://app.example.com YOURTEAMID 1.0.0 1
 - 邮资余额和历史订单由共享后端提供。当前 iOS 购买使用已有的“购买暂未开放”反馈，保留查看和刷新订单。StoreKit 商店商品、服务端验单与权益发放仍需独立接入和沙箱验收。
 - 在 iPhone 的浅色和深色模式下检查聊天输入框、键盘、底部安全区和系统文件选择器。语音能力需按已有功能开关和系统麦克风权限在真机验证。
 
-当前已在 Windows 构建服务模式前端，登录、拍照、导出和订单相关的 62 个前端回归用例通过。已用 Swift 6.2.4 解析 11 个 Swift 源文件，并在 Linux 运行登录回跳规则和待发照片持久化、重试状态的验证。已交叉检查 Xcode 工程、scheme、资源和权限清单。iOS SDK 编译、模拟器启动、真实外部登录、实体机拍摄与文件保存、签名归档及 TestFlight 仍待具备 Apple 构建环境和实际服务后验收。
+2026 年 12 月 22 日在 Mac 完成 iOS 模拟器编译、仅供本机运行的签名与资源核验。使用正式主站的 HTTPS 来源，比对 Android 计费候选与 iOS 模拟器程序的 119 个共用文件。启动页和 WebKit 首次加载共用蝴蝶标志，浅色、深色启动均已查看。应用登录页随后使用应用内主题。公开策略目前在 iOS 提供账号和免登录入口。
+
+[启动图源文件](LaunchEmblem.svg)沿用[共享标志的轮廓](../../frontend/src/auth/auth-launch-mask.svg)。更新时用 `rsvg-convert` 分别以 1、2、3 倍输出到 `App/App/LaunchEmblem.png`、`LaunchEmblem@2x.png`、`LaunchEmblem@3x.png`。构建会检查启动故事板、三个尺寸、独立入口与公共资源。模拟器使用本地签名，发行归档仍需原团队配置。真实外部登录、实体机拍摄和文件保存、分发签名及 TestFlight 尚待验收。

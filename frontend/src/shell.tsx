@@ -121,6 +121,7 @@ export type EmbeddedAuthControls = {
   providerState?: 'loading' | 'ready' | 'failed'
   retryProviders?: () => void
   googleNative?:boolean
+  googleNeedsOtherApp?:boolean
   startProvider:(provider:SocialProvider,signal:AbortSignal,acceptedTerms?:string,useBrowser?:boolean)=>Promise<void>
   cancelProvider?:()=>Promise<void>
   requestCode: (dial: string, phone: string, signal: AbortSignal, acceptedTerms?:string) => Promise<SmsChallenge>
@@ -754,9 +755,19 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
   const promoted = mainEntry ? settings?.promotedChannels : undefined
   const visibleChoices = promoted ? alternatives.filter(id => promoted.includes(id)) : alternatives
   const moreChoices = promoted ? alternatives.filter(id => !promoted.includes(id)) : []
+  const retryOptions = !localLanding && !accountOpen && embedded?.providerState === 'failed'
+    && embedded.retryProviders && !embedded.phoneOnly && !passwordStep && !resettingPassword && step === 'phone' &&
+    <button type="button" className="auth-accent auth-method-link" disabled={blocked} onClick={embedded.retryProviders}>
+      {zh ? '其他登录方式加载失败，点此重试' : 'Other sign-in options could not load. Tap to retry.'}
+    </button>
   const entryOptions = (landing || accountFirst) && <>
     {!passwordLanding && guestEntry && <div className="auth-guest-links">{guestEntry}</div>}
     {renderAlternatives(visibleChoices, !moreChoices.length)}
+    {mainEntry && embedded?.googleNeedsOtherApp && embedded.providerState === 'ready' && !embedded.offline &&
+      <p className="auth-feedback" role="status">{zh
+        ? '这个版本无法使用 Google 登录。请打开从 Google Play 安装的「西界」登录。'
+        : 'Google sign-in is unavailable in this version. Open Elynear installed from Google Play to sign in.'}</p>}
+    {accountFirst && retryOptions}
     {moreChoices.length > 0 && <details className="auth-more-methods">
       <summary>{zh ? '其他登录方式' : 'More sign-in options'}</summary>
       {renderAlternatives(moreChoices, false)}
@@ -964,10 +975,7 @@ export function AuthFlow({ intro, onDone, onTheme, onCancel, onGuest, onExplore,
                 </div>
               </div>
             )}
-            {!localLanding && embedded?.providerState === 'failed' && embedded.retryProviders && !embedded.phoneOnly && !noPhone && !passwordStep && !resettingPassword && step === 'phone' &&
-              <button type="button" className="auth-accent auth-method-link" disabled={blocked} onClick={embedded.retryProviders}>
-                {zh ? '其他登录方式加载失败，点此重试' : 'Other sign-in options could not load. Tap to retry.'}
-              </button>}
+            {!accountFirst && !noPhone && retryOptions}
           </div>
         </div>
       </div>

@@ -2,6 +2,8 @@
 from pathlib import Path
 import argparse,hashlib,json,os,re,subprocess,zipfile
 from urllib.parse import urlsplit
+from service_entry import verify_entry, verify_service_client, verify_staged_web
+from release_artifacts import save_verified_pair
 from native_auth_package_checks import (aapt_manifest, protobuf_manifest, release_google_audience,
                                        native_library_inventory, bundle_page_size,
                                        verify_auth_manifest, verify_auth_dex, verify_release_market, verify_release_push, verify_release_web_profile)
@@ -18,7 +20,10 @@ parser.add_argument('--version-code',type=int)
 parser.add_argument('--version-name')
 parser.add_argument('--aab',type=Path)
 parser.add_argument('--web-root', type=Path, help='Compare the staged Vite output with the packaged frontend.')
+parser.add_argument('--save-artifacts', action='store_true', help='Copy the pair to mobile/artifacts only after verification.')
 args=parser.parse_args()
+if args.save_artifacts and not (args.aab and args.web_root and args.version_code and args.version_name):
+ parser.error('--save-artifacts requires --aab, --web-root and an explicit version code and name.')
 push=args.push or bool(os.environ.get('XIJIE_FIREBASE_CONFIG', '').strip())
 if not __debug__:
  parser.error('Release verification must run with Python assertions enabled.')
@@ -143,14 +148,10 @@ with zipfile.ZipFile(args.apk) as apk:
  offline=apk.read('assets/public/release-offline.html').decode('utf-8-sig')
  assert f'href="{args.origin.rstrip("/")}/"' in offline and '{{APP_HOME}}' not in offline, 'Offline retry must return to the release service.'
  web_assets=packaged_web(apk,'assets/')
+ public={key.removeprefix('public/'):value for key,value in web_assets.items() if key.startswith('public/')}
+ profile=verify_entry(apk.read('assets/public/index.html'),'service',args.market,public)
  if args.web_root:
-  # Dynamic theme publications and .well-known files have an independent lifecycle.
-  # The entry document and every immutable Vite asset must match this exact build.
-  for relative, digest in web_assets.items():
-   if relative in ('public/index.html', 'public/world-themes/builtin.json') or relative.startswith(('public/assets/', 'public/legal/', 'public/world-themes/builtin/')):
-    path=args.web_root/relative.removeprefix('public/')
-    assert path.resolve().is_relative_to(args.web_root.resolve()), 'Invalid web asset path.'
-    assert path.is_file() and hashlib.sha256(path.read_bytes()).digest()==digest, 'Stale or missing web asset: '+relative
+  checked_assets=verify_staged_web(args.web_root,public)
  assert len([name for name in apk.namelist() if name.startswith('assets/public/assets/') and name.endswith('.js')])>0
  assert b'USB' not in apk.read('assets/public/index.html')
  if not args.signed:
@@ -165,8 +166,8 @@ with zipfile.ZipFile(args.apk) as apk:
   assert all(marker in bundled for marker in (b'google_sdk',b'nativeSdkEnabled',b'googleNative')), 'Missing native Google sign-in client.'
  if push:
   assert b'ChatPush' in bundled and b'/v1/conversations/push' in bundled, 'Missing push client.'
- for marker in ('elysium.auth.preview.', '登录演示', '使用本机账号', '演示验证码', '购买演示', '购买邮资（演示）', '示例人物与礼物', 'local demo login'):
-  assert marker.encode('utf-8') not in bundled, 'Test-only login or checkout found in release assets.'
+ verify_service_client(bundled)
+ assert b'OfflineCache' in bundled and b'data-offline-thread' in bundled, 'Missing Android offline conversation client.'
  if args.play:
   assert all(marker in bundled for marker in [b'/v1/play/products', b'PlayCatalog', b'preparePurchase', b'launchId', b'elynearPlayChanged', b'obfuscatedAccountId', b'purchaseToken', b'GOOGLE_PLAY_ACCOUNT_MISMATCH']), 'Play checkout or recovery client is missing.'
  assert b'xijie.voice.v1' in bundled and b'xijie-voice-capture' in bundled
@@ -187,6 +188,11 @@ if args.signed:
  if expected_signer is not None:assert certs[0].lower()==expected_signer, 'Unexpected upload signer.'
 report={'result':'PASS','apk':str(args.apk.resolve()),'sha256':hashlib.sha256(args.apk.read_bytes()).hexdigest(),'package':'app.elysium.xijie','debuggable':False,'origin':args.origin,'bundledFrontend':'service build','nativeAuthBridgeCompiled':True,'nativeAppLinkDeclared':True,'nativeAppLinkVerified':False,'microphonePermissionDeclared':True,'audioSettingsPermissionDeclared':True,'cameraCaptureQueryDeclared':True,'directCameraPermissionDeclared':False,'realtimeWebAudioClientBundled':True,'sharedGoalReviewClientBundled':True,'microphoneDeviceVerified':False,'signatureVerified':args.signed,'deviceUserPaths':'NOT_RUN','realServiceReachability':'NOT_RUN','paymentAndSms':'NOT_RUN'}
 report['nativeChatCaptureBridgeCompiled']=True
+report['entryProfile']=profile
+report['authMode']='service'
+report['stagedAssetCount']=checked_assets if args.web_root else 'NOT_RUN'
+report['playBuildMissingCapabilities']=['FCM'] if args.play and not push else []
+report['deviceLoginVerified']='NOT_RUN'
 report['nativeChatCaptureClientBundled']=True
 report.update(auth_manifest);report.update(auth_dex)
 report.update(release_info)
@@ -241,5 +247,8 @@ report['stagedFrontendMatched']=True if args.web_root else 'NOT_RUN'
 report['verificationScope']='local package inspection only'
 target=base/'artifacts'/('release-play-verification.json' if args.play else 'release-verification.json')
 target.parent.mkdir(exist_ok=True)
-target.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+if args.save_artifacts:
+ report=save_verified_pair(report,target)
+else:
+ target.write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
 print(json.dumps(report,ensure_ascii=False,indent=2))

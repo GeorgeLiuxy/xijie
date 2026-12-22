@@ -8,6 +8,8 @@ def releaseAssets = providers.gradleProperty('xijieReleaseAssetsDir').orElse('')
 def debugAssets = providers.gradleProperty('xijieDebugAssetsDir').orElse('').get()
 def internalAssets = providers.gradleProperty('xijieInternalAssetsDir').orElse('').get()
 def internalRequested = !internalAssets.isBlank()
+def unsignedInternal = providers.gradleProperty('xijieUnsignedInternal').orElse('false').get() == 'true'
+if (unsignedInternal && !internalRequested) throw new GradleException('An unsigned internal build requires internal assets.')
 def bundledPreview = providers.gradleProperty('xijieBundledPreview').orElse('false').get() == 'true'
 def offlineModels = providers.gradleProperty('xijieOfflineModels').orElse('false').get() == 'true'
 def localChat = providers.gradleProperty('xijieLocalChat').orElse('false').get() == 'true'
@@ -142,7 +144,8 @@ android {
             internal {
                 // Update the USB test app in place without exposing remote web debugging.
                 debuggable false
-                signingConfig signingConfigs.debug
+                // Only the original build host may sign an update of the existing internal app.
+                if (!unsignedInternal) signingConfig signingConfigs.debug
                 matchingFallbacks = ['release']
                 manifestPlaceholders = [xijieAppLinkHost: internalHost]
                 versionNameSuffix "-internal.${internalVersion.versionCode}"

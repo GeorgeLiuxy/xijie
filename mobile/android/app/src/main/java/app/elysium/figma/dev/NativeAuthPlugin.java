@@ -134,13 +134,26 @@ public class NativeAuthPlugin extends Plugin {
         catch (android.content.pm.PackageManager.NameNotFoundException unavailable) { return false; }
     }
     private boolean configured() { return BuildConfig.WECHAT_APP_ID.matches("wx[0-9a-fA-F]{16}"); }
+    // The main site has two fixed return destinations. A side-by-side build
+    // must not advertise browser or SDK flows registered for a different app.
+    private boolean hasReturnTarget() {
+        String app = getContext().getPackageName();
+        return "app.elysium.figma.dev".equals(app) || "app.elysium.xijie".equals(app);
+    }
     @PluginMethod public void getCapabilities(PluginCall call) {
-        run(call, () -> { page(); call.resolve(new JSObject().put("version", 1).put("browserProviders", new JSONArray(new String[]{"apple", "google", "wechat"}))
-            .put("googleNative", GooglePicker.available(getContext())).put("googleLink", true).put("wechatNative", new JSObject().put("configured", configured()).put("installed", installed()))); });
+        run(call, () -> {
+            page();
+            boolean supported = hasReturnTarget();
+            call.resolve(new JSObject().put("version", 1).put("hasReturnTarget", supported)
+                .put("browserProviders", supported ? new JSONArray(new String[]{"apple", "google", "wechat"}) : new JSONArray())
+                .put("googleNative", supported && GooglePicker.available(getContext())).put("googleLink", supported)
+                .put("wechatNative", new JSObject().put("configured", supported && configured()).put("installed", supported && installed())));
+        });
     }
     @PluginMethod public void prepare(PluginCall call) {
         run(call, () -> {
             fields(call.getData(), "provider,purpose,transport,expectedSessionId,previousAccountId"); page();
+            if (!hasReturnTarget()) throw new Failure("AUTH_PROVIDER_UNAVAILABLE", 503);
             String provider = call.getString("provider"), purpose = call.getString("purpose"), transport = optionalString(call.getData(), "transport", "browser");
             String expected = optionalId(call.getData(), "expectedSessionId"), previous = optionalId(call.getData(), "previousAccountId");
             if (!NativeAuthState.validRequest(provider, purpose, transport, expected != null, previous != null)) throw new Failure("INVALID_ARGUMENT", 400);

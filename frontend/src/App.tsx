@@ -1480,6 +1480,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     providerState:identity.providerState,
     retryProviders:identity.retryProviders,
     googleNative:identity.googleNative,
+    googleNeedsOtherApp:identity.googleNeedsOtherApp,
     startProvider:(provider,signal,acceptedTerms,useBrowser)=>identity.startProvider(provider,switchingAccount?'switch':'sign_in',signal,acceptedTerms,useBrowser),
     cancelProvider:identity.cancelProvider,
     requestCode: (dial, phone, signal, acceptedTerms) => identity.requestCode(switchingAccount ? 'switch' : 'sign_in', dial, phone, signal, acceptedTerms),

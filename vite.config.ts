@@ -121,6 +121,15 @@ export default defineConfig(({ mode, command }) => {
     },
     plugins: [
       {
+        name: 'elynear-entry-profile',
+        apply: 'build',
+        // The same values above select the actual React entry. Native packagers
+        // must check the compiled document, even when reusing a web directory.
+        transformIndexHtml() {
+          return [{ tag: 'meta', attrs: { name: 'elynear-entry', content: authMode + '/' + market }, injectTo: 'head' }]
+        },
+      },
+      {
         name: 'elysium-workspace-build-output',
         config({ build }) {
           // Keep CLI output paths relative to the workspace and explicitly enable cleanup for dist.

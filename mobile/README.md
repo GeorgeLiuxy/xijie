@@ -8,13 +8,28 @@ Google Play 的内部测试、封闭测试和正式发布共用 `app.elysium.xij
 
 | 构建 | 版本与签名 | 使用范围 |
 | --- | --- | --- |
-| 主站内测 `internal` | 已发 `1.0.0-internal.2`，候选 `1.0.0-internal.6`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
+| 主站内测 `internal` | 设备已装 `1.0.0-internal.9`，候选 `1.0.3-internal.10`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
 | USB 联调 `debug` | `0.1-usb-debug`，`versionCode=1`，与内测同包名、同测试签名 | 本地开发服务器，需要 USB 反向转发。与主站内测占用同一安装位置 |
 | 商店发行 `release` | 包名 `app.elysium.xijie`，独立版本序列与发行签名 | 使用 `build-release.ps1`。仅 Play 变体带购买能力，内测 APK 不用于上架 |
 
 ### 构建主站内测包
 
-在仓库根目录使用已安装依赖的 Node 环境、Python 3、JDK 21、Android SDK 36 和 Build Tools 36.0.0。保留原 `mobile/.android-user-home/debug.keystore` 和 `mobile/artifacts/xijie-figma-usb-debug.apk`，脚本用后者比对签名。PowerShell 下将 `JAVA_HOME` 和 `ANDROID_HOME` 指向相应安装目录。
+Windows 与 macOS 共用 [build-internal.py](build-internal.py)。准备 Node 依赖、Python 3、JDK 21、Android SDK 36 和 Build Tools 36.0.0。在仓库根目录执行，使用自己的 `JAVA_HOME` 和 `ANDROID_HOME`。已有推送的内测版需提供匹配内测包的 `XIJIE_FIREBASE_CONFIG`，避免升级后缺失通知功能。
+
+**换电脑时只配置一次。** [内测版本清单](android/internal-version.json)记录已分发版本的内容摘要和原内测证书的公开指纹。签名检查只读公钥证书。签名构建开始前先检查原内测密钥库，结束后检查产物签名。旧 USB APK 可选，存在时仍比对。项目只提交公开指纹，任何密钥库、口令和原始 Firebase 配置都留在受控环境。
+
+- 原电脑继续使用项目的 `mobile/.android-user-home/debug.keystore`。若已在安全位置保管，可将 `XIJIE_INTERNAL_ANDROID_HOME` 指向包含该文件的绝对目录，优先级最高。
+- Mac 默认优先读取 `~/Library/Application Support/Elynear/Android/Internal/debug.keystore`。需要迁移时，仅由持有人经加密介质将原项目内测文件放入该目录，保留原件，将目录及文件权限分别设为 700、600。勿覆盖系统默认调试签名或使用 Play 上传密钥。项目中的旧目录仍可用。
+- 原内测证书与 Play 上传证书、商店分发证书用途不同。缺原内测密钥时可使用 `--unsigned` 编译和验证。独立输出保存在 `mobile/artifacts/unsigned/`，不能直接安装。不要通过改指纹、卸载或清除数据强行更新。
+
+```sh
+python3 -B mobile/build-internal.py --jdk "$JAVA_HOME" --check-signer
+python3 -B mobile/build-internal.py --jdk "$JAVA_HOME" --sdk "$ANDROID_HOME" --unsigned
+# 首次签名核对通过后，正常更新只需执行这一条构建命令
+python3 -B mobile/build-internal.py --jdk "$JAVA_HOME" --sdk "$ANDROID_HOME"
+```
+
+Windows 使用原来的构建命令。
 
 ```powershell
 python -B mobile/build-internal.py --jdk "$env:JAVA_HOME" --sdk "$env:ANDROID_HOME"
@@ -22,13 +37,13 @@ python -B mobile/build-internal.py --jdk "$env:JAVA_HOME" --sdk "$env:ANDROID_HO
 
 默认构建 `global` 市场的服务模式网页，开启运营统计与投放，随后组装并核验 APK。脚本仅在核验通过后替换同名产物，打印 APK 和网页入口的 SHA-256，不连接手机或部署主站。Gradle 缓存齐全时可加 `--offline`。合并验收时加 `--verify-only`，构建并校验候选包，保留 artifacts 里的已发 APK。保留 Python 断言，不使用 `-O`。
 
-- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.0`，候选 `versionCode` 为 `9`，网页修订号自动生成为 `v1.0.0-b9`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
+- [internal-version.json](android/internal-version.json) 统一控制内测版本。当前 `versionName` 为 `1.0.3`，候选 `versionCode` 为 `10`，网页修订号自动生成为 `v1.0.3-b10`。版本名采用三段数字，构建号范围为 2 至 2100000000。可选的 `--revision` 只校验该修订号，不能指定功能分支名。
 - 如需复用已构建的网页，用 `--web-root` 指向同一市场、同一修订号的完整服务模式产物。核对打包入口与待部署网页的哈希。单独更新线上网页不会更新已安装的首屏。
 - 仅在明确需要大陆市场时使用 `--market mainland`，输出 `elynear-v1-mainland-internal.apk`。该变体不写入 Google Web 客户端 ID，与默认包共用包名和签名，无法作为另一款应用并装。
 
 ### 内测构建号与发布基准
 
-同一包名的所有市场和大版本共用递增的 `versionCode`。脚本同时检查 [internal-version.json](android/internal-version.json) 中的 `published` 和 `mobile/artifacts/elynear-*-internal.apk` 内的实际包名及构建号。旧版同为 1 的历史包可以保留。当前已发布基准是全球版 `1.0.0` 的构建号 2，换机器后即使没有该 APK，仍会校验基准。
+同一包名的所有市场和大版本共用递增的 `versionCode`。脚本同时检查 [internal-version.json](android/internal-version.json) 中的 `published` 和 `mobile/artifacts/elynear-*-internal.apk` 内的实际包名及构建号。旧版同为 1 的历史包可以保留。当前已分发基准来自设备读回的全球版 `1.0.0-internal.9`，换机器后即使没有旧 APK，仍会校验基准。
 
 1. **构建前**先同步最新发布记录，保留上一版 APK、源码版本、构建输入和哈希。只调整顶层 `versionName` 和 `versionCode`，保留 `published`。修改包内内容、切换市场或改变版本名时，使用比已发布和本地候选包都高的构建号。仅原市场、原版本、相同内容的重建可沿用当前最高号。
 2. **构建后**记录脚本输出的 APK 文件 SHA-256、网页入口 SHA-256 和 `After release, record as published` 后的 JSON。脚本不会自动将候选包登记为已发布。同一个工作目录会阻止并发构建。多台机器发包时需协调构建号，发布前重新核对最新基准。
@@ -48,11 +63,31 @@ python -B mobile/test_internal_version.py -v
 3. 主站、USB 回环源和 `trial.reunion.chat` 的 Cookie 与网页存储相互隔离。原独立试验包 `app.elysium.xijie.googletrial` 的账号、会话、游客资料和草稿不会自动转入主包。已有主站账号应先用原凭证登录，再从账号设置关联 Google。同一邮箱不能代替绑定验证。确认旧资料得到保留前不要删除旧包。
 4. 若需回退客户端，用已验证的旧功能代码和仍兼容当前服务与本机存储的构建配置，沿用主站来源、包名和签名，以更高的 `versionCode` 构建修复包，再原位更新。旧 USB 包的构建号为 1，不能作为 V1 的常规回退包。回退服务时保留已使用的登录与账号恢复渠道。
 
+### 核对手机上实际安装的版本
+
+服务构建同时核对入口、市场、模块、注册的原生插件和包内资源。只有校验通过才保存发行 APK、AAB 和报告。验包通过不能证明用户已经登录。下例中的设备号须取自 `adb devices -l` 对应行的 `transport_id`，替换示例中的 7。
+
+```sh
+python3 -B mobile/verify_installed_service.py --transport-id 7 --kind internal \
+  --candidate mobile/artifacts/elynear-v1-internal.apk --web-root mobile/.tmp/internal-web-global
+```
+
+[回读工具](verify_installed_service.py)仅检查指定设备主用户的全球版基础包，临时副本用后移除。内测版核对原签名、HTTPS 回跳和完整 APK。临时并排版使用 `--kind localtest`，不得声明正式回跳，输出 `NO_GOOGLE_RETURN`。计费版使用 `--kind play`、对应的 AAB 及 `mobile/.tmp/release-web`，检查 Play 来源、分发签名、版本、DEX 与网页。Play 的语言、密度、架构等拆分包需另验。工具不安装、不启动、不读取账号或草稿。
+
 ### 主站 Google 验收
 
-默认内测包只嵌入公开 Web 客户端 ID。系统账号选择还需同项目的 Android OAuth 客户端登记主包包名与实际测试签名 SHA-1，服务端启用 Google 和原生回流，设备具备 Google Play 服务。普通登录和切换账号可使用系统面板，账号关联和敏感操作的重新验证继续使用系统浏览器。
+主站将 Google 浏览器回跳送往固定包名。Play 版与主站内测版各自接收自己的请求。其他后缀不能接收这两个包的授权结果。新宿主在展示和发起授权前都检查回跳能力，未注册的应用不会要求用户同意条款后再报错。
 
-主站不在 `assetlinks.json` 发布内测调试签名。请验证浏览器到达 `https://app.reunion.chat/native-auth/complete` 后，用户主动点击返回按钮才能唤起 `app.elysium.figma.dev`。发行包和 Play App Signing 的登记单独维护，保留原有域名关联。使用合成测试账号验证取消、冷启动恢复、原密码与 Google 登录后的账号一致性，以及免登录入口。包内静态检查无法证明实际授权成功。
+**可复现的原生准备检查。** 使用全新、无个人资料的 Android 模拟器和独立的 SDK 调试签名。指定模拟器编号和上一步的全球版未签名 APK。检查会拒绝真机、原内测签名及存在同包名程序的环境，不清空原安装。模拟器测试只走准备、重复点击、取消、重试与过期取消，不发起真实 Google 授权。
+
+```sh
+bash mobile/android/auth-preparation/run.sh emulator-5586 \
+  mobile/artifacts/unsigned/elynear-1.0.3-internal.10-global-unsigned.apk
+```
+
+默认内测包只嵌入公开 Web 客户端 ID。系统账号选择还需同项目的 Android OAuth 客户端登记主包包名与实际测试签名 SHA-1，服务端启用 Google 和原生回流，设备具备 Google Play 服务。2026 年 12 月 22 日读取的主站策略仅向全球版 Play 客户端开放系统账号选择器。当前内测登录、账号关联和敏感操作的重新验证都走系统浏览器。
+
+主站不在 `assetlinks.json` 发布内测调试签名。请验证内测浏览器到达 `https://app.reunion.chat/native-auth/complete-internal` 后，用户主动点击返回按钮，以 `/native-auth/complete` 唤起 `app.elysium.figma.dev`。浏览器停靠地址和传给应用的路径不同。发行包和 Play App Signing 的登记单独维护，保留原有域名关联。使用合成测试账号验证取消、冷启动恢复、原密码与 Google 登录后的账号一致性，以及免登录入口。包内静态检查无法证明实际授权成功。
 
 ## 登录渠道与联调
 
