@@ -17,6 +17,7 @@ async function load(path, dependencies = {}) {
 }
 const catalog = await load('gifts/catalog.ts')
 const { createGiftEffects } = await load('post/cinematic/giftEffects.ts', { three: THREE, '../../gifts/catalog': catalog })
+const { giftLight } = await load('post/cinematic/giftLight.ts', { three: THREE })
 const gifts = catalog.giftCatalog
   .filter(item => item.available && item.audience.includes('person') && !['fuel', 'build'].includes(item.effect))
   .map(item => item.id)
@@ -51,10 +52,40 @@ test('all the direct gifts for a person have distinct solid geometry, with norma
   }
 })
 
+test('one point of light belongs to a physical detail on each gift and disappears before capture', () => {
+  const locations = new Set()
+  for (const id of gifts) {
+    const object = createGiftEffects([{ giftId: id, quantity: 1 }])
+    const space = bounds(object).expandByScalar(.035)
+    const { dust, update } = giftLight(object)
+    const { seed, position } = dust.geometry.attributes
+    let sources = 0
+    for (let i = 0; i < seed.count; i++) {
+      if (seed.getX(i) >= 0) continue
+      const point = new THREE.Vector3().fromBufferAttribute(position, i)
+      assert.ok(space.containsPoint(point), id + ' glint should sit on the gift')
+      const marker = object.getObjectByName('first-light').getWorldPosition(new THREE.Vector3())
+      assert.ok(point.distanceTo(marker) < .00001)
+      locations.add(point.toArray().map(n => n.toFixed(4)).join(','))
+      sources++
+    }
+    assert.equal(sources, 1, id)
+    const hinge = new THREE.Vector3(0,.625,0)
+    for (const [time,visible] of [[0,false],[.75,true],[1.35,true],[2.2,true],[5,false],[8.6,true],[9.78,false],[10.8,false]]) {
+      update(time,hinge,12)
+      assert.equal(dust.visible,visible,id)
+      if (visible) assert.equal(dust.material.uniforms.leaving.value, Number(time < 5))
+    }
+  }
+  assert.equal(locations.size, gifts.length)
+})
+
 test('a mixed parcel stays within the stage, with separate footprints and at most three copies of each item', () => {
   const object = createGiftEffects(gifts.map(giftId => ({ giftId, quantity: 12 })))
   bounds(object)
   assert.equal(object.children.length, gifts.length * 3)
+  const { dust } = giftLight(object)
+  assert.equal(dust.geometry.attributes.seed.array.filter(n => n < 0).length, gifts.length * 3)
   const placed = []
   for (const slot of object.children) {
     const volume = new THREE.Box3().setFromObject(slot, true)

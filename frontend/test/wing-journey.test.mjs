@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import { test } from "node:test"
 import * as THREE from "three"
+import { giftCatalog } from "../src/gifts/catalog.ts"
 import { warmWing, coolWing } from "../src/brand/wingContours.ts"
 import {
   beats,
@@ -31,19 +32,15 @@ test("the two wing contours rejoin into the original launch mark including both 
 
 test("the replay is bounded and the same scenes have day, night and accessible copy in both languages", () => {
   assert.ok(journeySeconds > beats[2] && journeySeconds < 12)
+  const direct = giftCatalog.filter(g => g.available && g.audience.includes("person") && !["build", "fuel"].includes(g.effect))
+  assert.equal(direct.length, 21)
   for (const [i, at] of beats.entries()) {
     assert.equal(journeyPhase(at), i)
     assert.equal(journeyPhase((beats[i + 1] ?? journeySeconds) - 0.001), i)
     for (const zh of [true, false]) {
       const copy = new Set()
       for (const world of ["tide", "isles", "courtyard"]) {
-        for (const gift of [
-          "postcard",
-          "family-letter",
-          "paper-crane",
-          "star-lamp",
-          "constructor",
-        ]) {
+        for (const gift of [...direct.map(g => g.id), "constructor"]) {
           const { title, detail } = journeyStory(world, i, zh, gift)
           assert.ok(title && detail)
           assert.equal(/[\u4e00-\u9fff]/.test(detail), zh)
@@ -54,7 +51,9 @@ test("the replay is bounded and the same scenes have day, night and accessible c
           copy.add(detail)
         }
       }
-      assert.equal(copy.size, i === 0 ? 4 : 3)
+      // Previously only the paper gifts had their own departure. Keep a
+      // separate, safe fallback for historical or unrecognised identifiers.
+      assert.equal(copy.size, i === 0 ? direct.length + 1 : 3)
     }
   }
   assert.match(
@@ -75,6 +74,7 @@ test("wings take a continuous spatial route, dip towards the water and settle ab
   for (let n = 1; n <= 1080; n++) {
     wingPosition(n / 100, b)
     assert.ok(b.toArray().every(Number.isFinite))
+    if (n <= 162) assert.ok(b.y >= .58, "leave air above the tallest object")
     assert.ok(b.distanceTo(a) < 0.04 && b.y > floor)
     a.copy(b)
   }

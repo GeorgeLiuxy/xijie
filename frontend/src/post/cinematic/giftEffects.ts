@@ -125,11 +125,21 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     return mesh(group,piece,material,x,y,z-d/2)
   }
 
+  // A point on the model, in the coordinates of the part that owns it.
+  // It has no geometry or material. The light follows the model's full pose.
+  function glint(part: THREE.Group, x: number, y: number, z: number) {
+    const source = new THREE.Object3D()
+    source.name = 'first-light'
+    source.position.set(x, y, z)
+    part.add(source)
+  }
+
   function wish(group: THREE.Group) {
     const {paper,indigo,bronze,red,glow}=materials
     panel(group,.31,.57,.012,paper,0,.4,0)
     panel(group,.263,.522,.004,indigo,0,.4,.01)
     inlay(group,.102,4,glow,0,.424,.015).scale.y=1.28
+    glint(group, 0, .424, .023)
     inlay(group,.031,4,bronze,.072,.543,.015)
     inlay(group,.025,4,bronze,-.083,.327,.015)
     medallion(group,.027,.01,bronze,0,.617,.015)
@@ -157,6 +167,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     rod(card,v(0,.065,.01),v(.129,.164,.01),.004,materials.paperEdge)
     mesh(card,new THREE.TorusGeometry(.053,.006,6,26),red,.056,.072,.014)
     inlay(card,.039,5,coral,.056,.072,.015)
+    glint(card, .056, .072, .023)
     for (const y of [.035,.055]) box(card,.118,.006,.003,red,-.058,y,.012)
     card.position.set(.082,.007,.163)
     card.rotation.set(-.22,.09,.05)
@@ -180,6 +191,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     panel(group,.091,.075,.009,dark,0,.187,.185,.008)
     panel(group,.066,.065,.011,oak,0,.178,.193,.009)
     box(group,.012,.055,.012,bronze,0,.211,.202)
+    glint(group, 0, .228, .211)
     panel(group,.114,.082,.006,paper,-.153,.206,.155,.006)
     for (const side of [-1,1]) rod(group,v(-.153+side*.05,.241,.162),v(-.153,.196,.162),.004,wood)
   }
@@ -238,6 +250,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     stitches.setAttribute('position',new THREE.Float32BufferAttribute(thread,3))
     stitches.computeVertexNormals()
     mesh(group,stitches,ivory)
+    glint(group, 0, .016, .091)
     const seam:THREE.Vector3[]=[]
     for(const [x,y] of [[1,1],[-1,1],[-1,-1],[1,-1]]) {
       for(let i=0;i<12;i++) {
@@ -275,6 +288,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       tube(group,bronze,.004,...[0,.23,.46,.69,.92,1].map(t=>point(0,t)))
       rod(group,v(0,.445,0),point(0,.46),.004,bronze)
       ellipsoid(group,wood,point(0,1).toArray(),[.013,.018,.013])
+      if (rib === 2) glint(group, ...point(0,1).toArray())
     }
     ellipsoid(group,wood,[0,.8,0],[.016,.026,.016])
     group.rotation.set(.06,-.08,-.19)
@@ -311,6 +325,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       })
       mesh(group, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(edge), 24, .004, 4), materials.stripe)
     }
+    if (giftId === 'cloth') glint(group, width * .32, heightAt(width * .32, .13) + .008, .13)
     group.rotation.y = -.28
   }
 
@@ -338,6 +353,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
         petalMesh.rotation.z = Math.cos(direction) * -.2
       }
       ellipsoid(blossom, materials.pollen, [0, .025, 0], [.034, .025, .034])
+      if (flower === 1) glint(blossom, 0, .054, 0)
     }
   }
 
@@ -387,6 +403,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       const shell = new THREE.ExtrudeGeometry(star, { depth: .068, bevelSize: .009, bevelThickness: .009, bevelSegments: 1 })
       mesh(group, shell, bronze, 0, .296, -.034)
       mesh(group, shell, glow, 0, .296, -.044).scale.set(.88, .88, 1.3)
+      glint(group, 0, .296, .078)
       for (const side of [-1, 1]) for (let i = 0; i < 5; i++) {
         const a = Math.PI / 2 + i * Math.PI * 2 / 5
         rod(group, new THREE.Vector3(0, .296, side * .065),
@@ -408,6 +425,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       }
       ellipsoid(group, glow, [0,.21,0], [.054,.118,.054])
       mesh(group, new THREE.ConeGeometry(.043,.095,10), glow, 0,.328).rotation.z = -.17
+      glint(group, 0, .33, .034)
       return
     }
     if (giftId === 'beacon') {
@@ -420,6 +438,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       ring(group, .126, .008, bronze, .485)
       drum(.077, .077, .126, glass, .534)
       drum(.05, .05, .11, glow, .533)
+      glint(group, 0, .54, .083)
       ribs(.08, .08, .465, .598, 6)
       drum(.008, .128, .085, dark, .638)
       ellipsoid(group, bronze, [0,.685,0], [.016,.018,.016])
@@ -465,6 +484,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       const fireShape = new THREE.ExtrudeGeometry(fire,{depth:.029,bevelThickness:.006,bevelSize:.005,bevelSegments:2,curveSegments:8})
       mesh(group,fireShape,flame,0,.094,-.018)
       mesh(group,fireShape,glow,.009,.093,.019).scale.set(.53,.62,.5)
+      glint(group, .009, .183, .048)
       rod(group,v(-.119,.076,.042),v(.107,.114,.071),.021,wood)
       rod(group,v(-.109,.117,.073),v(.115,.076,.09),.021,oak)
       mesh(group,new THREE.CylinderGeometry(.04,.034,.073,18),glaze,.123,.492,.009)
@@ -478,6 +498,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     drum(.087, .043, .046, dark, .355)
     drum(.13, .085, .208, glass, .482, 8)
     drum(.071, .061, .194, glow, .482, 8)
+    if (giftId === 'path-lamp') glint(group, 0, .486, .12)
     ribs(.085, .134, .379, .586, 8)
     ring(group, .136, .01, bronze, .584)
     drum(.016, .173, .098, dark, .64, 8)
@@ -519,6 +540,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       const w=a.distanceTo(b)
       box(strip,w+.004,.234,.013,vinyl)
       box(strip,w-.01,.145,.016,i%2 ? indigo : blue)
+      if (i === 2) glint(strip, 0, 0, .015)
       for(const side of [-1,1])for(const px of [-w*.25,w*.25]) {
         box(strip,.019,.012,.015,paper,px,side*.091)
       }
@@ -541,6 +563,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     }
     box(group,.156,.014,.02,ivory,-.125,.11,.078)
     box(group,.034,.064,.02,bronze,-.125,.14,.078)
+    glint(group, -.125, .163, .093)
     box(group,.19,.018,.014,paper,.123,.207,.076)
     box(group,.116,.013,.014,paper,.086,.164,.076)
   }
@@ -562,6 +585,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     disc.position.set(.035,.355,.041)
     disc.rotation.x=-.109
     medallion(disc,.214,.025,vinyl,0,0,0)
+    glint(disc, .118, .107, .021)
     for(const sign of [-1,1]) {
       for (let i=0;i<5;i++)mesh(disc,new THREE.TorusGeometry(.105+i*.023,.0026,5,44),dark,0,0,sign*.013)
       medallion(disc,.084,.004,amber,0,0,sign*.015)
@@ -598,6 +622,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       rod(group,v(0,.59,.036),v(.096,.679,.036),.008,materials.dark)
       rod(group,v(0,.59,.041),v(.046,.47,.041),.004,materials.red)
       medallion(group,.017,.014,materials.red,0,.59,.048)
+      glint(group, 0, .59, .063)
       mesh(group,new THREE.TorusGeometry(.181,.012,8,40),materials.dark,0,.59,.018)
       ring(group,.066,.008,materials.bronze,.123).position.z=-.009
       ring(group,.048,.006,materials.bronze,.375).position.z=-.009
@@ -629,6 +654,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
         group.add(volume)
         if(i===5)volume.rotation.z=.14
         box(volume,.059,h,.155,spines[row ? 5-i : i],0,h/2)
+        if (row === 1 && i === 2) glint(volume, 0, h-.027, .088)
         for(const y of [.031,h-.027])box(volume,.041,.007,.004,materials.bronze,0,y,.079)
       }
       return
@@ -639,6 +665,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
     }
     for (let slat = 0; slat < 4; slat++) box(group, .59, .028, .055, materials.oak, 0, .28, -.1 + slat * .068)
     for (const y of [.41, .49]) box(group, .59, .055, .025, materials.oak, 0, y, -.13)
+    if (giftId === 'bench') glint(group, -.135, .302, .105)
   }
 
   function keepsake(group: THREE.Group, giftId: string) {
@@ -658,6 +685,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       fold(blue, -.22,.264,-.015, 0,.46,-.066, .22,.264,-.015)
       box(group, .367, .237, .009, paper, 0, .211, .006).rotation.z = .103
       ellipsoid(group, coral, [0,.236,.019], [.037,.036,.012])
+      glint(group, 0, .236, .041)
       ellipsoid(group, leaf, [.024,.276,.018], [.025,.012,.005]).rotation.z = .41
       for (const sign of [-1, 1]) {
         fold(blue, .22*sign,.264,.017, .22*sign,0,.022, 0,.137,.033)
@@ -675,6 +703,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       for (let i = 0; i < 5; i++) box(group,.12,.009,.003,i%2 ? blue : materials.seam, i*.078-.158, .035+(i%3)*.03,.027).rotation.z = .14
       box(group,.064,.068,.006,paper,.172,.258,.021)
       box(group,.055,.058,.006,pollen,.172,.258,.025)
+      glint(group, .172, .258, .033)
       fold(paper, -.173,.147,.033, -.075,.154,.057, -.075,.217,.029)
       fold(materials.paperEdge, -.075,.217,.029, -.075,.154,.057, .039,.164,.025)
       fold(paper, -.186,.154,.04, -.073,.085,.045, .053,.16,.04)
@@ -701,6 +730,7 @@ export function createGiftEffects(items: { giftId: string; quantity: number }[])
       fold(vermilion, ...tail, .102,.157,.024*side, ...ridge)
     }
     fold(vermilion, -.225,.265,.008, -.3,.206,0, -.194,.232,-.008)
+    glint(group, -.032, .164, .061)
     group.rotation.y = .28
   }
 

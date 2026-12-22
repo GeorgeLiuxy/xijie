@@ -49,7 +49,9 @@ const endings: Record<WorldId, Line> = {
     "The wings come to rest beside a single star.",
   ],
 }
-const paper: Record<string, [string, string]> = {
+// Each line names the same detail that catches the first light in 3D.
+// It also carries that detail for readers who choose the three still pages.
+const openings: Record<string, [string, string]> = {
   "paper-crane": [
     "纸鹤的折痕里，亮起了一点光。",
     "A glimmer slips out from a fold in the paper crane.",
@@ -61,6 +63,78 @@ const paper: Record<string, [string, string]> = {
   "family-letter": [
     "一点暖光，从信封的封口处飞起。",
     "A warm glimmer lifts from the seal of the letter.",
+  ],
+  "spark-wish-slip": [
+    "笺上的小星星，借来了一点光。",
+    "The little star on the wish slip borrows a glimmer.",
+  ],
+  postmark: [
+    "印泥还没干，邮戳里的星就亮了。",
+    "The ink is still wet. A star shines in the postmark.",
+  ],
+  "blessing-river-lantern": [
+    "河灯的花瓣间，浮起一星灯火。",
+    "A tiny flame rises between the lantern petals.",
+  ],
+  "star-lamp": [
+    "星灯的五个角，把光拢在一起。",
+    "Five points gather their light at the heart of the star.",
+  ],
+  flowers: [
+    "最高的那朵花，花心里藏着一点金色。",
+    "A fleck of gold rests in the tallest flower.",
+  ],
+  cloth: [
+    "方巾上的浅色条纹，接住了一线光。",
+    "A pale stripe on the scarf catches a thread of light.",
+  ],
+  cushion: [
+    "靠垫正中，那颗小纽扣亮了一下。",
+    "The button in the middle of the cushion glints.",
+  ],
+  umbrella: [
+    "一点光，在伞沿停了停。",
+    "A glimmer lingers at the rim of the umbrella.",
+  ],
+  nameplate: [
+    "门牌上的小屋，亮起了灯。",
+    "A light comes on in the tiny house on the nameplate.",
+  ],
+  bench: [
+    "一点暖光，在长椅上坐了一会儿。",
+    "A warm glimmer takes a seat on the bench.",
+  ],
+  bookshelf: [
+    "书脊上的一道金线，先亮了起来。",
+    "A gold line on a book spine catches the light.",
+  ],
+  hearth: [
+    "从炉火里，轻轻跃出一颗火星。",
+    "One small spark slips free of the fire.",
+  ],
+  "film-roll": [
+    "胶片里空着的那一格，慢慢有了光。",
+    "An empty frame on the film begins to glow.",
+  ],
+  "record-rack": [
+    "唱片的细纹里，闪过一点光。",
+    "Light catches in a groove on the record.",
+  ],
+  "path-lamp": [
+    "路灯分出一点光，陪你走这一程。",
+    "The path lamp lends a little light for the journey.",
+  ],
+  "station-clock": [
+    "长针和短针之间，亮起小小的一点。",
+    "Light glints where the clock hands meet.",
+  ],
+  "folded-bag": [
+    "邮袋的铜扣上，闪过一道暖金。",
+    "The brass clasp of the mailbag flashes gold.",
+  ],
+  beacon: [
+    "航标亮了，远处浮起一抹蓝。",
+    "The beacon glows. A soft blue rises in the distance.",
   ],
 }
 export function journeyStory(
@@ -77,7 +151,7 @@ export function journeyStory(
     "A warm glimmer rises from your gift. A flash of blue meets it halfway.",
   ]
   const first =
-    gift && Object.prototype.hasOwnProperty.call(paper, gift) && paper[gift]
+    gift && Object.prototype.hasOwnProperty.call(openings, gift) && openings[gift]
   const passage: Line =
     world === "courtyard" && night
       ? [

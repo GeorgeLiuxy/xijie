@@ -8,7 +8,8 @@ export const floor = -0.73
 // A single spatial curve for the two trailing threads and the wing hinge.
 // It leaves the foreground, dips through an arch and glides back over the gift.
 const path = new THREE.CatmullRomCurve3([
-  v(-0.02, 0.45, 0),
+  // Leave air above the tallest gift, including the tips of an open umbrella.
+  v(-0.02, 0.625, 0),
   v(-0.48, 0.81, -0.28),
   v(-1.15, 0.49, -0.94),
   v(-0.73, -0.14, -1.55),
