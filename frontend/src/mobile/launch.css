@@ -114,7 +114,6 @@
 
   .native-launch:not(.calm) { will-change: opacity; }
   .native-launch:not(.calm)::after { animation: launchReveal .32s ease-in-out both; }
-  .native-launch[data-into=home] { animation: launchReveal .20s ease-in-out both; }
   .native-launch:is([data-into=login], [data-into=recovery])::before { animation: launchReveal .25s .115s ease-in-out both; }
   .native-launch:is([data-into=login], [data-into=recovery]) .launch-emblem::before { animation: launchReveal var(--flight-time) ease-in both; }
   .native-launch:is([data-into=login], [data-into=recovery]) .launch-emblem,

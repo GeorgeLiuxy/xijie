@@ -95,6 +95,7 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
   // already. Don't remove the layer while the root is still empty.
   const skip = ['pointerdown', 'keydown', 'focusin', 'visibilitychange']
   let revealFrame = 0
+  let fade: Animation | undefined
   const close = () => {
     if (revealFrame) window.cancelAnimationFrame(revealFrame)
     window.clearTimeout(timer)
@@ -102,29 +103,35 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
     for (const event of skip) document.removeEventListener(event, close, true)
     window.removeEventListener('resize', close)
     layer.remove()
+    fade?.cancel()
     endTransition = undefined
   }
   endTransition = close
   for (const event of skip) document.addEventListener(event, close, true)
   window.addEventListener('resize', close)
   const timer = window.setTimeout(close, 650) // Fallback for interrupted animations.
-  // Home fades as one surface. On first entry only the flying emblem
-  // determines the end. Ignore the background and descendant animations.
-  const exit = logo ? emblem : layer
-  exit.onanimationend = event => {
-    if (event.target === exit && !event.pseudoElement) close()
-  }
-  if (!logo) {
-    // Paint the first inbox underneath the intact, composited surface.
-    // Otherwise a busy initial render can consume the opacity animation
-    // before WebView presents even its first intermediate frame.
-    layer.style.animationPlayState = 'paused'
-    revealFrame = window.requestAnimationFrame(() => {
-      revealFrame = window.requestAnimationFrame(() => {
-        layer.style.animationPlayState = ''
-        revealFrame = 0
-      })
-    })
+  if (logo) {
+    // Neither the glow nor a wing finishing should cut the flight short.
+    emblem.onanimationend = event => {
+      if (event.target === emblem && !event.pseudoElement) close()
+    }
+  } else {
+    // WebView may stall during the first inbox layout. Advance just the
+    // surface opacity, by at most a tenth per frame, without measuring layout.
+    const duration = 200
+    fade = layer.animate([{ opacity: 1 }, { opacity: 0 }], { duration, easing: 'ease-in-out', fill: 'both' })
+    fade.pause()
+    fade.currentTime = 0
+    let previous: number | undefined
+    let elapsed = 0
+    const step = (now: number) => {
+      elapsed += Math.min(duration / 10, now - (previous ?? now))
+      previous = now
+      if (elapsed >= duration) return close()
+      fade!.currentTime = elapsed
+      revealFrame = window.requestAnimationFrame(step)
+    }
+    revealFrame = window.requestAnimationFrame(step)
   }
   layer.dataset.into = destination
 }
