@@ -11,9 +11,9 @@ from playwright.sync_api import expect, sync_playwright
 origin = 'https://launch.invalid/'
 
 
-def verify(browser, root, case, platform):
+def verify(browser, root, case, platform, padded=False):
     recovery = case in ('recovery', 'recovery-calm')
-    compact = case == 'compact' or recovery
+    compact = case == 'compact' or recovery or padded
     theme = 'night' if case in ('compact', 'cached', 'calm') else 'day'
     reduced = case in ('calm', 'system', 'recovery-calm')
     page = browser.new_page(viewport=dict(width=320, height=568) if compact else dict(width=390, height=844),
@@ -25,9 +25,22 @@ def verify(browser, root, case, platform):
     now = int(time.time() * 1000)
     snapshot = dict(version=1, accountId=str(uuid4()), sessionId=str(uuid4()), expiresAt=now + 60000,
                     savedAt=now - 6000, rows=[dict(name='阿岚', world='tide', group=False, preview='明天见')])
-    settings = dict(platform=platform, insets=case == 'login', prefs=dict(theme=theme, calm=case == 'calm'),
+    settings = dict(platform=platform, insets=case == 'login', padded=padded, prefs=dict(theme=theme, calm=case == 'calm'),
                     snapshot=json.dumps(snapshot) if case == 'cached' else None, sessionPresent=recovery or case == 'cached')
     page.add_init_script('const setup = ' + json.dumps(settings) + """
+        if (setup.padded) {
+          // Android can move the WebView into a smaller, asymmetric content
+          // rectangle. The icon must retain the centre of the original window.
+          const prepare = new MutationObserver(() => {
+            if (!document.documentElement) return
+            prepare.disconnect()
+            const s = document.documentElement.style
+            s.setProperty('--launch-left', '3px')
+            s.setProperty('--launch-top', '-12.375px')
+            s.setProperty('--launch-size', '172px')
+          })
+          prepare.observe(document, {childList:true})
+        }
         localStorage.setItem('elysium.v1', JSON.stringify(setup.prefs))
         Object.defineProperty(navigator, 'onLine', {value: false})
         window.Capacitor = { isNativePlatform: () => true, getPlatform: () => setup.platform,
@@ -201,6 +214,9 @@ def verify(browser, root, case, platform):
     assert not (errors or writes or missing or media), (case, errors, writes, missing, media)
     assert opening['night'] == (theme == 'night') and (opening['animations'] == 0) == reduced, (case, opening)
     assert opening['markAnimations'] == 0, (case, opening)
+    if padded:
+        x, y, w, h = opening['pose']
+        assert w == h == 172 and abs(x + w / 2 - 163) < .5 and abs(y + h / 2 - 271.625) < .5, opening
     if reduced:
         assert not opening['visibleTrails'], (case, opening)
         assert not results, results
@@ -227,7 +243,7 @@ def verify(browser, root, case, platform):
                 assert sample['gap'] < 32 and sample['spread'] > 2 and sample['opacity'] > .1, trace
             # Both strokes follow the butterfly toward one target.
             assert all(a > b + 5 for a, b in zip(trace['start']['remaining'], trace['middle']['remaining'])), trace
-    print(platform, case, opening, results)
+    print(platform, case + ('-padded' if padded else ''), opening, results)
     page.close()
 
 
@@ -237,4 +253,7 @@ if __name__ == '__main__':
             browser = (pw.chromium if index == 0 else pw.webkit).launch()
             for case in ('login', 'compact', 'tap', 'cached', 'recovery', 'recovery-calm', 'system', 'calm'):
                 verify(browser, Path(path).resolve(), case, 'android' if index == 0 else 'ios')
+            if index == 0:
+                for case in ('compact', 'cached'):
+                    verify(browser, Path(path).resolve(), case, 'android', padded=True)
             browser.close()

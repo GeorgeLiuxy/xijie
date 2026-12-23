@@ -26,7 +26,10 @@ export function plotFlight(surface: HTMLElement, mark: HTMLElement, target?: DOM
   const width = mark.offsetWidth
   const height = mark.offsetHeight
   if (!width || !height) return
-  const cx = surface.clientWidth / 2, cy = surface.clientHeight / 2
+  // A native launch can be offset from the safe viewport centre. Layout
+  // coordinates stay stable even when the in-flight mark rotates or scales.
+  const cx = target ? mark.offsetLeft + width / 2 : surface.clientWidth / 2
+  const cy = target ? mark.offsetTop + height / 2 : surface.clientHeight / 2
   const startX = target ? 0 : -.29 * width
   const startY = target ? 0 : .52 * height
   const dx = target ? target.left + target.width / 2 - cx : 0

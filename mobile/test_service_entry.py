@@ -29,6 +29,10 @@ class ServiceEntry(TestCase):
         icon = items['windowSplashScreenAnimatedIcon'].removeprefix('@drawable/')
         vector = ElementTree.parse(res / 'drawable-v31' / (icon + '.xml')).getroot()
         self.assertEqual(vector.tag, 'vector')
+        # The full-window cover must use the very same asset and the WebView
+        # must be told its projected size even on compact Android windows.
+        host = (res.parent / 'java/app/elysium/figma/dev/MainActivity.java').read_text()
+        self.assertIn(f'setImageResource(R.drawable.{icon})', host)
         android = '{http://schemas.android.com/apk/res/android}'
         frame = vector.find('group')
         for axis, dimension in [('X', 'Width'), ('Y', 'Height')]:
@@ -37,6 +41,7 @@ class ServiceEntry(TestCase):
             edge = float(frame.get(android + 'translate' + axis)) * unit
             width = 1024 * float(frame.get(android + 'scale' + axis)) * unit
             self.assertAlmostEqual(width, 172)
+            self.assertIn(f"'--launch-size','{width:g}px'", host)
             self.assertAlmostEqual(2 * edge + width, size)
         # Both clip paths split the same contour at the hands. The second
         # starts a single artwork unit inside the join to prevent a seam.

@@ -40,7 +40,9 @@
 .native-app #root > .app-launch::before,
 .launch-emblem {
   position: relative;
-  width: min(172px, 46vw, 40vh);
+  left: var(--launch-left, 0px);
+  top: var(--launch-top, 0px);
+  width: var(--launch-size, min(172px, 46vw, 40vh));
   aspect-ratio: 1;
   z-index: 1;
 }

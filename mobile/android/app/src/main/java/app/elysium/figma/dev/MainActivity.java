@@ -8,7 +8,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.WebView;
+import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
@@ -28,9 +30,61 @@ public class MainActivity extends BridgeActivity {
     private static final Pattern CHROMIUM_VERSION = Pattern.compile("\\bChrome/([1-9][0-9]{0,3})\\.");
     private SplashScreenViewProvider launchScreen;
     private boolean webVisible;
+    private boolean pageCommitted;
+    private Runnable releaseCover;
+
+    // On Android 12+ the system hands the icon to a copy inside the app.
+    // That copy can spend a frame missing or centred between the system bars.
+    // Draw the same resting vector in full-window coordinates until the local
+    // page can draw it. A decor overlay never receives touches or focus.
+    private void showLaunchCover(WebView web) {
+        ViewGroup decor = (ViewGroup) getWindow().getDecorView();
+        ImageView cover = new ImageView(this);
+        cover.setBackgroundColor(getColor(R.color.launch_background));
+        cover.setScaleType(ImageView.ScaleType.CENTER);
+        cover.setImageResource(R.drawable.launch_wings);
+        cover.layout(0, 0, decor.getWidth(), decor.getHeight());
+        decor.getOverlay().add(cover);
+
+        View.OnLayoutChangeListener resize = (v, l, t, r, b, ol, ot, or, ob) -> cover.layout(0, 0, r - l, b - t);
+        View.OnLayoutChangeListener realign = (v, l, t, r, b, ol, ot, or, ob) -> {
+            // WebView can switch to edge-to-edge after reading viewport-fit.
+            if (pageCommitted) centerLaunchMark(web);
+        };
+        decor.addOnLayoutChangeListener(resize);
+        web.addOnLayoutChangeListener(realign);
+        Runnable timeout = this::revealWebView;
+        web.postDelayed(timeout, 1600); // Bound a failed renderer, never wait for a session.
+        releaseCover = () -> {
+            web.removeCallbacks(timeout);
+            decor.removeOnLayoutChangeListener(resize);
+            cover.animate().alpha(0f).setDuration(160).withEndAction(() -> {
+                web.removeOnLayoutChangeListener(realign);
+                decor.getOverlay().remove(cover);
+            }).start();
+        };
+    }
+
+    // Compensate only the launch artwork for native padding. The page,
+    // keyboard and safe-area geometry remain under the system bar plugin.
+    private void centerLaunchMark(WebView web) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        View decor = getWindow().getDecorView();
+        float x = (decor.getPaddingRight() - decor.getPaddingLeft()) / 2f;
+        float y = (decor.getPaddingBottom() - decor.getPaddingTop()) / 2f;
+        float density = getResources().getDisplayMetrics().density;
+        web.evaluateJavascript("(() => {const s=document.documentElement.style;"
+            + "s.setProperty('--launch-left','" + x / density + "px');"
+            + "s.setProperty('--launch-top','" + y / density + "px');"
+            + "s.setProperty('--launch-size','172px');})()", null);
+    }
 
     private void revealWebView() {
         webVisible = true;
+        if (releaseCover != null) {
+            releaseCover.run();
+            releaseCover = null;
+        }
         if (launchScreen != null) {
             SplashScreenViewProvider screen = launchScreen;
             launchScreen = null;
@@ -63,17 +117,25 @@ public class MainActivity extends BridgeActivity {
             bridge.addWebViewListener(new WebViewListener() {
                 @Override
                 public void onPageCommitVisible(WebView view, String url) {
+                    if (pageCommitted) return;
+                    pageCommitted = true;
+                    centerLaunchMark(view);
                     if (webVisible) return;
                     view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
                         @Override public void onComplete(long requestId) { revealWebView(); }
                     });
                 }
             });
-            splash.setOnExitAnimationListener(screen -> {
-                launchScreen = screen;
-                if (webVisible) revealWebView();
-                else web.postDelayed(this::revealWebView, 700); // A failed renderer must not trap the splash.
-            });
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                showLaunchCover(web);
+                splash.setOnExitAnimationListener(SplashScreenViewProvider::remove);
+            } else {
+                splash.setOnExitAnimationListener(screen -> {
+                    launchScreen = screen;
+                    if (webVisible) revealWebView();
+                    else web.postDelayed(this::revealWebView, 700);
+                });
+            }
         }
         // Android's IME handling retains priority; this only handles app-level back.
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
