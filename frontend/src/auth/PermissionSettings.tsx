@@ -6,10 +6,11 @@ import { documentTitles, PrivacyStatement } from './PrivacyStatement'
 
 const groups = [
   { zh: '人物与记忆', en: 'Characters and memories', items: ['private_story_storage', 'private_person_photo_storage', 'private_person_voice_storage', 'private_photo_storage'] },
-  { zh: '对话与声音', en: 'Conversations and sound', items: ['ai_text_processing', 'production_model_execution', 'private_chat_photo_storage', 'person_chat_image_replies', 'private_chat_reply_speech', 'person_voice_calls', 'person_gather_replies'] },
+  { zh: '对话与声音', en: 'Conversations and sound', items: ['ai_text_processing', 'private_chat_photo_storage', 'person_chat_image_replies', 'private_chat_reply_speech', 'person_voice_calls', 'person_gather_replies'] },
   { zh: '书信', en: 'Letters', items: ['private_letter_storage', 'person_letter_replies'] },
   { zh: '赠礼与留影', en: 'Gifts and photos', items: ['virtual_gift_storage', 'gift_delivery_photo_storage', 'person_gift_returns'] },
   { zh: '世界与故事', en: 'Worlds and stories', items: ['person_world_actions', 'person_story_branches', 'person_offline_life'] },
+  { zh: '共用服务', en: 'Shared services', items: ['production_model_execution'] },
 ] satisfies Array<{ zh: string; en: string; items: ProcessingPurpose[] }>
 type Status = 'on' | 'off' | 'chat' | 'review' | 'unknown'
 type Overview = Partial<Record<ProcessingPurpose, Status>>
@@ -39,7 +40,8 @@ export function PermissionSettings(props: { sessionId: string; onUnauthorized: (
   useEffect(() => {
     if (active) expandedRow.current?.scrollIntoView({ block: 'start' })
   }, [active])
-  const [enabledOnly, setEnabledOnly] = useState(false)
+  // Lead with what this account actually uses, without suggesting a checklist.
+  const [enabledOnly, setEnabledOnly] = useState(true)
   const [details, setDetails] = useState(false)
   const [summary, setSummary] = useState<Overview | null>()
   const [refresh, setRefresh] = useState(0)
@@ -79,21 +81,27 @@ export function PermissionSettings(props: { sessionId: string; onUnauthorized: (
   const labels: Record<Status, string> = zh
     ? { on: '已开启', off: '未开启', chat: '仅私聊', review: '需核对', unknown: '待确认' }
     : { on: 'On', off: 'Off', chat: 'Chat only', review: 'Review', unknown: 'Check' }
+  const enabled = summary && Object.values(summary).filter(v => v === 'on' || v === 'chat').length
+  const needsReview = summary && (Object.keys(summary).length < purposes.length || Object.values(summary).includes('review'))
   return <section className="min-w-0" aria-label={zh ? '管理授权' : 'Manage permissions'}>
     <h3>{zh ? '管理授权' : 'Manage permissions'}</h3>
     <p>{zh ? '不用逐项开启。第一次用到时再选择，随时可以在这里调整或撤回。' : 'No setup needed. Choose as you go and change or withdraw permission here.'}</p>
     <div className="my-3 flex gap-1 rounded-full bg-cloud p-1" role="group" aria-label={zh ? '筛选授权' : 'Filter permissions'}>
-      {[false, true].map(filter => <button key={String(filter)} type="button" aria-pressed={enabledOnly === filter}
+      {[true, false].map(filter => <button key={String(filter)} type="button" aria-pressed={enabledOnly === filter}
         onClick={() => { setActive(undefined); setEnabledOnly(filter) }}
         className={`min-h-11 flex-1 rounded-full px-2 text-sm ${enabledOnly === filter ? 'bg-paper font-semibold text-ink shadow-sm' : 'text-ink-soft'}`}>
         {filter ? zh ? '已开启' : 'Enabled' : zh ? '按功能查看' : 'By feature'}
       </button>)}
     </div>
-    {enabledOnly && summary && !active && <p role="status">{Object.values(summary).some(v => v === 'on' || v === 'chat')
-      ? zh ? '轻点一项即可查看和撤回。' : 'Choose a permission to review or withdraw it.'
-      : Object.keys(summary).length < purposes.length
-        ? zh ? '部分状态暂时无法确认。可按功能查看。' : 'Some statuses are unavailable. Check by feature.'
-        : zh ? '目前没有开启的项目。' : 'No permissions are enabled.'}</p>}
+    {enabledOnly && !active && summary !== null && <p role="status">
+      {summary === undefined
+        ? zh ? '正在读取你的选择…' : 'Loading your choices…'
+        : needsReview
+          ? zh ? '部分项目需核对，请切换到「按功能查看」。' : 'Some permissions need review. Check By feature.'
+          : enabled
+            ? zh ? '轻点一项即可查看和撤回。' : 'Choose a permission to review or withdraw it.'
+            : zh ? '目前没有开启的项目。' : 'No permissions are enabled.'}
+    </p>}
     {summary === null && <button type="button" className="min-h-11 text-sky-deep" onClick={() => setRefresh(value => value + 1)}>
       {zh ? '状态暂时无法读取，点此重试' : 'Status unavailable. Retry'}
     </button>}
@@ -110,7 +118,9 @@ export function PermissionSettings(props: { sessionId: string; onUnauthorized: (
                 className="flex min-h-13 w-full scroll-mt-16 items-center gap-2 py-2 text-left">
                 <span className="min-w-0 flex-1 text-ink">{documentTitles[purpose][zh ? 0 : 1]}</span>
                 <span className={status === 'on' || status === 'chat' ? 'text-sky-deep' : 'text-ink-soft'}>{summary === undefined ? '…' : labels[status]}</span>
-                <span aria-hidden className="text-lg text-muted">{expanded ? '−' : '+'}</span>
+                <svg aria-hidden="true" viewBox="0 0 20 20" className={`size-4 shrink-0 text-muted ${expanded ? 'rotate-180' : ''}`} fill="none">
+                  <path d="m5 8 5 5 5-5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
               </button>
               {expanded && <TextPermission {...props} purpose={purpose} />}
             </div>

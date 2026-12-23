@@ -19,6 +19,7 @@ def verify(browser, origin, zh, output):
     signed, verified, accepted, resumed, expired = False, False, False, False, False
     events, errors = [], []
     permission_service_ready = False
+    permission_profile = 'none'
     page.on('pageerror', lambda e: errors.append(e.name))
     account, session, job = [str(uuid4()) for _ in range(3)]
     pending = {'id':job, 'kind':'delete_account', 'scope':'account_data',
@@ -60,9 +61,14 @@ def verify(browser, origin, zh, output):
             assert signed and req.method == 'GET' and req.headers['x-xijie-expected-session'] == session
             if not permission_service_ready:
                 return route.fulfill(status=503,json={'error':{'code':'UNAVAILABLE'}})
-            sample = ConsentFixture(session, ('privacy_notice','private_story_storage','private_letter_storage','ai_text_processing'))
+            selected = () if permission_profile == 'none' else (
+                'privacy_notice','private_story_storage','private_letter_storage','ai_text_processing','production_model_execution')
+            sample = ConsentFixture(session, selected)
             sample.direct_only = True
-            return route.fulfill(json={'data':[],'meta':sample.meta()})
+            meta = sample.meta()
+            if permission_profile == 'partial':
+                del meta['personVoiceStorage']
+            return route.fulfill(json={'data':[],'meta':meta})
         elif path == '/v1/accounts/me/authentication':
             assert signed and req.headers['x-xijie-expected-session']==session
             data={'account':{'identifier':'sample.user','canBindEmail':False},
@@ -156,14 +162,27 @@ def verify(browser, origin, zh, output):
     page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(retry).to_have_count(0)
     purposes = group.locator('button[aria-expanded]')
-    expect(purposes).to_have_count(19)
-    button('已开启','Enabled').tap()
-    expect(purposes).to_have_count(3)
+    expect(button('已开启','Enabled')).to_have_attribute('aria-pressed','true')
+    expect(purposes).to_have_count(0)
+    expect(group).to_contain_text('目前没有开启的项目。' if zh else 'No permissions are enabled.')
+    shot('empty-permissions')
+    permission_profile = 'partial'
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(group).to_contain_text('部分项目需核对' if zh else 'Some permissions need review')
+    expect(purposes).to_have_count(4)
+    permission_profile = 'full'
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(group).to_contain_text('轻点一项' if zh else 'Choose a permission')
+    expect(group.get_by_role('heading', name='共用服务' if zh else 'Shared services')).to_be_visible()
+    expect(group).not_to_contain_text('未开启' if zh else 'Off')
+    expect(purposes).to_have_count(4)
     expect(group).to_contain_text('仅私聊' if zh else 'Chat only')
     assert group.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
     shot('enabled-permissions')
     button('按功能查看','By feature').tap()
     expect(purposes).to_have_count(19)
+    expect(button('按功能查看','By feature')).to_have_attribute('aria-pressed','true')
+    expect(group).to_contain_text('未开启' if zh else 'Off')
     row = purposes.nth(10)
     row.evaluate("e => e.scrollIntoView({block: 'end'})")
     row.tap()
