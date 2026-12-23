@@ -3,6 +3,7 @@ import type { ConversationAnchor, ConversationHit } from './serviceConversationS
 import type { ConversationSummary } from './serviceConversations'
 import type { WorldCard } from './servicePeople'
 import type { Chats, Msg, Person } from './model'
+import type { HomeRow } from './mobile/offlineHome'
 import { exchanges } from './conversationHistory'
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -34,10 +35,14 @@ export function conversationDate(lang: Lang, date: Date, now = new Date()) {
 }
 
 /** Service search only trusts API message hits. Summaries remain display text, never search evidence. */
-export function serviceConversationRows(people: Person[], chats: Chats, query: string, hits: ConversationHit[], t: Translate, lang: Lang, summaries: ConversationSummary[] = [], worlds: WorldCard[] = []): ConversationRow[] {
+export function serviceConversationRows(people: Person[], chats: Chats, query: string, hits: ConversationHit[], t: Translate, lang: Lang, summaries: ConversationSummary[] = [], worlds: WorldCard[] = [], pendingPreviews?: readonly HomeRow[]): ConversationRow[] {
   const needle = query.trim().toLocaleLowerCase(lang), zh = isZh(lang)
   const byPerson = new Map(hits.filter(hit => hit.conversationKind !== 'gather').map(hit => [hit.personId, hit]))
   const byContact = new Map(summaries.filter(item => item.personId).map(item => [item.personId, item]))
+  // Display only. Never use stored text as search evidence, an unread
+  // anchor or a chat message. Unlinked snapshots cannot identify a person.
+  const saved = new Map(pendingPreviews?.filter(item => !item.group && item.personId && item.conversationId)
+    .map(item => [item.personId, item]))
   const direct = conversationRows(people, chats, '', t, lang).filter(row => !!row.person).flatMap(row => {
     const person = row.person!, hit = person.serverId ? byPerson.get(person.serverId) : undefined
     if (!hit && ![person.name, person.realName, person.relation, t(`world.${person.world}`)].some(value => value?.toLocaleLowerCase(lang).includes(needle))) return []
@@ -45,6 +50,14 @@ export function serviceConversationRows(people: Person[], chats: Chats, query: s
     const unread = !needle && summary?.conversationId && summary.firstUnreadReplyId
       ? { conversationId: summary.conversationId, messageId: summary.firstUnreadReplyId } : undefined
     const latest = exchanges(chats[row.key], person.greeting).at(-1)
+    if (pendingPreviews && !hit && !summary && !latest) {
+      const candidate = !needle && person.serverId ? saved.get(person.serverId) : undefined
+      const prior = candidate?.world === row.world ? candidate : undefined
+      const prefix = prior?.self ? (zh ? t('nav.me') + '：' : 'You: ') : ''
+      const preview = prior?.preview ? prefix + prior.preview : t(`world.${row.world}`)
+      const time = prior?.at ? conversationDate(lang, new Date(prior.at)) : undefined
+      return [{ row: { ...row, preview, time }, activity: prior?.at ?? -1, id: person.serverId ?? String(person.id) }]
+    }
     return [{ row: hit ? { ...row, preview: (hit.author.kind === 'self' && hit.messageKind !== 'photo' ? (zh ? t('nav.me') + '：' : 'You: ') : '') + hit.excerpt,
       time: conversationDate(lang, new Date(hit.createdAt)), anchor: { conversationId: hit.conversationId, messageId: hit.messageId } } : unread ? { ...row, unread: true, anchor: unread } : row,
       activity: hit ? Date.parse(hit.lastActivityAt) : latest?.at ?? -1, id: person.serverId ?? String(person.id) }]

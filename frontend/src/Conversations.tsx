@@ -47,6 +47,7 @@ type HomeProps = {
   chats: Chats
   serviceAccount?: boolean
   conversationSummaries?: ConversationSummary[]
+  pendingPreviews?: readonly HomeRow[]
   conversationWorlds?: WorldCard[]
   searchSession?: SearchSession & { emptyChecks?: Map<string, number>; updates?: import('./conversationEvents').ChatEvents; localExpiresAt?: number }
   peopleLoad?: 'loading' | 'ready' | 'error'
@@ -115,7 +116,7 @@ function HomeGiftActivity({ giftOwner, people, chats, searching, onGiftActivity 
   </button>
 }
 
-export function Home({ cached, local, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', peopleIncomplete = false, onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
+export function Home({ cached, local, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], pendingPreviews, conversationWorlds = [], searchSession, peopleLoad = 'ready', peopleIncomplete = false, onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
   const night = useContext(NightCtx)
@@ -176,8 +177,8 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
   const worldsReady = !missingWorlds.length || searchWorlds.key === worldKey && !searchWorlds.failed
   const worlds = searchWorlds.key === worldKey ? [...conversationWorlds, ...searchWorlds.worlds.filter(world => !conversationWorlds.some(value => value.id === world.id))] : conversationWorlds
   const rows = useMemo(() => serviceAccount
-    ? serviceConversationRows(people, chats, query, search.hits, t, lang, conversationSummaries, worlds)
-    : conversationRows(people, chats, query, t, lang), [serviceAccount, people, chats, query, search.hits, t, lang, conversationSummaries, worlds])
+    ? serviceConversationRows(people, chats, query, search.hits, t, lang, conversationSummaries, worlds, pendingPreviews)
+    : conversationRows(people, chats, query, t, lang), [serviceAccount, people, chats, query, search.hits, t, lang, conversationSummaries, worlds, pendingPreviews])
   const circles = WORLD_IDS.filter(world => people.filter(p => p.world === world).length > 1)
   const searchOpen = searchMode !== 'closed'
   const searching = Boolean(query.trim())
@@ -326,7 +327,7 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
       </div> : <div className="meet-heading">
         <div className="meet-title flex flex-wrap items-center gap-x-2">
           <h1>{t('nav.meet')}</h1>
-          {local && connection === 'connecting' && <span role="status" className="text-xs text-ink-soft">
+          {connection === 'connecting' && <span role="status" className="text-xs text-ink-soft">
             {zh ? '正在连接…' : 'Connecting…'}
           </span>}
         </div>

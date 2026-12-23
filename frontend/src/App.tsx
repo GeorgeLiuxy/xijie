@@ -372,6 +372,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const ordinaryEntry = native && !onLeaveDeletion && !deletionOverlay && !identity?.pending
   const cachedHome = ordinaryEntry && home.snapshot && (!verified || peopleLoad !== 'ready' && !peopleRecords.length)
     ? home.snapshot : undefined
+  // The directory can arrive before the inbox. A confirmed contact isn't
+  // evidence that their conversation is empty. Keep the signed-in UI live.
+  const pendingPreviews = ordinaryEntry && serviceSessionId && !accessDenied && peopleLoad === 'ready'
+    && summariesReady !== true && !conversationSummaries.length ? home.snapshot?.rows ?? [] : undefined
   const localHome = !!cachedHome || ordinaryEntry && canResumeHome(identity?.view, home)
   useLayoutEffect(() => {
     if (!homeHandoff) return
@@ -1575,7 +1579,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 onVisit={openWorld}
                 searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh, emptyChecks: recentThreads.emptyChecks, updates, localExpiresAt: localThreads ? Date.parse(verified.session.expiresAt) : undefined } : undefined}
                 peopleLoad={peopleLoad} peopleIncomplete={peopleIncomplete} onRetryPeople={retryPeople}
-                connection={offline ? 'offline' : peopleLoad === 'ready' && summaryStatus !== 'ready' ? summaryStatus : undefined}
+                pendingPreviews={pendingPreviews}
+                connection={offline ? 'offline' : peopleLoad === 'ready' && summaryStatus !== 'ready' ? summaryStatus
+                  : pendingPreviews?.length ? 'connecting' : undefined}
                 onRetrySummaries={() => { setSummaryStatus('retrying'); setSummaryAttempt(n => n + 1) }}
                 giftOwner={draftOwner} onGifts={openGiftHub} onInvite={playRelease ? undefined : openInvites}
                 onSystem={openSystemInbox} systemCount={giftService ? giftService.totalCount+personReminders.snapshot.notices.length : giftLedger.usedRewards.length}

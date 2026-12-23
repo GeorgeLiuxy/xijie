@@ -133,3 +133,34 @@ for(const overlap of [false,true])test('the actual Home summary effect clears ca
  denied=false;listeners.get('focus')();await settle();chats={synthetic:[{kind:'me',text:'旧摘要'}]};denied=true;listeners.get('xijie:consents-changed')();await settle();assert.equal(Object.keys(chats).length,0)
  gate.resolve([{personId:'synthetic',lastMessage:{id:randomUUID(),preview:'迟到旧摘要',createdAt:'2026-11-13T00:00:00Z'}}]);await settle();assert.equal(Object.keys(chats).length,0);assert.equal(calls,3);assert.equal(ready,false);assert.equal(clears,2);cleanup()
 })
+
+test('pending summaries reuse only linked direct previews without claiming history, unread or a search hit',async()=>{
+ const context=vm.createContext({Date}),synthetic=values=>new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v)},{context})
+ const imports={'./i18n':synthetic({WORLD_IDS:['courtyard'],fmtDuration:()=>'',fmtTime:()=> '12:00',isZh:lang=>lang==='zh-CN'}),'./conversationHistory':synthetic({exchanges:(items=[])=>items})}
+ const module=new vm.SourceTextModule(rowsCode,{context});await module.link(n=>imports[n]);await module.evaluate()
+ const t=k=>k==='world.courtyard'?'庭院':k==='nav.me'?'我':k
+ const contact={id:2,name:'新名字',serverId:'z',world:'courtyard'}
+ const people=[{...contact,id:1,serverId:'a',name:'同名'},contact]
+ const prior={personId:'z',conversationId:randomUUID(),world:'courtyard',name:'同名',group:false,preview:'潮水',at:Date.now(),self:true}
+ const rows=({query='',chats={},hits=[],summaries=[],pending=[prior],lang='zh-CN'}={})=>
+  module.namespace.serviceConversationRows(people,chats,query,hits,t,lang,summaries,[],pending)
+ const [recent,other]=rows()
+ assert.equal(recent.title,'新名字');assert.equal(recent.preview,'我：潮水');assert.equal(recent.time,'12:00')
+ assert.equal(other.preview,'庭院');assert.equal(other.time,undefined)
+ for(const key of ['conversationId','anchor','messageId','unread'])assert.equal(recent[key],undefined)
+ assert.equal(rows({lang:'en'})[0].preview,'You: 潮水')
+ assert.equal(rows({query:'潮水'}).length,0)
+ assert.equal(rows({query:'新名字'})[0].preview,'庭院')
+ for(const change of [{personId:'different'},{world:'garden'},{group:true},{conversationId:undefined},{personId:undefined}])
+  assert(rows({pending:[{...prior,...change}]}).every(r=>r.preview==='庭院'&&!r.time))
+ assert(rows({pending:[]}).every(r=>r.preview==='庭院'))
+ const live={kind:'him',text:'新消息',at:prior.at+1}
+ assert.equal(rows({chats:{'2':[live]}})[0].preview,live.text)
+ const match=hit({personId:'z',excerpt:'新的搜索结果'})
+ assert.equal(rows({query:'结果',hits:[match]})[0].anchor.messageId,match.messageId)
+ const summary={kind:'direct',personId:'z',conversationId:randomUUID(),firstUnreadReplyId:randomUUID()}
+ const unread=rows({summaries:[summary]}).find(r=>r.person.serverId==='z')
+ assert.equal(unread.anchor.messageId,summary.firstUnreadReplyId);assert(!unread.preview.includes('潮水'))
+ const empty=module.namespace.serviceConversationRows(people,{},'',[],t,'zh-CN',[],[])
+ assert(empty.every(r=>r.preview==='庭院 · 说第一句话'&&!r.time))
+})
