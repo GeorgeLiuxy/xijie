@@ -76,6 +76,8 @@ python3 -B mobile/verify_installed_service.py --transport-id 7 --kind internal \
 
 [回读工具](verify_installed_service.py)仅检查指定设备主用户的全球版基础包，临时副本用后移除。内测版核对原签名、HTTPS 回跳和完整 APK。临时并排版使用 `--kind localtest`，不得声明正式回跳，输出 `NO_GOOGLE_RETURN`。计费版使用 `--kind play`、对应的 AAB 及 `mobile/.tmp/release-web`，检查 Play 来源、分发签名、版本、DEX 与网页。Play 的语言、密度、架构等拆分包需另验。工具不安装、不启动、不读取账号或草稿。
 
+交付主站体验时核对报告里的 `serviceOrigin` 为 `https://app.reunion.chat`。界面、版本号和包名相同也可能接到了 USB 只读服务。Pixel 8 上保留数据升级的独立包 `app.elysium.xijie.sessionqa` 用 `--kind sessionqa` 核验，候选文件必须是同一份已签名的主站 APK。旧的本机缓存测试包会被拒绝。这个独立包支持西界账号登录，报告中的 `NO_GOOGLE_RETURN` 表示它不接收正式渠道的 Google 回跳。验包不会读取用户账号、登录或提交人物资料。
+
 ### 主站 Google 验收
 
 主站将 Google 浏览器回跳送往固定包名。Play 版与主站内测版各自接收自己的请求。其他后缀不能接收这两个包的授权结果。新宿主在展示和发起授权前都检查回跳能力，未注册的应用不会要求用户同意条款后再报错。

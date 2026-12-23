@@ -11,7 +11,7 @@ from zipfile import ZipFile
 from internal_signing import check_original_key, internal_home, require_signer
 from verify_installed_service import (
     PACKAGE, PLAY_STAMP, compare_candidate, compare_play_payloads, distribution_signer, installed_path, payload,
-    protected_manifest, verify_play_source, verify_return_profile,
+    protected_manifest, verify_play_source, verify_return_profile, verify_service_config,
 )
 
 
@@ -56,20 +56,38 @@ class InternalSigning(TestCase):
 
 
 class InstalledPackage(TestCase):
+    def test_handset_service_requires_the_main_site_even_with_the_right_package(self):
+        config = {'appId': PACKAGE + '.sessionqa', 'server': {'url': 'https://app.reunion.chat'},
+                  'android': {'appendUserAgent': 'ElynearMarket/global', 'allowMixedContent': False,
+                              'webContentsDebuggingEnabled': False}}
+        self.assertEqual(verify_service_config(config, 'sessionqa'), 'https://app.reunion.chat')
+        for kind in ('internal', 'localtest', 'play'):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                verify_service_config(config, kind)
+        for url in ('http://127.0.0.1:5174', 'http://app.reunion.chat', 'https://app.reunion.chat.invalid', None):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'HTTPS main site'):
+                verify_service_config({**config, 'server': {'url': url}}, 'sessionqa')
+        for key, value in [('allowMixedContent', True), ('webContentsDebuggingEnabled', True),
+                           ('appendUserAgent', 'ElynearMarket/global ElynearRelease/play-v1')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                verify_service_config({**config, 'android': {**config['android'], key: value}}, 'sessionqa')
+
     def test_unsupported_package_cannot_claim_a_main_site_return(self):
         def node(tag, **attrs):
             return {'tag': tag, 'attrs': {'android:' + k: v for k, v in attrs.items()}, 'children': []}
         item = node('activity', name='app.elysium.figma.dev.MainActivity', exported=True)
         app = {'children': [item]}
-        self.assertEqual(verify_return_profile(app, 'localtest'), 'NO_GOOGLE_RETURN')
+        for kind in ('localtest', 'sessionqa'):
+            self.assertEqual(verify_return_profile(app, kind), 'NO_GOOGLE_RETURN')
         link = node('intent-filter', autoVerify=True)
         link['children'] = [node('data', scheme='https', host='app.reunion.chat', path='/native-auth/complete'),
                             node('action', name='android.intent.action.VIEW'),
                             node('category', name='android.intent.category.DEFAULT'),
                             node('category', name='android.intent.category.BROWSABLE')]
         item['children'].append(link)
-        with self.assertRaises(ValueError):
-            verify_return_profile(app, 'localtest')
+        for kind in ('localtest', 'sessionqa'):
+            with self.assertRaises(ValueError):
+                verify_return_profile(app, kind)
         for kind in ('internal', 'play'):
             self.assertEqual(verify_return_profile(app, kind), 'DECLARED_ONLY')
             for name, bad in [('host', 'other.invalid'), ('path', '/native-auth/complete-internal'), ('scheme', 'http')]:
@@ -109,7 +127,7 @@ class InstalledPackage(TestCase):
             installed = Path(folder) / 'base.apk'
             candidate.write_bytes(b'build')
             installed.write_bytes(candidate.read_bytes())
-            for kind in ('internal', 'localtest'):
+            for kind in ('internal', 'localtest', 'sessionqa'):
                 compare_candidate(installed, candidate, {}, kind)
                 installed.write_bytes(b'other build')
                 with self.assertRaises(ValueError):

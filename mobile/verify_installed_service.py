@@ -21,7 +21,22 @@ PACKAGE = 'app.elysium.xijie'
 # Observed on both Play Console's signed universal APK and the store-delivered
 # base APK. This is distinct from the application and upload signers.
 PLAY_STAMP = '3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d'
-TARGETS = {'play': PACKAGE, 'internal': 'app.elysium.figma.dev', 'localtest': PACKAGE + '.localtest'}
+SIDE_BY_SIDE = {'localtest': PACKAGE + '.localtest', 'sessionqa': PACKAGE + '.sessionqa'}
+TARGETS = {'play': PACKAGE, 'internal': 'app.elysium.figma.dev', **SIDE_BY_SIDE}
+
+
+def verify_service_config(config, kind):
+    """The same package and web assets may have been built for a USB-only server."""
+    server = config.get('server')
+    origin = server.get('url') if isinstance(server, dict) else None
+    if origin != 'https://app.reunion.chat':
+        raise ValueError('Expected the HTTPS main site. A USB or preview build cannot verify main-site features.')
+    android = config.get('android', {})
+    agent = 'ElynearMarket/global' + (' ElynearRelease/play-v1' if kind == 'play' else '')
+    if (config.get('appId') != TARGETS[kind] or not isinstance(android, dict) or android.get('appendUserAgent') != agent
+            or android.get('allowMixedContent') is not False or android.get('webContentsDebuggingEnabled') is not False):
+        raise ValueError('Unexpected package, WebView settings or distribution.')
+    return origin
 
 
 def read(*arguments):
@@ -63,7 +78,7 @@ def verify_return_profile(application, kind):
         raise ValueError('Expected the exported Android entry activity.')
     filters = [item for item in activities[0]['children'] if item['tag'] == 'intent-filter'
                and any(child['tag'] == 'data' for child in item['children'])]
-    if kind == 'localtest':
+    if kind in SIDE_BY_SIDE:
         if filters:
             raise ValueError('A side-by-side install may not claim another app’s sign-in return.')
         return 'NO_GOOGLE_RETURN'
@@ -218,22 +233,16 @@ def inspect(installed, args, installer):
         delivery = verify_play_delivery(installed, args.candidate, universal, manifest, info, signer, aapt)
     push = any(item['attrs'].get('android:name') == 'android.permission.POST_NOTIFICATIONS'
                for item in manifest['children'] if item['tag'] == 'uses-permission')
-    if (play and not push) or (args.kind == 'localtest' and push):
+    if (play and not push) or (args.kind in SIDE_BY_SIDE and push):
         raise ValueError('Wrong notification configuration for this target.')
-    if delivery is None:
-        verify_auth_manifest(manifest, package, play=play, push=push)
-    app = next(x for x in manifest['children'] if x['tag'] == 'application')
-    return_profile = verify_return_profile(app, args.kind)
-    if app['attrs'].get('android:debuggable') or app['attrs'].get('android:allowBackup', True):
-        raise ValueError('A non-debuggable service build with backups disabled is required.')
     with ZipFile(installed) as apk:
-        config = json.loads(apk.read('assets/capacitor.config.json'))
-        android = config['android']
-        agent = 'ElynearMarket/global' + (' ElynearRelease/play-v1' if play else '')
-        if (config['appId'] != package or config['server'].get('url') != 'https://app.reunion.chat'
-                or android.get('appendUserAgent') != agent or android.get('allowMixedContent') is not False
-                or android.get('webContentsDebuggingEnabled') is not False):
-            raise ValueError('Unexpected service origin, package or distribution.')
+        origin = verify_service_config(json.loads(apk.read('assets/capacitor.config.json')), args.kind)
+        if delivery is None:
+            verify_auth_manifest(manifest, package, play=play, push=push)
+        app = next(x for x in manifest['children'] if x['tag'] == 'application')
+        return_profile = verify_return_profile(app, args.kind)
+        if app['attrs'].get('android:debuggable') or app['attrs'].get('android:allowBackup', True):
+            raise ValueError('A non-debuggable service build with backups disabled is required.')
         files = {k[7:]: v for k, v in payload(apk).items() if k.startswith('public/')}
         entry = verify_entry(apk.read('assets/public/index.html'), 'service', 'global', files)
         count = verify_staged_web(args.web_root, files)
@@ -242,7 +251,7 @@ def inspect(installed, args, installer):
         audience = version['googleWebClientId']
         dex = verify_auth_dex(apk, sdk, application_id=package, play=play, push=push, google_audience=audience)
     return dict(result='PASS', verificationScope='installed Android base APK only', kind=args.kind,
-                package=package, versionCode=manifest['attrs']['android:versionCode'],
+                package=package, serviceOrigin=origin, versionCode=manifest['attrs']['android:versionCode'],
                 versionName=manifest['attrs']['android:versionName'], entryProfile=entry,
                 baseSha256=sha256(installed.read_bytes()).hexdigest(), stagedAssetCount=count,
                 evidence='Signed upload and matching Play-protected universal code and assets' if delivery else
