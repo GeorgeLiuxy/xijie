@@ -11,7 +11,8 @@ from zipfile import ZipFile
 from internal_signing import check_original_key, internal_home, require_signer
 from verify_installed_service import (
     PACKAGE, PLAY_STAMP, compare_candidate, compare_play_payloads, distribution_signer, installed_path, payload,
-    protected_manifest, verify_play_source, verify_return_profile, verify_service_config,
+    protected_manifest, verify_current_play, verify_play_source, verify_return_profile, verify_return_resolution,
+    verify_service_config,
 )
 
 
@@ -53,6 +54,90 @@ class InternalSigning(TestCase):
             check_original_key(home, home, profile)
             self.assertIn('-exportcert', read.call_args.args[0])
             self.assertNotIn('-genkeypair', read.call_args.args[0])
+
+
+class CurrentPlayBuild(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.baseline = Path(tmp.name) / 'unsigned.aab'
+        self.bundle = self.baseline.with_name('signed.aab')
+        self.files = {'base/dex/classes.dex': b'code', 'base/assets/public/index.html': b'entry',
+                      'base/resources.pb': b'label', 'base/manifest/AndroidManifest.xml': b'identity'}
+        self.signature = {'META-INF/MANIFEST.MF': b'list', 'META-INF/PLAY.SF': b'cert', 'META-INF/PLAY.RSA': b'sig'}
+        self.write(self.baseline, self.files)
+        self.write(self.bundle, {**self.signature, **self.files})
+        self.pin = sha256(self.baseline.read_bytes()).hexdigest()
+        self.enterContext(patch('verify_installed_service.CURRENT_PLAY_AAB', self.pin))
+        self.signature_check = self.enterContext(patch('verify_installed_service.verify_upload',
+                                                       return_value='Verified signed bundle entries: 4'))
+
+    @staticmethod
+    def write(path, files):
+        with ZipFile(path, 'w') as archive:
+            for name, content in files.items():
+                archive.writestr(name, content)
+
+    def test_matching_payload_also_requires_complete_signature(self):
+        result = verify_current_play('play', self.baseline, self.bundle)
+        self.assertEqual(result, {'unsignedAabSha256': self.pin, 'signedEntries': 4,
+                                  'signedAabSha256': sha256(self.bundle.read_bytes()).hexdigest()})
+        self.signature_check.assert_called_once_with(self.bundle)
+        self.signature_check.return_value = 'Verified signed bundle entries: 3'
+        with self.assertRaisesRegex(ValueError, 'full Play build'):
+            verify_current_play('play', self.baseline, self.bundle)
+
+    def test_different_target_unsigned_or_rebuilt_baseline_is_rejected(self):
+        for target in ('internal', 'sessionqa', 'localtest'):
+            with self.subTest(kind=target), self.assertRaises(ValueError):
+                verify_current_play(target, self.baseline, self.bundle)
+        with self.assertRaisesRegex(ValueError, 'signature files'):
+            verify_current_play('play', self.baseline, self.baseline)
+        self.write(self.baseline, {**self.files, 'base/resources.pb': b'other'})
+        with self.assertRaisesRegex(ValueError, 'reviewed Play build'):
+            verify_current_play('play', self.baseline, self.bundle)
+        self.signature_check.assert_not_called()
+
+    def test_changed_file_before_signature_check_completes_is_rejected(self):
+        def replace_file(path):
+            self.write(path, {**self.signature, **self.files, 'base/resources.pb': b'other'})
+            return 'Verified signed bundle entries: 4'
+        self.signature_check.side_effect = replace_file
+        with self.assertRaisesRegex(ValueError, 'changed during verification'):
+            verify_current_play('play', self.baseline, self.bundle)
+
+    def test_same_identity_cannot_hide_mixed_resources_code_or_extra_files(self):
+        for name, content in self.files.items():
+            self.write(self.bundle, {**self.signature, **self.files, name: b'x' * len(content)})
+            with self.subTest(entry=name), self.assertRaisesRegex(ValueError, 'differs'):
+                verify_current_play('play', self.baseline, self.bundle)
+        for changes in [{'base/extra': b'data'}, {'META-INF/OTHER.SF': b'file'}, {'META-INF/PLAY.RSA': b''}]:
+            self.write(self.bundle, {**self.signature, **self.files, **changes})
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                verify_current_play('play', self.baseline, self.bundle)
+        self.write(self.bundle, {**self.signature, 'base/dex/classes.dex': b'code'})
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            verify_current_play('play', self.baseline, self.bundle)
+        self.signature_check.assert_not_called()
+
+    def test_duplicate_entries_and_mismatched_signature_are_rejected(self):
+        with self.assertWarns(UserWarning), ZipFile(self.bundle, 'a') as archive:
+            archive.writestr('base/dex/classes.dex', b'code')
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            verify_current_play('play', self.baseline, self.bundle)
+        self.write(self.bundle, {**self.signature, **self.files})
+        self.signature_check.side_effect = ValueError('Wrong signer')
+        with self.assertRaisesRegex(ValueError, 'Wrong signer'):
+            verify_current_play('play', self.baseline, self.bundle)
+
+    def test_real_default_handler_must_be_the_play_app(self):
+        target = PACKAGE + '/app.elysium.figma.dev.MainActivity'
+        self.assertEqual(verify_return_resolution('priority=0 isDefault=true\r\n' + target + '\r\n'),
+                         'RESOLVED_TO_PLAY_APP')
+        for output in ('', 'No activity found', 'com.android.chrome/.IntentDispatcher', target + '\n' + target,
+                       target.replace(PACKAGE, PACKAGE + '.sessionqa'), target + 'Other'):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                verify_return_resolution(output)
 
 
 class InstalledPackage(TestCase):

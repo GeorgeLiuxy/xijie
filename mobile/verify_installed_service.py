@@ -1,6 +1,7 @@
 """Read the installed Android base APK and compare it with this build. Never installs or launches."""
 import argparse
 from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,10 @@ from service_entry import verify_entry, verify_service_client, verify_staged_web
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = 'app.elysium.xijie'
+# The reviewed, unsigned Play upload from 2e25702. A version number alone
+# doesn't distinguish two rebuilds of the same release.
+CURRENT_PLAY_AAB = '0ab41a8176fb238e9dba3e6e8d1edb7c81b44609012a1992f9f5d090e4afa459'
+RETURN_URL = 'https://app.reunion.chat/native-auth/complete'
 # Observed on both Play Console's signed universal APK and the store-delivered
 # base APK. This is distinct from the application and upload signers.
 PLAY_STAMP = '3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d'
@@ -167,13 +172,58 @@ def compare_play_payloads(original, universal, installed):
                 deliveredDexSha256=installed['classes.dex'].hex())
 
 
-def verify_play_delivery(installed, bundle, universal, manifest, info, signer, aapt):
-    if bundle.suffix != '.aab' or universal.suffix != '.apk':
-        raise ValueError('Provide the signed upload AAB and the signed Play universal APK.')
+def verify_upload(bundle):
     java = shutil.which('java')
     if not java:
         raise ValueError('Java 21 is required to verify the signed upload bundle.')
-    read(java, HERE / 'android/VerifyBundleSignature.java', bundle, UPLOAD_CERT)
+    return read(java, HERE / 'android/VerifyBundleSignature.java', bundle, UPLOAD_CERT).strip()
+
+
+def verify_current_play(kind, baseline, bundle):
+    """Bind one reviewed unsigned build to its signed return, including non-DEX resources."""
+    if kind != 'play' or bundle.suffix != '.aab' or baseline.suffix != '.aab':
+        raise ValueError('Current Play verification requires the original unsigned AAB and its signed AAB.')
+    original_bytes = baseline.read_bytes()
+    if sha256(original_bytes).hexdigest() != CURRENT_PLAY_AAB:
+        raise ValueError('Unsigned AAB is not the current reviewed Play build.')
+    if not 0 < bundle.stat().st_size < 32 * 1024 * 1024:
+        raise ValueError('Unexpected signed Play bundle size.')
+    digest = sha256(bundle.read_bytes()).hexdigest()
+    with ZipFile(BytesIO(original_bytes)) as original, ZipFile(bundle) as signed:
+        names = set(signed.namelist())
+        expected = set(original.namelist())
+        if len(names) != len(signed.infolist()) or not expected <= names:
+            raise ValueError('Duplicate or missing Play bundle entries.')
+        extra = names - expected
+        sf = [name for name in extra if re.fullmatch(r'META-INF/[A-Z0-9_-]{1,8}\.SF', name)]
+        if len(sf) != 1 or extra != {'META-INF/MANIFEST.MF', sf[0], sf[0][:-3] + '.RSA'}:
+            raise ValueError('Only the original upload signature files may be added.')
+        if any(not 0 < signed.getinfo(name).file_size <= 1024 * 1024 for name in extra):
+            raise ValueError('Invalid Play signature file size.')
+        for entry in original.infolist():
+            if (entry.file_size != signed.getinfo(entry.filename).file_size
+                    or original.read(entry) != signed.read(entry.filename)):
+                raise ValueError('Signed Play build differs from the approved candidate.')
+    if verify_upload(bundle) != f'Verified signed bundle entries: {len(expected)}':
+        raise ValueError('The upload signature does not cover the full Play build.')
+    if sha256(bundle.read_bytes()).hexdigest() != digest:
+        raise ValueError('Signed Play build changed during verification.')
+    return dict(unsignedAabSha256=CURRENT_PLAY_AAB, signedAabSha256=digest, signedEntries=len(expected))
+
+
+def verify_return_resolution(output):
+    # Query the OS without specifying a package. Forcing -p would also match
+    # an activity when Android actually hands the link to a browser.
+    targets = [line.strip() for line in output.splitlines() if '/' in line]
+    if targets != [PACKAGE + '/app.elysium.figma.dev.MainActivity']:
+        raise ValueError('Android does not resolve the sign-in return to the Play application.')
+    return 'RESOLVED_TO_PLAY_APP'
+
+
+def verify_play_delivery(installed, bundle, universal, manifest, info, signer, aapt):
+    if bundle.suffix != '.aab' or universal.suffix != '.apk':
+        raise ValueError('Provide the signed upload AAB and the signed Play universal APK.')
+    verify_upload(bundle)
     reference_info = read(signer, 'verify', '--verbose', '--print-certs', universal)
     actual = distribution_signer(info, True)
     if distribution_signer(reference_info, True) != actual:
@@ -214,6 +264,7 @@ def inspect(installed, args, installer):
     signer = tools / ('apksigner.bat' if os.name == 'nt' else 'apksigner')
     aapt = tools / ('aapt2.exe' if os.name == 'nt' else 'aapt2')
     universal = getattr(args, 'play_universal', None)
+    baseline = getattr(args, 'play_baseline', None)
     if universal is not None and args.kind != 'play':
         raise ValueError('Only a Play installation can have a Play universal reference.')
     info = read(signer, 'verify', '--verbose', '--print-certs', installed)
@@ -226,6 +277,9 @@ def inspect(installed, args, installer):
     elif args.kind == 'internal':
         require_signer(version, certificates)
     manifest = aapt_manifest(read(aapt, 'dump', 'xmltree', installed, '--file', 'AndroidManifest.xml'))
+    current = None
+    if baseline is not None:
+        current = verify_current_play(args.kind, baseline, args.candidate)
     delivery = None
     if universal is None:
         compare_candidate(installed, args.candidate, manifest, args.kind)
@@ -250,7 +304,11 @@ def inspect(installed, args, installer):
                                          if k.startswith('assets/') and k.endswith('.js')))
         audience = version['googleWebClientId']
         dex = verify_auth_dex(apk, sdk, application_id=package, play=play, push=push, google_audience=audience)
+    if current and sha256(args.candidate.read_bytes()).hexdigest() != current['signedAabSha256']:
+        raise ValueError('Signed Play build changed during device comparison.')
     return dict(result='PASS', verificationScope='installed Android base APK only', kind=args.kind,
+                buildScope='CURRENT_PLAY' if current else 'DIAGNOSTIC_ONLY',
+                **({'playCandidate': current} if current else {}),
                 package=package, serviceOrigin=origin, versionCode=manifest['attrs']['android:versionCode'],
                 versionName=manifest['attrs']['android:versionName'], entryProfile=entry,
                 baseSha256=sha256(installed.read_bytes()).hexdigest(), stagedAssetCount=count,
@@ -266,6 +324,8 @@ def main():
     parser.add_argument('--transport-id', type=int, required=True, help='Transport from adb devices -l')
     parser.add_argument('--kind', choices=TARGETS, required=True, help='Global service builds only')
     parser.add_argument('--candidate', type=Path, required=True, help='Play AAB or exact signed local APK')
+    parser.add_argument('--play-baseline', type=Path,
+                        help='Check the current signed Play build against its pinned unsigned AAB and resolve its return link')
     parser.add_argument('--play-universal', type=Path,
                         help='For protected Play builds only, the signed universal APK from Play Console for this version')
     parser.add_argument('--web-root', type=Path, required=True, help='Original Vite output for this build')
@@ -273,6 +333,8 @@ def main():
     args = parser.parse_args()
     if not __debug__ or args.transport_id <= 0 or not args.sdk:
         parser.error('Use an explicit device transport, Android SDK and Python with assertions enabled.')
+    if args.play_baseline and args.kind != 'play':
+        parser.error('Current Play verification cannot use a local or internal package.')
     adb = shutil.which('adb') or args.sdk / 'platform-tools' / ('adb.exe' if os.name == 'nt' else 'adb')
     device = [adb, '-t', args.transport_id]
     package = TARGETS[args.kind]
@@ -282,6 +344,10 @@ def main():
         read(*device, 'pull', path, installed)
         installer = read(*device, 'shell', 'pm', 'list', 'packages', '-i', '--user', '0', package)
         report = inspect(installed, args, installer)
+        if args.play_baseline:
+            report['androidReturnResolution'] = verify_return_resolution(read(
+                *device, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', '--user', '0',
+                '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', RETURN_URL))
         if installed_path(read(*device, 'shell', 'pm', 'path', '--user', '0', package), package) != path:
             raise ValueError('Package changed during inspection.')
         print(json.dumps(report, indent=2))

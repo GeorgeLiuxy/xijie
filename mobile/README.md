@@ -1,16 +1,16 @@
 # 西界移动端 · Android V1
 
-Google Play 的内部测试、封闭测试和正式发布共用 `app.elysium.xijie`。从另一台电脑接手时，请先读 [1.0.2 交接说明](../docs/play-handoff.md)。下文的 `internal` 是早期独立安装的 APK，不能用于更新通过 Google Play 安装的应用。
+Google Play 的内部测试、封闭测试和正式发布共用 `app.elysium.xijie`。从另一台电脑接手时，请先读[当前验收进度](../docs/play-readiness.md)与[签名和安装核对步骤](../docs/play-handoff.md)。下文的 `internal` 是早期独立安装的 APK，不能用于更新通过 Google Play 安装的应用。
 
 桌面名称跟随系统语言。全球版默认显示 **Elynear**，简体和繁体中文显示「西界」。大陆版默认显示「西界」，英语显示 **Elynear**。应用、启动入口和聊天通知共用 `@string/app_name`。并排安装时用包名、签名和版本号核对渠道，不给桌面名称添加测试后缀。切换应用内的内容语言不会直接更改桌面名称。
 
 ## 早期主站内测与 USB 联调
 
-主站内测统一使用 `mobile/artifacts/elynear-v1-internal.apk`，包名 `app.elysium.figma.dev`，固定连接 `https://app.reunion.chat`。西界账号、Google 和免登录体验共用这个安装包，实际入口由主站登录策略和设备能力决定。停止使用 `--google-trial`，Gradle 也会拒绝 `-PxijieGoogleTrial=true`。
+早期的主站联调使用 `mobile/artifacts/elynear-v1-internal.apk`，包名 `app.elysium.figma.dev`，固定连接 `https://app.reunion.chat`。下列记录只供维护旧渠道。当前 Pixel 8 交付统一使用 Google Play 的内部测试轨道。停止使用 `--google-trial`，Gradle 也会拒绝 `-PxijieGoogleTrial=true`。
 
 | 构建 | 版本与签名 | 使用范围 |
 | --- | --- | --- |
-| 主站内测 `internal` | 设备已装 `1.0.0-internal.9`，候选 `1.0.3-internal.10`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
+| 主站内测 `internal` | 历史安装 `1.0.0-internal.9`，历史候选 `1.0.3-internal.10`，沿用原测试签名 | 包内网页，主站 HTTPS，关闭应用调试、WebView 调试、混合内容和明文网络，不带 Play 购买 |
 | USB 联调 `debug` | `0.1-usb-debug`，`versionCode=1`，与内测同包名、同测试签名 | 本地开发服务器，需要 USB 反向转发。与主站内测占用同一安装位置 |
 | 商店发行 `release` | 包名 `app.elysium.xijie`，独立版本序列与发行签名 | 使用 `build-release.ps1`。仅 Play 变体带购买能力，内测 APK 不用于上架 |
 
@@ -227,28 +227,26 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 2026 年 12 月 16 日，Pixel 8 上的 Play 版已通过系统选择器完成 Google 登录，正式回跳地址解析到 `app.elysium.xijie`。旧内测包与 Google 试验包均已停用，保留原数据。该机正式包已验证自愿订阅、解绑和重新开启，回收后台进程后收到一次无正文诊断通知。实际未读聊天触发和点击定位仍需单独验收。后续在该机测试优先通过同一 Play 轨道更新。详见[商店安装验收记录](../docs/play-v1-review.md)。
 
-已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。Play 内部测试轨道已发布 20261221，20261223 已用于本地未签名候选，下一次构建请先核对控制台中的最大版本号。以下示例从仓库根目录运行，使用正式包专用的 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
+**当前 1.0.4（20261223）已完成构建。** 按[这一次的签名和验收步骤](../docs/play-handoff.md)在原 Windows 发布机直接签名。验收工具加 `--play-baseline` 才会核对本次候选的全部内容与系统默认回跳。其他检查报告标为 `DIAGNOSTIC_ONLY`。
+
+以下示例只用于未来的新候选。已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。核对控制台与已交接的构建号后，从仓库根目录运行，使用正式包专用的 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
 
 ```powershell
-$release = @{ VersionCode = [int](Read-Host '未使用的新构建号'); VersionName = '1.0.4'; Jdk = $env:JAVA_HOME }
-if ($release.VersionCode -le 20261221) { throw '该构建号已上传或预留给已归档候选，先核对 Play Console 与归档。' }
+$release = @{ VersionCode = [int](Read-Host '未使用的新构建号'); VersionName = (Read-Host '新版本名'); Jdk = $env:JAVA_HOME }
+if ($release.VersionCode -le 20261223) { throw '请使用高于现有候选且未被 Play 占用的新构建号。' }
 $priorFirebase = $env:XIJIE_FIREBASE_CONFIG
 try {
     $env:XIJIE_FIREBASE_CONFIG = (Resolve-Path -LiteralPath "$env:LOCALAPPDATA\Elynear\Android\Play\google-services.json" -ErrorAction Stop).Path
-    ./mobile/build-release.ps1 @release -Origin https://app.reunion.chat -Unsigned
-    ./mobile/play-upload.ps1 @release -Push
+    ./mobile/build-release.ps1 @release -Origin https://app.reunion.chat -Play -Unsigned
+    ./mobile/play-upload.ps1 @release -Play -Push
 } finally {
     $env:XIJIE_FIREBASE_CONFIG = $priorFirebase
 }
 ```
 
-第一步生成和检验未签名 APK、AAB。第二步仅接受主站全球版，再次核对实际产物及暂存网页，随后单独签名并验证两包使用相同的预期上传证书。免费版产物是 `mobile/artifacts/xijie-<构建号>-signed.aab` 和同名 APK，报告是 `mobile/artifacts/release-verification.json`。两个脚本均不上传、不安装。计费候选构建时传 `-Play -Unsigned`，签名时传 `-Play -Push`。签名脚本、Gradle 和验包器都要求计费发行包包含 FCM。缺少正式 Firebase 配置时只允许无签名结构检查，这类产物不能用于发行。
+第一步生成和检验未签名 APK、AAB。第二步仅接受主站全球版，再次核对实际产物及暂存网页，随后单独签名并验证两包使用相同的预期上传证书。计费版产物是 `mobile/artifacts/xijie-<构建号>-play-signed.aab` 和同名 APK。两个脚本均不上传、不安装。签名脚本、Gradle 和验包器都要求计费发行包包含 FCM。缺少正式 Firebase 配置时只允许无签名结构检查，这类产物不能用于发行。
 
-macOS 可用 PowerShell 7、Python 3、JDK、Android SDK 36 和命令行工具进行同样的无签名检查。先在当前进程指定 `JAVA_HOME`、`ANDROID_HOME` 和仓库外已有的 `XIJIE_FIREBASE_CONFIG`，再运行以下命令。示例版本仅用于本地核验。签名前再次核对 Play 和已归档的构建号，在原 Windows 用户下从同一提交重建并验签。
-
-```sh
-pwsh -NoProfile -File mobile/build-release.ps1 -Origin https://app.reunion.chat -VersionCode 20261223 -VersionName 1.0.4 -Play -Unsigned
-```
+macOS 可在 PowerShell 环境完成上面的无签名构建与检查。指定 `JAVA_HOME`、`ANDROID_HOME` 和仓库外已有的 `XIJIE_FIREBASE_CONFIG`。交接时固定未签名 AAB 的摘要、对应 APK 和前端文件。原 Windows 发布用户只对核验过的原始产物签名，重新构建的文件必须单独核对。
 
 上传密钥存放在 `%LOCALAPPDATA%\Elynear\AndroidUpload`，仅限创建它的 Windows 用户。随机口令由当前用户的 DPAPI 保护，只进入独立的 JDK 签名子进程。该目录下只有公钥证书 `upload.pem` 可对外提供。仅在确认是首次初始化并取得授权后，才使用 `play-upload.ps1 -Initialize`。已有目录会拒绝覆盖。更换机器或 Windows 账号前先核对密钥恢复安排，单独复制密文无法在另一账号上解锁。上传证书和 Google Play 分发证书用途不同，正式安装与升级请从 Play 测试轨道验证。
 
@@ -256,7 +254,7 @@ pwsh -NoProfile -File mobile/build-release.ps1 -Origin https://app.reunion.chat 
 
 发行签名构建与 Play 部署共用公开域名检查。执行 `verify-release.py` 时追加 `--web-root <准备发布的前端目录>`，与包内入口和静态资源逐一比对。报告的 `webIndexSha256` 可与已部署站点的未压缩入口文件对照。联调用的未签名包只能用于本地检查。
 
-`build-release.ps1` 先以真实 service 模式构建仓库 React 前端并打包到 APK/AAB，随后使用独立正式包名 `app.elysium.xijie`、名称 `西界`，关闭 debuggable、WebView 调试及混合内容。正常运行使用指定的第一方 HTTPS 来源。所有相对 `/v1/...` 请求仍同源，并沿用现有 HttpOnly 会话 Cookie 和服务验证。它不需要 USB reverse。断网时从包内打开登录页或可用的只读首页，不创建演示账号或成功结果。登录、完整对话及写操作依赖正式服务。
+`build-release.ps1` 先以真实 service 模式构建仓库 React 前端并打包到 APK/AAB，随后使用正式包名 `app.elysium.xijie`、海外名称 `Elynear`、中文名称 `西界`，关闭 debuggable、WebView 调试及混合内容。应用从安装包加载启动页和内置静态资源，使用指定的第一方 HTTPS 来源。所有相对 `/v1/...` 请求仍同源，并沿用现有 HttpOnly 会话 Cookie 和服务验证。它不需要 USB reverse。断网时从包内打开登录页或可用的只读首页，不创建演示账号或成功结果。登录、完整对话及写操作依赖正式服务。
 
 构建脚本不安装到设备、不上传商店、不创建 keystore。从 `mobile/` 目录运行下列命令可验证未签名的发行产物。这里使用独立的示例构建号和不可连接的 `.invalid` 域名，不占用内测版本序列。
 

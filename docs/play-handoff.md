@@ -1,8 +1,31 @@
 # 换电脑继续 Google Play 验证
 
-最新计费候选和联调进度见[上线核对表](play-readiness.md)。下文保留 1.0.2 免费版的归档、签名和设备升级记录。
+最新进度以[同一安装的验收清单](play-readiness.md)为准。下文单独保留历史签名和升级记录。
 
-## 12 月 23 日实际交付
+## 当前交接 · 1.0.4（20261223）
+
+本次只使用现有单人内部测试轨道。客户端源码为 [2e25702](https://github.com/GeorgeLiuxy/xijie/commit/2e25702c634dbcb937f9acbf4bdb891b2a9bb155)，之后的验收工具与记录没有修改客户端。已选定 `app.elysium.xijie` 的全球计费版本，连接主站。该构建号只对应以下内容。
+
+| 核对对象 | SHA-256 |
+| --- | --- |
+| 原始未签名 AAB | `0ab41a8176fb238e9dba3e6e8d1edb7c81b44609012a1992f9f5d090e4afa459` |
+| 交接文件 `Elynear-Play-1.0.4-20261223-0ab41a81.zip` | `89bb8e117d7e6c17c8cdb7739d7f36688cef493ed4cbdda278c9dff76af6ca92` |
+| 原上传证书 | `dee72d029a030c852883e683d14c6f2665b2cca692375fc5000532a4493645f0` |
+
+1. 原 Windows 发布用户将该压缩包完整解压到空目录，运行 `01-Sign.cmd`。沿用原上传密钥和已有构建，无需再编译。只带回 `RETURN-TO-MAC/xijie-20261223-play-signed.aab`。
+2. 用 Mac 端留存的原交接包运行 `python3 -I -B Verify-Return.py "$SIGNED_AAB"`。验证原上传证书、688 项原始内容与完整签名，记录签回文件的 SHA-256。再次确认构建号可用、轨道和单人名单后，只上传该 AAB。签名文件与密钥均不入库。
+3. 等 20261223 在该测试轨道可用，从 Play 安装，保留旧体验包的数据。使用同一版本的 Play 已签名通用 APK 核对受保护的分发代码。将 `KIT` 指向 Mac 端核验过的原始解压目录，在仓库根目录执行以下只读检查。
+
+```sh
+python3 -B mobile/verify_installed_service.py --transport-id "$TRANSPORT_ID" --kind play \
+  --play-baseline "$KIT/mobile/artifacts/xijie-20261223-play-unsigned.aab" \
+  --candidate "$SIGNED_AAB" --play-universal "$PLAY_UNIVERSAL_APK" \
+  --web-root "$KIT/mobile/.tmp/release-web"
+```
+
+本次需要 `buildScope=CURRENT_PLAY` 和 `androidReturnResolution=RESOLVED_TO_PLAY_APP`。工具向系统查询默认处理程序，不指定目标应用，也不启动登录。若系统仍交给浏览器，检查设备关联状态及用户设置。此项与系统 Google 账号选择、授权和应用会话建立分开验收。基包检查不覆盖语言、密度和架构分包，更不能证明收信或购买成功。
+
+## 12 月 23 日实际交付 · 1.0.3 历史记录
 
 内部测试已交付 1.0.3（20261221），对应 [ca933ed](https://github.com/GeorgeLiuxy/xijie/commit/ca933eda83a308b5c54bde053d81971d4d84008d)。原 Windows 上传证书核验通过，签名 AAB 的 SHA-256 为 `4b4479e4b694c67df1c62d0eed992f2d19af9fd8b350282c69049f9d1d128355`。与未签名候选的 691 个原始条目一致。只用了既有单人内部测试轨道。
 
@@ -16,8 +39,6 @@ python3 mobile/verify_installed_service.py --transport-id "$TRANSPORT_ID" --kind
 ```
 
 该路径复核上传证书、分发证书、Play 来源签章和安装检查组件。1.0.3 安装基包的 125 项 DEX 与网页文件全部匹配 Play 参考，124 项匹配原上传 AAB。仅 `classes.dex` 经平台保护处理。此项不验证其他配置分包、在线页面、登录成功或支付。
-
-1.0.4（20261223）仍是本地未签名候选。后续版本应重新核对 Play 最大构建号、账号授权、线上服务与测试范围，不能重复提交历史包。
 
 ## 以下为 1.0.2 免费候选的历史记录
 

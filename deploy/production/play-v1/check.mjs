@@ -47,8 +47,9 @@ async function checkClosedPolicy(get) {
   return version === 9 || 'Verified synthetic-only v8. Google sign-in and FCM disclosures are not published.'
 }
 
-// Capacitor loads the live site, not the APK's bundled copy. Follow only the
-// current Vite entry and its imports, never a supplied URL or a preload list.
+// Check the hosted web client separately. Recent Android builds load their
+// own packaged entry and static assets, while APIs still use this origin.
+// Follow only the current Vite entry and its imports.
 async function checkBillingWeb(get) {
   const headers = {'User-Agent':'Android ElynearMarket/global ElynearRelease/play-v1'}
   const page = (await get('/','text/html',headers)).replace(/<!--[\s\S]*?-->/g,'')
