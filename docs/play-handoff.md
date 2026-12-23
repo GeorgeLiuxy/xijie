@@ -2,7 +2,26 @@
 
 最新计费候选和联调进度见[上线核对表](play-readiness.md)。下文保留 1.0.2 免费版的归档、签名和设备升级记录。
 
-目标是用 **Google Play 内部测试** 把同一台 Pixel 8 从 1.0.0 升级到 1.0.2。保留原应用、原测试名单和本机数据。只做控制台核查时，无需手机、Android SDK、服务器权限或签名私钥。
+## 12 月 23 日实际交付
+
+内部测试已交付 1.0.3（20261221），对应 [ca933ed](https://github.com/GeorgeLiuxy/xijie/commit/ca933eda83a308b5c54bde053d81971d4d84008d)。原 Windows 上传证书核验通过，签名 AAB 的 SHA-256 为 `4b4479e4b694c67df1c62d0eed992f2d19af9fd8b350282c69049f9d1d128355`。与未签名候选的 691 个原始条目一致。只用了既有单人内部测试轨道。
+
+Pixel 8 上的 `app.elysium.xijie` 经 Google Play 从 1.0.0 升至 1.0.3。首次安装时间未变，安装来源为 `com.android.vending`，原分发证书一致。点击 Google 登录实际到达设备上的账号选择确认页。账号选择及个人授权由本人完成，未下单。
+
+Play 的安装来源保护会改写主 DEX。严格的默认验包继续要求原始内容一致。对这次已核实的改写，可从 Play 对应版本下载已签名的通用 APK，用它作独立分发参考。需要签名上传 AAB、同一版本的构建网页目录和设备安装包。不能把未知 APK 当作参考，也不能混用版本。
+
+```sh
+python3 mobile/verify_installed_service.py --transport-id "$TRANSPORT_ID" --kind play \
+  --candidate "$SIGNED_AAB" --play-universal "$PLAY_UNIVERSAL_APK" --web-root "$STAGED_WEB"
+```
+
+该路径复核上传证书、分发证书、Play 来源签章和安装检查组件。1.0.3 安装基包的 125 项 DEX 与网页文件全部匹配 Play 参考，124 项匹配原上传 AAB。仅 `classes.dex` 经平台保护处理。此项不验证其他配置分包、在线页面、登录成功或支付。
+
+1.0.4（20261223）仍是本地未签名候选。后续版本应重新核对 Play 最大构建号、账号授权、线上服务与测试范围，不能重复提交历史包。
+
+## 以下为 1.0.2 免费候选的历史记录
+
+当时的目标是用 **Google Play 内部测试** 把同一台 Pixel 8 从 1.0.0 升级到 1.0.2。保留原应用、原测试名单和本机数据。只做控制台核查时，无需手机、Android SDK、服务器权限或签名私钥。
 
 ## 1. 取得并核对候选包
 

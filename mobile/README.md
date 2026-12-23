@@ -221,11 +221,11 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 2026 年 12 月 16 日，Pixel 8 上的 Play 版已通过系统选择器完成 Google 登录，正式回跳地址解析到 `app.elysium.xijie`。旧内测包与 Google 试验包均已停用，保留原数据。该机正式包已验证自愿订阅、解绑和重新开启，回收后台进程后收到一次无正文诊断通知。实际未读聊天触发和点击定位仍需单独验收。后续在该机测试优先通过同一 Play 轨道更新。详见[商店安装验收记录](../docs/play-v1-review.md)。
 
-已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。Play 内部测试轨道已发布 20261216，下一次构建请先核对控制台中的最大版本号。以下示例从仓库根目录运行，使用正式包专用的 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
+已初始化的 Windows 发布机使用 PowerShell 7.4+、JDK 21、Python 3.11+、Android SDK 36 和最新命令行工具。Play 内部测试轨道已发布 20261221，20261223 已用于本地未签名候选，下一次构建请先核对控制台中的最大版本号。以下示例从仓库根目录运行，使用正式包专用的 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
 
 ```powershell
-$release = @{ VersionCode = [int](Read-Host '未使用的新构建号'); VersionName = '1.0.0'; Jdk = $env:JAVA_HOME }
-if ($release.VersionCode -le 20261218) { throw '该构建号已上传或预留给已归档候选，先核对 Play Console 与归档。' }
+$release = @{ VersionCode = [int](Read-Host '未使用的新构建号'); VersionName = '1.0.4'; Jdk = $env:JAVA_HOME }
+if ($release.VersionCode -le 20261221) { throw '该构建号已上传或预留给已归档候选，先核对 Play Console 与归档。' }
 $priorFirebase = $env:XIJIE_FIREBASE_CONFIG
 try {
     $env:XIJIE_FIREBASE_CONFIG = (Resolve-Path -LiteralPath "$env:LOCALAPPDATA\Elynear\Android\Play\google-services.json" -ErrorAction Stop).Path
@@ -241,7 +241,7 @@ try {
 macOS 可用 PowerShell 7、Python 3、JDK、Android SDK 36 和命令行工具进行同样的无签名检查。先在当前进程指定 `JAVA_HOME`、`ANDROID_HOME` 和仓库外已有的 `XIJIE_FIREBASE_CONFIG`，再运行以下命令。示例版本仅用于本地核验。签名前再次核对 Play 和已归档的构建号，在原 Windows 用户下从同一提交重建并验签。
 
 ```sh
-pwsh -NoProfile -File mobile/build-release.ps1 -Origin https://app.reunion.chat -VersionCode 20261221 -VersionName 1.0.3 -Play -Unsigned
+pwsh -NoProfile -File mobile/build-release.ps1 -Origin https://app.reunion.chat -VersionCode 20261223 -VersionName 1.0.4 -Play -Unsigned
 ```
 
 上传密钥存放在 `%LOCALAPPDATA%\Elynear\AndroidUpload`，仅限创建它的 Windows 用户。随机口令由当前用户的 DPAPI 保护，只进入独立的 JDK 签名子进程。该目录下只有公钥证书 `upload.pem` 可对外提供。仅在确认是首次初始化并取得授权后，才使用 `play-upload.ps1 -Initialize`。已有目录会拒绝覆盖。更换机器或 Windows 账号前先核对密钥恢复安排，单独复制密文无法在另一账号上解锁。上传证书和 Google Play 分发证书用途不同，正式安装与升级请从 Play 测试轨道验证。
