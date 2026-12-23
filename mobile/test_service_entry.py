@@ -20,6 +20,32 @@ FILES = {'index.html': META + SRC, 'assets/main.js': b'bootstrap()', 'experience
 
 
 class ServiceEntry(TestCase):
+    def test_android_system_mark_is_stationary_and_matches_the_webview(self):
+        mobile = Path(__file__).resolve().parent
+        res = mobile / 'android/app/src/main/res'
+        theme = ElementTree.parse(res / 'values-v31/launch.xml')
+        items = {i.get('name'): i.text for i in theme.findall('.//item')}
+        self.assertNotIn('windowSplashScreenAnimationDuration', items)
+        icon = items['windowSplashScreenAnimatedIcon'].removeprefix('@drawable/')
+        vector = ElementTree.parse(res / 'drawable-v31' / (icon + '.xml')).getroot()
+        self.assertEqual(vector.tag, 'vector')
+        android = '{http://schemas.android.com/apk/res/android}'
+        frame = vector.find('group')
+        for axis, dimension in [('X', 'Width'), ('Y', 'Height')]:
+            size = float(vector.get(android + dimension.lower()).removesuffix('dp'))
+            unit = size / float(vector.get(android + 'viewport' + dimension))
+            edge = float(frame.get(android + 'translate' + axis)) * unit
+            width = 1024 * float(frame.get(android + 'scale' + axis)) * unit
+            self.assertAlmostEqual(width, 172)
+            self.assertAlmostEqual(2 * edge + width, size)
+        # Both clip paths split the same contour at the hands. The second
+        # starts a single artwork unit inside the join to prevent a seam.
+        wings = [n.get(android + 'pathData').replace(',', ' ') for n in vector.iter('clip-path')]
+        self.assertEqual(len(wings), 2)
+        mask = ElementTree.parse(mobile.parent / 'frontend/src/auth/auth-launch-mask.svg')
+        self.assertEqual(wings[0].removesuffix(' Z') + wings[1].removeprefix('M550 580'),
+                         mask.find('.//{*}path').get('d'))
+
     def test_ios_launch_uses_the_same_emblem_at_all_three_scales(self):
         mobile = Path(__file__).resolve().parent
         ios = mobile / 'ios'

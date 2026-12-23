@@ -106,12 +106,11 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
   for (const event of skip) document.addEventListener(event, close, true)
   window.addEventListener('resize', close)
   const timer = window.setTimeout(close, 650) // Fallback for interrupted animations.
-  // The local read can finish midway through a wingbeat. Pick up at that
-  // angle instead of snapping both wings open at the start of the landing.
-  for (const wing of emblem.querySelectorAll<HTMLElement>('.brand-wing')) {
-    wing.style.setProperty('--takeoff', getComputedStyle(wing).transform)
+  // Home fades as one surface. On first entry only the flying emblem
+  // determines the end. Ignore the background and descendant animations.
+  const exit = logo ? emblem : layer
+  exit.onanimationend = event => {
+    if (event.target === exit && !event.pseudoElement) close()
   }
-  // ::before's glow finishes earlier and also reports the emblem as its target.
-  emblem.onanimationend = event => { if (event.target === emblem && !event.pseudoElement) close() }
   layer.dataset.into = destination
 }

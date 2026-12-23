@@ -35,9 +35,12 @@ def verify(browser, root, case, platform):
             if (p === 'OfflineHome' && m === 'read') {
               const layer = document.querySelector('.native-launch')
               const animations = layer.getAnimations({subtree:true})
+              const emblem = layer.querySelector('.launch-emblem')
+              const bounds = emblem.getBoundingClientRect()
               window.opening = {night: layer.classList.contains('night'), animations: animations.length,
                 visibleTrails: !!layer.querySelector('.launch-trails')?.getClientRects().length,
-                hovering: animations.filter(a => a.animationName === 'launchHover').length}
+                markAnimations: emblem.getAnimations({subtree:true}).length,
+                pose: [bounds.x, bounds.y, bounds.width, bounds.height]}
               return {snapshot: setup.snapshot, sessionPresent: setup.sessionPresent}
             }
             return {}
@@ -90,12 +93,13 @@ def verify(browser, root, case, platform):
           for (const {target} of records) {
             const mark = target.querySelector('.launch-emblem')
             const logo = document.querySelector(':is(.auth-root, .session-recovery) .auth-butterfly')
-            const animation = mark.getAnimations().find(a => a.effect.target === mark && !a.effect.pseudoElement)
+            const home = target.dataset.into === 'home'
+            const exit = home ? target : mark
+            const animation = exit.getAnimations().find(a => a.effect.target === exit && !a.effect.pseudoElement)
             if (!animation) throw Error('Missing handoff animation')
             const duration = animation.effect.getTiming().duration
-            // The glass wings need to fold in opposite directions, even on a
-            // fast cached launch where the initial hover might never paint.
-            const folds = [...mark.querySelectorAll('.brand-wing')].map(wing => {
+            // Only an actual flight to the login mark may fold the wings.
+            const folds = home ? [] : [...mark.querySelectorAll('.brand-wing')].map(wing => {
               const beat = wing.getAnimations().find(a => a.animationName === 'launchBeat')
               const start = beat.currentTime
               beat.currentTime = beat.effect.getTiming().duration * .29
@@ -105,12 +109,20 @@ def verify(browser, root, case, platform):
             })
             // Inspect the actual final transform, then resume at the original time.
             const t = animation.currentTime
+            const samples = home ? [0, .1, .29, .5, .63, .8, .99].map(at => {
+              animation.currentTime = at * duration
+              const r = mark.getBoundingClientRect()
+              const drift = Math.max(...[r.x, r.y, r.width, r.height].map((v,i) => Math.abs(v - opening.pose[i])))
+              return {drift, opacity:Number(getComputedStyle(target).opacity),
+                moving:mark.getAnimations({subtree:true}).length,
+                split:!!mark.querySelector('.brand-wing').getClientRects().length}
+            }) : []
             animation.currentTime = duration - 1
             const a = mark.getBoundingClientRect(), b = logo?.getBoundingClientRect()
             animation.currentTime = t
             const drift = b ? Math.max(...['x','y','width','height'].map(k => Math.abs(a[k] - b[k]))) : 0
-            mark.dispatchEvent(new AnimationEvent('animationend', {pseudoElement:'::before'}))
-            window.handoffs.push({into:target.dataset.into, drift, duration, folds,
+            exit.dispatchEvent(new AnimationEvent('animationend', {pseudoElement:'::before'}))
+            window.handoffs.push({into:target.dataset.into, drift, duration, folds, samples,
               trails:logo ? measureTrails(target, mark, animation, logo, duration) : null,
               hiddenTrails:!target.querySelector('.launch-trails').getClientRects().length,
               retained:target.isConnected,
@@ -188,15 +200,22 @@ def verify(browser, root, case, platform):
     opening, results = page.evaluate('[window.opening, window.handoffs]')
     assert not (errors or writes or missing or media), (case, errors, writes, missing, media)
     assert opening['night'] == (theme == 'night') and (opening['animations'] == 0) == reduced, (case, opening)
-    assert opening['hovering'] == (0 if reduced else 2), (case, opening)
+    assert opening['markAnimations'] == 0, (case, opening)
     if reduced:
         assert not opening['visibleTrails'], (case, opening)
         assert not results, results
     else:
         assert len(results) == 1, results
         handoff = results[0]
-        left, right = handoff['folds']
-        assert left * right < -.5, (case, handoff)
+        if case == 'cached' or recovery:
+            samples = handoff['samples']
+            assert len(samples) == 7 and handoff['duration'] <= 240, handoff
+            assert all(s['drift'] < .5 and not s['moving'] and not s['split'] for s in samples), samples
+            opacity = [s['opacity'] for s in samples]
+            assert opacity[0] == 1 and opacity[-1] < .01 and opacity == sorted(opacity, reverse=True), opacity
+        else:
+            left, right = handoff['folds']
+            assert left * right < -.5, (case, handoff)
         assert handoff['into'] == ('home' if case == 'cached' or recovery else 'login'), results
         assert handoff['retained'] and handoff['ready'] and handoff['transparent'] and handoff['sweeps'] == 2, results
         assert 0 < handoff['duration'] < 650 and handoff['drift'] < 1, results

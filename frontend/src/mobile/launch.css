@@ -74,10 +74,10 @@
     --launch-cool: #77d5ff;
   }
   .auth-root[data-playing=true] { --flight-time: .66s; }
-  .native-launch[data-into=home] { --flight-time: .29s; }
 
-  /* The diagonal where the two hands meet is the hinge of the wings. */
-  .native-launch:not(.calm) .launch-glass,
+  /* Only split the glass for a flight to a visible destination. Home
+     keeps the original single silhouette until the entire surface fades. */
+  .native-launch:is([data-into=login], [data-into=recovery]) .launch-glass,
   .auth-root[data-playing=true] .auth-butterfly {
     background: none;
     -webkit-mask: none;
@@ -85,7 +85,7 @@
     perspective: 390px;
     perspective-origin: 53% 54%;
   }
-  .native-launch:not(.calm) .brand-wing, .auth-root[data-playing=true] .brand-wing {
+  .native-launch:is([data-into=login], [data-into=recovery]) .brand-wing, .auth-root[data-playing=true] .brand-wing {
     display: block;
     position: absolute;
     inset: 0;
@@ -93,20 +93,17 @@
     --fold: 58deg;
     clip-path: polygon(0 0, 52.3% 0, 52.3% 50.5%, 53.9% 56.6%, 58% 100%, 0 100%);
   }
-  .native-launch:not(.calm) .brand-wing:last-child, .auth-root[data-playing=true] .brand-wing:last-child {
+  .native-launch:is([data-into=login], [data-into=recovery]) .brand-wing:last-child, .auth-root[data-playing=true] .brand-wing:last-child {
     --fold: -67deg;
     clip-path: polygon(52.2% 0, 100% 0, 100% 100%, 58% 100%, 53.7% 56.6%, 52.2% 50.5%);
   }
-  .native-launch:not(.calm):not([data-into]) .brand-wing {
-    animation: launchHover 1.48s ease-in-out infinite;
-  }
-  .native-launch[data-into] .brand-wing,
+  .native-launch:is([data-into=login], [data-into=recovery]) .brand-wing,
   .auth-root[data-playing=true] .brand-wing {
     animation: launchBeat var(--flight-time) ease-in-out both;
   }
   /* A narrow reflection travels over the glass as the wings turn. Its
      position is clipped by the original artwork, including the fingers. */
-  .native-launch[data-into] .brand-wing::after,
+  .native-launch:is([data-into=login], [data-into=recovery]) .brand-wing::after,
   .auth-root[data-playing=true] .brand-wing::after {
     content: '';
     position: absolute;
@@ -115,12 +112,10 @@
     animation: launchGleam var(--flight-time) ease-in-out both;
   }
 
-  .native-launch:not(.calm) .launch-emblem { will-change: transform; }
-  .native-launch:not(.calm)::before { will-change: opacity; }
   .native-launch:not(.calm)::after { animation: launchReveal .32s ease-in-out both; }
-  .native-launch[data-into=home]::before { animation: launchReveal .24s ease-in-out both; }
+  .native-launch[data-into=home] { animation: launchReveal .20s ease-in-out both; }
   .native-launch:is([data-into=login], [data-into=recovery])::before { animation: launchReveal .25s .115s ease-in-out both; }
-  .native-launch[data-into] .launch-emblem::before { animation: launchReveal var(--flight-time) ease-in both; }
+  .native-launch:is([data-into=login], [data-into=recovery]) .launch-emblem::before { animation: launchReveal var(--flight-time) ease-in both; }
   .native-launch:is([data-into=login], [data-into=recovery]) .launch-emblem,
   .auth-root[data-playing=true] .auth-butterfly {
     animation: launchLand var(--flight-time) var(--flight-ease) both;
@@ -133,10 +128,6 @@
   .auth-root[data-playing=true] .auth-wordmark {
     animation: launchName .2s calc(var(--flight-time, .56s) * .64) ease-out both;
   }
-  .native-launch[data-into=home] .launch-emblem {
-    animation: launchOpen var(--flight-time) ease-out both;
-  }
-
   /* Keep both tracks in page space. The leading end travels with the
      butterfly. The back of the dash clears the path before it settles. */
   @supports (offset-path: path("M0 0 L1 1")) {
@@ -170,12 +161,8 @@
     }
   }
 }
-@keyframes launchHover {
-  0%, 74%, 100% { transform: none; }
-  34% { transform: rotate3d(.24, 1, 0, calc(.57 * var(--fold))); }
-}
 @keyframes launchBeat {
-  from { transform: var(--takeoff, none); }
+  from { transform: none; }
   29% { transform: rotate3d(.24, 1, 0, var(--fold)); }
   63% { transform: rotate3d(.24, 1, 0, calc(-.08 * var(--fold))); }
   80% { transform: rotate3d(.24, 1, 0, calc(.15 * var(--fold))); }
@@ -211,7 +198,3 @@
   }
 }
 @keyframes launchName { from { opacity: 0; transform: translateY(5px); } }
-@keyframes launchOpen {
-  0%, 20% { opacity: 1; }
-  to { opacity: 0; transform: translateY(-10px) scale(1.16); }
-}
