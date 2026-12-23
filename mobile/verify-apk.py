@@ -9,7 +9,7 @@ import subprocess
 import sys
 import zipfile
 from contextlib import ExitStack
-from native_auth_package_checks import aapt_manifest, verify_auth_manifest, verify_auth_dex
+from native_auth_package_checks import aapt_manifest, verify_app_labels, verify_auth_manifest, verify_auth_dex
 from model_splits import SplitTools, TREES, check_tree, verify_light_payload
 from service_entry import verify_entry
 
@@ -93,7 +93,7 @@ if args.bundled_preview:
     assert "versionCode='1'" in badging and "versionName='0.1-experience'" in badging
 assert 'application-debuggable' in badging
 assert "launchable-activity: name='app.elysium.figma.dev.MainActivity'" in badging
-assert "application-label:'西界'" in badging
+app_label = verify_app_labels(badging)
 assert "minSdkVersion:'24'" in badging and "targetSdkVersion:'36'" in badging
 manifest = run(aapt, 'dump', 'xmltree', artifact, '--file', 'AndroidManifest.xml')
 auth_manifest = verify_auth_manifest(aapt_manifest(manifest), 'app.elysium.figma.dev', push=push)
@@ -112,6 +112,7 @@ with ExitStack() as stack:
     package = stack.enter_context(zipfile.ZipFile(artifact))
     config = json.loads(package.read('assets/capacitor.config.json'))
     assert config['appId'] == 'app.elysium.figma.dev'
+    assert config['appName'] == app_label
     if args.bundled_preview:
         assert 'url' not in config['server']
         assert config['server']['androidScheme'] + '://' + config['server']['hostname'] == expected_origin
@@ -214,7 +215,7 @@ with artifact.open('rb') as stream:
 report = {
     'result': 'PASS', 'apk': str(artifact), 'bytes': artifact.stat().st_size,
     'sha256': package_hash, 'offlineAssetHashes': models,
-    'package': 'app.elysium.figma.dev', 'label': '西界',
+    'package': 'app.elysium.figma.dev', 'label': app_label,
     'debuggable': True, 'launcher': 'app.elysium.figma.dev.MainActivity',
     'minSdk': 24, 'targetSdk': 36, 'adjustResize': True,
     'developmentUrl': expected_origin,

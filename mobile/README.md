@@ -2,6 +2,8 @@
 
 Google Play 的内部测试、封闭测试和正式发布共用 `app.elysium.xijie`。从另一台电脑接手时，请先读 [1.0.2 交接说明](../docs/play-handoff.md)。下文的 `internal` 是早期独立安装的 APK，不能用于更新通过 Google Play 安装的应用。
 
+桌面名称跟随系统语言。全球版默认显示 **Elynear**，简体和繁体中文显示「西界」。大陆版默认显示「西界」，英语显示 **Elynear**。应用、启动入口和聊天通知共用 `@string/app_name`。并排安装时用包名、签名和版本号核对渠道，不给桌面名称添加测试后缀。切换应用内的内容语言不会直接更改桌面名称。
+
 ## 早期主站内测与 USB 联调
 
 主站内测统一使用 `mobile/artifacts/elynear-v1-internal.apk`，包名 `app.elysium.figma.dev`，固定连接 `https://app.reunion.chat`。西界账号、Google 和免登录体验共用这个安装包，实际入口由主站登录策略和设备能力决定。停止使用 `--google-trial`，Gradle 也会拒绝 `-PxijieGoogleTrial=true`。

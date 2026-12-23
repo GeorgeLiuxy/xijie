@@ -22,6 +22,7 @@ if (-not $appOrigin.IsAbsoluteUri -or $appOrigin.Scheme -ne 'https' -or $appOrig
 $mobileRoot = $PSScriptRoot
 $repoRoot = Split-Path -Parent $mobileRoot
 $Market = $Market.ToLowerInvariant()
+$appName = if ($Market -eq 'mainland') { '西界' } else { 'Elynear' }
 $userAgent = "ElynearMarket/$Market"
 $googleWebClientId = ''
 if ($Market -eq 'global') {
@@ -77,7 +78,7 @@ try {
     try { & node node_modules/vite/bin/vite.js build --mode production --outDir $webOutput 2>&1 | Tee-Object -FilePath (Join-Path $mobileRoot 'artifacts/build-release-web.log'); if ($LASTEXITCODE -ne 0) { throw 'Service frontend build failed.' } } finally { Pop-Location }
     $public=Join-Path $assets 'public'; New-Item -ItemType Directory -Force -Path $public | Out-Null
     Get-ChildItem -LiteralPath $webOutput -Force | Copy-Item -Destination $public -Recurse -Force
-    @{'appId'='app.elysium.xijie';'appName'='西界';'webDir'='public';'loggingBehavior'='none';'android'=@{'allowMixedContent'=$false;'webContentsDebuggingEnabled'=$false;'appendUserAgent'=$userAgent};'includePlugins'=@();'server'=@{'url'=$appOrigin.GetLeftPart([UriPartial]::Authority);'errorPath'='release-offline.html'}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $assets 'capacitor.config.json') -Encoding utf8NoBOM
+    @{'appId'='app.elysium.xijie';'appName'=$appName;'webDir'='public';'loggingBehavior'='none';'android'=@{'allowMixedContent'=$false;'webContentsDebuggingEnabled'=$false;'appendUserAgent'=$userAgent};'includePlugins'=@();'server'=@{'url'=$appOrigin.GetLeftPart([UriPartial]::Authority);'errorPath'='release-offline.html'}} | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $assets 'capacitor.config.json') -Encoding utf8NoBOM
     '[]' | Set-Content -LiteralPath (Join-Path $assets 'capacitor.plugins.json') -Encoding utf8NoBOM
     # The offline page is served from Capacitor's local origin. A relative retry
     # would open local assets instead of reconnecting to the configured service.

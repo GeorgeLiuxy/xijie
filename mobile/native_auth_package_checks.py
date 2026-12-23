@@ -12,6 +12,21 @@ import zipfile
 ANDROID = 'http://schemas.android.com/apk/res/android'
 
 
+def verify_app_labels(badging, market='global'):
+    """Check aapt2's packaged names, including the launcher and both Chinese scripts."""
+    default = {'global': 'Elynear', 'mainland': '西界'}[market]
+    labels = dict(re.findall(r"^application-label([-\w]*):'([^'\r\n]*)'\r?$", badging, re.M))
+    missing = {'', '-en', '-zh', '-zh-Hant'} - labels.keys()
+    assert not missing, f'Missing app name variants: {sorted(missing)}'
+    for qualifier, label in labels.items():
+        language = qualifier.removeprefix('-').partition('-')[0]
+        expected = {'zh': '西界', 'en': 'Elynear'}.get(language, default)
+        assert label == expected, f'Unexpected app name for {qualifier or "default"}'
+    launchers = re.findall(r"^launchable-activity: .*?\blabel='([^']*)'", badging, re.M)
+    assert launchers == [default], 'Launcher and application names differ'
+    return default
+
+
 def aapt_manifest(text):
     """Keep element/attribute ownership; a string elsewhere cannot satisfy exported/permissions."""
     roots, stack = [], []

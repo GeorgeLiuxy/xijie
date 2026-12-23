@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 from internal_version import artifact_name, build_lock, check_contents, check_version
 from internal_signing import check_original_key, internal_home, require_signer
-from native_auth_package_checks import aapt_manifest, verify_auth_manifest, verify_auth_dex
+from native_auth_package_checks import aapt_manifest, verify_app_labels, verify_auth_manifest, verify_auth_dex
 from service_entry import verify_entry, verify_service_client, verify_staged_web
 
 base = Path(__file__).resolve().parent
@@ -44,7 +44,7 @@ if opts.revision is not None and opts.revision != revision:
     args.error(f'Use {revision} from android/internal-version.json. Feature-specific revisions are retired.')
 app_id = 'app.elysium.figma.dev'
 origin = 'https://app.reunion.chat'
-app_label = '西界'
+app_label = '西界' if opts.market == 'mainland' else 'Elynear'
 web = opts.web_root.resolve(strict=True) if opts.web_root else base/'.tmp'/('internal-web-'+opts.market)
 tools = opts.sdk/'build-tools/36.0.0'
 output = base/'artifacts'
@@ -113,7 +113,8 @@ def verify(apk, assets):
         if reference.is_file():
             cert(reference)
     badging = run(aapt, 'dump', 'badging', apk)
-    assert 'application-debuggable' not in badging and f"application-label:'{app_label}'" in badging
+    assert 'application-debuggable' not in badging
+    assert verify_app_labels(badging, opts.market) == app_label
     assert f"versionCode='{code}'" in badging and f"versionName='{name}-internal.{code}'" in badging
     manifest = run(aapt, 'dump', 'xmltree', apk, '--file', 'AndroidManifest.xml')
     tree = aapt_manifest(manifest)

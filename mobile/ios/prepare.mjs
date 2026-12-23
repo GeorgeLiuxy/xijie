@@ -64,14 +64,19 @@ try {
   writeFileSync(path.join(generated, 'AppEntry.html'), entry)
 
   const config = {
-    appId: 'app.elysium.xijie', appName: '西界', webDir: 'public', loggingBehavior: 'none',
+    appId: 'app.elysium.xijie', appName: market === 'global' ? 'Elynear' : '西界', webDir: 'public', loggingBehavior: 'none',
     packageClassList: [], server: { url: url.origin, errorPath: 'release-offline.html' },
     ios: { limitsNavigationsToAppBoundDomains: true, webContentsDebuggingEnabled: false, appendUserAgent: 'ElynearMarket/' + market },
   }
   const offline = readFileSync(path.join(ios, '../release-offline.html'), 'utf8')
   writeFileSync(path.join(assets, 'release-offline.html'), offline.replace('{{APP_HOME}}', url.origin + '/'))
   writeFileSync(path.join(generated, 'capacitor.config.json'), JSON.stringify(config, null, 2) + '\n')
-  writeFileSync(settings, 'XIJIE_SERVICE_HOST = ' + url.hostname + '\n')
+  writeFileSync(settings, [
+    'XIJIE_SERVICE_HOST = ' + url.hostname,
+    'XIJIE_APP_NAME = ' + config.appName,
+    'XIJIE_DEFAULT_LOCALE = ' + (market === 'global' ? 'en' : 'zh-Hans'),
+    '',
+  ].join('\n'))
   console.log('Prepared iOS service resources for ' + url.origin)
 } finally {
   if (!buildOwnsLock) rmSync(lock, { recursive: true, force: true })

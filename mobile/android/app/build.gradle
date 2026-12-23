@@ -27,6 +27,7 @@ if (providers.gradleProperty('xijieGoogleTrial').orElse('false').get() == 'true'
 def internalId = 'app.elysium.figma.dev'
 def internalHost = 'app.reunion.chat'
 def internalVersion
+def mainlandBuild = false
 def googleWebId = providers.gradleProperty('xijieGoogleWebClientId').orElse('').get()
 if (internalRequested) {
     if (releaseRequested || playCatalog || !debugAssets.isBlank()) throw new GradleException('The internal HTTPS build must run separately.')
@@ -36,6 +37,7 @@ if (internalRequested) {
         throw new GradleException('Invalid internal Android version.')
     }
     def cap = new groovy.json.JsonSlurper().parse(file(internalAssets + '/capacitor.config.json'))
+    mainlandBuild = cap.android.appendUserAgent == 'ElynearMarket/mainland'
     if (cap.appId != internalId || cap.server.url != 'https://' + internalHost ||
         !(cap.android.appendUserAgent in ['ElynearMarket/global', 'ElynearMarket/mainland']) ||
         cap.android.webContentsDebuggingEnabled != false || cap.android.allowMixedContent != false) {
@@ -90,6 +92,7 @@ if (releaseRequested) {
     if (!(releaseCode ==~ /[1-9][0-9]{0,8}/) || releaseName.isBlank() || releaseName.length() > 80) throw new GradleException('Explicit release versionCode and versionName are required.')
     if (releaseAssets.isBlank() || !file(releaseAssets + '/capacitor.config.json').isFile()) throw new GradleException('Run mobile/build-release.ps1 to stage the actual service frontend.')
     def cap = new groovy.json.JsonSlurper().parse(file(releaseAssets + '/capacitor.config.json'))
+    mainlandBuild = cap.android.appendUserAgent == 'ElynearMarket/mainland'
     def globalAgent = playCatalog ? 'ElynearMarket/global ElynearRelease/play-v1' : 'ElynearMarket/global ElynearRelease/free-v1'
     def allowedAgents = playCatalog ? [globalAgent] : [globalAgent, 'ElynearMarket/mainland']
     if (cap.appId != 'app.elysium.xijie' || !(cap.android.appendUserAgent in allowedAgents)) {
@@ -142,6 +145,7 @@ android {
         }
         if (internalRequested) {
             internal {
+                if (mainlandBuild) resValue 'string', 'app_name', '西界'
                 // Update the USB test app in place without exposing remote web debugging.
                 debuggable false
                 // Only the original build host may sign an update of the existing internal app.
@@ -154,8 +158,7 @@ android {
         release {
             debuggable false
             minifyEnabled false
-            resValue 'string', 'app_name', '西界'
-            resValue 'string', 'title_activity_main', '西界'
+            if (mainlandBuild) resValue 'string', 'app_name', '西界'
             if (releaseRequested && signingValues.every { it }) signingConfig signingConfigs.release
         }
     }
@@ -175,7 +178,6 @@ android {
         sourceSets.internal.assets.srcDirs = [internalAssets]
         sourceSets.internal.java.srcDir('src/noPlay/java')
         sourceSets.internal.java.srcDir('src/noPreview/java')
-        sourceSets.internal.res.srcDir('src/release/res')
     }
     if (!debugAssets.isBlank()) sourceSets.debug.assets.srcDirs = [debugAssets]
     if (offlineModels) {

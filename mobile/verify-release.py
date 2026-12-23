@@ -4,7 +4,7 @@ import argparse,hashlib,json,os,re,subprocess,zipfile
 from urllib.parse import urlsplit
 from service_entry import verify_entry, verify_service_client, verify_staged_web
 from release_artifacts import save_verified_pair
-from native_auth_package_checks import (aapt_manifest, protobuf_manifest, release_google_audience,
+from native_auth_package_checks import (aapt_manifest, protobuf_manifest, release_google_audience, verify_app_labels,
                                        native_library_inventory, bundle_page_size,
                                        verify_auth_manifest, verify_auth_dex, verify_release_market, verify_release_push, verify_release_web_profile)
 
@@ -120,7 +120,7 @@ run(aapt.with_name(tool('zipalign')),'-c','-P','16','4',args.apk)
 badging=run(aapt,'dump','badging',args.apk)
 assert "package: name='app.elysium.xijie'" in badging
 assert 'application-debuggable' not in badging
-assert "application-label:'西界'" in badging
+app_label=verify_app_labels(badging,args.market)
 manifest=run(aapt,'dump','xmltree',args.apk,'--file','AndroidManifest.xml')
 apk_tree=aapt_manifest(manifest)
 auth_manifest=verify_auth_manifest(apk_tree,'app.elysium.xijie',play=args.play,push=push)
@@ -141,6 +141,7 @@ with zipfile.ZipFile(args.apk) as apk:
  libraries=native_library_inventory(apk)
  config=json.loads(apk.read('assets/capacitor.config.json').decode('utf-8-sig'))
  assert config['appId']=='app.elysium.xijie' and config['server']['url']==args.origin.rstrip('/')
+ assert config['appName']==app_label
  audience=release_google_audience(config,args.market,args.play,json.loads((base/'android/internal-version.json').read_text(encoding='utf-8-sig'))['googleWebClientId'])
  assert config['android']['webContentsDebuggingEnabled'] is False and config['android']['allowMixedContent'] is False
  assert config['server']['errorPath']=='release-offline.html'
@@ -196,7 +197,7 @@ report['deviceLoginVerified']='NOT_RUN'
 report['nativeChatCaptureClientBundled']=True
 report.update(auth_manifest);report.update(auth_dex)
 report.update(release_info)
-report.update({'market':args.market,'userAgentSuffix':config['android']['appendUserAgent'],
+report.update({'market':args.market,'label':app_label,'userAgentSuffix':config['android']['appendUserAgent'],
                'googleWebClientIdConfigured':bool(audience),'googleAudienceChecked':True,
                'apkZipAlignmentChecked':True,'native16KbDeviceTest':'NOT_RUN',
                'nativeLibraries':sorted(libraries),
@@ -214,6 +215,7 @@ if args.aab:
   report['apkAabNativeLibrariesMatched']=True
   if libraries:report['bundlePageAlignmentBytes']=bundle_page_size(bundle.read('BundleConfig.pb'))
   names=bundle.namelist();config=json.loads(bundle.read('base/assets/capacitor.config.json').decode('utf-8-sig'))
+  assert config['appName']==app_label
   assert config['appId']=='app.elysium.xijie' and config['server']['url']==args.origin.rstrip('/')
   assert config['android']['webContentsDebuggingEnabled'] is False and config['android']['allowMixedContent'] is False
   assert packaged_web(bundle,'base/assets/')==web_assets, 'AAB and APK contain different frontend or host assets.'

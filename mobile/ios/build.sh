@@ -58,10 +58,18 @@ origin = sys.argv[2].rstrip("/")
 with (app / "Info.plist").open("rb") as file:
     info = plistlib.load(file)
 config = json.loads((app / "capacitor.config.json").read_text())
+market = os.environ.get("XIJIE_MARKET", "global")
+fallback = "Elynear" if market == "global" else "西界"
+assert info["CFBundleDevelopmentRegion"] == ("en" if market == "global" else "zh-Hans")
+assert info["CFBundleDisplayName"] == info["CFBundleName"] == config["appName"] == fallback
+for locale, label in (("en", "Elynear"), ("zh-Hans", "西界"), ("zh-Hant", "西界")):
+    strings = app / (locale + ".lproj") / "InfoPlist.strings"
+    localized = plistlib.loads(subprocess.check_output(["plutil", "-convert", "xml1", "-o", "-", str(strings)]))
+    assert localized["CFBundleDisplayName"] == localized["CFBundleName"] == label, locale
 assert info["CFBundleIdentifier"] == config["appId"] == "app.elysium.xijie"
 assert info["XijieServiceOrigin"] == config["server"]["url"] == origin
 assert config["loggingBehavior"] == "none" and config["ios"]["limitsNavigationsToAppBoundDomains"]
-assert config["ios"]["appendUserAgent"] == "ElynearMarket/" + os.environ.get("XIJIE_MARKET", "global")
+assert config["ios"]["appendUserAgent"] == "ElynearMarket/" + market
 assert info["UILaunchStoryboardName"] == "LaunchScreen"
 for relative in [info["CFBundleExecutable"], "public/index.html", "public/release-offline.html", "AppEntry.html",
                  "Assets.car", "PrivacyInfo.xcprivacy", "LaunchScreen.storyboardc/Info.plist",
@@ -69,7 +77,6 @@ for relative in [info["CFBundleExecutable"], "public/index.html", "public/releas
     assert (app / relative).stat().st_size > 0, relative
 assert any((app / "public/assets").glob("*.js"))
 assert (app / "AppEntry.html").read_bytes() == Path(sys.argv[6]).read_bytes()
-market = os.environ.get("XIJIE_MARKET", "global")
 entry = (app / "AppEntry.html").read_bytes()
 verify_entry(entry, "service", market)
 verify_service_client(entry)

@@ -2,6 +2,8 @@
 
 `App/App.xcodeproj` 包含 iPhone、iPad 的应用目标和共享的 `App` scheme。最低部署版本为 iOS 16.4，与当前共享前端的 Safari 构建目标一致。工程固定使用 Capacitor 8.5.2 的官方 Swift Package。默认 Bundle ID 为 `app.elysium.xijie`，图标沿用 Android 自适应图标的前景和背景。
 
+全球版默认显示 **Elynear**，大陆版默认显示「西界」。`prepare.mjs` 根据 `XIJIE_MARKET` 生成默认名称和语言。系统再从 `InfoPlist.strings` 选择本地化名称，英语为 **Elynear**，简体和繁体中文均为「西界」。构建脚本会核对产物内的名称和三份本地化文件。
+
 ## 构建与运行
 
 在仓库根目录安装依赖。Node 和 pnpm 版本见 [工具链配置](../../.mise.toml)。Mac 需要安装 Xcode 26 或更新版本、iOS SDK 和对应的模拟器。首次构建需要下载 Swift Package。
