@@ -116,7 +116,7 @@ def verify(browser, root, case, platform):
               retained:target.isConnected,
               transparent:getComputedStyle(target).pointerEvents === 'none' && target.getAttribute('aria-hidden') === 'true',
               sweeps:target.querySelectorAll('.launch-comet').length,
-              ready:!!document.querySelector('.auth-form button, .meet-conversation, .session-recovery [role=status]')})
+              ready:!!document.querySelector('.auth-form button, .meet-conversation, .meet-connection [role=status], .meet-title [role=status], .session-recovery [role=status]')})
             if (setup.insets) {
               // Late platform insets move the mark after the first measurement.
               window.landingMark = mark
@@ -145,9 +145,9 @@ def verify(browser, root, case, platform):
     page.route('**/*', serve)
     page.goto(origin, wait_until='domcontentloaded')
     if recovery:
-        expect(page.locator('.session-recovery [role=status]')).to_contain_text('联网后会自动重试')
-        expect(page.locator('.auth-root, .meet-conversation, .session-recovery button')).to_have_count(0)
-        expect(page.locator('.session-recovery [role=status]')).to_be_in_viewport()
+        expect(page.locator('.meet-connection [role=status]')).to_contain_text('联网后会自动更新')
+        expect(page.locator('.auth-root, .meet-conversation, .session-recovery, .meet-arrival')).to_have_count(0)
+        expect(page.locator('.meet-connection [role=status]')).to_be_in_viewport()
     elif case == 'cached':
         expect(page.locator('.meet-conversation')).to_contain_text('明天见')
         expect(page.locator('.auth-root')).to_have_count(0)
@@ -197,11 +197,11 @@ def verify(browser, root, case, platform):
         handoff = results[0]
         left, right = handoff['folds']
         assert left * right < -.5, (case, handoff)
-        assert handoff['into'] == ('home' if case == 'cached' else 'recovery' if recovery else 'login'), results
+        assert handoff['into'] == ('home' if case == 'cached' or recovery else 'login'), results
         assert handoff['retained'] and handoff['ready'] and handoff['transparent'] and handoff['sweeps'] == 2, results
         assert 0 < handoff['duration'] < 650 and handoff['drift'] < 1, results
-        assert handoff['hiddenTrails'] == (case == 'cached'), results
-        if case != 'cached':
+        assert handoff['hiddenTrails'] == (case == 'cached' or recovery), results
+        if case != 'cached' and not recovery:
             trace = handoff['trails']
             assert trace['colors'] == 2 and trace['endGap'] < 16 and trace['faded'] < .05, trace
             for sample in (trace['start'], trace['middle']):

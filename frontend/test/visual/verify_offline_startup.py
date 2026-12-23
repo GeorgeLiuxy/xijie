@@ -127,10 +127,13 @@ def verify(browser, origin, out):
         window.fetch = (path, options) => {
           if (path === stall && !window.stalled) {
             window.stalled = true;
-            return new Promise((_, reject) => options.signal.addEventListener('abort', () => {
-              window.cancelled = true;
-              reject(options.signal.reason);
-            }));
+            return new Promise((resolve, reject) => {
+              window.finishRead = () => resolve(original(path, options));
+              options.signal.addEventListener('abort', () => {
+                window.cancelled = true;
+                reject(options.signal.reason);
+              });
+            });
           }
           return original(path, options);
         };
@@ -182,7 +185,8 @@ def verify(browser, origin, out):
             state.update(mode='online', snapshot=None)
             page.goto(origin + '/?' + stage)
             page.wait_for_function('window.stalled')
-            page.wait_for_selector('.auth-root, .session-recovery', state='visible')
+            expect(page.locator('.meet-title [role=status]')).to_contain_text('正在连接')
+            expect(page.locator('.auth-root, .session-recovery, .meet-arrival')).to_have_count(0)
             assert not page.evaluate('window.sawEntry'), 'sign-in rendered during ' + stage
             expect(page.locator('.meet-conversation')).to_have_count(0)
             capture(stage)
@@ -196,7 +200,8 @@ def verify(browser, origin, out):
         for mode in ('gateway', 'offline'):
             state.update(mode=mode, snapshot=None)
             page.goto(origin + '/?' + mode)
-            expect(page.locator('.session-recovery')).to_be_visible()
+            expect(page.locator('.meet-connection')).to_be_visible()
+            expect(page.locator('.auth-root, .session-recovery, .meet-arrival, .meet-conversation')).to_have_count(0)
             assert not page.evaluate('window.sawEntry')
             capture('restore-' + mode)
             state['mode'] = 'online'
@@ -230,6 +235,29 @@ def verify(browser, origin, out):
         assert '故事' not in state['thread']
         assert not page.evaluate("s=>[localStorage,sessionStorage].some(o=>JSON.stringify(o).includes(s))", reply)
         assert state['history_reads'] == 1
+        # Both cold reads are deliberately held. Enter a real local row before
+        # either response can complete, and never open online after pressing Back.
+        for stage in ('slow', 'slow-profile'):
+            state['writes'].clear()
+            page.goto(origin + '/?' + stage)
+            page.wait_for_function('window.stalled')
+            expect(page.locator('.meet-title [role=status]')).to_contain_text('正在连接')
+            expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
+            expect(page.locator('.auth-root, .session-recovery')).to_have_count(0)
+            page.locator('.meet-conversation').tap()
+            expect(page.locator('[data-offline-thread]')).to_contain_text(reply)
+            assert not state['writes']
+            if stage == 'slow-profile':
+                page.locator('.meet-back').tap()
+            page.evaluate('window.finishRead()')
+            if stage == 'slow':
+                expect(page.locator('.chat-history')).to_contain_text(state['preview'])
+            else:
+                expect(page.locator('.meet-title [role=status]')).to_have_count(0)
+                expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
+                expect(page.locator('.chat-history')).to_have_count(0)
+                assert not state['writes']
+            assert not page.evaluate('window.sawEntry')
         state['mode'] = 'offline'
         state['writes'].clear()
         page.goto(origin + '/?offline')

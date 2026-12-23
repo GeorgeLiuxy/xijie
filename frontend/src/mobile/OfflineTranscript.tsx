@@ -8,11 +8,12 @@ type Props = {
   conversationId?: string
   children?: ReactNode
   syncing?: boolean
+  connecting?: boolean
 }
 
 // This surface never enters the live message list. Viewing it cannot mark a
 // reply read, trigger an animation, open an attachment or submit a message.
-export function OfflineTranscript({owner, personId, conversationId, children, syncing}: Props) {
+export function OfflineTranscript({owner, personId, conversationId, children, syncing, connecting}: Props) {
   const { accountId, sessionId, expiresAt } = owner
   const { lang } = useI18n()
   const zh = isZh(lang)
@@ -73,6 +74,8 @@ export function OfflineTranscript({owner, personId, conversationId, children, sy
         </div>
       </div>)}
     </div>
-    {!syncing && <p className="py-3 text-xs text-center text-ink-soft">{zh ? '联网后可查看完整对话并发送消息。' : 'Reconnect to see the full conversation and send messages.'}</p>}
+    {!syncing && <p className="py-3 text-xs text-center text-ink-soft">{connecting
+      ? zh ? '正在连接，稍后可查看完整对话。' : 'Connecting to the full conversation…'
+      : zh ? '联网后可查看完整对话并发送消息。' : 'Reconnect to see the full conversation and send messages.'}</p>}
   </div>
 }

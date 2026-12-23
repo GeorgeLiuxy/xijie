@@ -70,14 +70,14 @@ async function harness({ native = true, path = '/', response = () => ({}), missi
   function render(update = {}) {
     Object.assign(args, update)
     stateIndex = refIndex = effectIndex = callbackIndex = 0
-    const result = module.namespace.useOfflineHome(args.view, args.enabled, args.ready, args.people, args.summaries, args.worlds)
+    const result = module.namespace.useOfflineHome(args.view, args.enabled, args.ready, args.people, args.summaries, args.worlds, args.firstFrame)
     while (queued.length) queued.shift()()
     return result
   }
   return {
     ...module.namespace, render, calls, storage,
     writes: () => calls.filter(c => c.method === 'write').map(c => JSON.parse(c.data.snapshot)),
-    fire: event => window.dispatchEvent(new Event(event)),
+    fire: (event, values) => window.dispatchEvent(Object.assign(new Event(event), values)),
     interact: event => document.dispatchEvent(new Event(event)),
     advance(ms, background = false) {
       clock += ms
@@ -402,4 +402,82 @@ test('write retries a stale binding at most once, keeps the newest list and neve
     assert.deepEqual(h.storage, [])
     h.unmount()
   }
+})
+
+test('only a known native session can open the empty conversation shell while connecting', async () => {
+  const h = await harness()
+  for (const sessionPresent of [true, false, undefined]) {
+    const local = { sessionPresent }
+    assert.equal(h.canResumeHome({ kind: 'checking' }, local), sessionPresent === true)
+    assert.equal(h.canResumeHome({ kind: 'unavailable', restoreHome: true }, local), sessionPresent === true)
+    for (const state of [undefined, signedIn(session()), { kind: 'signed-out' }, { kind: 'unavailable', restoreHome: false }]) {
+      assert.equal(h.canResumeHome(state, local), false)
+    }
+  }
+})
+
+test('the first verified frame keeps only the same live projection and rechecks native storage', async () => {
+  const s = session()
+  for (const change of [{}, { id: randomUUID() }, { accountId: randomUUID() }, { expiresAt: new Date(now + 120000).toISOString() }]) {
+    const h = await harness({ response: () => ({ sessionPresent: false }) })
+    const firstFrame = JSON.parse(snapshot(s))
+    const initial = h.render({ view: signedIn({ ...s, ...change }), firstFrame })
+    assert.equal(!!initial.snapshot, !Object.keys(change).length)
+    await settle()
+    assert.equal(h.render().snapshot, null)
+    h.unmount()
+  }
+})
+
+test('a different observed session hides the projected home before the profile request finishes', async () => {
+  const s = session()
+  const h = await harness({ response: () => ({ sessionPresent: true, snapshot: snapshot(s) }) })
+  h.render()
+  await settle()
+  assert.ok(h.render().snapshot)
+  assert.equal(h.render({ view: { kind: 'checking', session: session() } }).snapshot, null)
+  await settle()
+  assert.ok(h.calls.some(item => item.method === 'clear'))
+  h.unmount()
+})
+
+test('a verified additive grant retains the local inbox while general changes and reports purge it', async () => {
+  for (const type of ['xijie:consents-changed', 'xijie:reported-message-hidden', 'xijie:private-drafts-erased']) {
+    const first = session()
+    const h = await harness({ response: method => method === 'read' ? { snapshot: snapshot(first) } : {} })
+    h.render({ view: signedIn(first) })
+    await settle()
+    h.render()
+    h.fire('xijie:consents-changed', { retainChatCache: true })
+    assert.equal(h.calls.some(call => call.method === 'clear'), false)
+    h.fire(type, { retainChatCache: type !== 'xijie:consents-changed' })
+    assert.equal(h.calls.at(-1).method, 'clear')
+    h.unmount()
+  }
+})
+
+test('opening a cached thread before summaries load permits an on-demand lease only after verification', async () => {
+  const first = session()
+  const h = await harness({ response: method => method === 'read' ? { snapshot: snapshot(first) } : { binding: 'handle' } })
+  const needed = () => h.fire('xijie:offline-cache-needed')
+  h.render({ view: { kind: 'checking', session: first }, ready: false })
+  await settle()
+  h.render()
+  needed()
+  assert.equal(h.calls.some(c => c.method === 'bind'), false)
+  h.render({ view: signedIn(first), ready: false })
+  await settle()
+  h.render()
+  assert.equal(h.calls.some(c => c.method === 'bind'), false)
+  needed()
+  needed()
+  await settle()
+  assert.equal(h.calls.filter(c => c.method === 'bind').length, 1)
+  assert.equal(h.writes().length, 0)
+  h.fire('xijie:consents-changed')
+  h.render()
+  needed()
+  await settle()
+  assert.equal(h.calls.at(-1).method, 'clear')
+  h.unmount()
 })

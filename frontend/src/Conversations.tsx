@@ -41,6 +41,7 @@ const homePositions = new WeakMap<object, { owner: string; top: number }>()
 type HomeProps = {
   suggestion?: (recent: Person) => React.ReactNode
   cached?: HomeSnapshot
+  local?: { detail?: HomeRow; select: (row?: HomeRow) => void; slow: boolean }
   returnKey?: object
   people: Person[]
   chats: Chats
@@ -51,7 +52,7 @@ type HomeProps = {
   peopleLoad?: 'loading' | 'ready' | 'error'
   peopleIncomplete?: boolean
   onRetryPeople?: () => void
-  connection?: 'offline' | 'stale' | 'retrying'
+  connection?: 'offline' | 'stale' | 'retrying' | 'connecting'
   onRetrySummaries?: () => void
   canSeek?: boolean
   giftOwner: string
@@ -114,7 +115,7 @@ function HomeGiftActivity({ giftOwner, people, chats, searching, onGiftActivity 
   </button>
 }
 
-export function Home({ cached, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', peopleIncomplete = false, onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
+export function Home({ cached, local, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], conversationWorlds = [], searchSession, peopleLoad = 'ready', peopleIncomplete = false, onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
   const night = useContext(NightCtx)
@@ -136,7 +137,9 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
   }
   const [searchMode, setSearchMode] = useState<'closed' | 'open' | 'restored'>(() => query.trim() ? 'restored' : 'closed')
   const [actions, setActions] = useState(false)
-  const [detail, setDetail] = useState<HomeRow>()
+  const [offlineDetail, setOfflineDetail] = useState<HomeRow>()
+  const detail = local ? local.detail : offlineDetail
+  const setDetail = local?.select ?? setOfflineDetail
   const owner = cached ?? (connection === 'offline' && searchSession?.localExpiresAt
     ? { ...searchSession, expiresAt: searchSession.localExpiresAt } : undefined)
   useEffect(() => {
@@ -144,7 +147,7 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
     if (!owner) close()
     window.addEventListener('xijie:offline-home-cleared', close)
     return () => window.removeEventListener('xijie:offline-home-cleared', close)
-  }, [owner?.accountId, owner?.sessionId])
+  }, [owner?.accountId, owner?.sessionId, setDetail])
   const [choice, setChoice] = useState<Choice | null>(null)
   const [recipientQuery, setRecipientQuery] = useState('')
   const actionGroup = useRef<HTMLDivElement>(null)
@@ -321,7 +324,12 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
           label={searchFieldLabel} />
         <button className="meet-search-cancel" autoFocus={searchMode === 'restored'} onClick={closeSearch}>{t('common.cancel')}</button>
       </div> : <div className="meet-heading">
-        <div className="meet-title"><h1>{t('nav.meet')}</h1></div>
+        <div className="meet-title flex flex-wrap items-center gap-x-2">
+          <h1>{t('nav.meet')}</h1>
+          {local && connection === 'connecting' && <span role="status" className="text-xs text-ink-soft">
+            {zh ? '正在连接…' : 'Connecting…'}
+          </span>}
+        </div>
         <div className="meet-tools">
         <button type="button" className="meet-search-toggle" onClick={togglePreviews} aria-pressed={hidePreviews}
           aria-label={hidePreviews ? (zh ? '显示消息摘要' : 'Show message previews') : (zh ? '隐藏消息摘要' : 'Hide message previews')} title={hidePreviews ? (zh ? '显示消息摘要' : 'Show message previews') : (zh ? '隐藏消息摘要' : 'Hide message previews')}>
@@ -336,7 +344,7 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
           onKeyDown={e => { if (actions && e.key === 'Escape') { setActions(false); opener.current?.focus() } }}>
           <button ref={opener} className="meet-add" aria-expanded={actions} aria-controls={actions ? 'meet-actions' : undefined}
             aria-label={invitation?.unread ? moreWithInvite : moreLabel} onClick={() => {
-              if (cached) { onSeek(); return }
+              if (local || cached) { onSeek(); return }
               if (!actions && invitation?.unread) invitation.onRead()
               haptic(6); setActions(!actions)
             }}><I.Plus />{invitation?.unread && <span className="meet-invite-dot" aria-hidden />}</button>
@@ -362,12 +370,14 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
         </div>
       </div>}
     </header>
-    {connection && <div className="meet-connection mx-5 mb-2 flex items-center gap-2 rounded-2xl bg-paper/75 px-3 text-[13px] leading-5 text-ink-soft">
+    {connection && connection !== 'connecting' && <div className="meet-connection mx-5 mb-2 flex items-center gap-2 rounded-2xl bg-paper/75 px-3 text-[13px] leading-5 text-ink-soft">
       {connection === 'offline' && <WifiSlash size={18} className="shrink-0" aria-hidden />}
       <p role="status" className="flex-1 py-2">{cached && connection === 'offline'
         ? (zh ? '网络不可用，显示本机内容。联网后自动更新。' : 'Offline. Showing saved content until you reconnect.')
         : cached && connection === 'stale'
         ? (zh ? '暂时连不上，正在显示本机内容。' : 'Unable to connect. Showing saved content.')
+        : local && connection === 'stale'
+        ? (zh ? '暂时连不上，稍后会自动重试。' : 'Unable to connect. We’ll try again shortly.')
         : connection === 'offline'
         ? (zh ? '网络已断开，联网后会自动更新。' : 'Offline. Updates will resume when connected.')
         : connection === 'retrying' ? (zh ? '正在更新对话…' : 'Refreshing conversations…')
@@ -377,7 +387,12 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
       </button>}
     </div>}
     <div ref={homeList} className="meet-list meet-home-list scroll-quiet">
-      {!searching && !cached && <StandingNotice />}
+      {local && !cached?.rows.length && connection === 'connecting' && !searching && <div className="meet-empty">
+        {local.slow && <button type="button" className="min-h-11 px-3 text-sm text-sky-deep" onClick={onRetrySummaries}>
+          {zh ? '重试' : 'Try again'}
+        </button>}
+      </div>}
+      {!searching && !local && !cached && <StandingNotice />}
       {searching && searchReady && (!serviceAccount || peopleLoad === 'ready' || people.length > 0) && <div className="meet-count" aria-live="polite" aria-atomic="true">
         <h2>{zh ? '搜索结果' : 'Search results'}</h2>
         <span aria-hidden="true" className="meet-rule" /><span>{String(rowCount).padStart(2, '0')}</span>
@@ -392,7 +407,7 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
         <span className="meet-copy"><b>{zh ? '找回访客时写的回忆' : 'Bring back your guest memory'}</b>
           <small>{zh ? '先查看，再决定是否保存到这里' : 'Review it before keeping it here'}</small></span>
       </button>}
-      {!cached && !searchOpen && !searching && <HomeCampaign zh={zh} />}
+      {!local && !cached && !searchOpen && !searching && <HomeCampaign zh={zh} />}
       {localRows?.map((row, index) => <button key={index} className="meet-row meet-conversation" onClick={() => setDetail(row)}>
         {row.group ? <span className="meet-circle"><I.Gather /></span> :
           <span className="contents" aria-hidden><Lens world={row.world} avatar="" name={row.name} size={52} dark={night} /></span>}
@@ -400,7 +415,7 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
           {!hidePreviews && <small>{matchText(previewFor(row), query)}</small>}</span>
         {row.at && <span className="meet-time">{conversationDate(lang, new Date(row.at))}</span>}
       </button>)}
-      {cached && !searching && !cached.rows.length && <div className="meet-empty">
+      {cached && connection !== 'connecting' && !searching && !cached.rows.length && <div className="meet-empty">
         <p>{zh ? '本机还没有保存对话，联网后会自动加载。' : 'No conversations saved on this device yet. They’ll load when connected.'}</p>
       </div>}
       {rows.map(row => <button key={row.key} className="meet-row meet-conversation" data-unread={row.unread || undefined} onFocus={onPrepareConversation} onPointerDown={onPrepareConversation} onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
@@ -454,7 +469,7 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
         <p>{zh ? '试试另一个名字或消息关键词。' : 'Try a different name or word from a message.'}</p>
         <button className="meet-empty-link" onClick={() => onQuery('')}>{clear}</button>
       </div>}
-      {!cached && peopleLoad === 'ready' && !peopleIncomplete && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
+      {!local && !cached && peopleLoad === 'ready' && !peopleIncomplete && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
         <span className="sr-only">{zh ? '还没有联系人' : 'No contacts yet'}</span>
         {firstWorld && onVisit && <button className="meet-horizon" onClick={() => onVisit(firstWorld)} aria-label={t(`world.${firstWorld}`)}>
           <img src={atlasPlanets[night ? 'night' : 'day'][firstWorld]} alt="" data-world={firstWorld} draggable={false} />
@@ -474,11 +489,13 @@ export function Home({ cached, returnKey, people, chats, serviceAccount = false,
         <button className="meet-back glass-light" data-context-close onClick={() => setDetail(undefined)} aria-label={t('common.back')}><I.Back /></button>
         <h1>{titleFor(detail)}</h1>
       </div>
-      <OfflineTranscript owner={owner} personId={!hidePreviews ? detail.personId : undefined} conversationId={detail.conversationId}>
+      <OfflineTranscript owner={owner} connecting={connection === 'connecting'} personId={!hidePreviews ? detail.personId : undefined} conversationId={detail.conversationId}>
        <div className="meet-list scroll-quiet px-6">
         {cached && <p className="py-3 text-sm text-ink-soft">{t('world.' + detail.world)} · {zh ? '上次更新' : 'Last updated'} {new Date(cached.savedAt).toLocaleString(lang)}</p>}
         {!hidePreviews && detail.preview && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{previewFor(detail)}</p>}
-        <p className="py-4 text-sm text-ink-soft">{zh ? '联网后可查看完整对话并发送消息。' : 'Reconnect to open the full conversation and send messages.'}</p>
+        <p className="py-4 text-sm text-ink-soft">{connection === 'connecting' && detail.conversationId
+          ? (zh ? '正在连接，稍后可查看完整对话。' : 'Connecting to the full conversation…')
+          : (zh ? '联网后可查看完整对话并发送消息。' : 'Reconnect to open the full conversation and send messages.')}</p>
        </div>
       </OfflineTranscript>
     </section>

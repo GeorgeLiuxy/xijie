@@ -119,6 +119,12 @@ function writer(owner: Owner) {
   return { renew, save(rows: HomeRow[]) { pending = rows; void flush() }, stop() { stopped = true; pending = undefined } }
 }
 
+// An existing native cookie can bring up the navigation frame, never an
+// account or personal data. Only the authenticated snapshot supplies rows.
+export function canResumeHome(view: IdentitySession['view'] | undefined, local: { sessionPresent?: boolean }) {
+  return local.sessionPresent === true && (view?.kind === 'checking' || view?.kind === 'unavailable' && view.restoreHome)
+}
+
 // A cold read can finish before either identity request. Neither an empty
 // cache nor its 450 ms deadline means the user signed out. Only an explicit
 // absence lets a new installation show its local entry while offline.
@@ -131,10 +137,20 @@ export function nativeSessionStep(view: IdentitySession['view'] | undefined,
   return null
 }
 
+// Only an additive, locally verified grant can preserve an existing cache.
+// Generic consent notifications and private-data resets always clear it.
+export function retainsChatCache(event: Event & { retainChatCache?: boolean }) {
+  return event.type === 'xijie:consents-changed' && event.retainChatCache === true
+}
+
 export function useOfflineHome(view: IdentitySession['view'] | undefined, enabled: boolean, ready: boolean | 'contacts',
-  people: Person[], summaries: ConversationSummary[], worlds: WorldCard[]) {
+  people: Person[], summaries: ConversationSummary[], worlds: WorldCard[], firstFrame?: HomeSnapshot) {
   const active = !!view && isNativeRuntime() && location.pathname === '/'
-  const [saved, setSaved] = useState<HomeSnapshot | null>()
+  // The app resets its writable state on verification. Retain the first
+  // local frame only for that exact, still-live native session, then re-read.
+  const [saved, setSaved] = useState<HomeSnapshot | null | undefined>(() =>
+    active && enabled && firstFrame && view?.kind === 'signed-in' && sameHome(firstFrame, view.session)
+      && firstFrame.expiresAt > Date.now() ? firstFrame : undefined)
   const [sessionPresent, setSessionPresent] = useState<boolean>()
   const generation = useRef(0)
   const empty = useRef(false)
@@ -154,7 +170,7 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     if (typeof Event === 'function') window.dispatchEvent(new Event('xijie:offline-home-cleared'))
     void native('clear').catch(() => {})
   }, [active])
-  const session = view?.kind === 'signed-in' || view?.kind === 'unavailable' ? view.session : undefined
+  const session = view && view.kind !== 'signed-out' ? view.session : undefined
   const allowed = active && (view.kind === 'checking' || view.kind === 'unavailable' && view.restoreHome
     || view.kind === 'signed-in' && enabled)
   useEffect(() => {
@@ -211,12 +227,13 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
   useEffect(() => {
     if (!active) return
     const events = ['xijie:private-drafts-erased', 'xijie:consents-changed', 'xijie:reported-message-hidden']
+    const reset = (event: Event) => { if (!retainsChatCache(event)) clear() }
     const renew = () => { void current.current?.renew() }
     window.addEventListener('xijie:offline-cache-needed', renew)
-    for (const event of events) window.addEventListener(event, clear)
+    for (const event of events) window.addEventListener(event, reset)
     return () => {
       window.removeEventListener('xijie:offline-cache-needed', renew)
-      for (const event of events) window.removeEventListener(event, clear)
+      for (const event of events) window.removeEventListener(event, reset)
       current.current?.stop()
       current.current = undefined
     }
@@ -239,12 +256,15 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
   useEffect(() => {
     if (!allowed || view.kind !== 'signed-in' || saved === undefined) return
     if (invalidated.current === summaries) return
-    if (!ready && (!empty.current || saved)) return
-    if (ready === 'contacts' && saved?.rows.length) return
     const { accountId, id: sessionId, expiresAt } = view.session
     if (!(Date.parse(expiresAt) > Date.now())) return
-    empty.current = false
+    // Opening a saved chat can leave Home before summaries return. Let a
+    // verified conversation request its own lease without republishing an
+    // old or incomplete inbox. Creating the writer performs no network I/O.
     current.current ??= writer({ accountId, sessionId, expiresAt: Date.parse(expiresAt) })
+    if (!ready && (!empty.current || saved)) return
+    if (ready === 'contacts' && saved?.rows.length) return
+    empty.current = false
     const cap = (window as Window & { Capacitor?: { getPlatform?: () => string; isPluginAvailable?: (name: string) => boolean } }).Capacitor
     const link = cap?.getPlatform?.() === 'android' && cap?.isPluginAvailable?.('OfflineCache') !== false
     current.current.save(ready ? projectHome(people, ready === true ? summaries : [], worlds, link) : [])

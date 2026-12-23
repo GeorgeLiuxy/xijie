@@ -64,7 +64,7 @@ import type { GiftOpenOptions, GiftReceipt } from './gifts/types'
 import { GiftWishGlow } from './gifts/GiftWishGlow'
 import { WingMark } from './brand/WingMark'
 import { isNativeRuntime, useNativeBack } from './mobile/back'
-import { nativeSessionStep, useOfflineHome } from './mobile/offlineHome'
+import { canResumeHome, nativeSessionStep, retainsChatCache, sameHome, useOfflineHome, type HomeSnapshot, type HomeRow } from './mobile/offlineHome'
 import { threadWriter } from './mobile/offlineThreads'
 import { conversationEvents } from './conversationEvents'
 import { finishNativeLaunch } from './mobile/launch'
@@ -155,11 +155,16 @@ function withoutGiftMessages(chats: Chats = {}): Chats {
   return Object.fromEntries(Object.entries(chats).map(([key, messages]) => [key, messages.filter(message => message.kind !== 'gift')]))
 }
 
+type HomeHandoff = { snapshot: HomeSnapshot; query?: string; detail?: HomeRow }
+
 type ServiceStart = { identity: IdentitySession; deletionEntry: boolean; leaveDeletionEntry: () => void }
 
 function ServiceApplication({ identity, deletionEntry, leaveDeletionEntry }: ServiceStart) {
   const [authMethod,setAuthMethod]=useState<'sms'|'password'>('sms'),[authMessage,setAuthMessage]=useState('')
   const sessionId = identity.view.kind === 'signed-in' ? identity.view.session.id : 'signed-out'
+  // Only a projection may cross the identity key. Forms, live actions and
+  // writable account state must still unmount when the session changes.
+  const homeHandoff = useRef<HomeHandoff | undefined>(undefined)
   const lastDraftSession = useRef<{ owner: string; session: string } | undefined>(undefined)
   useEffect(() => {
     if (identity.view.kind !== 'signed-in' && identity.view.kind !== 'signed-out') return
@@ -176,7 +181,7 @@ function ServiceApplication({ identity, deletionEntry, leaveDeletionEntry }: Ser
   useEffect(() => observeDeletionReceipt(() => setReceipt(readDeletionReceipt())), [])
   const showReceipt = receipt && receipt.receiptId !== dismissedReceipt && ['signed-out', 'unavailable'].includes(identity.view.kind)
   return <AppInner key={identity.view.kind === 'signed-in' ? JSON.stringify([identity.view.account.id, sessionId]) : sessionId} identity={identity}
-    onLeaveDeletion={deletionEntry ? leaveDeletionEntry : undefined}
+    homeHandoff={homeHandoff} onLeaveDeletion={deletionEntry ? leaveDeletionEntry : undefined}
     onOpenReceipt={receipt && !showReceipt ? () => setDismissedReceipt(undefined) : undefined}
     authEntry={{method:authMethod,message:authMessage,setMethod:setAuthMethod,setMessage:setAuthMessage}}
     deletionOverlay={showReceipt ? <DeletionProgress key={receipt.receiptId} receipt={receipt} onClose={() => setDismissedReceipt(receipt.receiptId)} /> : undefined} />
@@ -198,7 +203,7 @@ function ContextLoading({ label, onClose }: { label: string; onClose: () => void
   </ContextSheet>
 }
 
-function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpenReceipt }: { identity?: IdentitySession; deletionOverlay?: React.ReactNode; onLeaveDeletion?: () => void; onOpenReceipt?: () => void; authEntry?: {method:'sms'|'password';message:string;setMethod:(method:'sms'|'password')=>void;setMessage:(message:string)=>void} }) {
+function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpenReceipt, homeHandoff }: { homeHandoff?: React.MutableRefObject<HomeHandoff | undefined>; identity?: IdentitySession; deletionOverlay?: React.ReactNode; onLeaveDeletion?: () => void; onOpenReceipt?: () => void; authEntry?: {method:'sms'|'password';message:string;setMethod:(method:'sms'|'password')=>void;setMessage:(message:string)=>void} }) {
   const native = isNativeRuntime()
   const { lang, t } = useI18n()
   const serviceMode = import.meta.env.VITE_XIJIE_AUTH_MODE === 'service' || identity !== undefined
@@ -246,7 +251,12 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     memoryReadState: person.serverId ? memoryStore.status[person.serverId] ?? 'loading' : undefined,
   })) : peopleRecords, [serviceMode, peopleRecords, memoryStore.records, memoryStore.status, personPhotoState.urls])
   const memoryService = memoryStore.service
-  const [route, setRoute] = useState<Route>(() => identity?.arrival === 'same-account' || (verified && onLeaveDeletion) ? { s: 'me' } : { s: 'home' })
+  const resume = native && canSeek && verified && identity?.arrival === 'return' && !onLeaveDeletion && !deletionOverlay &&
+    homeHandoff?.current && sameHome(homeHandoff.current.snapshot, verified.session) &&
+    homeHandoff.current.snapshot.expiresAt > Date.now() ? homeHandoff.current : undefined
+  const [localDetail, setLocalDetail] = useState<HomeRow | undefined>(() => resume?.detail)
+  const [route, setRoute] = useState<Route>(() => identity?.arrival === 'same-account' || (verified && onLeaveDeletion)
+    ? { s: 'me' } : resume?.query ? { s: 'home', query: resume.query } : { s: 'home' })
   const [peopleReadState, setPeopleLoad] = useState<'loading' | 'ready' | 'error'>(serviceMode ? 'loading' : 'ready')
   const [peopleIncomplete, setPeopleIncomplete] = useState(false)
   const [accessDenied, setAccessDenied] = useState(false)
@@ -358,9 +368,16 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const [summariesReady, setSummariesReady] = useState<boolean | 'contacts'>(false)
   const [summaryStatus, setSummaryStatus] = useState<'ready' | 'stale' | 'retrying'>('ready')
   const home = useOfflineHome(identity?.view, canSeek && !accessDenied, peopleLoad === 'ready' && !peopleIncomplete && summariesReady,
-    peopleRecords, conversationSummaries, conversationWorlds)
-  const cachedHome = home.snapshot && (!verified || peopleLoad !== 'ready' && !peopleRecords.length)
-    && !onLeaveDeletion && !deletionOverlay && !identity?.pending ? home.snapshot : null
+    peopleRecords, conversationSummaries, conversationWorlds, resume?.snapshot)
+  const ordinaryEntry = native && !onLeaveDeletion && !deletionOverlay && !identity?.pending
+  const cachedHome = ordinaryEntry && home.snapshot && (!verified || peopleLoad !== 'ready' && !peopleRecords.length)
+    ? home.snapshot : undefined
+  const localHome = !!cachedHome || ordinaryEntry && canResumeHome(identity?.view, home)
+  useLayoutEffect(() => {
+    if (!homeHandoff) return
+    homeHandoff.current = !verified && cachedHome && route.s === 'home'
+      ? { snapshot: cachedHome, query: route.query, detail: localDetail } : undefined
+  }, [homeHandoff, verified, cachedHome, route, localDetail])
   const summariesRead = useRef<AbortController | null>(null)
   const firstInbox = useRef<{
     controller: AbortController
@@ -393,7 +410,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       summaryClock.snapshot = ''
     }
     const hide = () => { if (document.visibilityState === 'hidden') expire() }
-    const changed = () => {
+    const changed = (event: Event) => {
+      if (retainsChatCache(event)) return
       expire()
       if (!serviceSessionId) return
       summariesRead.current?.abort()
@@ -1136,18 +1154,18 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     return () => setTones((s) => s.filter((x) => x.id !== id))
   }, [])
   const restoring = native && !deletionOverlay && !identity?.pending
-    ? nativeSessionStep(identity?.view, home, !!cachedHome) : null
+    ? nativeSessionStep(identity?.view, home, localHome) : null
   const [slowRestore, setSlowRestore] = useState(false)
   useEffect(() => {
-    if (restoring !== 'checking') { setSlowRestore(false); return }
+    if (restoring !== 'checking' && !(localHome && identity?.view.kind === 'checking')) { setSlowRestore(false); return }
     const timer = window.setTimeout(() => setSlowRestore(true), 2200)
     return () => window.clearTimeout(timer)
-  }, [restoring])
+  }, [restoring, localHome, identity?.view.kind])
   const retrySession = restoring === 'reconnect' || (restoring === 'checking' && (slowRestore || (offline && !home.reading)))
   const checkingSession = native ? restoring === 'checking' && !retrySession : identity?.view.kind === 'checking'
   useLayoutEffect(() => {
     if (native && !checkingSession && frame.current) finishNativeLaunch(frame.current, calm)
-  }, [native, checkingSession, calm, !!cachedHome, !!user])
+  }, [native, checkingSession, calm, localHome, !!user])
   const barTone: BarTone = iris || checkingSession || !tones.length ? (night ? 'light' : 'dark') : tones[tones.length - 1].tone
   useEffect(() => {
     if (!native) return
@@ -1287,6 +1305,18 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     }
     setRoute({ s: 'person', id, focusMessageId, anchor, from: route })
   }
+  // A tap in the local reader is an explicit navigation choice. Preserve
+  // it only if the same account still owns this direct conversation.
+  useLayoutEffect(() => {
+    if (!localDetail || cachedHome) return
+    setLocalDetail(undefined)
+    if (!verified || !home.snapshot || !localDetail.personId || !localDetail.conversationId ||
+      !sameHome(home.snapshot, verified.session) || document.hidden || switchingAccount || offline ||
+      peopleLoad !== 'ready' || accessDenied || route.s !== 'home' || !ordinaryEntry) return
+    const person = people.find(p => p.serverId === localDetail.personId)
+    const info = conversationSummaries.find(s => s.kind === 'direct' && s.personId === localDetail.personId)
+    if (person && (!info || info.conversationId === localDetail.conversationId)) openPerson(person.id)
+  }, [localDetail, cachedHome, home.snapshot, verified, peopleLoad, accessDenied, route.s, ordinaryEntry, offline, switchingAccount])
   const startWorldVisit = useWorldVisits(verified?.session.id ?? draftOwner)
   const openWorld = (world: WorldId, personId?: number) => setRoute({ s: 'world', world, visit: startWorldVisit(world), view: personId === undefined ? undefined : { personId }, from: route })
   const openGather = (world: WorldId, focusMessageId?: number, anchor?: ConversationAnchor, worldId?: string) => {
@@ -1480,7 +1510,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
 
   function needsConnection() {
     window.clearTimeout(serviceNoticeTimer.current)
-    setServiceNotice(isZh(lang) ? '请联网后再试。' : 'Reconnect to continue.')
+    setServiceNotice(!offline && (identity?.view.kind === 'checking' || verified && peopleLoad === 'loading')
+      ? isZh(lang) ? '正在连接，请稍后再试。' : 'Connecting. Please try again shortly.'
+      : isZh(lang) ? '请联网后再试。' : 'Reconnect to continue.')
     serviceNoticeTimer.current = window.setTimeout(() => setServiceNotice(null), 2400)
   }
 
@@ -1529,15 +1561,16 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {checkingSession && <p role="status" className="sr-only">{isZh(lang) ? '正在确认会话…' : 'Checking your session…'}</p>}
             {retrySession && identity && <SessionRecovery offline={offline} connecting={restoring === 'checking'}
               onRetry={() => identity.refresh(true)} />}
-            {!user && !checkingSession && !retrySession && !cachedHome && (embedded ? <AuthFlow intro={intro && !onLeaveDeletion} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message}
+            {!user && !checkingSession && !retrySession && !localHome && (embedded ? <AuthFlow intro={intro && !onLeaveDeletion} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message}
               onCancelDeletion={onLeaveDeletion} onOpenReceipt={onOpenReceipt}
               onGuest={() => {onLeaveDeletion?.(); setGuestJourney(true)}} onExplore={() => {onLeaveDeletion?.(); setGuestWorlds(true)}} /> : <AuthFlow intro={intro} onTheme={setTheme} onDone={finishLogin} />)}
-            {cachedHome && route.s === 'home' && <Home cached={cachedHome} people={[]} chats={{}} serviceAccount giftOwner={draftOwner}
+            {localHome && route.s === 'home' && <Home cached={cachedHome} people={[]} chats={{}} serviceAccount giftOwner={draftOwner}
+              local={{ detail: cachedHome ? localDetail : undefined, select: setLocalDetail, slow: slowRestore }}
               query={route.query ?? ''} onQuery={query => setRoute({ s: 'home', query })}
-              connection={offline ? 'offline' : identity?.view.kind === 'checking' || verified && peopleLoad === 'loading' ? 'retrying' : 'stale'}
+              connection={offline ? 'offline' : identity?.view.kind === 'checking' || verified && peopleLoad === 'loading' ? 'connecting' : 'stale'}
               onRetrySummaries={() => verified ? retryPeople() : void identity?.refresh(true)}
               onOpen={needsConnection} onGather={needsConnection} onSeek={needsConnection} onLetter={needsConnection} onGiftActivity={needsConnection} />}
-            {user && !cachedHome && route.s === 'home' && (
+            {user && !localHome && route.s === 'home' && (
               <Home returnKey={route} people={people} chats={visibleChats} query={route.query ?? ''} serviceAccount={serviceMode} canSeek={canSeek}
                 onVisit={openWorld}
                 searchSession={verified && identity ? { accountId: verified.account.id, sessionId: verified.session.id, onUnauthorized: identity.refresh, emptyChecks: recentThreads.emptyChecks, updates, localExpiresAt: localThreads ? Date.parse(verified.session.expiresAt) : undefined } : undefined}
@@ -1707,8 +1740,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 onPersist={(m) => persistChat(`g:${route.world}`, m)} onBack={() => backFrom(route)} onOpen={openProfile} />
             )}
             {captureClient && <ChatCaptureRecovery key={captureKey} client={captureClient} people={people} ready={peopleLoad === 'ready'} onContinue={capture => { const original = people.find(person => person.serverId === capture.owner.personId); if (original) setRoute({ s: 'person', id: original.id, captureOperationId: capture.operationId, captureRequestId: captureClient.operationId(), landed: true, from: { s: 'home' } }) }} />}
-            {(user || cachedHome) && navKey && !iris && <BottomNav active={navKey} dark={navKey === 'atlas' && night}
-              onGo={(s) => { if (cachedHome && s !== 'home') needsConnection(); else setRoute({ s }) }} />}
+            {(user || localHome) && navKey && !iris && <BottomNav active={navKey} dark={navKey === 'atlas' && night}
+              onGo={(s) => { if (localHome && s !== 'home') needsConnection(); else setRoute({ s }) }} />}
             </div>
             {user && switchingAccount && (embedded
               ? <AuthFlow intro={false} embedded={embedded!} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message} onCancel={() => { void cancelHostedSwitch() }} />

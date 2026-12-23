@@ -24,7 +24,7 @@ type Arrival = 'login' | 'return' | 'same-account'
 type Entry = { callback: 'success' | 'failed' | 'cancelled' | null; attempt: PendingAttempt | null }
 
 type View =
-  | { kind: 'checking' }
+  | { kind: 'checking'; session?: Session }
   | { kind: 'signed-out' }
   | { kind: 'signed-in'; account: Account; session: Session }
   | { kind: 'unavailable'; retryable: boolean; restoreHome: boolean; wasSignedIn: boolean; session?: Session }
@@ -281,6 +281,11 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
       const session = await readData<Session>('/v1/sessions/current', signal)
       if (!session.id || !session.accountId || !(Date.parse(session.expiresAt) > Date.now())) throw new Error('Invalid session')
       observed = session
+      // Stop showing a different session's local projection immediately, even
+      // when the profile read which completes sign-in is still on the wire.
+      if (!signal.aborted && isNativeRuntime()) setView(previous =>
+        previous.kind === 'checking' || previous.kind === 'unavailable' && previous.restoreHome
+          ? { ...previous, session } : previous)
       const account = await readData<Account>('/v1/accounts/me', signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
       if (typeof account.id !== 'string' || session.accountId !== account.id || typeof account.displayName !== 'string') {
         throw new Error('Account and session do not match')
