@@ -94,7 +94,9 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
   // Skip on the first interaction without swallowing it. The page is live
   // already. Don't remove the layer while the root is still empty.
   const skip = ['pointerdown', 'keydown', 'focusin', 'visibilitychange']
+  let revealFrame = 0
   const close = () => {
+    if (revealFrame) window.cancelAnimationFrame(revealFrame)
     window.clearTimeout(timer)
     resize?.disconnect()
     for (const event of skip) document.removeEventListener(event, close, true)
@@ -111,6 +113,18 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
   const exit = logo ? emblem : layer
   exit.onanimationend = event => {
     if (event.target === exit && !event.pseudoElement) close()
+  }
+  if (!logo) {
+    // Paint the first inbox underneath the intact, composited surface.
+    // Otherwise a busy initial render can consume the opacity animation
+    // before WebView presents even its first intermediate frame.
+    layer.style.animationPlayState = 'paused'
+    revealFrame = window.requestAnimationFrame(() => {
+      revealFrame = window.requestAnimationFrame(() => {
+        layer.style.animationPlayState = ''
+        revealFrame = 0
+      })
+    })
   }
   layer.dataset.into = destination
 }
