@@ -9,7 +9,10 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from internal_signing import check_original_key, internal_home, require_signer
-from verify_installed_service import PACKAGE, compare_candidate, installed_path, payload, verify_play_source, verify_return_profile
+from verify_installed_service import (
+    PACKAGE, PLAY_STAMP, compare_candidate, compare_play_payloads, distribution_signer, installed_path, payload,
+    protected_manifest, verify_play_source, verify_return_profile,
+)
 
 
 class InternalSigning(TestCase):
@@ -151,3 +154,73 @@ class InstalledPackage(TestCase):
                 archive.writestr('assets/public/main.js', b'updated')
             with self.assertRaises(ValueError):
                 payload(archive)
+
+class PlayProtection(TestCase):
+    def test_only_an_exact_play_reference_can_explain_the_one_changed_dex(self):
+        original = {'classes.dex': b'a', 'classes2.dex': b'b', 'public/index.html': b'c', 'capacitor.config.json': b'd'}
+        delivered = {**original, 'classes.dex': b'e'}
+        result = compare_play_payloads(original, delivered, delivered.copy())
+        self.assertEqual((result['verifiedPayloadEntries'], result['matchingBundleEntries']), (4, 3))
+        for key in delivered:
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    compare_play_payloads(original, delivered, {**delivered, key: b'changed'})
+                with self.assertRaises(ValueError):
+                    compare_play_payloads(original, {**delivered, key: b'changed'}, delivered)
+        for diff in [original, {**delivered, 'classes2.dex': b'bad'}, {**delivered, 'classes3.dex': b'new'},
+                     {**delivered, 'public/index.html': b'bad'}, {**delivered, 'capacitor.config.json': b'bad'},
+                     {k: v for k, v in delivered.items() if k != 'classes.dex'}]:
+            with self.assertRaises(ValueError):
+                compare_play_payloads(original, diff, diff)
+
+    def test_both_verified_stamp_and_one_signer_are_mandatory(self):
+        cert = 'ad' * 32
+        line = 'Signer #1 certificate SHA-256 digest: ' + cert + '\n'
+        stamp = 'Source Stamp Signer certificate SHA-256 digest: ' + PLAY_STAMP + '\n'
+        proof = 'Verified for SourceStamp: true\n' + line + stamp
+        self.assertEqual(distribution_signer(proof, True), cert)
+        self.assertEqual(distribution_signer(line), cert)
+        for problem in (line, proof.replace('true', 'false'), proof.replace(PLAY_STAMP, cert),
+                        proof + stamp, proof + line.replace('#1', '#2'), stamp, proof.replace(stamp, '')):
+            with self.assertRaises(ValueError):
+                distribution_signer(problem, True)
+
+    def test_protection_requires_the_expected_license_component_and_distribution_type(self):
+        def member(tag, name, attrs=None):
+            return dict(tag=tag, attrs={'android:name': name, **(attrs or {})}, children=[])
+        app = member('application', 'com.pairip.application.Application', {'android:allowBackup': False})
+        app['children'] = [
+            member('activity', 'com.pairip.licensecheck.LicenseActivity', {'android:exported': False}),
+            member('meta-data', 'com.android.stamp.source', {'android:value': 'https://play.google.com/store'}),
+            member('meta-data', 'com.android.stamp.type', {'android:value': 'STAMP_TYPE_DISTRIBUTION_APK'}),
+        ]
+        license_node = member('uses-permission', 'com.android.vending.CHECK_LICENSE')
+        original = {'children': [app, license_node, member('uses-permission', 'com.android.vending.BILLING')]}
+        plain = protected_manifest(original, 'DISTRIBUTION')
+        self.assertEqual(plain['children'], [app, original['children'][2]])
+        self.assertEqual(len(original['children']), 3)
+        with self.assertRaises(ValueError):
+            protected_manifest(original, 'STANDALONE')
+        for change in ('duplicate', 'missing', 'maxSdk', 'application', 'exported', 'filter', 'stamp', 'backup', 'debug'):
+            changed = deepcopy(original)
+            target = changed['children'][0]
+            if change == 'duplicate':
+                changed['children'].append(license_node)
+            elif change == 'missing':
+                changed['children'].pop(1)
+            elif change == 'maxSdk':
+                changed['children'][1]['attrs']['android:maxSdkVersion'] = 22
+            elif change == 'application':
+                target['attrs'].pop('android:name')
+            elif change == 'exported':
+                target['children'][0]['attrs']['android:exported'] = True
+            elif change == 'filter':
+                target['children'][0]['children'].append(member('intent-filter', 'extra'))
+            elif change == 'stamp':
+                target['children'][1]['attrs']['android:value'] = 'other'
+            elif change == 'backup':
+                target['attrs']['android:allowBackup'] = True
+            else:
+                target['attrs']['android:debuggable'] = True
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                protected_manifest(changed, 'DISTRIBUTION')

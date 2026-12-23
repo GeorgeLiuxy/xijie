@@ -11,12 +11,16 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from internal_signing import require_signer
+from verify_play_handoff import UPLOAD_CERT
 from native_auth_package_checks import aapt_manifest, protobuf_manifest, verify_auth_dex, verify_auth_manifest
 from service_entry import verify_entry, verify_service_client, verify_staged_web
 
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = 'app.elysium.xijie'
+# Observed on both Play Console's signed universal APK and the store-delivered
+# base APK. This is distinct from the application and upload signers.
+PLAY_STAMP = '3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d'
 TARGETS = {'play': PACKAGE, 'internal': 'app.elysium.figma.dev', 'localtest': PACKAGE + '.localtest'}
 
 
@@ -94,6 +98,85 @@ def payload(archive, bundle=False):
     return hashes
 
 
+def distribution_signer(info, require_stamp=False):
+    certificates = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})\s*$', info, re.M)
+    if len(certificates) != 1:
+        raise ValueError('Expected one valid signer.')
+    if require_stamp:
+        stamps = re.findall(r'^Source Stamp Signer certificate SHA-256 digest: ([a-fA-F0-9]{64})\s*$', info, re.M)
+        verified = re.findall(r'^Verified for SourceStamp: (\S+)\s*$', info, re.M)
+        if verified != ['true'] or [value.lower() for value in stamps] != [PLAY_STAMP]:
+            raise ValueError('Expected one verified Play source stamp with the reviewed certificate.')
+    return certificates[0].lower()
+
+
+def protected_manifest(manifest, variant):
+    # Validate the extra Play declarations first. Check the original application
+    # permission set on a separate view, never change the input or the package.
+    license_name = 'com.android.vending.CHECK_LICENSE'
+    extra = [node for node in manifest['children'] if node['attrs'].get('android:name') == license_name]
+    if extra != [{'tag': 'uses-permission', 'attrs': {'android:name': license_name}, 'children': []}]:
+        raise ValueError('Unexpected Play license permission.')
+    apps = [node for node in manifest['children'] if node['tag'] == 'application']
+    if len(apps) != 1 or apps[0]['attrs'].get('android:name') != 'com.pairip.application.Application':
+        raise ValueError('Missing reviewed Play protection application.')
+    app = apps[0]
+    if app['attrs'].get('android:debuggable', False) is not False or app['attrs'].get('android:allowBackup') is not False:
+        raise ValueError('Play package permits debugging or backups.')
+    expected = {
+        'com.pairip.licensecheck.LicenseActivity': ('activity', {'android:exported': False}),
+        'com.android.stamp.source': ('meta-data', {'android:value': 'https://play.google.com/store'}),
+        'com.android.stamp.type': ('meta-data', {'android:value': 'STAMP_TYPE_' + variant + '_APK'}),
+    }
+    for name, (tag, attrs) in expected.items():
+        found = [node for node in app['children'] if node['attrs'].get('android:name') == name]
+        if found != [{'tag': tag, 'attrs': {'android:name': name, **attrs}, 'children': []}]:
+            raise ValueError('Unexpected Google Play protection declaration: ' + name)
+    return {**manifest, 'children': [node for node in manifest['children'] if node is not extra[0]]}
+
+
+def compare_identity(reference, manifest):
+    for key in ('package', 'android:versionCode', 'android:versionName'):
+        if reference['attrs'][key] != manifest['attrs'][key]:
+            raise ValueError('Installed identity differs from the selected build: ' + key)
+
+
+def compare_play_payloads(original, universal, installed):
+    if universal != installed:
+        raise ValueError('Installed code or assets differ from Google Play’s signed reference.')
+    changed = {name for name in original.keys() | installed.keys() if original.get(name) != installed.get(name)}
+    if changed != {'classes.dex'} or not original.get('classes.dex') or not installed.get('classes.dex'):
+        raise ValueError('Unexpected difference between signed AAB and Play delivery.')
+    return dict(verifiedPayloadEntries=len(installed), matchingBundleEntries=len(original) - 1,
+                playTransformedEntry='classes.dex', originalDexSha256=original['classes.dex'].hex(),
+                deliveredDexSha256=installed['classes.dex'].hex())
+
+
+def verify_play_delivery(installed, bundle, universal, manifest, info, signer, aapt):
+    if bundle.suffix != '.aab' or universal.suffix != '.apk':
+        raise ValueError('Provide the signed upload AAB and the signed Play universal APK.')
+    java = shutil.which('java')
+    if not java:
+        raise ValueError('Java 21 is required to verify the signed upload bundle.')
+    read(java, HERE / 'android/VerifyBundleSignature.java', bundle, UPLOAD_CERT)
+    reference_info = read(signer, 'verify', '--verbose', '--print-certs', universal)
+    actual = distribution_signer(info, True)
+    if distribution_signer(reference_info, True) != actual:
+        raise ValueError('The two Play APKs have different distribution signers.')
+    reference_manifest = aapt_manifest(read(aapt, 'dump', 'xmltree', universal, '--file', 'AndroidManifest.xml'))
+    compare_identity(reference_manifest, manifest)
+    verify_auth_manifest(protected_manifest(reference_manifest, 'STANDALONE'), PACKAGE, play=True, push=True)
+    verify_auth_manifest(protected_manifest(manifest, 'DISTRIBUTION'), PACKAGE, play=True, push=True)
+    with ZipFile(bundle) as source, ZipFile(universal) as reference, ZipFile(installed) as apk:
+        original = protobuf_manifest(source.read('base/manifest/AndroidManifest.xml'))
+        compare_identity(original, manifest)
+        verify_auth_manifest(original, PACKAGE, play=True, push=True)
+        payload_report = compare_play_payloads(payload(source, bundle=True), payload(reference), payload(apk))
+    return dict(**payload_report, distributionCertificate=actual, sourceStampCertificate=PLAY_STAMP,
+                uploadCertificate=UPLOAD_CERT, bundleSha256=sha256(bundle.read_bytes()).hexdigest(),
+                universalSha256=sha256(universal.read_bytes()).hexdigest())
+
+
 def compare_candidate(installed, candidate, manifest, kind):
     if kind != 'play':
         if candidate.suffix != '.apk' or sha256(installed.read_bytes()).digest() != sha256(candidate.read_bytes()).digest():
@@ -105,9 +188,7 @@ def compare_candidate(installed, candidate, manifest, kind):
         raise ValueError('A Play install requires the corresponding AAB.')
     with ZipFile(candidate) as source, ZipFile(installed) as apk:
         reference = protobuf_manifest(source.read('base/manifest/AndroidManifest.xml'))
-        for key in ('package', 'android:versionCode', 'android:versionName'):
-            if reference['attrs'][key] != manifest['attrs'][key]:
-                raise ValueError('Installed identity differs from the AAB: ' + key)
+        compare_identity(reference, manifest)
         if payload(source, bundle=True) != payload(apk):
             raise ValueError('Installed DEX or frontend differs from the AAB. Review the delivered split packages.')
 
@@ -117,10 +198,11 @@ def inspect(installed, args, installer):
     tools = sdk / 'build-tools/36.0.0'
     signer = tools / ('apksigner.bat' if os.name == 'nt' else 'apksigner')
     aapt = tools / ('aapt2.exe' if os.name == 'nt' else 'aapt2')
-    info = read(signer, 'verify', '--print-certs', installed)
-    certificates = re.findall(r'^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})\s*$', info, re.M)
-    if len(certificates) != 1:
-        raise ValueError('Expected one valid signer.')
+    universal = getattr(args, 'play_universal', None)
+    if universal is not None and args.kind != 'play':
+        raise ValueError('Only a Play installation can have a Play universal reference.')
+    info = read(signer, 'verify', '--verbose', '--print-certs', installed)
+    certificates = [distribution_signer(info)]
     package = TARGETS[args.kind]
     version = json.loads((HERE / 'android/internal-version.json').read_text(encoding='utf8'))
     play = args.kind == 'play'
@@ -129,12 +211,17 @@ def inspect(installed, args, installer):
     elif args.kind == 'internal':
         require_signer(version, certificates)
     manifest = aapt_manifest(read(aapt, 'dump', 'xmltree', installed, '--file', 'AndroidManifest.xml'))
-    compare_candidate(installed, args.candidate, manifest, args.kind)
+    delivery = None
+    if universal is None:
+        compare_candidate(installed, args.candidate, manifest, args.kind)
+    else:
+        delivery = verify_play_delivery(installed, args.candidate, universal, manifest, info, signer, aapt)
     push = any(item['attrs'].get('android:name') == 'android.permission.POST_NOTIFICATIONS'
                for item in manifest['children'] if item['tag'] == 'uses-permission')
     if (play and not push) or (args.kind == 'localtest' and push):
         raise ValueError('Wrong notification configuration for this target.')
-    verify_auth_manifest(manifest, package, play=play, push=push)
+    if delivery is None:
+        verify_auth_manifest(manifest, package, play=play, push=push)
     app = next(x for x in manifest['children'] if x['tag'] == 'application')
     return_profile = verify_return_profile(app, args.kind)
     if app['attrs'].get('android:debuggable') or app['attrs'].get('android:allowBackup', True):
@@ -158,7 +245,9 @@ def inspect(installed, args, installer):
                 package=package, versionCode=manifest['attrs']['android:versionCode'],
                 versionName=manifest['attrs']['android:versionName'], entryProfile=entry,
                 baseSha256=sha256(installed.read_bytes()).hexdigest(), stagedAssetCount=count,
-                evidence='Play installer, signer, AAB identity, DEX and web assets' if play else 'identical signed APK',
+                evidence='Signed upload and matching Play-protected universal code and assets' if delivery else
+                'Play installer, signer, AAB identity, DEX and web assets' if play else 'identical signed APK',
+                **({'playDelivery': delivery} if delivery else {}),
                 startupPluginRegistrations=dex['startupPluginRegistrations'], pushConfigured=push,
                 billingIncluded=play, androidReturn=return_profile, deviceLoginVerified='NOT_RUN', paymentVerified='NOT_RUN')
 
@@ -168,6 +257,8 @@ def main():
     parser.add_argument('--transport-id', type=int, required=True, help='Transport from adb devices -l')
     parser.add_argument('--kind', choices=TARGETS, required=True, help='Global service builds only')
     parser.add_argument('--candidate', type=Path, required=True, help='Play AAB or exact signed local APK')
+    parser.add_argument('--play-universal', type=Path,
+                        help='For protected Play builds only, the signed universal APK from Play Console for this version')
     parser.add_argument('--web-root', type=Path, required=True, help='Original Vite output for this build')
     parser.add_argument('--sdk', type=Path, default=os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT'))
     args = parser.parse_args()
