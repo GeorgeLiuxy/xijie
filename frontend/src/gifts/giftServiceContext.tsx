@@ -24,7 +24,7 @@ export const giftServiceMessage = (code: string | undefined, zh: boolean, action
   : code === 'GIFT_NOT_DISPLAYABLE' ? zh ? '这份心意可以保存在礼物记录里。' : 'This gift can be kept in your gift records.'
   : code === 'FORBIDDEN' ? zh ? '当前账号无法查看或修改这份礼物，请返回礼物记录。' : 'This account cannot view or change this gift. Return to your gift records.'
   : code === 'GIFT_STORAGE_PERMISSION_REQUIRED' || code === 'GIFT_PERMISSION_REQUIRED'
-  ? zh ? '首次使用需要允许保存赠礼和邮资记录。' : 'Allow gift and postage records to use this feature.'
+  ? zh ? '账号会保存赠礼、赠言、背包和邮资记录。这一步不会付款或寄送。' : 'Your account will keep gift notes, deliveries, inventory and postage records. Nothing will be charged or sent.'
   : code === 'AUTHORIZATION_CHANGED' ? zh ? '授权刚有变化，请刷新后再试。' : 'Permissions changed. Refresh and try again.'
   : action === 'save' ? zh ? '暂时看不到这次操作是否保存成功，请重试。' : 'We could not check whether this change was saved. Please retry.'
   : zh ? '礼物和邮资暂时加载不出来，请重试。' : 'Gifts and postage could not be loaded. Please retry.'

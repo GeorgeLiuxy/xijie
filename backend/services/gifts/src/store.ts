@@ -41,6 +41,20 @@ export class GiftsStore {
     async get(account: string, id: string) { const a = await this.authority(account); const r = await this.row(account, id); await this.dependencies.person(account, r.person_id); this.same(a, await this.dependencies.account(account)); return dto(r); }
     async source(account: string, id: string) { const a = await this.authority(account), r = await this.row(account, id); if (r.gift_authorization_version !== a.giftStorage!.authorizationVersion || r.account_access_version !== a.accessVersion)
         throw missing(); await this.dependencies.person(account, r.person_id); this.same(a, await this.dependencies.account(account)); return dto(r); }
+    // These public definitions have no recipient, spending source, balance or
+    // delivery state. The full catalogue still requires gift access.
+    async freeCatalog(account: string): Promise<GiftDefinition[]> {
+        const user = await this.dependencies.account(account);
+        if (user.accountId !== account || user.status !== 'active') throw missing();
+        const rows = await this.pool.query(`SELECT snapshot FROM gift_catalog_items
+            WHERE snapshot->'available' = 'true'::jsonb AND snapshot->'cost' = '0'::jsonb
+              AND snapshot->>'effect' IN ('keepsake', 'prop') AND snapshot->'audience' @> '["person"]'::jsonb
+            ORDER BY id LIMIT 100`);
+        return rows.rows.map(({snapshot}) => {
+            const { id, version, name, en, category, icon, cost, effect, outcome, outcomeEn, audience, stackable, available, render } = snapshot;
+            return { id, version, name, en, category, icon, cost, effect, outcome, outcomeEn, audience, stackable, available, render };
+        });
+    }
     async catalog(account: string, personId?: string) { await this.authority(account); if (personId)
         await this.dependencies.person(account, personId); const wallet = await this.wallet(account); return (await this.pool.query('SELECT snapshot FROM gift_catalog_items ORDER BY id')).rows.map(r => { const g = r.snapshot as GiftDefinition, sendable = g.available && g.audience.includes('person') && ['keepsake', 'prop'].includes(g.effect); return { ...g, unitPostage: g.cost, acceptsVoucher: voucherEligible(g), availableSources: sendable ? ['trial', ...(wallet.balances.some((b: any) => b.assetType === 'inventory' && b.assetId === g.id && b.availableUnits > 0) ? ['inventory'] : []), ...(voucherEligible(g) && wallet.balances.some((b: any) => b.assetType === 'voucher' && b.assetId === 'return-stamp' && b.availableUnits > 0) ? ['voucher'] : [])] : [], ...(!sendable ? { unavailableReason: 'GIFT_UNAVAILABLE' } : {}) }; }); }
     async wallet(account: string) { await this.authority(account); const result = await this.pool.query(`SELECT g.version,clock_timestamp() AS now,COALESCE((SELECT jsonb_agg(x) FROM(SELECT asset_type AS "assetType",asset_id AS "assetId",source,sum(balance_units-reserved_units)::int AS "availableUnits",min(expires_at) AS "nearestExpiryAt" FROM asset_lots WHERE account_id=$1 AND(expires_at IS NULL OR expires_at>statement_timestamp()) GROUP BY asset_type,asset_id,source ORDER BY asset_type,asset_id,source)x),'[]'::jsonb) AS balances FROM gifts_account_write_gates g WHERE account_id=$1 AND erased_at IS NULL`, [account]); if (!result.rows[0])

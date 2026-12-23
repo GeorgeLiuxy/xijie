@@ -66,6 +66,7 @@ Identity 新增独立 `virtual_gift_storage` v1 与 `giftStorage:{allowed,author
 
 | 接口及覆盖 | 请求及成功响应 | 权限、处理顺序与恢复 |
 | --- | --- | --- |
+| `GET /v1/gift-catalog?view=free` E01 只读预览 | 仅接受 `view=free`，按 ID 顺序返回至多 100 个已上架、零邮资、支持送给人物的 `keepsake` 或 `prop` 定义。返回 `meta.view=free` 与 `meta.nextCursor=null` | 需要有效登录、活跃账号和 `X-Xijie-Expected-Session`。不要求已有赠礼存储记录，不查询人物、背包、余额或历史，不提供可用扣款来源或抵扣资格。选择不会寄出，继续前重新核对完整目录和送出条件 |
 | `GET /v1/gift-catalog` E01 | 查询 `personId?`、`category?`、`cursor?`、`limit?`。返回 `GiftCatalogItem[]`，有目标时附 `availableSources[]` 与 `unavailableReason?` | 登录账号。对目标先做归属校验和人物状态检查。目录与可用来源是当前快照，确认寄出时重新校验。目标越权返回 `NOT_FOUND` |
 | `GET /v1/wallet` E01/E04/G05 | 返回 `{version,asOf,balances:[{assetType,assetId,source,availableUnits,nearestExpiryAt?}]}` | 本人。读取已提交余额，按来源分组。过期批次在计算可用量时排除，批次到期留账本事件 |
 | `GET /v1/wallet/ledger` E04 | 查询 `assetType?`、`reason?`、`cursor?`、`limit?`。返回 `{transactionId,reason,sourceId,createdAt,entries:[{assetType,assetId,source,direction,units}]}` 列表 | 本人。按 `createdAt,id` 倒序稳定翻页。保留可公开给本人的历史分录，渠道验签证据及他人信息剥离 |

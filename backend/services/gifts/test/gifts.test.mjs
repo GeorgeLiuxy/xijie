@@ -145,3 +145,39 @@ test('real Nest routes require same-origin current session and internal role; lo
  let response=await fetch(origin+'/internal/v1/gifts/deliveries/'+data.id+'?accountId='+f.account,{headers:{Authorization:'Bearer '+config.serviceToken}});assert.equal(response.status,403)
  response=await fetch(origin+'/internal/v1/gifts/deliveries/'+data.id+'?accountId='+f.account,{headers:{Authorization:'Bearer '+config.conversationsToken}});assert.equal(response.status,200);assert.equal((await response.json()).data.accountId,f.account)
 })
+
+test('a reader without gift storage may browse live free definitions but cannot see assets or send', async t => {
+  const f = await fixture(t)
+  const config = {webOrigin:'http://127.0.0.1:5184', serviceToken:randomBytes(32).toString('hex'),
+    conversationsToken:randomBytes(32).toString('hex'), rightsToken:randomBytes(32).toString('hex')}
+  const app = await createGiftsApp(config, f.store)
+  await app.listen(0,'127.0.0.1')
+  t.after(() => app.close())
+  const origin = await app.getUrl()
+  const headers = {Cookie:'test=ok','X-Xijie-Expected-Session':f.sessionId}
+  f.state.allowed = false
+  const path = '/v1/gift-catalog?view=free'
+  const read = (route=path, extra={}) => fetch(origin+route,{headers:{...headers,...extra}})
+  const response = await read()
+  assert.equal(response.status, 200)
+  const {data, meta} = await response.json()
+  assert.deepEqual(meta,{view:'free',nextCursor:null})
+  assert.deepEqual(data.map(item=>item.id), ['family-letter','paper-crane','postcard'])
+  for (const item of data) {
+    assert.equal(item.cost,0)
+    assert.ok(item.available && item.audience.includes('person'))
+    assert.ok(!('availableSources' in item) && !('acceptsVoucher' in item) && !('balance' in item))
+  }
+  assert.equal((await read(path,{'X-Xijie-Expected-Session':randomUUID()})).status,401)
+  assert.equal((await read(path,{Cookie:''})).status,401)
+  assert.equal((await fetch(origin+path,{headers:{Cookie:'test=ok'}})).status,422)
+  assert.equal((await read(path+'&personId='+f.personId)).status,422)
+  assert.equal((await read('/v1/gift-catalog?view=paid')).status,422)
+  for (const route of ['/v1/gift-catalog','/v1/wallet','/v1/wallet/ledger','/v1/gift-deliveries']) {
+    assert.equal((await read(route)).status,403,route)
+  }
+  await assert.rejects(f.store.send(f.account, randomUUID(), f.input('trial','paper-crane')), {code:'GIFT_STORAGE_PERMISSION_REQUIRED'})
+  const base = f.dependencies.account
+  f.dependencies.account = async id => ({...await base(id),status:'deleted'})
+  assert.equal((await read()).status,404)
+})

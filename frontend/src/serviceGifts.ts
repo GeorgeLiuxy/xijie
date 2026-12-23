@@ -71,9 +71,10 @@ export function giftLedgerUsage(ledger: GiftLedgerTransaction[], receipts: GiftR
 type Body = { personId: string; giftId: string; catalogVersion: number; quantity: number; source: 'trial' | 'inventory' | 'voucher'; note: string }
 export type GiftIntent = { key: string; body: Body; definition: GiftDefinition }
 type Context = { accountId: string; sessionId: string; onUnauthorized: () => void }
-type Envelope<T> = { data: T; meta?: { nextCursor?: string | null; totalCount?: number; unreadCount?: number } }
+type Envelope<T> = { data: T; meta?: { view?: string; nextCursor?: string | null; totalCount?: number; unreadCount?: number } }
 export type GiftService = {
   photos?: GiftPhotoService
+  previewFree: () => Promise<GiftDefinition[]>
   state: GiftState; catalog: CatalogItem[]; ledger: GiftLedgerTransaction[]; status: 'loading' | 'ready' | 'error'; error?: string
   refresh: () => Promise<void>; send: (input: GiftSendInput) => Promise<GiftReceipt>; pending: (personId?: string) => GiftIntent | undefined
   receivedStatus: 'loading' | 'ready' | 'error'; receivedError?: string
@@ -204,6 +205,15 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         if (value?.data == null) throw invalid()
         return value
       } finally { clearTimeout(timer); scope.requests.delete(controller) }
+    }
+    async function previewFree() {
+      const result = await request<GiftDefinition[]>('/v1/gift-catalog?view=free')
+      if (result.meta?.view !== 'free' || result.meta.nextCursor !== null || !Array.isArray(result.data)
+        || result.data.length > 100 || new Set(result.data.map(item => item?.id)).size !== result.data.length
+        || result.data.some(item => !validGiftDefinition(item) || !item.available || item.cost !== 0
+          || !item.audience.includes('person') || !['keepsake','prop'].includes(item.effect)
+          || 'availableSources' in item || 'acceptsVoucher' in item)) throw invalid()
+      return result.data
     }
     async function list<T>(route: string) {
       const values: T[] = [], cursors = new Set<string>(); let cursor: string | null = null
@@ -519,7 +529,7 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         throw error
       } finally { scope.sending.delete(personId) }
     }
-    return { scope, live, refresh, poll: () => poll(), visit: () => poll(true), clearPrivateData, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
+    return { scope, live, refresh, previewFree, poll: () => poll(), visit: () => poll(true), clearPrivateData, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
   }, [key])
   useEffect(() => {
     if (!owner) return
@@ -547,6 +557,6 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
   }, [owner, activePersonId, assetsVisible, recordsVisible])
   if (!owner || !context) return undefined
   const snapshot = view.key === key ? view.snapshot : emptySnapshot()
-  return { ...snapshot, refresh: owner.refresh, send: owner.send, pending: owner.pending, readReceived: owner.readReceived, readDelivery: owner.readDelivery,
+  return { ...snapshot, previewFree: owner.previewFree, refresh: owner.refresh, send: owner.send, pending: owner.pending, readReceived: owner.readReceived, readDelivery: owner.readDelivery,
     openReceived: owner.openReceived, placeReceived: owner.placeReceived, retryReceived: owner.retryReceived, pendingReceived: owner.pendingReceived, readNotification: owner.readNotification }
 }

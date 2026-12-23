@@ -170,7 +170,14 @@ class GiftsController {
     @Req()
     r: Request, 
     @Query()
-    q: Record<string, unknown>) { object(q, ['limit', 'cursor', 'personId', 'category']); const limit = q.limit === undefined ? 100 : Number(q.limit); if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || q.cursor !== undefined && (typeof q.cursor !== 'string' || !/^[a-z0-9-]{1,80}$/.test(q.cursor)))
+    q: Record<string, unknown>) {
+        if (q.view === 'free') {
+            object(q, ['view']);
+            if (!r.get('X-Xijie-Expected-Session')) throw invalid();
+            const account = await this.session(r);
+            return { data: await this.store.freeCatalog(account.accountId), meta: { view: 'free', nextCursor: null } };
+        }
+        object(q, ['limit', 'cursor', 'personId', 'category']); const limit = q.limit === undefined ? 100 : Number(q.limit); if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || q.cursor !== undefined && (typeof q.cursor !== 'string' || !/^[a-z0-9-]{1,80}$/.test(q.cursor)))
         throw invalid(); const a = await this.session(r), items = (await this.store.catalog(a.accountId, q.personId === undefined ? undefined : identifier(q.personId))).filter(g => (q.category === undefined || g.category === q.category) && (q.cursor === undefined || g.id > String(q.cursor))); return { data: items.slice(0, limit), meta: { nextCursor: items.length > limit ? items[limit - 1].id : null } }; }
     @Get('wallet')
     async wallet(

@@ -12,6 +12,7 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 from verify_world import StaticApp
 from gift_photo_fixture import JourneyPhoto
+from consent_fixture import ConsentFixture
 
 
 PAPER = ('paper-crane', 'postcard', 'family-letter')
@@ -72,7 +73,7 @@ def check_space(page, items, label, focused, snapshot):
     expect(page.locator('.gs-confirmation')).to_contain_text(items['beacon'][label])
 
 
-def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False, replay=None, drawing=False, placement=False):
+def run(browser, origin, locale, width, night, code='tide', focused='paper-crane', lost=False, missing=False, history=None, filter_free=False, reversed_debit=False, motion=False, replay=None, drawing=False, placement=False, records_only=False):
     zh = locale == 'zh-CN'
     page = browser.new_page(locale=locale, is_mobile=True, has_touch=True, reduced_motion='no-preference' if motion else 'reduce',
                             viewport={'width': width, 'height': 568 if width == 320 else 844}, timezone_id='Asia/Singapore')
@@ -80,6 +81,9 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
     page.clock.set_fixed_time('2026-12-20T21:10:00+08:00' if night else '2026-12-20T10:10:00+08:00')
     account, session, world, person, chat = [str(uuid4()) for _ in range(5)]
     now = '2026-12-19T02:00:00.000Z'
+    consent = ConsentFixture(session) if records_only else None
+    disconnected = False
+    record_writes = []
     name = '小岚' if zh else 'Kai'
     if placement and not zh:
         name = 'Kai Clementine Everly'
@@ -136,6 +140,24 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
                 blocked.append(path)
                 return route.abort()
             return route.continue_()
+        if consent:
+            if path == '/v1/policies/current' and disconnected:
+                return route.fulfill(status=503, json={'error':{'code':'UNAVAILABLE'}})
+            if path.startswith('/v1/policies/') or path == '/v1/accounts/me/consents':
+                if 'x-xijie-expected-session' in req.headers and consent.handle(route):
+                    return
+            if req.method != 'GET' and path != '/v1/conversations':
+                record_writes.append(path)
+            if path == '/v1/gift-catalog' and urlsplit(req.url).query == 'view=free':
+                assert req.method == 'GET' and req.headers.get('x-xijie-expected-session') == session
+                if records_only == 'legacy':
+                    return route.fulfill(status=422, json={'error':{'code':'VALIDATION_FAILED'}})
+                preview = [items[g] for g in PAPER]
+                if records_only == 'malformed':
+                    preview[0] = dict(preview[0], availableSources=['inventory'])
+                return route.fulfill(json={'data':preview, 'meta':{'view':'free','nextCursor':None}})
+            if path in ('/v1/wallet','/v1/wallet/ledger','/v1/gift-deliveries','/v1/received-gifts','/v1/gift-catalog') and 'virtual_gift_storage' not in consent.grants:
+                return route.fulfill(status=403,json={'error':{'code':'GIFT_STORAGE_PERMISSION_REQUIRED'}})
         if fixture and fixture.handle(route,path):
             return
         if path == '/v1/policies/current':
@@ -198,6 +220,46 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         page.goto(origin)
         page.locator('.meet-conversation').first.tap()
         page.locator('.chat-gift').tap()
+        if consent:
+            tiles = page.locator('.gs-item')
+            control = page.get_by_role('button', name='保存记录并继续' if zh else 'Save records and continue', exact=True).first
+            if records_only == 'free':
+                expect(tiles).to_have_count(3)
+                expect(control).to_have_count(0)
+                assert set(tiles.evaluate_all('list=>list.map(e=>e.getAttribute("aria-label"))')) == {items[g][label] for g in PAPER}
+                assert not consent.grants and not record_writes
+                snapshot('free-before-records')
+                tiles.filter(has_text=items[focused][label]).first.tap()
+                note = '送你一只纸鹤。' if zh else 'Here’s a paper crane.'
+                page.locator('.gs-note-field textarea').fill(note)
+                expect(page.locator('.gs-send-row')).to_have_count(0)
+            else:
+                expect(tiles).to_have_count(0)
+            expect(control).to_be_visible()
+            control.scroll_into_view_if_needed()
+            expect(control).to_be_in_viewport(ratio=0.95)
+            expect(page.locator('.gs-main')).to_contain_text('不会付款或寄送' if zh else 'Nothing will be charged or sent')
+            assert page.locator('.gs-main').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+            assert not consent.grants and not record_writes
+            snapshot('record-access-'+records_only)
+            disconnected = True
+            control.tap()
+            retry = page.get_by_role('button', name='暂时无法连接，点此重试' if zh else 'Connection failed. Retry', exact=True).first
+            expect(retry).to_be_visible()
+            assert not record_writes and not consent.grants
+            disconnected = False
+            retry.tap()
+            if records_only == 'free':
+                expect(page.locator('.gs-send-row .gs-primary')).to_be_enabled()
+                expect(page.locator('.gs-note-field textarea')).to_have_value(note)
+                expect(control).to_have_count(0)
+                snapshot('ready-before-send')
+            else:
+                expect(tiles.first).to_be_visible()
+            assert consent.grants == ['virtual_gift_storage']
+            assert not record_writes and not writes and not accepted and not errors
+            print('PASS', locale, records_only, 'record access only, connection retry, no gift, payment or AI grants')
+            return
         expect(page.locator('.gs-item').first).to_be_visible()
         expect(page.locator('.app-shell')).to_have_attribute('data-tone', 'night' if night else 'day')
         if history:
@@ -552,6 +614,7 @@ if __name__ == '__main__':
     parser.add_argument('--drawings-only', action='store_true')
     parser.add_argument('--placements-only', action='store_true')
     parser.add_argument('--replay-only', action='store_true')
+    parser.add_argument('--records-only', action='store_true')
     args = parser.parse_args()
     items = catalog()
     with ThreadingHTTPServer(('127.0.0.1', 0), partial(StaticApp, directory=str(args.build.resolve()))) as server, sync_playwright() as pw:
@@ -559,6 +622,11 @@ if __name__ == '__main__':
         browser = pw.chromium.launch()
         origin = f'http://127.0.0.1:{server.server_port}'
         try:
+            if args.records_only:
+                for locale,width in [('zh-CN',390),('en-US',320)]:
+                    for mode in ('free','legacy','malformed'):
+                        run(browser,origin,locale,width,locale=='en-US',records_only=mode)
+                raise SystemExit(0)
             if args.placements_only:
                 for locale,width in [('zh-CN',390),('en-US',320)]:
                     for code in ('isles','tide','courtyard'):
