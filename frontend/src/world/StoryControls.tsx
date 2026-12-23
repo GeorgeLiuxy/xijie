@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {EncounterControls,EncounterReview} from './encounter-review'
 import {isZh,useI18n} from '../i18n'
 import {AiTextPermission,TextStoragePermission,WorldActionPermission,StoryBranchesPermission,OfflineLifePermission} from '../auth/AiTextPermission'
+import {useFeatureRequest} from '../auth/FeatureConsent'
 import {storyClient,StoryError,type StoryBranch,type StoryContext,type OfflineLife,type StoryEvent} from '../serviceStoryControls'
 
 export function StoryControls({context,name,onOpen}:{context:StoryContext;name:string;onOpen:(branch?:StoryBranch)=>void}){
@@ -12,13 +13,22 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
   return()=>controller.abort()
  },[context.accountId,context.sessionId,context.personId,revision])
  useEffect(()=>{setNotice('');setTitle('');setPermissionsOpen(false)},[context.accountId,context.sessionId,context.personId])
+ const requestFeature=useFeatureRequest(context.personId)
  async function act(run:(api:ReturnType<typeof storyClient>)=>Promise<void>,branch=false){
   if(busy||!client.current)return
   const current=life.current;setBusy(true);setNotice('')
-  try{await run(client.current)}catch(error){
+  const api=client.current
+  try{
+   // A pause and a receipt retry must remain possible after a withdrawal.
+   if(!api.pending&&(branch||offline?.enabled===false)){
+    if(!await requestFeature(branch?'storyBranch':'offlineLife'))return
+    if(current?.signal.aborted||client.current!==api||api.pending)return
+   }
+   await run(api)
+  }catch(error){
    if(current?.signal.aborted)return
    if(error instanceof StoryError&&error.status===412){setRevision(v=>v+1);setNotice(zh?'设置刚刚有变化，正在更新。请查看后再试一次。':'The settings changed. They are being refreshed; review them and try again.')}
-   else if(error instanceof StoryError&&['STORAGE_PERMISSION_REQUIRED','AI_PERMISSION_REQUIRED','STORY_BRANCH_PERMISSION_REQUIRED','OFFLINE_LIFE_PERMISSION_REQUIRED','WORLD_ACTION_PERMISSION_REQUIRED'].includes(error.code))setNotice(zh?'请在「我 → 隐私与 AI 说明」核对这项功能的授权。填写的内容已保留。':'Check this feature in Me → Privacy & AI. Your entries are kept.')
+   else if(error instanceof StoryError&&['STORAGE_PERMISSION_REQUIRED','AI_PERMISSION_REQUIRED','STORY_BRANCH_PERMISSION_REQUIRED','OFFLINE_LIFE_PERMISSION_REQUIRED','WORLD_ACTION_PERMISSION_REQUIRED'].includes(error.code))setNotice(zh?'授权刚有变化，填写的内容已保留。请再试一次。':'Permissions changed. Your entries are kept. Please try again.')
    else if(error instanceof StoryError&&error.code==='MODEL_EXECUTION_UNAVAILABLE'&&branch)setNotice(zh?'暂时无法另开故事线，名称已保留。已有的故事线仍可回看。':'New storylines are unavailable. Your title is still here. You can read existing storylines.')
    else if(error instanceof StoryError&&error.code==='MODEL_EXECUTION_UNAVAILABLE')setNotice(zh?'独立生活暂时无法开启，原来的设置没有改变。请稍后再试。':'Daily life is unavailable right now. Your settings are unchanged. Please try again later.')
    else if(error instanceof StoryError&&error.status===400)setNotice(zh?'请检查故事线名称和所选设置，再试一次。':'Check the storyline name and selected settings, then try again.')

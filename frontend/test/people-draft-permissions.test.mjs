@@ -416,3 +416,29 @@ test('closing the photo statement aborts its continuation and keeps the selected
   assert.equal(h.calls.length, before); assert.equal(api.photoPermission, undefined); assert.equal(api.busy, false); assert.equal(api.fields.story, '保留的原始故事'); assert.deepEqual(Array.from(api.photos), originalPhotos)
   assert.equal(h.calls.filter(call => call.method === 'POST').length, 1); h.unmount()
 })
+
+test('a first save with photos explains text and the chosen photos once, before saving either', async () => {
+  let allowed=false, uploads=0
+  const mediaId=randomUUID()
+  const h=await harness(async (path,init)=>{
+    if(path==='/v1/accounts/me/consents')return json([], {...consent(allowed),personPhotoStorage:{allowed,authorizationVersion:allowed?1:0}})
+    if(path.startsWith('/v1/policies/current'))return json(policies)
+    if(path==='/v1/person-drafts')return json(savedDraft(JSON.parse(init.body)))
+    if(path.startsWith('/v1/person-drafts/')&&init.method==='PATCH')return json({...savedDraft({displayName:'TA',story:'保留的原始故事'}),id:path.split('/').pop(),version:2,media:[{id:mediaId}],mediaIds:[mediaId]})
+    throw Error(path)
+  },{client:{upload:async()=>{uploads++;return[mediaId]}}})
+  let api=fill(h)
+  await api.addPhotos([{}]);api=h.render();await api.saveDraft();api=h.render()
+  const view=statement(h,api)
+  assert.equal(view.props.scope,'personPhotos')
+  assert.equal(uploads,0)
+  assert.equal(h.calls.filter(c=>c.method!=='GET').length,0)
+  allowed=true
+  await view.props.onAgreed();api=h.render()
+  assert.equal(api.photoPermission,undefined)
+  assert.equal(api.permission,null)
+  assert.equal(api.photos[0].id,mediaId)
+  assert.equal(uploads,1)
+  assert.equal(h.calls.filter(c=>c.method==='POST').length,1)
+  h.unmount()
+})

@@ -19,11 +19,41 @@ export const consentPurposes = [
   { purpose: 'person_voice_calls', authority: 'voiceCalls', pending: 'voice-calls' },
   { purpose: 'production_model_execution', authority: 'productionModelExecution', pending: 'production-model' },
 ] as const
-// Speech is available through its own permission control, outside the unified agreement.
+// Speech is independent of chat and never part of an older bundled agreement.
 export type ProcessingPurpose = (typeof consentPurposes)[number]['purpose'] | 'private_chat_reply_speech'
 export type Purpose = 'privacy_notice' | ProcessingPurpose
+export const permissionOptions = [...consentPurposes,
+  { purpose: 'private_chat_reply_speech', authority: 'chatReplySpeech', pending: 'chat-reply-speech' }] as const
+
+// A feature can request only its listed dependencies. Resolving an intent
+// never opts an account into another feature, a purchase, or an OS permission.
+export const featureUses = {
+  letter: ['private_letter_storage'],
+  letterAccess: ['private_letter_storage'],
+  letterReply: ['private_story_storage', 'private_letter_storage', 'person_letter_replies', 'production_model_execution'],
+  gift: ['virtual_gift_storage'],
+  giftPhoto: ['virtual_gift_storage', 'gift_delivery_photo_storage'],
+  giftReturn: ['virtual_gift_storage', 'person_gift_returns', 'production_model_execution'],
+  characterVoice: ['private_story_storage', 'private_person_voice_storage'],
+  profilePhoto: ['private_story_storage', 'private_person_photo_storage'],
+  chatPhoto: ['private_story_storage', 'private_chat_photo_storage', 'person_chat_image_replies', 'production_model_execution'],
+  chatCamera: ['private_story_storage', 'private_chat_photo_storage', 'person_chat_image_replies', 'production_model_execution'],
+  speech: ['private_story_storage', 'private_chat_reply_speech', 'production_model_execution'],
+  voiceCall: ['private_story_storage', 'person_voice_calls', 'production_model_execution'],
+  gather: ['private_story_storage', 'person_gather_replies', 'production_model_execution'],
+  memories: ['private_story_storage', 'ai_text_processing', 'production_model_execution'],
+  worldAction: ['private_story_storage', 'ai_text_processing', 'person_world_actions', 'production_model_execution'],
+  storyBranch: ['private_story_storage', 'ai_text_processing', 'person_story_branches', 'production_model_execution'],
+  offlineLife: ['private_story_storage', 'ai_text_processing', 'person_world_actions', 'person_offline_life', 'production_model_execution'],
+} as const satisfies Record<string, readonly ProcessingPurpose[]>
+export type FeatureUse = keyof typeof featureUses
+export const featureAvailability = {
+  letterReply: 'letterReplyModelAvailable', chatPhoto: 'photoReplyModelAvailable', chatCamera: 'photoReplyModelAvailable', voiceCall: 'voiceCallModelAvailable',
+  gather: 'gatherReplyModelAvailable', worldAction: 'worldActionModelAvailable', storyBranch: 'storyBranchModelAvailable',
+  offlineLife: 'offlineLifeModelAvailable', memories: 'memorySuggestionModelAvailable', speech: 'speechModelAvailable',
+  giftReturn: 'giftReturnModelAvailable',
+} as Partial<Record<FeatureUse, string>>
 export const permissionIntentKey = (sessionId: string, purpose: ProcessingPurpose) => {
-  const pending = purpose === 'private_chat_reply_speech'
-    ? 'chat-reply-speech' : consentPurposes.find(item => item.purpose === purpose)!.pending
+  const pending = permissionOptions.find(item => item.purpose === purpose)!.pending
   return 'xijie.' + pending + '-permission.intent.' + sessionId
 }

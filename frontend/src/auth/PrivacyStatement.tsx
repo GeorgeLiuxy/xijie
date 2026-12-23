@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { ConsentError, consentBundle, type ConsentScope, type ConsentSnapshot } from './consentBundle'
 
-type PermissionProps = { scope?: ConsentScope; sessionId: string; onUnauthorized: () => void; onChanged?: () => void; onAgreed?: () => void | Promise<void>; onOpenSettings?: () => void; onTextOnly?: () => void }
+type PermissionProps = {
+  scope?: ConsentScope; sessionId: string; onUnauthorized: () => void; onChanged?: () => void
+  onAgreed?: () => void | Promise<void>; onOpenSettings?: () => void; onTextOnly?: () => void
+  explanation?: (snapshot?: ConsentSnapshot) => React.ReactNode
+  actionLabel?: string; continuedLabel?: string
+}
 type Client = ReturnType<typeof consentBundle>
 type Lifetime = {
   controller: AbortController
@@ -36,7 +41,8 @@ export const documentTitles: Record<string, [string, string]> = {
 }
 
 /** The full statement is read-only. Only a specific flow can request permissions. */
-export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onChanged, onAgreed, onOpenSettings, onTextOnly }: PermissionProps) {
+export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onChanged, onAgreed, onOpenSettings, onTextOnly,
+  explanation, actionLabel, continuedLabel }: PermissionProps) {
   const { lang } = useI18n(), zh = isZh(lang), locale = zh ? 'zh-CN' : 'en'
   const [snapshot, setSnapshot] = useState<ConsentSnapshot>()
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false)
@@ -56,10 +62,15 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
       const value = await life.client.load()
       if (!current(life) || life.writing || revision !== life.read) return
       setSnapshot(value); setReadFailed(false); setPending(life.client.hasPending); setSettingsNeeded(false)
-      if (!quiet) setMessage('')
+      if (explanation || !quiet) setMessage('')
     } catch (error) {
       if (!current(life) || life.writing || revision !== life.read) return
       setReadFailed(true); setPending(life.client.hasPending)
+      if (error instanceof ConsentError && error.code === 'FEATURE_UNAVAILABLE') {
+        setSnapshot(undefined)
+        setMessage(zh ? '这项 AI 功能暂未开放。可以先返回，稍后再试。' : 'This AI feature is unavailable. You can go back and try later.')
+        return
+      }
       if (scope === 'postPhotos' && error instanceof ConsentError && error.code === 'POST_STORAGE_REQUIRED') {
         setMessage(zh ? '动态文字保存授权已变更。请在「我 → 隐私与 AI 说明」查看「人物、对话与珍藏」。' : 'Your text storage permission changed. Review Characters, conversations and treasures in Me → Privacy & AI.')
         return
@@ -99,7 +110,7 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
   async function agree(storageOnly = false) {
     const life = lifetime.current
     if (scope === 'all' || !life || !current(life) || life.writing || loading) return
-    if (readFailed && !life.client.hasPending) { await read(life); return }
+    if (readFailed && (!life.client.hasPending || !snapshot)) { await read(life); return }
     if (!life.client.hasPending && (!snapshot || snapshot.complete && !callbacks.current.onAgreed)) return
     life.writing = true; life.read++; setBusy(true); setMessage('')
     try {
@@ -130,11 +141,18 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
         setMessage(zh ? '上次配图授权变更还未确认，可在「我 → 隐私与 AI 说明 → 私人动态照片」核对，或先只发文字。' : 'A photo permission change is pending. Review Private post photos in Me → Privacy & AI, or post text only.')
         return
       }
-      const pendingElsewhere = scope === 'directChat' && error instanceof ConsentError && error.code === 'DIRECT_CHAT_PENDING_PERMISSION'
+      if (error instanceof ConsentError && error.code === 'FEATURE_UNAVAILABLE') {
+        setSnapshot(undefined)
+        setReadFailed(true)
+        setMessage(zh ? '这项 AI 功能暂未开放，可以先返回。' : 'This AI feature is unavailable. You can go back.')
+        return
+      }
+      const pendingElsewhere = error instanceof ConsentError && (error.code === 'FEATURE_PENDING_PERMISSION'
+        || scope === 'directChat' && error.code === 'DIRECT_CHAT_PENDING_PERMISSION')
       setSettingsNeeded(pendingElsewhere)
       setMessage(pendingElsewhere ? zh ? '还有一次授权变更待确认，请先到「我 → 隐私与 AI 说明」核对。' : 'Another permission change is pending. Review it in Me under Privacy & AI.'
         : remains
-        ? zh ? '同意结果尚未全部确认，请点击「继续确认」。' : 'The full agreement is not yet confirmed. Select Continue confirmation.'
+        ? zh ? '部分选择还没确认。可以重试，或稍后再继续。' : 'Some choices are unconfirmed. Try again now or come back later.'
         : error instanceof ConsentError && (error.status === 409 || error.status === 412)
           ? zh ? '说明或你的选择刚有变化，请重试查看，再选择是否同意。' : 'The statement or permissions changed. Reload, review and agree again.'
           : zh ? '这次同意还没能完成，请重试后继续。' : 'This agreement is not complete. Reload the status to continue.')
@@ -150,7 +168,7 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
   // Keep the action outside the long reading area, without a forced scroll-to-end step.
   const welcome = scope === 'onboarding'
   const offerChat = welcome && snapshot?.directChatModelAvailable === true
-  const sectionLabel = scope === 'all' || welcome
+  const sectionLabel = scope === 'all' || welcome || explanation
     ? (zh ? '隐私与 AI 使用声明' : 'Privacy and AI statement')
     : scope === 'directChat' ? (zh ? '私聊文字使用说明' : 'Text chat privacy notice') : (zh ? '资料保存说明' : 'Data storage notice')
   const complete = snapshot?.complete === true && !pending && !readFailed
@@ -164,16 +182,22 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
   return <section className="me-privacy-statement" data-compact={scope !== 'all' || undefined} aria-label={sectionLabel} aria-busy={busy || loading}>
     {scope === 'all' && <p className="me-privacy-intro">{zh ? '请阅读以下说明，了解你的资料会怎样使用。' : 'Read how your information is used below.'}</p>}
     <article className="me-privacy-document" role="region" aria-label={sectionLabel} tabIndex={0}>
-      {welcome ? <>
+      {explanation ? explanation(snapshot) : welcome ? <>
         <p>{zh ? '西界会在你的账号中保存人物资料、对话、珍藏和私人动态的文字。' : 'Your account saves text from profiles, chats, treasures and private posts.'}</p>
         {snapshot?.directChatModelAvailable === false && !readFailed && !busy && !complete &&
           <p>{zh ? '现在可以先写下人物的故事。保存文字不会开启 AI 回复。' : 'You can start with your character’s story. Saving text won’t turn on AI replies.'}</p>}
         {offerChat && <p>{zh ? '开启 AI 回复后，OpenAI 会使用当前人物的文字资料和本次授权期间你们的私聊文字生成回复。此选择适用于这个账号下的所有人物。' : 'For AI replies, OpenAI uses each character’s profile text and your private chats with them while enabled.'}</p>}
         <p>{zh ? '随时可在「我 → 隐私与 AI 说明」里调整或撤回。' : 'Change or withdraw in Me → Privacy & AI.'}</p>
       </> : scope === 'directChat' ? <>
-        <h3>{zh ? '让 TA 回复你的文字消息' : 'Let this character reply to your message'}</h3>
-        <p>{zh ? '这项选择适用于本账号的人物文字私聊。在仅授权私聊时，OpenAI 使用当前人物的文字资料，以及这次授权期间你和 TA 的私聊文字来生成回复。你可以在「我 → 隐私与 AI 说明」撤回。' : 'This choice applies to private character text chats on this account. With chat-only permission, OpenAI uses the current character’s written profile and your private text conversation with them from this permission period to generate replies. You can withdraw permission in Me under Privacy & AI.'}</p>
-        <p>{zh ? '确认后返回原文，由你决定何时发送。' : 'After confirming, review your message and choose when to send it.'}</p>
+        <p>{snapshot?.fullTextAllowed
+          ? zh ? '你已允许 AI 对话与记忆。OpenAI 会使用获准的人物资料、对话和记忆来回复。已有授权范围不变。'
+            : 'AI conversations and memory are already enabled. OpenAI uses permitted profiles, chats and memories to reply. Your existing choices stay in place.'
+          : zh ? '此选择只开启本账号的文字私聊。OpenAI 会用当前人物的文字资料和授权期间你们的私聊文字来回复。'
+            : 'For private text chats on this account, OpenAI uses each character’s profile and your chats with them while enabled to reply.'}</p>
+        <p>{zh ? '可随时在「我 → 隐私与 AI 说明」撤回。' : 'Withdraw anytime in Me → Privacy & AI.'}</p>
+        <p>{actionLabel
+          ? zh ? '同意后只发送你刚写的这条消息。现在返回，原文还在。' : 'Only the message you just wrote will be sent. Go back to keep editing.'
+          : zh ? '确认后返回原文，由你决定何时发送。' : 'After confirming, review your message and choose when to send it.'}</p>
       </> : scope === 'postPhotos' ? <>
         <p>{zh ? '你为私人动态选择的照片会保存到当前账号。系统会在后台进行安全审核，获授权的审核人员可按需查看。' : 'Private post photos are saved to your account. Safety checks run in the background. Authorized reviewers may view photos when needed.'}</p>
         <p>{zh ? '此设置也适用于以后的私人动态配图，不会开启 AI 看图。可随时在「我 → 隐私与 AI 说明」撤回。' : 'This includes future private post photos and does not enable AI image replies. Withdraw anytime in Me → Privacy & AI.'}</p>
@@ -183,7 +207,8 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
       </> : scope !== 'all' ? <>
         <h3>{scope === 'story' ? (zh ? '保存你写下的人物资料' : 'Save the character details you write') : (zh ? '保存人物资料和选中的照片' : 'Save character details and selected photos')}</h3>
         <p>{zh ? '人物资料、对话、珍藏和私人动态的文字会保存在你的账号中。' : 'Text in profiles, conversations, treasures and private posts is saved to your account.'}</p>
-        {scope === 'personPhotos' && <p>{zh ? '你选中的人物照片也会保存，并接受安全审核。' : 'Selected character photos will also be stored and checked for safety.'}</p>}
+        <p>{zh ? '保存资料不会开启 AI 回复。你可以在「我 → 隐私与 AI 说明」撤回。' : 'Saving doesn’t enable AI replies. Withdraw in Me → Privacy & AI.'}</p>
+        {scope === 'personPhotos' && <p>{zh ? '选中的人物照片会私密保存并接受安全审核，获授权的审核人员可按需查看。不会发给生成回复的 AI。' : 'Selected photos are saved privately and checked for safety. Authorized reviewers may view them as needed. The AI that writes replies won’t receive them.'}</p>}
       </> : <>
       <h3>{zh ? '西界隐私与 AI 使用声明' : 'Elynear privacy and AI statement'}</h3>
       <p>{zh ? '以下说明介绍各项功能怎样使用资料。阅读本页不会更改你的选择。你可以在「管理授权」里逐项调整。' : 'Reading this statement does not change your choices. Adjust individual uses in Manage permissions.'}</p>
@@ -205,6 +230,9 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
       <h4>{zh ? '八、你可以调整、取回和删除' : '8. Changing your choices, keeping a copy and deleting'}</h4>
       <p>{zh ? '你可在「管理授权」里调整或撤回某项同意，停止相应的新处理。撤回某些保存同意后，对应内容也会暂停显示；这不等于删除，仍可导出资料或注销账号。已经下载到设备或显示给他人的副本无法远程收回。重新同意不会自动重做之前已停止的操作。' : 'You can change or withdraw a choice in Manage permissions to stop new processing for that use. Withdrawing some storage choices also pauses the display of that content. This is not deletion: you can still export your information or delete the account. Copies already downloaded to a device or shown to others cannot be recalled remotely. Agreeing again does not automatically restart operations that were stopped earlier.'}</p>
       </>}
+      {snapshot && scope !== 'all' && !snapshot.noticeAcknowledged && <p>
+        {zh ? '同意时也会确认下方的《隐私说明》。' : 'By agreeing, you also acknowledge the Privacy notice below.'}
+      </p>}
       {snapshot ? <details className="me-privacy-detailed-terms">
         <summary className="min-h-11 py-3 cursor-pointer text-sky-deep underline underline-offset-4">{zh ? '查看详细条款' : 'Read the detailed terms'}</summary>
         {snapshot.documents.map((item, index) => <section className="me-privacy-document-part" key={item.purpose}>
@@ -215,7 +243,10 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
     </article>
     {scope === 'all' ? readFailed && <button type="button" className="min-h-11 text-sky-deep" onClick={() => { if (lifetime.current) void read(lifetime.current) }}>{zh ? '重新读取条款' : 'Reload terms'}</button> : <div className="me-privacy-action">
       <button type="button" className={`me-primary ${complete && !onAgreed ? 'me-privacy-agreed' : 'btn-dark'}`} disabled={busy || loading || complete && !onAgreed || !snapshot && !readFailed && !pending} onClick={() => void agree()}>
-        {busy ? zh ? '正在确认…' : 'Confirming…' : loading ? zh ? '正在打开…' : 'Loading…' : pending ? zh ? '继续确认' : 'Continue confirmation' : readFailed ? zh ? '重试' : 'Reload' : scope === 'postPhotos' ? complete ? zh ? '继续发表' : 'Continue posting' : zh ? '允许保存配图并发表' : 'Allow photos and post' : complete ? onAgreed ? zh ? '继续' : 'Continue' : zh ? '已同意' : 'Agreed'
+        {busy ? zh ? '正在确认…' : 'Confirming…' : loading ? zh ? '正在打开…' : 'Loading…' : readFailed && !snapshot ? zh ? '重新检查' : 'Check again'
+          : pending ? actionLabel ?? (zh ? '继续确认' : 'Continue confirmation') : readFailed ? zh ? '重试' : 'Reload'
+          : actionLabel ? complete ? continuedLabel ?? (zh ? '继续' : 'Continue') : actionLabel
+          : scope === 'postPhotos' ? complete ? zh ? '继续发表' : 'Continue posting' : zh ? '允许保存配图并发表' : 'Allow photos and post' : complete ? onAgreed ? zh ? '继续' : 'Continue' : zh ? '已同意' : 'Agreed'
           : offerChat ? zh ? '同意保存文字并开启 AI 回复' : 'Save text and enable AI replies'
           : welcome ? zh ? '同意保存文字' : 'Allow text storage' : zh ? '同意并继续' : 'Agree and continue'}
       </button>

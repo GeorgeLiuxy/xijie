@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from './i18n'
+import { useFeatureRequest } from './auth/FeatureConsent'
 import { ChatReplySpeechPermission } from './auth/AiTextPermission'
 import { isChatRecording, registerOriginalVoice, releaseOriginalVoice } from './mobile/audioFocus'
 import { stopReading } from './mobile/offlineModels'
@@ -38,6 +39,7 @@ export function ChatReplySpeech(props: Props) {
 }
 
 function SpeechControl({ conversationId, messageId, messageVersion, sessionId, onUnauthorized }: Props) {
+  const requestFeature = useFeatureRequest(messageId)
   const zh = isZh(useI18n().lang)
   const [busy, setBusy] = useState(false)
   const [permissionRequired, setPermissionRequired] = useState(false)
@@ -183,7 +185,7 @@ function SpeechControl({ conversationId, messageId, messageVersion, sessionId, o
         onPause={event => { if (event.currentTarget.paused) releaseOriginalVoice(pause) }}
         onEnded={event => { if (event.currentTarget.ended) releaseOriginalVoice(pause) }}
         aria-label={zh ? 'AI 合成朗读播放器' : 'AI speech player'}/>
-    </> : <button type="button" disabled={busy} onClick={() => void generate()} className="min-h-11 px-1 text-left text-sky-deep disabled:text-ink-soft">
+    </> : <button type="button" disabled={busy} onClick={async () => { if (await requestFeature('speech')) await generate() }} className="min-h-11 px-1 text-left text-sky-deep disabled:text-ink-soft">
       {busy ? (zh ? '正在准备语音…' : 'Preparing speech…') : (zh ? '听 AI 朗读' : 'Listen to AI speech')}
     </button>}
     {notice && <p role="status">{notice}</p>}

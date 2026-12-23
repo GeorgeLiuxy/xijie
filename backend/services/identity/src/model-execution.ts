@@ -40,7 +40,7 @@ export function directChatModelAvailable(accountId: string) {
  try { return executionPolicy(accountId,'text_reply') !== null }
  catch { return false }
 }
-export function conversationModelAvailability(accountId:string,chatOnly:boolean) {
+export function conversationModelAvailability(accountId:string,chatOnly:boolean,includeFeatureChoices=false) {
  if (!managed() && process.env.MODEL_ALLOWED_PURPOSES === undefined && process.env.NODE_ENV !== 'production') {
   return chatOnly ? {directChatModelAvailable:directChatModelAvailable(accountId)} : {}
  }
@@ -59,12 +59,18 @@ export function conversationModelAvailability(accountId:string,chatOnly:boolean)
    gatherReplyModelAvailable:available('gather_reply'),
    storyBranchModelAvailable:available('story_branch'),
    photoReplyModelAvailable:available('photo_reply'),
+   ...(includeFeatureChoices ? {
+    speechModelAvailable:available('speech_reply'),
+    memorySuggestionModelAvailable:available('memory_suggest'),
+    giftReturnModelAvailable:available('gift_return'),
+   } : {}),
    ...(policy && directChatModelAvailable ? {directChatModelActivatedAt:policy.activatedAt} : {}),
   }
  } catch { return {
   directChatModelAvailable:false,worldActionModelAvailable:false,voiceCallModelAvailable:false,
   letterReplyModelAvailable:false,offlineLifeModelAvailable:false,gatherReplyModelAvailable:false,
   storyBranchModelAvailable:false,photoReplyModelAvailable:false,
+  ...(includeFeatureChoices ? {speechModelAvailable:false,memorySuggestionModelAvailable:false,giftReturnModelAvailable:false} : {}),
  } }
 }
 function modelPurposeAllowed(purpose: string) {

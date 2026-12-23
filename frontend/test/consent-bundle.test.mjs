@@ -18,7 +18,7 @@ const storage = () => {
   return { map, getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) }
 }
 
-async function harness(store = storage()) {
+async function harness(store = storage(), includeSpeech = false) {
   const calls = [], events = [], changed = [], unauthorized = []
   let fetcher
   const sandbox = vm.createContext({
@@ -28,7 +28,7 @@ async function harness(store = storage()) {
   const modules = Object.fromEntries(Object.entries(source).map(([name, code]) => [name, new vm.SourceTextModule(code, { context: sandbox })]))
   await modules.consentBundle.link(name => { assert.equal(name, './consentPurposes'); return modules.consentPurposes })
   await modules.consentBundle.evaluate()
-  const definitions = copy(modules.consentPurposes.namespace.consentPurposes)
+  const definitions = copy(includeSpeech ? modules.consentPurposes.namespace.permissionOptions : modules.consentPurposes.namespace.consentPurposes)
   const purposes = ['privacy_notice', ...definitions.map(item => item.purpose)]
   const policies = new Map(purposes.map(kind => [kind, { id: randomUUID(), kind, version: 1, ...(kind === 'ai_text_processing' ? { privateFeedProcessingEnabled: true } : {}) }]))
   const accounts = new Map(), receipts = new Map(), writes = []
@@ -105,6 +105,7 @@ async function harness(store = storage()) {
   const seedAll = (id = sessionId) => purposes.forEach(purpose => seed(purpose, id))
   return {
     client, sessionId, purposes, definitions, policies, store, calls, writes, changed, unauthorized, events, seed, seedAll, record,
+    scopes: Object.keys(modules.consentPurposes.namespace.featureUses),
     pendingKey: id => 'xijie.consent-bundle.intent.' + id,
     legacyKey: (id, purpose) => modules.consentPurposes.namespace.permissionIntentKey(id, purpose),
     set afterPost(value) { afterPost = value }, set beforeFetch(value) { beforeFetch = value },
@@ -584,4 +585,106 @@ test('post photos never renew a changed privacy notice or override a pending wit
   h.policies.get('privacy_notice').version++
   await assert.rejects(api.load(), error => error.code === 'POST_STORAGE_REQUIRED')
   assert.equal(h.writes.length, 0)
+})
+
+const story = 'private_story_storage', text = 'ai_text_processing', production = 'production_model_execution'
+const featureCases = {
+  letter: ['private_letter_storage'], letterAccess: ['private_letter_storage'],
+  letterReply: [story, 'private_letter_storage', 'person_letter_replies', production],
+  gift: ['virtual_gift_storage'], giftPhoto: ['virtual_gift_storage', 'gift_delivery_photo_storage'],
+  giftReturn: ['virtual_gift_storage', 'person_gift_returns', production],
+  characterVoice: [story, 'private_person_voice_storage'], profilePhoto: [story, 'private_person_photo_storage'],
+  chatPhoto: [story, 'private_chat_photo_storage', 'person_chat_image_replies', production],
+  chatCamera: [story, 'private_chat_photo_storage', 'person_chat_image_replies', production],
+  speech: [story, 'private_chat_reply_speech', production], voiceCall: [story, 'person_voice_calls', production],
+  gather: [story, 'person_gather_replies', production], memories: [story, text, production],
+  worldAction: [story, text, 'person_world_actions', production],
+  storyBranch: [story, text, 'person_story_branches', production],
+  offlineLife: [story, text, 'person_world_actions', 'person_offline_life', production],
+}
+
+test('every task requests only its own policies and gets explicit per-purpose receipts once', async t => {
+  const expected = Object.keys(featureCases).sort()
+  assert.deepEqual((await harness()).scopes.sort(), expected)
+  for (const [scope, uses] of Object.entries(featureCases)) await t.test(scope, async () => {
+    for (const productionRequired of [true, false]) {
+      const h = await harness(undefined, true)
+      h.metaTransform = value => ({...value, requiresProductionModelConsent: productionRequired})
+      const { api } = h.client(undefined, undefined, scope)
+      assert.equal(await api.alreadyAllowed(), false)
+      const shown = await api.load()
+      const needed = ['privacy_notice', ...uses.filter(use => use !== production || productionRequired)]
+      assert.deepEqual(Array.from(shown.documents, d => d.purpose).sort(), needed.slice().sort())
+      assert.equal(h.writes.length, 0)
+      await assert.rejects(api.grant(copy(shown)), {code:'CONSENT_CHANGED'})
+      assert.equal(h.writes.length, 0)
+      assert.equal((await api.grant(shown)).complete, true)
+      assert.deepEqual(h.writes.map(item => item.body.purpose).sort(), needed.slice().sort())
+      assert.equal(new Set(h.writes.map(item => item.key)).size, needed.length)
+      const next = h.client(undefined, undefined, scope).api
+      const before = h.calls.length
+      assert.equal(await next.alreadyAllowed(), true)
+      assert.deepEqual(h.calls.slice(before).map(item => item.path), ['/v1/accounts/me/consents?limit=1'])
+      assert.equal(h.writes.length, needed.length)
+    }
+  })
+})
+
+test('a letter reply upgrades only missing choices and never enables chat or other AI features', async () => {
+  const h = await harness()
+  h.seed('privacy_notice'); h.seed(story)
+  const store = h.client(undefined, undefined, 'letter').api
+  await store.grant(await store.load())
+  assert.equal(await h.client(undefined, undefined, 'letterAccess').api.alreadyAllowed(),true)
+  h.metaTransform = value => ({...value, requiresProductionModelConsent:true, letterReplyModelAvailable:true})
+  const reply = h.client(undefined, undefined, 'letterReply').api
+  assert.equal(await reply.alreadyAllowed(),false)
+  await reply.grant(await reply.load())
+  assert.deepEqual(h.writes.map(w => w.body.purpose),['private_letter_storage','person_letter_replies',production])
+  assert.equal(await h.client(undefined, undefined, 'gather').api.alreadyAllowed(),false)
+  assert.equal(await h.client(undefined, undefined, 'voiceCall').api.alreadyAllowed(),false)
+})
+
+test('unavailable, indeterminate, stale, cross-account and changed permissions cannot submit a new task', async () => {
+  for (const scenario of ['unavailable','missing flag','new purposes','version','session','policy','revoking']) {
+    const h=await harness(), purpose='private_letter_storage'
+    h.seed('privacy_notice');h.seed(story);h.seed(purpose)
+    let productionRequired=false, available=true
+    h.metaTransform = value => ({...value,requiresProductionModelConsent:productionRequired,letterReplyModelAvailable:available})
+    const {api}=h.client(undefined,undefined,'letterReply')
+    const shown=await api.load()
+    if(scenario==='unavailable')available=false
+    if(scenario==='missing flag')productionRequired=undefined
+    if(scenario==='new purposes')productionRequired=true
+    if(scenario==='version')h.seed(story)
+    if(scenario==='session')h.switchSession(randomUUID())
+    if(scenario==='policy')h.policies.get(purpose).version++
+    if(scenario==='revoking'){
+      const body={purpose,policyId:h.policies.get(purpose).id,version:1,decision:'revoke',expectedAuthorizationVersion:1}
+      h.store.setItem(h.legacyKey(h.sessionId,purpose),JSON.stringify({decision:'revoke',steps:[{key:randomUUID(),body}]}))
+      assert.equal(await h.client(undefined,undefined,'letter').api.alreadyAllowed(),false)
+    }
+    await assert.rejects(api.grant(shown), error=>['FEATURE_UNAVAILABLE','INVALID_RESPONSE','CONSENT_CHANGED','UNAUTHENTICATED','FEATURE_PENDING_PERMISSION'].includes(error.code))
+    assert.equal(h.writes.length,0,scenario)
+  }
+})
+
+test('an interrupted AI letter grant reuses its receipt key without resending an unrelated consent',async()=>{
+  const h=await harness()
+  h.seed('privacy_notice');h.seed(story)
+  h.metaTransform=value=>({...value,requiresProductionModelConsent:true})
+  const first=h.client(undefined,undefined,'letterReply').api
+  let lost=false
+  h.afterPost=call=>{if(!lost&&call.body.purpose==='person_letter_replies'){lost=true;throw new TypeError('offline')}}
+  await assert.rejects(first.grant(await first.load()),/offline/)
+  assert.equal(first.hasPending,true)
+  assert.equal(h.changed.length,0)
+  const next=h.client(undefined,undefined,'letterReply').api
+  assert.equal(await next.alreadyAllowed(),false)
+  assert.equal((await next.retry()).complete,true)
+  assert.deepEqual(h.writes.map(w=>w.body.purpose),['private_letter_storage','person_letter_replies',production])
+  const attempts=h.calls.filter(c=>c.body?.purpose==='person_letter_replies')
+  assert.equal(attempts.length,2)
+  assert.equal(attempts[0].key,attempts[1].key)
+  assert.equal(h.changed.length,1)
 })

@@ -114,7 +114,7 @@ test('wallet loading and failure are not presented as an empty bag or zero usage
   const h = hooks(), service = { status: 'loading', ledger: [] }, state = empty()
   const code = await functions('../src/gifts/AssetWallet.tsx', ['AssetWallet'])
   const render = vm.runInNewContext(code + '\nAssetWallet', { React: { createElement: element }, ...h, useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true,
-    useGiftState: () => state, useGiftService: () => service, giftLedgerUsage: () => [], AccountPage: 'AccountPage', GiftIcon: 'GiftIcon', giftServiceMessage: () => '暂时加载不出来，请重试。', getGift() {} })
+    useGiftState: () => state, useGiftService: () => service, giftLedgerUsage: () => [], AccountPage: 'AccountPage', GiftIcon: 'GiftIcon', GiftRecordAction: 'GiftRecordAction', giftServiceMessage: () => '暂时加载不出来，请重试。', getGift() {} })
   const tree = () => { h.reset(); return render({ owner: 'current', onClose() {} }) }
   let view = tree(); assert(text(view).includes('—')); assert.equal(nodes(view).filter(node => node.props?.className === 'asset-empty').length, 0)
   service.status = 'error'; view = tree(); assert(text(view).includes('—')); assert.equal(nodes(view).filter(node => node.props?.className === 'asset-empty').length, 0)
@@ -158,7 +158,7 @@ test('notice inbox only reports no notices after both notification sources have 
   const h = hooks(), service = { notificationsStatus: 'ready', notifications: [] }, reminders = { snapshot: { status: 'loading', notices: [] } }
   const code = await functions('../src/gifts/SystemInbox.tsx', ['SystemInbox'])
   const render = vm.runInNewContext(code + '\nSystemInbox', { React: { createElement: element }, ...h, useId: () => 'detail', useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true,
-    useGiftState: empty, useGiftService: () => service, AccountPage: 'AccountPage', Bell: 'Bell', CaretDown: 'CaretDown', Ticket: 'Ticket', giftServiceMessage: () => '暂时无法读取通知' })
+    useGiftState: empty, useGiftService: () => service, AccountPage: 'AccountPage', Bell: 'Bell', CaretDown: 'CaretDown', Ticket: 'Ticket', GiftRecordAction: 'GiftRecordAction', giftServiceMessage: () => '暂时无法读取通知' })
   const tree = () => { h.reset(); return render({ owner: 'current', reminders, onClose() {}, onAssets() {} }) }
   assert(!text(tree()).includes('还没有系统通知'))
   reminders.snapshot.status = 'error'; assert(text(tree()).includes('纪念日提醒暂时无法读取')); assert(!text(tree()).includes('还没有系统通知'))

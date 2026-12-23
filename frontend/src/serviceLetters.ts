@@ -172,7 +172,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   }
   const service: LetterService = {
     get snapshot() { return snapshot },
-    draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(snapshot.replyAvailable !== false && lastSentWantsReply),
+    draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(snapshot.error !== 'LETTER_STORAGE_PERMISSION_REQUIRED' && snapshot.replyAvailable !== false && lastSentWantsReply),
     saveDraft(value) {
       check()
       if (intent || sending || !validDraft(value)) return
@@ -262,13 +262,13 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
 export function letterMessage(error: unknown, zh: boolean, mode: 'send' | 'read' = 'send') {
   const value = error instanceof LetterError ? error.code : typeof error === 'string' ? error : ''
   if (mode === 'read') {
-    if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '请在「我 → 隐私与 AI 说明」查看「书信保存」。' : 'Check Letter storage in Me → Privacy & AI.'
+    if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '可以先写信。保存或查看信件时再确认。' : 'You can write now. Review storage when you save or open letters.'
     if (value === 'NOT_FOUND') return zh ? '这位人物或信匣已无法打开，请返回后重新选择。' : 'This person or letterbox is unavailable. Go back and choose again.'
     return zh ? '信匣暂时没能打开，请稍后再试。' : 'The letterbox could not be opened. Try again shortly.'
   }
   if (value === 'MODEL_EXECUTION_UNAVAILABLE') return zh ? '暂时收不到回信，信还在草稿里。可以稍后再寄，也可以关掉回信，只保存到信匣。' : 'Replies are unavailable. Your draft is here. Try again later or turn off replies to save it to your letterbox.'
-  if (value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请在「我 → 隐私与 AI 说明」查看回信权限。' : 'Your text is kept. Check Letter replies under Me → Privacy & AI.'
-  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '信的内容已保留。请在「我 → 隐私与 AI 说明」查看「书信保存」。' : 'Your text is kept. Check Letter storage under Me → Privacy & AI.'
+  if (value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '原文已保留。再寄出时可确认 AI 回信，也可以只保存信件。' : 'Your draft is here. Review AI replies when you send again, or save the letter only.'
+  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '原文已保留。再保存时可确认书信保存。' : 'Your draft is here. Review storage when you save again.'
   if (value === 'LETTER_MEMORY_SOURCE_CHANGED') return zh ? '这段珍藏已变更或无法打开。信的内容已保留，可以重新选择原文或移除关联后再封存。' : 'This memory has changed or is unavailable. Your letter is kept. Choose the original again or remove the link before sealing.'
   if (value === 'INVALID_ARGUMENT') return zh ? '请检查信的内容（最多一万字）和送达时间，再试一次。' : 'Check the letter text (up to 10,000 characters) and delivery time, then try again.'
   if (value === 'LETTER_HISTORY_TOO_LARGE') return zh ? '信件较多，这次没能全部打开，请稍后重新打开信匣。' : 'There are many letters, and not all could be opened. Reopen the letterbox later.'

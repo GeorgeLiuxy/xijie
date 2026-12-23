@@ -172,6 +172,19 @@ test('AI text permission is explicit, account-scoped, replay-safe and bound to t
     assert.equal(narrow.meta.currentDecisions.ai_text_processing, 'grant')
     assert.equal(typeof narrow.meta.requiresProductionModelConsent, 'boolean')
     assert.equal(typeof narrow.meta.directChatModelAvailable, 'boolean')
+    const previousPurposes = process.env.MODEL_ALLOWED_PURPOSES
+    try {
+      process.env.MODEL_ALLOWED_PURPOSES = 'text_reply'
+      const { meta } = await history(actor)
+      for (const purpose of ['letterReply', 'photoReply', 'voiceCall', 'worldAction', 'gatherReply', 'storyBranch', 'offlineLife',
+        'speech', 'memorySuggestion', 'giftReturn']) {
+        assert.equal(meta[purpose + 'ModelAvailable'], false, purpose)
+      }
+      assert.equal('directChatModelActivatedAt' in meta, false)
+    } finally {
+      if (previousPurposes === undefined) delete process.env.MODEL_ALLOWED_PURPOSES
+      else process.env.MODEL_ALLOWED_PURPOSES = previousPurposes
+    }
     assert.deepEqual((await accountContext(actor)).directTextProcessing, narrow.meta.directTextProcessing)
     assert.deepEqual((await context(actor)).aiTextProcessing, narrow.meta.aiTextProcessing)
     assert.equal((await pool.query("SELECT decision FROM consent_events WHERE id=$1", [receipt.id])).rows[0].decision, 'grant_direct_chat')

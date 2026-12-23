@@ -1887,3 +1887,47 @@ test('paused photo replies prevent gallery uploads and camera access without sup
  assert.equal(await view.sendPhoto(f.file),true)
  h.unmount()
 })
+
+test('a fast first send waits for permissions and transmits the exact draft only after agreement',async()=>{
+ const f=fixture(),gate=defer(),writes=[],storage=new Map()
+ let granted=false
+ const h=await harness(async(path,init={})=>{
+  if(path==='/v1/accounts/me/consents?limit=1'){
+   await gate.promise
+   return Response.json({data:[],meta:{directChatModelAvailable:true,directTextProcessing:{allowed:granted},
+    aiTextProcessing:{allowed:false},requiresProductionModelConsent:true,productionModelExecution:{allowed:granted}}})
+  }
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.includes('/messages?'))return response([])
+  if(path.endsWith('/messages')){
+   const body=JSON.parse(init.body),jobId=randomUUID()
+   writes.push({body,key:init.headers.get('Idempotency-Key')})
+   return response({message:{...f.text,text:body.text,inputMode:body.inputMode,clientMessageId:body.clientMessageId,generationJobId:jobId},generationJobId:jobId})
+  }
+  if(path.startsWith('/v1/generation-jobs/'))return response({id:path.split('/').at(-1),state:'succeeded',version:1})
+  throw Error('Unexpected '+path)
+ },storage)
+ h.render(f.context);await settle()
+ const early=h.render(f.context).send('暂时不发','typed');await settle()
+ assert.equal(writes.length,0)
+ gate.resolve();assert.equal(await early,false)
+ const declined=h.render(f.context).chatPermission
+ assert.ok(declined);assert.equal(declined.finish(false),true)
+ assert.equal(writes.length,0)
+ assert.equal(await h.render(f.context).send('改好再发','transcribed'),false)
+ const remote=h.render(f.context)
+ assert.equal(remote.pendingText,'改好再发')
+ assert.equal(remote.pendingInputMode,'transcribed')
+ const key=remote.chatPermission.id
+ assert.equal(writes.length,0)
+ granted=true;h.dispatch('xijie:consents-changed')
+ assert.equal(remote.chatPermission.finish(true,true),true)
+ assert.equal(remote.chatPermission.finish(true,true),false)
+ assert.equal(await remote.send(remote.pendingText,remote.pendingInputMode),true)
+ assert.equal(writes.length,1)
+ assert.equal(writes[0].body.text,'改好再发')
+ assert.equal(writes[0].body.inputMode,'transcribed')
+ assert.equal(writes[0].body.clientMessageId,writes[0].key)
+ assert.equal(writes[0].key,key)
+ h.unmount()
+})

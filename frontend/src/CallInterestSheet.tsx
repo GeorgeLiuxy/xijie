@@ -119,7 +119,7 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
     : checking ? (zh ? '正在确认语音服务…' : 'Checking voice availability…')
     : checked && !capability ? (zh ? '暂时无法确认语音服务。可以重试，或先发文字消息。' : 'Voice availability could not be checked. Try again or send a message.')
     : capability?.voice === 'unsupported' ? (zh ? '这台设备暂时无法使用语音通话。你可以继续发文字消息。' : 'This device doesn’t support voice calls. You can still send messages.')
-    : capability?.voice === 'permission' ? (zh ? '通话前请先查看语音处理授权。文字保存和 AI 服务授权可在「我」的「隐私与 AI 说明」中查看。' : 'Review voice permission before connecting. Check text storage and AI service permissions in Me → Privacy & AI.')
+    : capability?.voice === 'permission' ? (zh ? '先了解通话会用到的资料，再决定是否接通。' : 'Review what a call uses before deciding whether to connect.')
     : capability?.voice === 'ready' ? (zh ? `使用 AI 合成声音，每次最长 ${capability.maxSeconds} 秒。接通前会请你允许使用麦克风。` : `Calls use an AI-generated voice and last up to ${capability.maxSeconds} seconds. You’ll need microphone access to connect.`)
     : (zh ? '语音通话暂未开放。你可以登记开通提醒，也可以随时取消。' : 'Voice calls are not available yet. Request a reminder or cancel it at any time.')
   return <Sheet title={title} onClose={onClose} footer={<div className="space-y-2">

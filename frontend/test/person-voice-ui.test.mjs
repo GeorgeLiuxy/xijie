@@ -15,7 +15,7 @@ async function harness(override={}){
  const synth=exports=>new vm.SyntheticModule(Object.keys(exports),function(){for(const[k,v]of Object.entries(exports))this.setExport(k,v)},{context})
  const react=synth({useState(v){const n=si++;if(!(n in states))states[n]=v;return [states[n],value=>{states[n]=typeof value==='function'?value(states[n]):value}]},useRef(v){const n=ri++;return refs[n]??(refs[n]={current:v})},useEffect(fn,deps){const n=ei++,old=effects[n];if(!old||deps.some((d,i)=>d!==old.deps[i]))pending.push(()=>{old?.cleanup?.();effects[n]={deps,cleanup:fn()}})}})
  class PersonVoiceError extends Error{constructor(status,code){super(code);this.status=status;this.code=code}}
- const module=new vm.SourceTextModule(code,{context});await module.link(name=>name==='react'?react:name==='./i18n'?synth({useI18n:()=>({lang:'zh-CN'}),isZh:()=>true}):name==='./ui'?synth({I:{Mic(){}}}):name==='./auth/AiTextPermission'?synth({PersonVoiceStoragePermission(){}}):name==='./personVoiceRecorder'?synth({createPersonVoiceRecorder:()=>({dispose(){events.push('stop recording')},cancel(){events.push('cancel recording')}})}):name==='./servicePersonVoices'?synth({createPersonVoiceClient:()=>api,PersonVoiceError}):Promise.reject(Error('Unexpected import '+name)));await module.evaluate()
+ const module=new vm.SourceTextModule(code,{context});await module.link(name=>name==='react'?react:name==='./i18n'?synth({useI18n:()=>({lang:'zh-CN'}),isZh:()=>true}):name==='./ui'?synth({I:{Mic(){}}}):name==='./auth/FeatureConsent'?synth({useFeatureRequest:()=>override.permission??(async feature=>feature)}):name==='./auth/AiTextPermission'?synth({PersonVoiceStoragePermission(){}}):name==='./personVoiceRecorder'?synth({createPersonVoiceRecorder:()=>({dispose(){events.push('stop recording')},cancel(){events.push('cancel recording')}})}):name==='./servicePersonVoices'?synth({createPersonVoiceClient:()=>api,PersonVoiceError}):Promise.reject(Error('Unexpected import '+name)));await module.evaluate()
  props={context:{accountId,sessionId,onUnauthorized(){}},targetId,readyVoice:voice,current:()=>current,ensureTarget:async()=>({accountId,sessionId,draftId:targetId,onUnauthorized(){}}),onBind:async id=>events.push(['bind',id]),onBusy:value=>events.push(['busy',value])}
  const render=(next={})=>{props={...props,...next};si=ri=ei=0;tree=module.namespace.VoiceEditor(props);while(pending.length)pending.shift()();return tree}
  const find=(name,type='button')=>{const node=nodes(render()).find(v=>v.type===type&&(v.props['aria-label']===name||label(v)===name));assert(node,'Missing '+name);return node}
@@ -29,3 +29,16 @@ test('canceling an old playback releases its busy token, and its late finally ca
  const playing=deferred(),saving=deferred(),h=await harness({playback:()=>playing.promise,save:()=>saving.promise});h.find('聆听原声').props.onClick();await settle();h.emit('xijie:consents-changed');h.choose();h.find('保存这段声音').props.onClick();await settle();playing.resolve(new Blob(['late audio']));await settle();assert.deepEqual(h.events.filter(e=>Array.isArray(e)&&e[0]==='busy').at(-1),['busy',true]);assert(!h.urls.some(u=>u==='blob:test-1'));saving.resolve(h.voice);await settle();assert(h.events.includes('ack'));assert.deepEqual(h.events.filter(e=>Array.isArray(e)&&e[0]==='busy').at(-1),['busy',false]);h.unmount()
 })
 
+test('a declined voice save keeps the local take and does not create a target or upload it',async()=>{
+ const requested=[]
+ const h=await harness({permission:async feature=>{requested.push(feature)},save:()=>assert.fail('no voice upload')})
+ h.render({targetId:undefined,ensureTarget:()=>assert.fail('no remote target')})
+ h.choose()
+ assert.deepEqual(requested,[])
+ h.find('保存这段声音').props.onClick();await settle()
+ assert.deepEqual(requested,['characterVoice'])
+ assert.equal(h.find('保存这段声音').props.disabled,false)
+ assert(!h.events.includes('mark'))
+ assert(!h.events.includes('ack'))
+ h.unmount()
+})

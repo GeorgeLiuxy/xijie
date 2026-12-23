@@ -28,12 +28,12 @@ function button(tree, label) {
   return nodes(tree).find(node => node.type === 'button' && (text(node) === label || node.props['aria-label'] === label))
 }
 
-function harness() {
+function harness(permission = async feature => feature) {
   let current
   const window = new EventTarget()
   class MemoryCandidateError extends Error {}
   const runtime = vm.createContext({
-    window, AbortController, crypto, MemoryCandidateError, useBrowserBackStep() {},
+    window, AbortController, crypto, MemoryCandidateError, useBrowserBackStep() {}, useFeatureRequest: () => permission,
     React: { createElement: element, Fragment: 'Fragment' },
     useState(initial) {
       const scope = current
@@ -168,15 +168,15 @@ const saved = { id: 7, serverId: 'row', serverVersion: 3, personServerId: 'owner
 const openProps = { memory: saved, personId: 'owner', personName: '阿澄', onClose() {} }
 
 const settle = () => new Promise(resolve => setImmediate(resolve))
-function chooser() {
-  const { components, renderer, MemoryCandidateError } = harness()
+function chooser(permission) {
+  const { components, renderer, MemoryCandidateError } = harness(permission)
   const sheet = renderer(components.MemorySheet)
   let resolve, reject, closed = 0, submit = () => false
   const pending = new Promise((ok, fail) => { resolve = ok; reject = fail })
-  const reports = [], saves = []
+  const reports = [], saves = [], jobs = []
   const props = {
     title:'珍藏', draft: {id:0, title:'来自聊天', body:'原来的回复'},
-    preparation:{ service: {prepareCandidate:()=>pending, report:message=>reports.push(message)},
+    preparation:{ service: {prepareCandidate:()=>{jobs.push(1);return pending}, report:message=>reports.push(message)},
       personId:'person', source:{sourceMessageId:'message', sourceMessageVersion:1} },
     onClose(){closed++}, onConfirm(value,selection){saves.push({value,selection});return submit()},
   }
@@ -193,13 +193,14 @@ function chooser() {
     click('mem.editDone')
   }
   render()
-  return {render,click,edit,saves,reports,MemoryCandidateError,props,
+  return {render,click,edit,saves,reports,MemoryCandidateError,props,jobs,
     ready:async()=>{resolve({title:'建议标题',body:'整理后的内容',id:'candidate',version:3});await settle()},
     fail:async()=>{reject(Error('offline'));await settle()}, submit:fn=>{submit=fn},get closed(){return closed}}
 }
 
 test('a suggestion never replaces the displayed reply or changes the default save binding', async () => {
   const h=chooser()
+  h.click('请 AI 整理')
   await h.ready()
   assert.match(text(h.render()),/原来的回复/)
   assert.doesNotMatch(text(h.render()),/整理后的内容/)
@@ -227,6 +228,7 @@ test('a suggestion never replaces the displayed reply or changes the default sav
 test('edits, saving, failures and a changed service keep late drafts out of the active choice',async()=>{
   for (const mode of ['edit','saving','failure','session']) {
     const h=chooser()
+    h.click('请 AI 整理');await settle()
     if (mode==='edit') h.edit('还在编辑')
     if (mode==='saving') {
       h.submit(()=>new Promise(()=>{}))
@@ -246,6 +248,7 @@ test('edits, saving, failures and a changed service keep late drafts out of the 
 
 test('expired AI draft recovery stays with its version and cannot alter the original choice',async()=>{
   const h=chooser()
+  h.click('请 AI 整理')
   await h.ready()
   h.click('AI 整理稿')
   h.submit(()=>{throw new h.MemoryCandidateError()})
@@ -379,4 +382,19 @@ test('an old edit or deletion cannot overwrite, reopen an action, or dismiss the
     assert.ok(button(current, 'mem.edit'))
     assert.equal(nodes(current).some(node => node.type === components.MemorySheet || node.props?.footer), false)
   }
+})
+
+test('opening or declining AI never processes the reply and keeping the original stays available', async () => {
+  const prompts=[]
+  const h=chooser(async feature=>{prompts.push(feature)})
+  await settle()
+  assert.deepEqual(prompts,[])
+  assert.equal(h.jobs.length,0)
+  h.click('请 AI 整理');await settle()
+  assert.deepEqual(prompts,['memories'])
+  assert.equal(h.jobs.length,0)
+  assert.deepEqual(h.reports,[])
+  h.click('mem.confirm');await settle()
+  assert.equal(h.saves[0].value.body,'原来的回复')
+  assert.equal(h.saves[0].selection,undefined)
 })

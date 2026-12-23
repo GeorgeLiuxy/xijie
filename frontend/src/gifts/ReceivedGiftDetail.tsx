@@ -1,3 +1,4 @@
+import { GiftRecordAction } from './GiftRecordAction'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { I, NightCtx, useStatusTone } from '../ui'
@@ -54,7 +55,7 @@ export function ReceivedGiftDetail({ owner, id, onClose, onVisitSpace, onReturnG
   return <ContextSheet label={zh ? '收到的礼物' : 'Received gift'} onClose={onClose} closeDisabled={busy} className="gm-received-sheet" backPriority={40}>
   <div className="gm-detail gm-detail-sheet">
     <header className="gm-detail-head"><button data-context-close disabled={busy} onClick={onClose} aria-label={t('common.close')}><I.X/></button><span>{zh ? '收到的礼物' : 'Received gift'}</span></header>
-    {!gift || !first ? <main className="gm-detail-missing"><p>{service?.receivedError ? giftServiceMessage(service.receivedError, zh) : zh ? '这份礼物的记录暂时无法读取。' : 'This gift record is unavailable.'}</p>{service && <button onClick={() => void service.readReceived(id).catch(() => {})}>{zh ? '重试' : 'Retry'}</button>}<button className="btn-dark" onClick={onClose}>{t('common.back')}</button></main> : <>
+    {!gift || !first ? <main className="gm-detail-missing"><p>{service?.receivedError ? giftServiceMessage(service.receivedError, zh) : zh ? '这份礼物的记录暂时无法读取。' : 'This gift record is unavailable.'}</p>{service && <GiftRecordAction code={service.receivedError} zh={zh} retry={() => void service.readReceived(id).catch(() => {})} />}<button className="btn-dark" onClick={onClose}>{t('common.back')}</button></main> : <>
       <main className="gm-detail-scroll scroll-quiet">
         <div className="gm-detail-art" data-world={gift.from.world} data-opened={opened}>
           <ParcelArt key={String(opened)} id={first.giftId} sealed={!opened}/>

@@ -17,7 +17,7 @@ const wav = (length = 46) => new Response(new Uint8Array(46), { headers: { 'Cont
 const deny = (code, status = 403) => Response.json({ error: { code } }, { status })
 const nodes = node => node && typeof node === 'object' ? [node, ...node.children.flatMap(nodes)] : []
 
-function harness(respond, enabled = 'true') {
+function harness(respond, enabled = 'true', permission = async feature => feature) {
   const window = new EventTarget(), document = new EventTarget()
   const timers = new Map(), calls = [], revoked = [], states = [], refs = [], callbacks = []
   let now = 0, stateIndex, refIndex, callbackIndex, cleanup, made = 0, unauthorized = 0, stops = 0
@@ -28,7 +28,7 @@ function harness(respond, enabled = 'true') {
   const app = vm.runInNewContext(code + '\nChatReplySpeech', {
     enabled, window, document, AbortController, AbortSignal, Headers, crypto, ...focus,
     React: { createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }) },
-    ChatReplySpeechPermission: 'permission', isZh: () => true, useI18n: () => ({ lang: 'zh-CN' }),
+    useFeatureRequest: () => permission, ChatReplySpeechPermission: 'permission', isZh: () => true, useI18n: () => ({ lang: 'zh-CN' }),
     useState(value) {
       const i = stateIndex++
       if (!(i in states)) states[i] = value
@@ -219,4 +219,13 @@ test('feature gating, session expiry, mismatched audio and blocked jobs fail clo
     assert.equal(h.get('audio'), undefined)
     h.unmount()
   }
+})
+
+test('declining speech never starts a job or retrieves an audio file', async () => {
+  const requested = []
+  const h = harness(() => assert.fail('no speech requests'), 'true', async feature => { requested.push(feature) })
+  await h.click()
+  assert.deepEqual(requested, ['speech'])
+  assert.equal(h.calls.length, 0)
+  assert.equal(h.get('button').props.disabled, false)
 })

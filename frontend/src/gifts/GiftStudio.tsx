@@ -1,3 +1,4 @@
+import { GiftRecordAction } from './GiftRecordAction'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RecordHelp } from '../commerce/RecordHelp'
 import { MaterialGuidance } from '../auth/MaterialGuidance'
@@ -112,6 +113,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
   const [compactStep, setCompactStep] = useState<'choose' | 'confirm'>(() => initialGift || selectedId ? 'confirm' : 'choose')
   const [compactSource, setCompactSource] = useState<'for-them' | 'bag'>(() => (initialSource ?? preferred) === 'inventory' ? 'bag' : 'for-them')
   const [error, setError] = useState('')
+  const [permissionError, setPermissionError] = useState<string>()
   const [confirmedId, setConfirmedId] = useState<string | null>(initialReceipt ?? null)
   const [now, setNow] = useState(Date.now)
   const root = useRef<HTMLDivElement>(null)
@@ -305,14 +307,16 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     } catch (failure) {
       if (failure instanceof DOMException && failure.name === 'AbortError') return
       const code = failure instanceof Error ? failure.message : ''
+      setPermissionError(['GIFT_STORAGE_PERMISSION_REQUIRED', 'GIFT_PERMISSION_REQUIRED', 'AUTHORIZATION_CHANGED'].includes(code)
+        ? 'GIFT_STORAGE_PERMISSION_REQUIRED' : undefined)
       const messages: Record<string, [string, string]> = {
         'INSUFFICIENT_ASSET': source === 'inventory' ? ['背包里的这件礼物数量不够，请减少数量或改用邮资。', 'There are not enough of this gift in your bag. Reduce the quantity or use postage.'] : source === 'reward' ? ['可用赠礼券不足，可改用邮资或背包里的礼物。', 'You do not have enough vouchers. Use postage or a gift from your bag.'] : ['邮资不够，请减少数量或选择其他礼物。', 'Not enough postage. Reduce the quantity or choose another gift.'],
         'CATALOG_VERSION_CHANGED': ['礼物信息刚刚更新。请重新选一次礼物，再寄出。', 'The gift details have changed. Select the gift again before sending.'],
-        'GIFT_STORAGE_PERMISSION_REQUIRED': ['请在「我 → 隐私与 AI 说明」查看「虚拟赠礼与资产记录」。你的选择会保留。', 'Check Virtual gifts and asset records in Me → Privacy & AI. Your selection is kept.'],
-        'AUTHORIZATION_CHANGED': ['请到「我」里的「隐私与 AI 说明」查看更新的说明，再回来继续。你的选择会保留。', 'Review the updated statement in Me → Privacy & AI, then return to continue. Your selection is kept.'],
+        'GIFT_STORAGE_PERMISSION_REQUIRED': ['赠礼记录需要确认。你的选择已保留，确认后可自行寄送。', 'Review gift records. Your choices are kept. You can send when ready.'],
+        'AUTHORIZATION_CHANGED': ['赠礼记录需要确认。你的选择已保留，确认后可自行寄送。', 'Review gift records. Your choices are kept. You can send when ready.'],
         'GIFT_UNAVAILABLE': ['这份礼物暂未开放，可以先挑另一件。', 'This gift is not available yet. Choose another for now.'],
         'VOUCHER_NOT_APPLICABLE': ['这件礼物不能用基础赠礼券，可选择其他礼物或改用邮资。', 'This gift does not accept a basic voucher. Choose another gift or use postage.'],
-        'GIFT_PERMISSION_REQUIRED': ['请在「我 → 隐私与 AI 说明」查看「虚拟赠礼与资产记录」。你的选择会保留。', 'Check Virtual gifts and asset records in Me → Privacy & AI. Your selection is kept.'],
+        'GIFT_PERMISSION_REQUIRED': ['赠礼记录需要确认。你的选择已保留，确认后可自行寄送。', 'Review gift records. Your choices are kept. You can send when ready.'],
         'FORBIDDEN': ['当前账号暂时无法寄送这份礼物，请返回后重新打开。', 'This account cannot send this gift right now. Go back and open it again.'],
         'insufficient-credits': ['试用邮资不足，已保留这次选择。', 'Not enough trial postage. Your choices are saved.'],
         'insufficient-inventory': ['背包数量不够，请减少数量或换用试用邮资。', 'Not enough in your bag. Reduce the quantity or use trial postage.'],
@@ -420,6 +424,8 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         {confirmed.note && <blockquote>{confirmed.note}</blockquote>}
         {!failed && <div className="gs-delivery-steps"><span className="done">{text('已寄出', 'Sent')}</span><i /><span className={arrived ? 'done' : 'current'} aria-current={arrived ? undefined : 'step'}>{text('投递中', 'In transit')}</span><i /><span className={arrived ? 'done' : ''}>{text('已抵达', 'Delivered')}</span></div>}
         <p className="gs-small" role="status">{failed ? text('没有送到 TA 的空间。', 'Nothing was placed in their space.') : photoStatus ? giftPhotoMessage(photoStatus, zh) : service ? text('当前账号的虚拟试送。寄件已保存，稍后可以回来查看。', 'Virtual delivery in this account. Your parcel is saved for your next visit.') : text('本机虚拟试送。寄件已保存，稍后可以回来查看。', 'Local virtual delivery. Your parcel is saved for your next visit.')}</p>
+        {arrived && service?.photos?.error === 'GIFT_PHOTO_PERMISSION_REQUIRED' &&
+          <GiftRecordAction code={service.photos.error} zh={zh} retry={() => void service.refresh()} />}
         {service && confirmed.serverVersion && <RecordHelp kind="delivery" id={confirmed.id} zh={zh}/>}
       </div>
       </div>
@@ -488,6 +494,9 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           </button>
         </div>
         <div className="gs-form-status" role="status">{error || (!pendingIntent && gift.available && !goalGift && !affordable ? source === 'inventory' ? text(service?'背包数量不够，可减少数量或换用邮资。':'背包数量不够，可减少数量或换用试用邮资。', 'Not enough in your bag. Reduce the quantity or change source.') : text(service?'可用邮资不足，请减少数量。':'可用试用邮资不足，请减少数量。', service?'Not enough postage. Reduce the quantity.':'Not enough trial postage. Reduce the quantity.') : goalGift ? text('免费放入第一份，好友每人可添一份；不扣邮资或背包。', 'Your first contribution is free; friends can add one each. No postage or bag items used.') : '')}</div>
+        {error && permissionError && service && <GiftRecordAction code={permissionError} zh={zh} retry={() => {
+          setError(''); setPermissionError(undefined); void service.refresh()
+        }} />}
         {onPurchase && gift.available && !goalGift && source === 'trial' && !affordable && !canUseReturn && stock < quantity && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service
           ? <PurchaseEntry className="gs-invite-inline" disabled={busy || !!pendingIntent} onOpen={onPurchase}>{text('购买邮资', 'Buy postage')}<ArrowUpRightIcon aria-hidden /></PurchaseEntry>
           : <button type="button" className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={onPurchase}>{text('购买邮资（演示）', 'Buy postage (preview)')}<ArrowUpRightIcon aria-hidden /></button>)}
@@ -521,7 +530,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
   } else if (tab === 'received') {
     content = <section className="gs-content-scroll scroll-quiet">
       <div className="gs-section-heading"><h2>{text('收到的礼物', 'Received gifts')}</h2><p>{text(`来自${target.name}的剧情回礼`, `Story gifts from ${target.name}`)}</p></div>
-      {service && service.receivedStatus !== 'ready' && <p className="gs-form-status" role="status">{service.receivedStatus === 'loading' ? text('正在读取来礼…', 'Loading received gifts…') : giftServiceMessage(service.receivedError, zh)}<button onClick={() => void service.refresh()}>{text('重试', 'Retry')}</button></p>}
+      {service && service.receivedStatus !== 'ready' && <p className="gs-form-status" role="status">{service.receivedStatus === 'loading' ? text('正在读取来礼…', 'Loading received gifts…') : giftServiceMessage(service.receivedError, zh)}{service.receivedStatus === 'error' && <GiftRecordAction code={service.receivedError} zh={zh} retry={() => void service.refresh()} />}</p>}
       {received.length ? <div className="gs-receipt-list">{received.map(item => {
         const first = item.lines[0]
         return <button type="button" className="gs-receipt-row" key={item.id} onClick={() => onReceived?.(item.id)} disabled={!onReceived}>
@@ -568,7 +577,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
       </button> : <span className="gs-credit"><b>{postageLabel}</b><small>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</small></span>}
     </header>
     {!confirmed && !compact && <div className="gs-context"><img src={worldPreview(target.world, night)} alt="" /><span>{target.name}<small>{worldName}</small></span><em>{service ? text('虚拟寄送', 'Virtual delivery') : text('虚拟寄送 · 无真实扣费', 'Virtual gifts · No real charge')}</em></div>}
-    <main className={'gs-main gs-view-' + tab}>{service && service.status !== 'ready' && <div className="gs-form-status" role="status">{service.status === 'loading' ? text('正在读取礼物与资产…', 'Loading gifts and assets…') : giftServiceMessage(service.error, zh)}{service.status === 'error' && <button className="min-h-11 px-3" onClick={() => void service.refresh()}>{text('重试', 'Retry')}</button>}</div>}{content}</main>
+    <main className={'gs-main gs-view-' + tab}>{service && service.status !== 'ready' && <div className="gs-form-status" role="status">{service.status === 'loading' ? text('正在读取礼物与资产…', 'Loading gifts and assets…') : giftServiceMessage(service.error, zh)}{service.status === 'error' && <GiftRecordAction code={service.error} zh={zh} retry={() => void service.refresh()} />}</div>}{content}</main>
     {!confirmed && !compact && <nav className="gs-bottom-nav" style={{gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0,1fr))`}} aria-label={text('礼物中心', 'Gift centre')}>{visibleTabs.map(item => <button key={item.id} disabled={busy || !!pendingIntent} aria-current={tab === item.id ? 'page' : undefined} onClick={() => openTab(item.id)}><item.icon weight={tab === item.id ? 'fill' : 'regular'} /><span>{zh ? item.cn : item.en}</span></button>)}</nav>}
   </div>
 }

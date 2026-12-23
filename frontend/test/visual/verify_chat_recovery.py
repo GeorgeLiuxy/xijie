@@ -9,9 +9,10 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 from verify_world import StaticApp
+from consent_fixture import ConsentFixture
 
 
-def verify(browser, origin, locale):
+def verify(browser, origin, locale, shots=None):
     zh = locale == 'zh-CN'
     page = browser.new_page(locale=locale, is_mobile=True, has_touch=True, reduced_motion='reduce',
                             viewport={'width': 390 if zh else 320, 'height': 844 if zh else 568})
@@ -24,6 +25,8 @@ def verify(browser, origin, locale):
     summary = dict(kind='direct', personId=person, conversationId=chat, title='Kai',
                    lastActivityAt=now, lastMessage=dict(initial, preview=initial['text']))
     errors, writes, accepted = [], [], {}
+    consent = ConsentFixture(session)
+    consent.flags['photoReplyModelAvailable'] = False
     unavailable, paused, progress = False, False, None
     reply = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -40,9 +43,10 @@ def verify(browser, origin, locale):
             data = dict(id=session, accountId=account, expiresAt='2099-12-10T12:00:00Z')
         elif path == '/v1/accounts/me':
             data = dict(id=account, displayName='Ari', capabilities=dict(privateStoryDrafts=True))
-        elif path == '/v1/accounts/me/consents':
-            return route.fulfill(json=dict(data=[], meta=dict(directChatModelAvailable=not paused, photoReplyModelAvailable=False,
-                                       aiTextProcessing=dict(allowed=False), directTextProcessing=dict(allowed=True))))
+        elif path == '/v1/accounts/me/consents' or path.startswith('/v1/policies/'):
+            consent.flags['directChatModelAvailable'] = not paused
+            assert consent.handle(route)
+            return
         elif path == '/v1/operations/resolve':
             return route.fulfill(json={'campaign': None})
         elif path == '/v1/persons':
@@ -56,6 +60,7 @@ def verify(browser, origin, locale):
             if req.method == 'POST':
                 body, key = req.post_data_json, req.headers['idempotency-key']
                 assert key == body['clientMessageId']
+                assert consent.direct_only and consent.grants == ['ai_text_processing', 'production_model_execution']
                 writes.append((body, key))
                 if body['text'] == 'Paused while sending':
                     paused = True
@@ -124,9 +129,34 @@ def verify(browser, origin, locale):
         tap('结束', 'Finish')
         expect(entry).to_have_value('Remember that afternoon')
         expect(entry).to_be_editable()
-        assert not writes
+        assert not writes and not consent.grants
         page.locator('.chat-send').tap()
+        permission = page.get_by_role('dialog', name='开始文字对话' if zh else 'Start a text conversation', exact=True)
+        primary = permission.locator('.me-primary')
+        expect(primary).to_be_enabled()
+        expect(primary).to_have_text('同意并发送这条消息' if zh else 'Allow and send message')
+        expect(permission).to_contain_text('OpenAI')
+        expect(primary).to_be_in_viewport(ratio=0.99)
+        if shots:
+            shots.mkdir(exist_ok=True, parents=True)
+            page.screenshot(path=shots / f'{locale}-chat-choice.png', animations='disabled', scale='css')
+        permission.locator('summary').tap()
+        expect(permission.locator('.me-privacy-document-part')).to_have_count(3)
+        expect(primary).to_be_in_viewport(ratio=0.99)
+        permission.locator('summary').tap()
+        expect(primary).to_be_in_viewport(ratio=0.99)
+        assert not writes and not consent.grants
+        permission.get_by_role('button', name='暂不继续，返回编辑' if zh else 'Not now, return to editing', exact=True).tap()
+        expect(entry).to_be_editable()
+        expect(entry).to_have_value('Remember that afternoon')
+        assert not writes and not consent.grants
+        page.locator('.chat-send').tap()
+        expect(primary).to_be_enabled()
+        primary.evaluate('el=>{el.click();el.click()}')
+        expect(permission).to_have_count(0)
         expect(retry).to_be_visible()
+        assert consent.direct_only and consent.grants == ['ai_text_processing','production_model_execution']
+        assert writes[0][0]['inputMode']=='transcribed'
         expect(entry).to_have_value('Remember that afternoon')
         expect(entry).not_to_be_editable()
         assert len(writes) == 1
@@ -208,7 +238,7 @@ if __name__ == '__main__':
         browser = pw.chromium.launch()
         try:
             for locale in ('zh-CN', 'en-US'):
-                verify(browser, f'http://127.0.0.1:{server.server_port}', locale)
+                verify(browser, f'http://127.0.0.1:{server.server_port}', locale, Path(sys.argv[2]) if len(sys.argv) > 2 else None)
         finally:
             browser.close()
             server.shutdown()

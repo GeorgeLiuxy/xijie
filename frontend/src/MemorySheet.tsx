@@ -3,6 +3,7 @@ import { isZh, useI18n } from './i18n'
 import type { Memory } from './model'
 import { MemoryCandidateError, type MemoryCandidateBinding, type MemoryService, type MemorySource } from './serviceMemories'
 import { Sheet } from './ui'
+import { useFeatureRequest } from './auth/FeatureConsent'
 import { useBrowserBackStep } from './mobile/back'
 
 export type MemoryConfirmation = MemoryCandidateBinding | { kind: 'manual'; intentId: string }
@@ -32,7 +33,8 @@ export function MemorySheet({ title, note, draft, editing: startEditing, origina
   }
   const [editing, setEditing] = useState(!!startEditing)
   const [saving, setSaving] = useState(false)
-  const [preparing, setPreparing] = useState(!!preparation)
+  const requestFeature = useFeatureRequest(preparation && [preparation.personId, preparation.source.sourceMessageId, preparation.source.sourceMessageVersion].join('.'))
+  const [preparing, setPreparing] = useState(false)
   const revision = useRef(0), mounted = useRef(true)
   const interacted = useRef(!!startEditing), savingNow = useRef(false)
   const preparationNow = useRef(preparation); preparationNow.current = preparation
@@ -41,7 +43,11 @@ export function MemorySheet({ title, note, draft, editing: startEditing, origina
   useEffect(() => {
     setShowSuggestion(false)
     setSuggestion(undefined)
-    if (!preparation) { setPreparing(false); return }
+    setPreparing(false)
+    return () => { preparingRequest.current?.abort(); preparingRequest.current = null }
+  }, [preparation?.service, preparation?.personId, preparation?.source.sourceMessageId, preparation?.source.sourceMessageVersion])
+  async function prepare() {
+    if (!preparation || preparingRequest.current || savingNow.current || interacted.current || revision.current !== 0) return
     const controller = new AbortController()
     preparingRequest.current = controller
     setPreparing(true)
@@ -49,15 +55,19 @@ export function MemorySheet({ title, note, draft, editing: startEditing, origina
       && preparationNow.current?.service === preparation.service && preparationNow.current?.personId === preparation.personId
       && preparationNow.current?.source.sourceMessageId === preparation.source.sourceMessageId
       && preparationNow.current?.source.sourceMessageVersion === preparation.source.sourceMessageVersion
-    void preparation.service.prepareCandidate(preparation.personId, preparation.source, controller.signal).then(candidate => {
+    try {
+      if (!await requestFeature('memories') || !live() || savingNow.current || interacted.current) return
+      const candidate = await preparation.service.prepareCandidate(preparation.personId, preparation.source, controller.signal)
       if (!live() || !candidate || interacted.current || savingNow.current || revision.current !== 0) return
       setSuggestion({ from: preparation, text: { ...draft, title: candidate.title!, body: candidate.body! },
         selection: { candidateId: candidate.id, candidateVersion: candidate.version } })
-    }).catch(() => {
+    } catch {
       if (live()) preparation.service.report(zh ? '暂时没能整理，仍可修改并珍藏原文。' : 'The suggestion is unavailable. You can still edit and keep the original text.')
-    }).finally(() => { if (live()) setPreparing(false) })
-    return () => { controller.abort(); if (preparingRequest.current === controller) preparingRequest.current = null }
-  }, [preparation?.service, preparation?.personId, preparation?.source.sourceMessageId, preparation?.source.sourceMessageVersion])
+    } finally {
+      if (live()) setPreparing(false)
+      if (preparingRequest.current === controller) preparingRequest.current = null
+    }
+  }
   const freezeSuggestion = () => {
     interacted.current = true
     preparingRequest.current?.abort()
@@ -102,7 +112,11 @@ export function MemorySheet({ title, note, draft, editing: startEditing, origina
         {([false, true] as const).map(isSuggestion => {
           const active = isSuggestion === (selected !== original)
           if (isSuggestion && !offered) return preparing
-            ? <span key="pending" role="status" className="px-2 text-[13px] text-ink-soft">{zh ? '正在整理…' : 'Preparing…'}</span> : null
+            ? <span key="pending" role="status" className="px-2 text-[13px] text-ink-soft">{zh ? '正在整理…' : 'Preparing…'}</span>
+            : editing || interacted.current ? null : <button key="prepare" type="button" disabled={saving}
+              className="min-h-11 px-2 text-[14px] text-sky-deep" onClick={() => void prepare()}>
+              {zh ? '请 AI 整理' : 'Ask AI for a draft'}
+            </button>
           return <button key={String(isSuggestion)} type="button" aria-pressed={active} disabled={saving}
             onClick={() => {
               if (savingNow.current || active) return

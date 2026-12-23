@@ -821,9 +821,10 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
   if (draft.permission) {
     const { consent, policies, mode } = draft.permission
     const askStorage = consent.currentDecisions.private_story_storage !== 'grant'
-    const firstUse = Object.keys(consent.currentDecisions).length === 0 && Object.values(consent.currentAuthorizationVersions).every(v => v === 0)
     if (mode !== 'manage') return <Sheet key="permission" dark={night} onClose={draft.dismissPermission} title={zh ? '保存人物资料' : 'Save character details'}>
-      {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope={firstUse ? 'onboarding' : 'story'} onAgreed={draft.confirmAgreement} />}
+      {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope={draft.photos.some(photo => typeof photo === 'string') ? 'personPhotos' : 'story'}
+        actionLabel={mode === 'preview' ? zh ? '同意保存并预览' : 'Allow, save and preview' : zh ? '同意并保存资料' : 'Allow and save details'}
+        onAgreed={draft.confirmAgreement} />}
       <DraftFeedback feedback={draft.feedback} />
     </Sheet>
     return (

@@ -38,6 +38,8 @@ test('migration and Identity keep reply speech out of existing permissions and s
   await record('private_story_storage','grant')
   await record('ai_text_processing','grant')
   assert.deepEqual((await consents.authorizations(actor.accountId)).chatReplySpeech,{allowed:false,authorizationVersion:0})
+  const speechStatus = async () => (await consents.history(actor.accountId, 1, null)).chatReplySpeech
+  assert.deepEqual(await speechStatus(), {allowed:false,authorizationVersion:0})
 
   const configured = { NODE_ENV:'test', MODEL_EXECUTION_ENABLED:'true', MODEL_ALLOWED_ACCOUNT_IDS:actor.accountId,
     MODEL_MAX_CONCURRENT:'4', MODEL_DAILY_ACCOUNT_LIMIT:'8' }
@@ -51,12 +53,14 @@ test('migration and Identity keep reply speech out of existing permissions and s
   const input = purpose => ({accountId:actor.accountId,jobId:randomUUID(),attemptId:randomUUID(),purpose})
   await assert.rejects(models.claim('conversations',input('speech_reply')),{ code:'AI_PERMISSION_REQUIRED' })
   await record('private_chat_reply_speech','grant')
+  assert.deepEqual(await speechStatus(), {allowed:true,authorizationVersion:1})
   const text = input('text_reply'), speech = input('speech_reply')
   await models.claim('conversations',text)
   await models.claim('conversations',speech)
   const ttl = await pool.query('SELECT authorizations FROM model_executions WHERE id=$1',[speech.attemptId])
   assert.deepEqual(ttl.rows[0].authorizations.chatReplySpeech,{ allowed:true,authorizationVersion:1 })
   await record('private_chat_reply_speech','revoke',1)
+  assert.deepEqual(await speechStatus(), {allowed:false,authorizationVersion:2})
   assert.deepEqual(await models.finish('conversations',speech.attemptId,true),{ allowed:false })
   assert.deepEqual(await models.finish('conversations',text.attemptId,true),{ allowed:true })
   const events = await pool.query("SELECT aggregate_type FROM outbox_events WHERE account_id=$1 AND type='ChatReplySpeechRevoked.v1'",[actor.accountId])

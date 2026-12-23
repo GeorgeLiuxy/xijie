@@ -37,6 +37,7 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
       if (specifier === 'react') return react
       if (specifier.endsWith('/i18n')) return synthetic({ useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true, fmtTime: () => '' })
       if (imports[specifier]) return synthetic(imports[specifier])
+      if (specifier === '../auth/FeatureConsent') return synthetic({ useFeatureRequest: () => async feature => feature })
       if (specifier === './encounter-review') return synthetic({ EncounterControls() {}, EncounterReview() {} })
       if (specifier.endsWith('serviceStoryControls')) return load('serviceStoryControls.ts')
       if (specifier.endsWith('serviceReports')) return load('serviceReports.ts')
@@ -380,4 +381,23 @@ test('a refused storyline keeps its title editable, with no daily-life error or 
   const field=nodes(h.render()).find(n=>n.type==='input')
   assert.equal(field.props.value,'好久不见');assert.equal(field.props.disabled,false)
   assert.equal(h.storage.size,0);h.unmount()
+})
+
+test('declining a new storyline or life while away keeps the title and settings untouched',async()=>{
+  const a=actor(),asks=[],written=[]
+  const h=await ui('world/StoryControls.tsx','StoryControls',{imports:{'../auth/AiTextPermission':permissions,
+   '../auth/FeatureConsent':{useFeatureRequest:()=>async feature=>{asks.push(feature)}}},fetch:async(path,init)=>{
+    if(init.method==='POST'||init.method==='PUT')written.push(path)
+    return response(path.endsWith('/offline-life')?offline(a,false,1):[])
+  }})
+  h.render({context:a,name:'Kai',onOpen(){assert.fail('no new storyline')}});await settle()
+  nodes(h.render()).find(n=>n.type==='input').props.onChange({target:{value:'好久不见'}})
+  assert.deepEqual(asks,[])
+  h.find('另开一条故事线').props.onClick();await settle()
+  h.find('开启离线生活').props.onClick();await settle()
+  assert.deepEqual(asks,['storyBranch','offlineLife'])
+  assert.deepEqual(written,[])
+  assert.equal(nodes(h.render()).find(n=>n.type==='input').props.value,'好久不见')
+  assert.equal(h.find('开启离线生活').props.disabled,false)
+  h.unmount()
 })

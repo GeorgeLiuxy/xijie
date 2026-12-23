@@ -16,7 +16,7 @@ const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r))
 function harness(remote){
  let si=0,ri=0,ei=0,draft='尚未接受的输入',writes=0,haptics=0,templateCalls=0;const states=[],refs=[],effects=[],pending=[],timers=[]
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useContext:()=>false,useMemo:fn=>fn()}
- const context=vm.createContext({...hooks,React:{createElement:element},useI18n:()=>({lang:'zh-CN',t:k=>k}),useStatusTone(){},NightCtx:{},useNativeBack(){},isZh:()=>true,nid:()=>1,fmtTime:()=>'',haptic(){haptics++},buildReply(){templateCalls++;throw Error('real accounts cannot use preview replies')},useServiceConversation:()=>remote,useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useConversationDraft:()=>[draft,v=>{draft=v}],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),I:{Back:'Back',Send:'Send'},WorldScene:'WorldScene',Toast:'Toast',Lens:'Lens',Bubble:'Bubble',MessageRow:'MessageRow',HorizonSignal:'HorizonSignal',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){},speak(){},navigator:{clipboard:{writeText:async()=>{}}}})
+ const context=vm.createContext({...hooks,useFeatureRequest:()=>remote.requestPermission??(async feature=>feature),React:{createElement:element},useI18n:()=>({lang:'zh-CN',t:k=>k}),useStatusTone(){},NightCtx:{},useNativeBack(){},isZh:()=>true,nid:()=>1,fmtTime:()=>'',haptic(){haptics++},buildReply(){templateCalls++;throw Error('real accounts cannot use preview replies')},useServiceConversation:()=>remote,useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useConversationDraft:()=>[draft,v=>{draft=v}],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),I:{Back:'Back',Send:'Send'},WorldScene:'WorldScene',Toast:'Toast',Lens:'Lens',Bubble:'Bubble',MessageRow:'MessageRow',HorizonSignal:'HorizonSignal',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){},speak(){},navigator:{clipboard:{writeText:async()=>{}}}})
  const component=vm.runInContext(code+'\nGathering',context)
  return {render(props){si=ri=ei=0;const result=component(props);while(pending.length)pending.shift()();return result},get draft(){return draft},get writes(){return writes},get haptics(){return haptics},get templateCalls(){return templateCalls},timers,unmount(){effects.forEach(e=>e.cleanup?.())}}
 }
@@ -75,4 +75,14 @@ test('a visitor can read and edit but cannot submit a fresh gathering draft whil
  assert.equal(nodes.find(n=>n.type==='textarea').props.value,'仍然可以修改')
  assert.equal(nodes.find(n=>n.props['aria-label']==='talk.send').props.disabled,false)
  h.unmount()
+})
+
+test('a gathering can be read and edited without enabling replies, and a declined send keeps the draft',async()=>{
+ const asks=[],remote={...remoteState(),canSend:true,requestPermission:async feature=>{asks.push(feature)},
+  send:async()=>assert.fail('no send')},p=props(),h=harness(remote)
+ all(h.render(p)).find(n=>n.type==='textarea').props.onChange({target:{value:'不用发这句'}})
+ assert.deepEqual(asks,[])
+ all(h.render(p)).find(n=>n.props['aria-label']==='talk.send').props.onClick();await settle()
+ assert.deepEqual(asks,['gather'])
+ assert.equal(all(h.render(p)).find(n=>n.type==='textarea').props.value,'不用发这句')
 })

@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState,type MutableRefObject} from 'react'
 import {isZh,useI18n} from './i18n'
 import {I} from './ui'
+import {useFeatureRequest} from './auth/FeatureConsent'
 import {PersonVoiceStoragePermission} from './auth/AiTextPermission'
 import {createPersonVoiceRecorder,type VoiceRecorderState} from './personVoiceRecorder'
 import {createPersonVoiceClient,PersonVoiceError,type PersonVoiceContext,type ReadyPersonVoice} from './servicePersonVoices'
@@ -23,6 +24,7 @@ export function PersonVoiceInput(props:Props){
 function VoiceEditor(props:Props&{current:()=>boolean}){
  const{lang}=useI18n(),zh=isZh(lang),latest=useRef(props);latest.current=props
  const[file,setFile]=useState<Blob>(),[localURL,setLocalURL]=useState(''),[playURL,setPlayURL]=useState(''),[recording,setRecording]=useState<VoiceRecorderState>('idle'),[seconds,setSeconds]=useState(0),[busy,setBusy]=useState(false),[pending,setPending]=useState(false),[bindingPending,setBindingPending]=useState(false),[notice,setNotice]=useState(''),[permission,setPermission]=useState(false)
+ const requestFeature=useFeatureRequest(props.context.sessionId)
  const[cleanupCount,setCleanupCount]=useState(0)
  const alive=useRef(true),work=useRef<Work|null>(null),client=useRef<{key:string;api:VoiceClient}|null>(null),recorder=useRef<ReturnType<typeof createPersonVoiceRecorder>|null>(null),recordingState=useRef<VoiceRecorderState>('idle'),picker=useRef<HTMLInputElement>(null),player=useRef<HTMLAudioElement>(null),localPlayer=useRef<HTMLAudioElement>(null),networkURL=useRef(''),captureURL=useRef('')
  const owns=()=>alive.current&&props.current()
@@ -71,7 +73,10 @@ function VoiceEditor(props:Props&{current:()=>boolean}){
  async function save(){
   const job=begin('save');if(!job)return false
   if(!file&&!pending){finish(job);return true}
-  try{const api=await getClient(job);check(job);setPending(true);let value=await api.save(file);check(job)
+  try{
+   if(file&&!pending&&!await requestFeature('characterVoice'))return false
+   check(job)
+   const api=await getClient(job);check(job);setPending(true);let value=await api.save(file);check(job)
    const deadline=Date.now()+45000
    while(value.status==='verifying'){if(Date.now()>=deadline)throw new PersonVoiceError(503,'VOICE_VERIFICATION_PENDING');await new Promise<void>(resolve=>{const done=()=>{window.clearTimeout(timer);job.controller.signal.removeEventListener('abort',done);resolve()},timer=window.setTimeout(done,750);job.controller.signal.addEventListener('abort',done,{once:true})});check(job);value=await api.read(value.id);check(job)}
    if(value.status!=='ready')throw new PersonVoiceError(409,value.failureCode??'VOICE_NOT_READY')

@@ -42,7 +42,7 @@ function componentHarness(name,extra={}){
 
 test('the original composer plays no success before server acceptance and never saves a local service letter',async()=>{
  const gate=defer();let pending=false,localWrites=0,closed=0
- const service={draft:()=>({text:'专用合成原信',wantReply:false,when:'morning'}),pending:()=>pending?{}:undefined,saveDraft(){},send(){pending=true;return gate.promise}}
+ const service={snapshot:{status:'ready'},draft:()=>({text:'专用合成原信',wantReply:false,when:'morning'}),pending:()=>pending?{}:undefined,saveDraft(){},send(){pending=true;return gate.promise}}
  const props={person:{name:'合成人物',world:'courtyard'},draftKey:'synthetic',serviceAccount:true,service,onSent(){localWrites++},onClose(){closed++}},h=componentHarness('LetterComposerView')
  let tree=h.render(props);all(tree).find(n=>n.props?.className?.includes('letter-seal')).props.onClick();tree=h.render(props)
  assert.equal(h.haptics,0);assert.equal(h.timers.size,0);assert.equal(all(tree).find(n=>n.type==='textarea').props.readOnly,true);assert.equal(all(tree).find(n=>n.props?.className?.includes('letter-seal')).props['aria-busy'],true)
@@ -84,9 +84,10 @@ test('reopening the composer follows one actual service submission, including la
     createdAt:'2026-12-01T10:00:00Z',version:1,unread:false}})
   }
   const {createLetterService}=vm.runInNewContext(serviceCode+'\nexports',{exports:{},require:()=>({}),fetch,
-   Headers,AbortController,DOMException,TextEncoder,crypto:globalThis.crypto,setTimeout,clearTimeout,
+   Headers,AbortController,DOMException,TextEncoder,URLSearchParams,crypto:globalThis.crypto,setTimeout,clearTimeout,
    sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
   const service=createLetterService(owner,()=>{}),draft={text:'这一封只寄一次',wantReply:true,when:'now'}
+  await service.refresh()
   service.saveDraft(draft)
   let closes=0
   const props={draftKey:'one',serviceAccount:true,service,person:{name:'合成人物'},onClose(){closes++},onSent(){assert.fail('No local delivery')}}

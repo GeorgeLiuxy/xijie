@@ -7,7 +7,7 @@ import { useAppearance } from './useAppearance'
 import { LangProvider, useI18n, isZh, fmtTime, letterReply, buildReply, type WorldId } from './i18n'
 import { accountOwner, accountStateKey, loadState, loadUser, withLocalIdentity, withPersonIdentity, nid, seedPosts, echoesFor, echoForMemory, STORE, USER_STORE, type Author, type Chats, type Msg, type Person, type Post, type Theme, type User } from './model'
 import { I, Toast, ToneCtx, NightCtx, fxPrefs, Sheet, type BarTone } from './ui'
-import { PrivacyStatement } from './auth/PrivacyStatement'
+import { FeatureRequestContext, useFeaturePrompts } from './auth/FeatureConsent'
 import { SessionDrafts, useMemoryDraft } from './sessionDrafts'
 import { MemoryBookmarks } from './MemoryBookmarks'
 import { ImportantDays } from './ImportantDays'
@@ -15,7 +15,6 @@ import { useImportantDays } from './useImportantDays'
 import { TodaySuggestion } from './TodaySuggestion'
 import { MemorySheet } from './MemorySheet'
 import type { Memory } from './model'
-import { consentBundle } from './auth/consentBundle'
 import { StatusBar, ReturnSplash, SessionRecovery, AuthFlow, BottomNav, MePage, type EmbeddedAuthControls, type NavKey } from './shell'
 import { chatPushClient, type PushTarget } from './mobile/chatPush'
 import type { IdentitySession } from './auth/useIdentitySession'
@@ -1424,38 +1423,13 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   }, { client: personPhotoState.client, prepare: preparePhotos })
   useEffect(() => { if ((route.s === 'person' || route.s === 'profile') && !current) setRoute({ s: 'home' }) }, [route, current])
   const navKey: NavKey | null = route.s === 'home' || route.s === 'space' || route.s === 'atlas' || route.s === 'me' ? route.s : null
-  const otherOverlay = !!checkout || giftHub || systemInbox || invites || !!gift || !!incomingGiftId || mySpaceOpen || updatesOpen || guestJourney || guestWorlds || guestTransfer || guestOffer
-  const [agreement, setAgreement] = useState<'checking' | 'show' | 'done'>(() =>
-    identity?.arrival === 'login' && serviceSessionId && !onLeaveDeletion && !new URLSearchParams(location.search).has('sharedAlbum') ? 'checking' : 'done')
-  const welcomeEligible = !!serviceSessionId && !otherOverlay && !switchingAccount && route.s === 'home'
-  useEffect(() => {
-    if (agreement === 'done') return
-    if (!welcomeEligible || !serviceSessionId) { setAgreement('done'); return }
-    if (agreement === 'show') return
-    // Never interrupt a task that started while the sign-in check was in flight.
-    const controller = new AbortController()
-    const skip = () => { controller.abort(); setAgreement('done') }
-    const skipOnInteraction = () => { if (!content.current?.inert) skip() }
-    const timer = window.setTimeout(skip, 3000)
-    window.addEventListener('pointerdown', skipOnInteraction)
-    window.addEventListener('keydown', skipOnInteraction)
-    const client = consentBundle({ sessionId: serviceSessionId, onUnauthorized: () => { void refreshIdentity?.() } },
-      controller.signal, isZh(lang) ? 'zh-CN' : 'en', 'onboarding')
-    void client.isFirstUse().then(first => {
-      if (!controller.signal.aborted) setAgreement(first ? 'show' : 'done')
-    }).catch(() => { if (!controller.signal.aborted) setAgreement('done') })
-    return () => {
-      controller.abort()
-      window.clearTimeout(timer)
-      window.removeEventListener('pointerdown', skipOnInteraction)
-      window.removeEventListener('keydown', skipOnInteraction)
-    }
-  }, [agreement, welcomeEligible, serviceSessionId, refreshIdentity, lang])
-  const welcomeOpen = welcomeEligible && agreement === 'show' && !iris
-  const overlayOpen = otherOverlay || welcomeOpen
+  // Reading and browsing never request account-wide permissions. Only the
+  // screen handling a concrete action can initiate a scoped request.
+  const permissions = useFeaturePrompts(verified?.session.id, () => { void refreshIdentity?.() }, night)
+  const overlayOpen = !!checkout || giftHub || systemInbox || invites || !!gift || !!incomingGiftId || mySpaceOpen || updatesOpen || guestJourney || guestWorlds || guestTransfer || guestOffer || !!permissions.sheet
   useEffect(() => {
     if (!pushTarget || !pushClient || offline || iris || overlayOpen || switchingAccount ||
-        agreement !== 'done' || peopleLoad !== 'ready' || onLeaveDeletion) return
+        peopleLoad !== 'ready' || onLeaveDeletion) return
     const person = people.find(item => item.serverId === pushTarget.personId)
     setPushTarget(undefined)
     if (!person) return
@@ -1472,13 +1446,13 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       }
     } else if (!navKey) return
     openPerson(person.id, undefined, anchor)
-  }, [pushTarget, pushClient, offline, iris, overlayOpen, switchingAccount, agreement, peopleLoad, people, onLeaveDeletion, route, navKey, draftOwner, current])
+  }, [pushTarget, pushClient, offline, iris, overlayOpen, switchingAccount, peopleLoad, people, onLeaveDeletion, route, navKey, draftOwner, current])
   useEffect(() => {
     if (guestTransfer) offerPending.current = false
-    if (!offerPending.current || agreement !== 'done' || !guestTransferAvailable || !memoryService || iris || overlayOpen || switchingAccount || route.s !== 'home') return
+    if (!offerPending.current || !guestTransferAvailable || !memoryService || iris || overlayOpen || switchingAccount || route.s !== 'home') return
     offerPending.current = false
     setGuestOffer(true)
-  }, [guestTransferAvailable, memoryService, iris, overlayOpen, switchingAccount, route.s, guestTransfer, agreement])
+  }, [guestTransferAvailable, memoryService, iris, overlayOpen, switchingAccount, route.s, guestTransfer])
   const canShowRecommendation = !serviceMode && !iris && !overlayOpen && !rewardNotice && !deliveryError
   const embedded: EmbeddedAuthControls | undefined = identity && {
     offline,
@@ -1525,6 +1499,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   })
 
   return (
+    <FeatureRequestContext.Provider value={permissions.request}>
     <GiftServiceContext.Provider value={giftService}>
     <ToneCtx.Provider value={pushTone}>
       <NightCtx.Provider value={night}>
@@ -1549,7 +1524,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
           {(iris || checkingSession) && <ReturnSplash checking={checkingSession && !iris} worlds={iris === 'return' ? [...new Set(people.map((p) => p.world))] : []} />}
           {route.s !== 'world' && <StatusBar tone={barTone} />}
 
-          <div ref={content} inert={!!iris} className="absolute inset-0 z-10" style={contentZoomStyle(zoomed ? LARGE_CONTENT_ZOOM : 1, legacyZoomBounds)}>
+          <div ref={content} inert={!!iris || !!permissions.sheet} className="absolute inset-0 z-10" style={contentZoomStyle(zoomed ? LARGE_CONTENT_ZOOM : 1, legacyZoomBounds)}>
             <div className="absolute inset-0" hidden={switchingAccount} inert={overlayOpen || switchingAccount}>
             {checkingSession && <p role="status" className="sr-only">{isZh(lang) ? '正在确认会话…' : 'Checking your session…'}</p>}
             {retrySession && identity && <SessionRecovery offline={offline} connecting={restoring === 'checking'}
@@ -1775,10 +1750,6 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             </Suspense>
             {!user && embedded && guestWorlds && <GuestWorlds onBack={() => setGuestWorlds(false)} onSignIn={() => { setIntro(false); setGuestWorlds(false) }} />}
             {!user && embedded && <GuestJourney open={guestJourney} onClose={() => setGuestJourney(false)} onSignIn={() => { setIntro(false); setGuestJourney(false) }} />}
-            {serviceSessionId && welcomeOpen && <Sheet dark={night} title={isZh(lang) ? '初次相见' : 'Welcome to Elynear'} onClose={() => setAgreement('done')}>
-              <PrivacyStatement scope="onboarding" sessionId={serviceSessionId} onUnauthorized={() => { void refreshIdentity?.() }} onAgreed={() => setAgreement('done')} />
-              <button type="button" className="w-full min-h-11 text-sm text-ink-soft" onClick={() => setAgreement('done')}>{isZh(lang) ? '先逛逛' : 'Explore first'}</button>
-            </Sheet>}
             {verified && guestOffer && <GuestTransferOffer accountId={verified.account.id} accountLabel={verified.account.displayName}
               onClose={() => setGuestOffer(false)} onReview={() => { setGuestOffer(false); setGuestTransfer(true) }} />}
             {verified && guestTransfer && memoryService && <GuestTransfer canSeek={canSeek} accountId={verified.account.id} accountLabel={user?.nick ?? verified.account.displayName}
@@ -1803,7 +1774,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
           {!native && route.s !== 'world' && <div data-preview-home-indicator className="absolute bottom-1.5 inset-x-0 z-[120] flex justify-center pointer-events-none">
             <div className={`h-1 w-32 rounded-full transition-colors duration-500 ${barTone === 'light' ? 'bg-pearl/45' : 'bg-ink/25'}`} />
           </div>}
-          {!welcomeOpen && (serviceNotice || memoryStore.notice || socialStore.notice) && <div className="pointer-events-none absolute inset-0 z-[150]"><Toast key={!serviceNotice && !memoryStore.notice ? socialStore.noticeId : undefined} text={serviceNotice ?? memoryStore.notice ?? socialStore.notice!} dark={night} action={!serviceNotice && !memoryStore.notice ? socialStore.noticeAction : undefined} /></div>}
+          {permissions.sheet}
+          {!permissions.sheet && (serviceNotice || memoryStore.notice || socialStore.notice) && <div className="pointer-events-none absolute inset-0 z-[150]"><Toast key={!serviceNotice && !memoryStore.notice ? socialStore.noticeId : undefined} text={serviceNotice ?? memoryStore.notice ?? socialStore.notice!} dark={night} action={!serviceNotice && !memoryStore.notice ? socialStore.noticeAction : undefined} /></div>}
           </ContentReports>
           </MemoryBookmarks>
           </SessionDrafts>
@@ -1814,5 +1786,6 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       </NightCtx.Provider>
     </ToneCtx.Provider>
     </GiftServiceContext.Provider>
+    </FeatureRequestContext.Provider>
   )
 }

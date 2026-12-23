@@ -10,6 +10,7 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 from verify_world import StaticApp
 from service_person_fixture import respond_as_person
+from consent_fixture import ConsentFixture
 
 
 def verify(browser, origin, locale, output):
@@ -22,6 +23,7 @@ def verify(browser, origin, locale, output):
     records, writes, errors = [], [], []
     policy = dict(replyAvailable=False, replyPermissionRequired=True)
     cases = dict(step='storage')
+    consent = ConsentFixture(session)
     stamp = '2026-12-12T16:01:00Z'
 
     def handle(route):
@@ -32,6 +34,13 @@ def verify(browser, origin, locale, output):
         if not path.startswith('/v1/'):
             return route.continue_()
         data, meta = [], dict(nextCursor=None)
+        if consent.handle(route):
+            if cases['step'] == 'storage' and 'private_letter_storage' in consent.grants:
+                cases['step'] = 'save'
+            if cases['step'] == 'ask' and 'production_model_execution' in consent.grants:
+                policy.update(replyAvailable=True, replyPermissionRequired=False)
+                cases['step'] = 'refuse'
+            return
         if respond_as_person(route,path,account,session,world,profile,conversation,zh):
             return
         if path == root:
@@ -45,6 +54,9 @@ def verify(browser, origin, locale, output):
                 assert req.method == 'POST'
                 command = req.post_data_json
                 assert command['clientLetterId'] == req.headers['idempotency-key']
+                assert 'private_letter_storage' in consent.grants
+                if command['replyMode'] != 'none':
+                    assert 'person_letter_replies' in consent.grants and 'production_model_execution' in consent.grants
                 writes.append(command)
                 if cases['step'] == 'refuse':
                     policy.update(replyAvailable=False, replyPermissionRequired=True)
@@ -100,29 +112,43 @@ def verify(browser, origin, locale, output):
         text = compose.locator('textarea')
         switch = compose.get_by_role('switch')
         seal = compose.locator('.letter-seal')
-        expect(switch).to_be_disabled()
-        expect(compose).to_contain_text('查看书信保存' if zh else 'Check Letter storage')
+        expect(compose).to_contain_text('保存时再确认' if zh else 'Keep writing')
+        expect(switch).to_be_enabled()
+        expect(switch).to_have_attribute('aria-checked','false')
         one = '今天是你的生日。想把这句话悄悄留下。' if zh else 'It’s your birthday. I just wanted to write that down.'
         text.fill(one)
-        expect(seal).to_be_disabled()
-        assert not writes
-        cases['step']='save'
-        compose.get_by_role('button',name='重新查看保存权限' if zh else 'Check storage permission').tap()
-        expect(text).to_have_value(one)
-        expect(compose).to_contain_text('尚未允许 AI 回信' if zh else 'AI replies need permission')
-        expect(switch).to_have_attribute('aria-checked','true')
-        switch.tap()
-        expect(switch).to_be_disabled()
-        expect(compose).to_contain_text('查看回信权限' if zh else 'Check Letter replies')
+        expect(seal).to_be_enabled()
         expect(seal).to_contain_text('只保存到信匣' if zh else 'Save to letterbox only')
+        assert not writes and not consent.grants
+        assert not [path for path, _ in consent.calls if '/policies/' in path]
+        seal.tap()
+        dialog = page.get_by_role('dialog', name='把信留在信匣' if zh else 'Keep this letter', exact=True)
+        primary = dialog.locator('.me-primary')
+        expect(primary).to_be_enabled()
+        expect(primary).to_have_text('同意并保存原信' if zh else 'Allow and save letter')
+        expect(dialog).not_to_contain_text('OpenAI')
+        expect(primary).to_be_in_viewport(ratio=0.99)
+        assert not writes and not consent.grants
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+        snap('storage-choice')
+        dialog.locator('summary').click()
+        expect(dialog.locator('.me-privacy-document-part')).to_have_count(2)
+        expect(dialog).to_contain_text('Fixture terms for private_letter_storage')
+        expect(primary).to_be_in_viewport(ratio=0.99)
+        dialog.locator('summary').click()
+        dialog.get_by_role('button',name='暂不开启，返回' if zh else 'Not now',exact=True).tap()
+        expect(dialog).to_have_count(0)
+        expect(text).to_have_value(one)
+        assert not writes and not consent.grants
         assert compose.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
         seal.scroll_into_view_if_needed()
         snap('letter-only')
         seal.tap()
+        primary.tap()
         expect(text).to_have_count(0)
+        assert consent.grants == ['private_letter_storage'], consent.grants
         assert len(writes)==1 and writes[0]['replyMode']=='none'
-        policy.update(replyAvailable=True,replyPermissionRequired=False)
-        cases['step']='refuse'
+        cases['step']='ask'
         page.reload()
         box = inbox()
         expect(box).to_contain_text(one)
@@ -133,12 +159,23 @@ def verify(browser, origin, locale, output):
         switch.tap()
         two = '又坐了一次渡船。' if zh else 'I took the ferry again.'
         text.fill(two)
-        expect(compose).to_contain_text('按寄出时的时区' if zh else 'time zone')
+        expect(compose).to_contain_text('寄出前会请你确认' if zh else 'Review AI replies')
         seal.tap()
-        expect(compose).to_contain_text('尚未允许 AI 回信' if zh else 'AI replies need permission')
+        reply = page.get_by_role('dialog', name='请 TA 回一封信' if zh else 'Ask for a reply', exact=True)
+        expect(reply.locator('.me-primary')).to_be_enabled()
+        expect(reply).to_contain_text('OpenAI')
+        expect(reply.locator('.me-primary')).to_be_in_viewport(ratio=0.99)
+        expect(reply.locator('summary')).to_be_in_viewport(ratio=0.95)
+        assert reply.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+        assert len(writes)==1 and consent.grants == ['private_letter_storage']
+        snap('reply-choice')
+        reply.locator('.me-primary').tap()
+        expect(reply).to_have_count(0)
         expect(text).to_be_editable()
         expect(text).to_have_value(two)
-        expect(seal).to_be_disabled()
+        expect(seal).to_be_enabled()
+        assert consent.grants == ['private_letter_storage','person_letter_replies','production_model_execution']
+        expect(compose).to_contain_text('寄出前会请你确认' if zh else 'Review AI replies')
         assert len(records)==1
         switch.tap()
         cases['step']='save'
@@ -189,6 +226,7 @@ def verify(browser, origin, locale, output):
         expect(box).to_contain_text('本次回信已停止' if zh else 'This reply has stopped')
         expect(box).to_contain_text(three)
         assert len(writes)==5 and not errors, errors
+        assert consent.grants == ['private_letter_storage','person_letter_replies','production_model_execution']
         print('PASS',locale,'date to letterbox, refusal, save, resume, lost response, travel, withdrawal')
     except Exception:
         snap('failure')

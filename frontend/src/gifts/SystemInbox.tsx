@@ -1,3 +1,4 @@
+import { GiftRecordAction } from './GiftRecordAction'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Bell, CaretDown, Ticket } from '@phosphor-icons/react'
 import { isZh, useI18n } from '../i18n'
@@ -45,7 +46,7 @@ export function SystemInbox({ owner, onClose, onAssets, onNavigate,reminders,onR
   if (service) return <AccountPage title={zh ? '系统通知' : 'System notices'} onClose={onClose}>
     {reminders?.snapshot.status==='error'&&<p className="asset-help" role="status">{zh?'纪念日提醒暂时无法读取。':'Anniversary reminders could not be loaded.'}<button onClick={()=>void reminders.client?.refresh()}>{zh?'重试':'Retry'}</button></p>}
     {reminders?.snapshot.notices.map(item=>{const open=expanded===item.id;return <article key={item.id} className="asset-notice"><button className="asset-notice-toggle" aria-expanded={open} aria-controls={open?detailId:undefined} onClick={()=>{setExpanded(open?null:item.id);setError('');if(!open)void actReminder(item)}}><span className="asset-glyph"><Bell weight="duotone" aria-hidden/></span><span className="asset-row-copy"><small>{zh?'西界系统':'Elynear system'}</small><b>{reminderText(item,zh)}</b></span><CaretDown className="asset-disclose" aria-hidden/></button>{open&&<div id={detailId} className="asset-notice-detail"><p>{zh?'留一点时间，和 TA 说说话吧。':'Take a moment to spend some time together.'}</p><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString(lang)}</time>{error&&<p role="alert">{error}<button disabled={!!busy} onClick={()=>void actReminder(item)}>{zh?'重试':'Retry'}</button></p>}<div className="asset-notice-balance"><span>{item.readAt?zh?'已读':'Read':zh?'未读':'Unread'}</span><button disabled={!!busy||!onReminder} onClick={()=>void actReminder(item,true)}>{zh?'查看 TA':'View profile'} ›</button></div></div>}</article>})}
-    {service.notificationsStatus !== 'ready' && <p className="asset-help" role="status">{service.notificationsStatus === 'loading' ? zh ? '正在读取通知…' : 'Loading notices…' : giftServiceMessage(service.notificationsError, zh)}<button onClick={() => void service.refresh()}>{zh ? '重试' : 'Retry'}</button></p>}
+    {service.notificationsStatus !== 'ready' && <p className="asset-help" role="status">{service.notificationsStatus === 'loading' ? zh ? '正在读取通知…' : 'Loading notices…' : giftServiceMessage(service.notificationsError, zh)}<GiftRecordAction code={service.notificationsError} zh={zh} retry={() => void service.refresh()} /></p>}
     {service.notifications.map(item => {
       const open = expanded === item.id
       return <article key={item.id} className="asset-notice">

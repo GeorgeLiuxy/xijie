@@ -8,6 +8,7 @@ from uuid import uuid4, UUID
 import sys
 from playwright.sync_api import expect, sync_playwright
 from verify_auth import StaticApp
+from consent_fixture import ConsentFixture
 
 
 def verify(browser, origin, zh, output):
@@ -59,7 +60,9 @@ def verify(browser, origin, zh, output):
             assert signed and req.method == 'GET' and req.headers['x-xijie-expected-session'] == session
             if not permission_service_ready:
                 return route.fulfill(status=503,json={'error':{'code':'UNAVAILABLE'}})
-            return route.fulfill(json={'data':[],'meta':{'currentAuthorizationVersions':{},'currentDecisions':{}}})
+            sample = ConsentFixture(session, ('privacy_notice','private_story_storage','private_letter_storage','ai_text_processing'))
+            sample.direct_only = True
+            return route.fulfill(json={'data':[],'meta':sample.meta()})
         elif path == '/v1/accounts/me/authentication':
             assert signed and req.headers['x-xijie-expected-session']==session
             data={'account':{'identifier':'sample.user','canBindEmail':False},
@@ -152,7 +155,16 @@ def verify(browser, origin, zh, output):
     permission_service_ready = True
     page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(retry).to_have_count(0)
-    row = group.locator('button[aria-expanded]').nth(10)
+    purposes = group.locator('button[aria-expanded]')
+    expect(purposes).to_have_count(19)
+    button('已开启','Enabled').tap()
+    expect(purposes).to_have_count(3)
+    expect(group).to_contain_text('仅私聊' if zh else 'Chat only')
+    assert group.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+    shot('enabled-permissions')
+    button('按功能查看','By feature').tap()
+    expect(purposes).to_have_count(19)
+    row = purposes.nth(10)
     row.evaluate("e => e.scrollIntoView({block: 'end'})")
     row.tap()
     expect(row).to_have_attribute('aria-expanded','true')

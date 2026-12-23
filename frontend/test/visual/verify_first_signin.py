@@ -160,8 +160,15 @@ def verify(browser, origin, choice, shots, fault=None):
             get(".auth-account-start").tap()
             get(".auth-account-form [name=identifier]").fill("user_demo")
             get(".auth-account-form [autocomplete=current-password]").fill("correct-test-only")
-    with page.expect_response(lambda r: r.url == origin + CONSENTS + "?limit=1"):
-        confirm.tap()
+    page.evaluate('''() => {
+        window.welcomePrompts = 0
+        new MutationObserver(changes => {
+          for (const mutation of changes) for (const node of mutation.addedNodes)
+            if (node.nodeType === 1 && (node.matches('.me-privacy-statement') || node.querySelector('.me-privacy-statement')))
+              window.welcomePrompts++
+        }).observe(document.body, {subtree: true, childList: true})
+    }''')
+    confirm.tap()
     assert len(proofs) == len(set(proofs)) == (2 if fault == "expired" else 1)
     if animated:
         page.wait_for_function("!!window.iris")
@@ -174,41 +181,14 @@ def verify(browser, origin, choice, shots, fault=None):
         page.evaluate("iris.play()")
     else:
         assert not page.evaluate("!!window.iris")
-    welcome = get(".me-privacy-statement")
-    if choice == "returning":
-        expect(get(".meet-cta").first).to_be_visible()
-        page.wait_for_load_state("networkidle")
-        expect(welcome).to_have_count(0)
-    else:
-        primary = welcome.locator(".me-primary")
-        expect(primary).to_be_enabled()
-        expect(primary).to_have_text("同意保存文字" if choice == "unavailable" else
-                                     "Save text and enable AI replies" if english else "同意保存文字并开启 AI 回复")
-        expect(welcome.locator(".me-secondary")).to_have_count(0 if choice == "unavailable" else 1)
-        if choice == "unavailable":
-            expect(welcome).to_contain_text("保存文字不会开启 AI 回复")
-        expect(page.get_by_text("Explore first" if english else "先逛逛", exact=True)).to_be_visible()
-        assert not welcome.evaluate("(el) => el.scrollWidth > el.clientWidth + 1")
-        if shots:
-            shots.mkdir(exist_ok=True, parents=True)
-            page.screenshot(path=str(shots / f"first-signin-{choice}.png"))
-        details = welcome.locator("summary")
-        details.click()
-        terms = welcome.locator(".me-privacy-document-part")
-        expected = PURPOSES[:2] if choice == "unavailable" else PURPOSES
-        expect(terms).to_have_count(len(expected))
-        for index, purpose in enumerate(expected):
-            expect(terms.nth(index)).to_contain_text(f"Fixture terms for {purpose}")
-        details.click()
-        assert not writes, writes
-        if choice == "skip":
-            page.get_by_role("button", name="先逛逛", exact=True).click()
-        elif choice == "storage":
-            welcome.get_by_role("button", name="Save text only", exact=True).click()
-        else:
-            primary.click()
-        expect(welcome).to_have_count(0)
-        expect(get(".meet-cta").first).to_be_visible()
+    expect(get(".meet-cta").first).to_be_visible()
+    page.wait_for_load_state("networkidle")
+    expect(get(".me-privacy-statement")).to_have_count(0)
+    assert page.evaluate("window.welcomePrompts") == 0
+    assert not writes, writes
+    if shots:
+        shots.mkdir(exist_ok=True, parents=True)
+        page.screenshot(path=str(shots / f"first-signin-{choice}.png"))
     # Both input orders stay local until the user decides to preview.
     if choice in ("chat", "storage"):
         get(".meet-cta").first.tap()
@@ -230,9 +210,9 @@ def verify(browser, origin, choice, shots, fault=None):
             done.tap()
         expect(start).to_have_text("Meet them" if english else "去见 TA")
         assert start.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
-    expected = PURPOSES if choice == "chat" else PURPOSES[:2] if choice in ("storage", "unavailable") else []
-    assert writes == expected, (choice, writes)
-    assert lookups and not errors, (lookups, errors)
+    assert not writes and not errors, (choice, writes, errors)
+    assert page.evaluate("window.welcomePrompts") == 0
+    assert not [url for url in lookups if '/policies/' in url], lookups
     if fault == "account-mismatch":
         page.reload()
         page.wait_for_function("!!window.iris")

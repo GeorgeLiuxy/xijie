@@ -230,6 +230,7 @@ export class ConsentStore {
       ...(permissions.letterReplies ? {letterReplies:permissions.letterReplies} : {}),
       ...(permissions.gatherReplies ? {gatherReplies:permissions.gatherReplies} : {}),
       ...(permissions.chatPhotoStorage ? {chatPhotoStorage:permissions.chatPhotoStorage} : {}),
+      ...(permissions.chatReplySpeech ? {chatReplySpeech:permissions.chatReplySpeech} : {}),
       ...(permissions.storyBranches ? {storyBranches:permissions.storyBranches} : {}),
       ...(permissions.voiceCalls?{voiceCalls:permissions.voiceCalls}:{}),
       ...(permissions.personVoiceStorage?{personVoiceStorage:permissions.personVoiceStorage}:{}),

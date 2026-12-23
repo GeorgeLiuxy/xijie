@@ -107,6 +107,8 @@ type Scope = {
   replyBaseline?: string; noticedReplies: Set<string>
   editableIntent?: Intent
   replyCheck?: AbortController
+  replyRead?: Promise<void>
+  needsTextConsent?: boolean
   repliesPaused?: boolean
   photoRepliesPaused?: boolean
   cannotAcceptText?: boolean
@@ -458,7 +460,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const saved = service?.recentThreads?.get(key, service)
     return saved ? { ...emptyView(key), messages: saved.visible, hasOlder: !!saved.older } : emptyView(key)
   })
-  const [feedback, setFeedback] = useState<{ id: number; text: string; placement: 'toast' | 'composer' } | null>(null)
+  const [feedback, setFeedback] = useState<{ id: number; text: string; placement: 'toast' | 'composer'; action?: 'worldAction' } | null>(null)
   const [support, setSupport] = useState<{ scopeKey: string; jobId: string } | null>(null)
   const [chatPermission, setChatPermission] = useState<{ scope: Scope; intent: Intent } | null>(null)
   const [replyNotice, setReplyNotice] = useState<{ scope: Scope; checking: boolean; failed: boolean } | null>(null)
@@ -468,8 +470,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     && callbacks.current?.sessionId === scope.service.sessionId
     && callbacks.current?.anchor?.messageId === scope.service.anchor?.messageId
     && callbacks.current?.anchor?.conversationId === scope.service.anchor?.conversationId
-  const notify = (scope: Scope, text: string, placement: 'toast' | 'composer' = 'toast') => {
-    if (live(scope)) setFeedback({ id: ++feedbackId.current, text, placement })
+  const notify = (scope: Scope, text: string, placement: 'toast' | 'composer' = 'toast', action?: 'worldAction') => {
+    if (live(scope)) setFeedback({ id: ++feedbackId.current, text, placement, ...(action ? { action } : {}) })
   }
   const clearFeedback = useCallback(() => setFeedback(null), [])
 
@@ -499,7 +501,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     } else if (error instanceof ConversationError && error.code === 'AI_PERMISSION_REQUIRED') {
       report(zh ? '输入已保留。请在「我 → 隐私与 AI 说明」查看「AI 对话与记忆」。' : 'Your text is kept. Check AI conversations and memory in Me → Privacy & AI.')
     } else if (error instanceof ConversationError && error.code === 'WORLD_ACTION_PERMISSION_REQUIRED') {
-      notify(scope, zh ? '消息已保存。请在「隐私与 AI 说明」确认故事行动授权，再重新发起行动。' : 'Message saved. Review story action permissions in Privacy & AI before requesting the action again.', 'composer')
+      notify(scope, zh ? '消息已保存。确认世界行动后，你可以重新发起行动。' : 'Message saved. Review world actions before requesting this action again.', 'composer', 'worldAction')
     } else if (error instanceof ConversationError && error.code === 'WORLD_EVENT_CONTEXT_CHANGED') {
       notify(scope, zh ? '故事经历已更新，这次未生成回复，消息已保存。' : 'The story has changed. Your message is saved and no reply was generated.', 'composer')
     } else if (error instanceof ConversationError && error.code === 'STORAGE_PERMISSION_REQUIRED') {
@@ -526,7 +528,16 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
 
   // An availability hint never establishes permission. Normal sends and ambiguous
   // retries still use the server's account, consent and message checks.
-  async function checkReplies(scope: Scope) {
+  function checkReplies(scope: Scope): Promise<void> {
+    if (scope.replyCheck && scope.replyRead) return scope.replyRead
+    const read = readReplyChoices(scope).finally(() => {
+      if (scope.replyRead === read) scope.replyRead = undefined
+    })
+    scope.replyRead = read
+    return read
+  }
+
+  async function readReplyChoices(scope: Scope) {
     if (!live(scope) || scope.inaccessible || gathering(scope.service) || scope.service.storyBranchId || scope.replyCheck) return
     const controller = new AbortController()
     scope.replyCheck = controller
@@ -541,6 +552,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       }
       if (!Array.isArray(result.data) || typeof meta?.directChatModelAvailable !== 'boolean') throw new ConversationError(502, 'INVALID_RESPONSE')
       scope.repliesPaused = !meta.directChatModelAvailable
+      scope.needsTextConsent = !!meta.directChatModelAvailable && (meta.directTextProcessing?.allowed === false
+        || meta.requiresProductionModelConsent === true && meta.productionModelExecution?.allowed === false)
       // Full text accounts may still save ordinary messages without a reply.
       // The direct-only path mirrors ConversationStore.requireAi.
       scope.ordinaryTextPaused = scope.repliesPaused && meta.aiTextProcessing?.allowed === false
@@ -1141,7 +1154,9 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null
       publish(scope); focus()
     }
-    const changed = () => {
+    const changed = (event: Event & { featureGranted?: string }) => {
+      // Granting playback must not unmount the message that initiated it.
+      if (event?.featureGranted === 'speech') return
       scope.replyCheck?.abort()
       scope.replyCheck = undefined
       void checkReplies(scope)
@@ -1399,14 +1414,22 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const scope = current.current
     const value = scope?.intent ? scope.intent.text : text.trim()
     if (!scope || !live(scope) || scope.inaccessible || scope.sending || !value) return false
+    const newSubmission = !scope.intent || scope.intent === scope.editableIntent
+    const shared = gathering(scope.service) || !!scope.service.storyBranchId
+    if (newSubmission && !shared && scope.replyRead) {
+      // A very fast tap must not outrun the initial read or a change of account.
+      const revision = scope.authorityRevision, pending = scope.intent
+      scope.sending = true
+      publish(scope)
+      try { await scope.replyRead } finally { scope.sending = false; publish(scope) }
+      if (!live(scope) || scope.inaccessible || revision !== scope.authorityRevision || scope.intent !== pending || document.hidden) return false
+    }
     // Keep journal actions and already-submitted messages usable. An unavailable
     // model cannot be fixed by showing an unconsented account a grant dialog.
     if (draftOnly(scope, value)) {
       notify(scope, zh ? '暂时无法发送。原文已留在输入框里。' : 'Sending is unavailable. Your draft is still here.', 'composer')
       return false
     }
-    const newSubmission = !scope.intent || scope.intent === scope.editableIntent
-    const shared = gathering(scope.service) || !!scope.service.storyBranchId
     if (shared && newSubmission && scope.canSend === false) {
       notify(scope, gathering(scope.service)
         ? zh ? '围坐至少需要两位人物，当前暂时不能发送。草稿已保留。' : 'Gatherings need at least two people. Sending is paused. Your draft is still here.'
@@ -1430,6 +1453,14 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     scope.readVersion++
     scope.reading?.abort()
     try {
+      // Ask before transmitting new text when the initial account read
+      // already knows a grant is missing. Keep uncertain retries intact.
+      if (newSubmission && !shared && scope.needsTextConsent) {
+        intent.awaitingReceipt = false
+        saveIntent(scope, intent)
+        setChatPermission({ scope, intent })
+        return false
+      }
       const id = await conversation(scope)
       if (!live(scope) || authority !== scope.authorityRevision) return false
       // Opening the conversation can finish after a very fast tap on Send.
@@ -1627,11 +1658,14 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   }, [key])
   const displayed = view.key === key ? view : emptyView(key)
   const permission = chatPermission && live(chatPermission.scope) && chatPermission.scope.intent === chatPermission.intent ? chatPermission : null
-  function finishChatPermission(agreed: boolean) {
-    if (!permission || !live(permission.scope) || permission.scope.inaccessible || permission.scope.intent !== permission.intent) return false
+  function finishChatPermission(agreed: boolean, sendNow = false) {
+    if (!permission || !live(permission.scope) || permission.scope.inaccessible || permission.scope.intent !== permission.intent
+      || permission.scope.sending || permission.intent.awaitingReceipt !== false || permission.intent.editable) return false
     setChatPermission(null)
     if (agreed) {
+      permission.scope.needsTextConsent = undefined
       allowEditing(permission.scope, permission.intent)
+      if (sendNow) return true
     } else {
       // An explicit permission refusal precedes acceptance. Release only this rejected command for editing.
       saveIntent(permission.scope)

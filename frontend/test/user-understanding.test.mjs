@@ -111,6 +111,7 @@ test('returning to a character puts the right material scope before each editabl
     useI18n: () => ({lang:'en',t:key=>key}), isZh:()=>false,
     useState(value) { const i=cursor++; if (!(i in states)) states[i]=value; return [states[i], v=>{states[i]=v}] },
     useRef: value=>({current:value}), useEffect() {}, clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
+    useFeatureRequest:()=>async feature=>feature,
     MaterialGuidance:'MaterialGuidance', Sheet:'Sheet', Lens:'Lens', ArcRing:'ArcRing', TONES,
     GearGroup:'GearGroup', Row:'Row', I:{}, Switch:'Switch', offlineModels:false,
   })
@@ -152,6 +153,7 @@ async function characterSettings(person, managed, lang='en', other={}, offlineMo
     useI18n:()=>({lang,t:(key,params)=>translate(lang,key,params)}),isZh,TONES,
     useState(initial){const i=cursor++;if(!(i in states))states[i]=initial;return[states[i],value=>{states[i]=value}]},
     useRef:value=>({current:value}),useEffect(){},clarity:()=>[], FACE_ALBUM:[], WORLD_IDS:[],
+    useFeatureRequest:()=>other.requestPermission??(async feature=>feature),socialPhotoDataUrl:async()=> 'data:test',
     Sheet:'Sheet',Lens:'Lens',ArcRing:'ArcRing',GearGroup:'GearGroup',Row:'Row',I:{},Switch:'Switch',
     Toast:'Toast',AddInline:'AddInline',MaterialGuidance:'MaterialGuidance',window:{setTimeout(){}},mediaReviewMessage:()=>null,
     offlineModels,localReader:true,ReferenceVoice:'ReferenceVoice',ReadingVoicePicker:'ReadingVoicePicker',
@@ -289,4 +291,21 @@ test('language choices clearly disable unavailable translations and do not silen
  const buttons=nodes(context.component({onSelect:()=>closed++})).filter(n=>n.type==='button');assert.equal(buttons.length,5)
  for(const button of buttons){const available=['zh-CN','en'].includes(button.props.key);assert.equal(button.props.disabled,!available);if(!available){assert(text(button).includes('暂未提供'));button.props.onClick()}}
  assert.equal(selected.length,0);buttons.find(b=>b.props.key==='en').props.onClick();assert.deepEqual(selected,['en']);assert.equal(closed,1)
+})
+
+test('adding a character photo asks only on selection and declining keeps it off the server',async()=>{
+ const person={name:'Kai',serverId:'person',relation:'Friend',world:'courtyard',personality:[],life:[],unknowns:[]}
+ for(const granted of [false,true]){
+  const prompts=[],uploads=[]
+  const gear=await characterSettings(person,{replacePhotos:async photos=>{uploads.push([...photos])}},'en',{
+   requestPermission:async feature=>{prompts.push(feature);return granted?feature:undefined}
+  })
+  const field=gear().find(v=>v.type==='input'&&v.props.type==='file')
+  assert.deepEqual(prompts,[])
+  const target={files:[{}],value:'photo.png'}
+  field.props.onChange({target,currentTarget:target})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(prompts,['profilePhoto'])
+  assert.deepEqual(uploads,granted?[['data:test']]:[])
+ }
 })

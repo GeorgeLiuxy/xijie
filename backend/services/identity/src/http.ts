@@ -652,9 +652,16 @@ class IdentityController {
     if (limit !== undefined && (typeof limit !== 'string' || !/^[1-9][0-9]{0,2}$/.test(limit) || Number(limit) > 100)) throw invalid()
     const afterId = cursorEvent(this.config.clientSecret, active.accountId, cursor)
     const { data, nextId, ...meta } = await this.consents.history(active.accountId, limit === undefined ? 20 : Number(limit), afterId)
-    const availability = conversationModelAvailability(active.accountId, true)
+    const availability = conversationModelAvailability(active.accountId, true, true)
+    // Clients can avoid asking for a permission that cannot enable the
+    // requested action. Publish booleans only, never model policy details.
+    const featureKeys = new Set(['worldActionModelAvailable', 'voiceCallModelAvailable', 'letterReplyModelAvailable',
+      'offlineLifeModelAvailable', 'gatherReplyModelAvailable', 'storyBranchModelAvailable', 'photoReplyModelAvailable',
+      'speechModelAvailable', 'memorySuggestionModelAvailable', 'giftReturnModelAvailable'])
+    const features = Object.fromEntries(Object.entries(availability)
+      .filter(([key, value]) => featureKeys.has(key) && typeof value === 'boolean'))
     return { data, meta: { ...meta,
-      ...('photoReplyModelAvailable' in availability ? { photoReplyModelAvailable: availability.photoReplyModelAvailable } : {}),
+      ...features,
       ...(meta.directTextProcessing ? {
       requiresProductionModelConsent: process.env.NODE_ENV === 'production',
       directChatModelAvailable: availability.directChatModelAvailable,

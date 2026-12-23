@@ -296,6 +296,23 @@
   .me-privacy-statement[data-compact] .me-privacy-document > p + p { margin-top: 6px; }
   .me-privacy-statement[data-compact] { gap: 6px; }
 }
+/* On the action sheets only the disclosure scrolls. Both choices stay reachable,
+   including when long terms are expanded on a small phone. */
+@media (min-height: 470px) {
+  .sheet-scroll-area:has(> .me-privacy-statement[data-compact]:only-child) {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    padding-bottom: 12px;
+  }
+  .sheet-scroll-area > .me-privacy-statement[data-compact]:only-child {
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .sheet-scroll-area > .me-privacy-statement[data-compact]:only-child .me-privacy-document {
+    min-height: 0;
+    max-height: none;
+  }
+}
 .me-privacy-statement[data-compact] .me-privacy-document > h3 { color: var(--color-ink); font-weight: 600; margin-bottom: 6px; }
 .me-reading .me-privacy-document h3 { margin: 0 0 13px; color: var(--color-ink); font-size: 17px; line-height: 1.5; }
 .me-privacy-document h4 { margin: 21px 0 8px; color: var(--color-ink); font-weight: 600; line-height: 1.6; }

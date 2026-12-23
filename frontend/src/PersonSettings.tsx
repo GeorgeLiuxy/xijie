@@ -4,6 +4,7 @@ import { extract, FACE_ALBUM, isZh, TONES, type Tone, useI18n, worldWeather, WOR
 import { clarity, fileToDataUrl, nid, type Person } from './model'
 import { I, Sheet, Switch, Toast, haptic } from './ui'
 import { MemoryImport } from './MemoryImport'
+import { useFeatureRequest } from './auth/FeatureConsent'
 import { PersonVoiceInput } from './PersonVoiceInput'
 import { ReadingVoicePicker } from './mobile/ReadingVoicePicker'
 import { ReferenceVoice } from './mobile/ReferenceVoice'
@@ -57,6 +58,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   const [edit, setEdit] = useState(false)
   const [storyOpen, setStoryOpen] = useState(false)
   const [importOpen,setImportOpen]=useState(false),importLayer=useRef<HTMLDivElement>(null)
+  const requestPhoto = useFeatureRequest(person.serverId)
   const [selectedPhoto, setSelectedPhoto] = useState<number | null>(null)
   const [photoBusy, setPhotoBusy] = useState(false)
   const [photoFailure, setPhotoFailure] = useState<ManagementFailure | null>(null)
@@ -90,7 +92,8 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   // previews here only, never in Person.photos or the selectable portrait list.
   useEffect(() => {
     if (!serviceMode) return
-    const clear = () => {
+    const clear = (event: Event & { featureGranted?: string }) => {
+      if (photoActive.current && event?.featureGranted === 'profilePhoto') return
       photoEpoch.current++
       photoPending.current = null
       setPhotoPreview([]); setSelectedPhoto(null); setPhotoFailure(null)
@@ -239,6 +242,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
       photoActive.current = true; setPhotoBusy(true)
       try {
         const urls = await Promise.all(selected.map(socialPhotoDataUrl))
+        if (!mounted.current || photoEpoch.current !== epoch || !await requestPhoto('profilePhoto')) return
         photoActive.current = false
         if (mounted.current && photoEpoch.current === epoch) await savePhotos([...(person.photoMedia ?? []), ...urls])
       } catch { if (mounted.current && photoEpoch.current === epoch) say(zh ? '请选择 JPEG、PNG 或 WebP 照片，每张不超过 10 MiB。' : 'Choose JPEG, PNG or WebP photos, each up to 10 MiB.') }

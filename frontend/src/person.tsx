@@ -26,6 +26,7 @@ import {useVoiceCall,useVoiceCallRecords,type VoiceCallContext} from './voiceCal
 import { OfflineTranscript } from './mobile/OfflineTranscript'
 import {VoiceCallsPermission} from './auth/AiTextPermission'
 import { PrivacyStatement } from './auth/PrivacyStatement'
+import { useFeatureRequest } from './auth/FeatureConsent'
 import {StoryReview} from './world/StoryControls'
 import {EncounterChatTurn, useEncounterChat} from './world/EncounterChat'
 import { useThreadScroll } from './useThreadScroll'
@@ -169,6 +170,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   }, text => {
     if (draft.trim() === text) storeDraft('')
   })
+  const requestChatFeature = useFeatureRequest(remote.key)
   const encounterChat = useEncounterChat(serviceConversation, person.serverId, person.world)
   const consumedCaptures = useRef(new Set<string>())
   useEffect(() => {
@@ -267,6 +269,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const [readingContext, setReadingContext] = useState(false)
   useEffect(() => setReadingContext(false), [memoryContext?.id])
   const [toast, setToast] = useState<string | null>(null)
+  const [worldPrompt, setWorldPrompt] = useState<string>()
   const [composerFeedback, setComposerStatus] = useState<string | null>(null)
   const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : branchPaused
     ? isZh(lang) ? '这条故事线暂时不能发送。可以回看对话，继续写草稿。' : 'Sending is paused on this storyline. You can read it and keep writing a draft.'
@@ -358,6 +361,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const unavailable = () => flash(isZh(lang) ? '这项功能暂时无法使用，输入内容已保留，请稍后再试。' : 'This feature is unavailable right now. Your input is kept; please try again later.')
   useEffect(() => {
     if (!remote.feedback) return
+    setWorldPrompt(remote.feedback.action === 'worldAction' ? remote.feedback.text : undefined)
     if (remote.feedback.placement === 'composer') setComposerStatus(remote.feedback.text)
     else flash(remote.feedback.text)
     remote.clearFeedback()
@@ -435,11 +439,20 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
       pendingPreviewReply: previewReply(res.text, 1900, res.remember ? { id: 0, ...res.remember } : undefined) } as Msg)
     beam(); haptic(6)
   }
+  const takePhoto = async () => {
+    if (!remote.pendingPhoto && !await requestChatFeature('chatCamera')) return
+    if (await remote.takePhoto()) { setPanel(false); beam() }
+  }
   const sendPhoto = async (files: FileList | null) => {
     const file = files?.[0]
     if (!file) return
     setPanel(false)
-    if (serviceConversation) { encounterChat.close(); if (await remote.sendPhoto(file)) beam(); return }
+    if (serviceConversation) {
+      encounterChat.close()
+      if (!remote.pendingPhoto && !await requestChatFeature('chatPhoto')) return
+      if (await remote.sendPhoto(file)) beam()
+      return
+    }
     if (serviceAccount) { unavailable(); return }
     let src: string
     try { src = await fileToDataUrl(file, 720) }
@@ -623,7 +636,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
       directVoice.open()
     } }] : []),
     { key: 'photo', icon: I.Photo, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation && remote.canChoosePhoto?.() === false ? undefined : serviceAccount && !serviceConversation ? unavailable() : photoInput.current?.click() },
-    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation && remote.canChoosePhoto?.() === false ? undefined : serviceConversation?.chatCapture ? void remote.takePhoto().then(ok => { if (ok) { setPanel(false); beam() } }) : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
+    { key: 'camera', icon: I.Camera, run: () => serviceConversation?.storyBranchId?unavailable():serviceConversation && remote.pendingPhoto && !remote.photoNeedsSelection ? void continuePhoto() : serviceConversation && remote.canChoosePhoto?.() === false ? undefined : serviceConversation?.chatCapture ? void takePhoto() : serviceAccount && !serviceConversation ? unavailable() : camInput.current?.click() },
     { key: 'letter', icon: I.Mail, run: () => { if(serviceConversation?.storyBranchId){unavailable();return};setPanel(false); onLetter() } },
     { key: 'keep', icon: I.Keep, run: () => { setPanel(false); memorySource.current = undefined; setKeep(true) } },
     ...(neighbors.length ? [{ key: 'gather', icon: I.Gather, run: () => { setPanel(false); onGather() } }] : []),
@@ -647,7 +660,11 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     : previewCallPhoto && !!person.avatar
       ? <CallOverlay person={person} mode="video" serviceAccount onSwitchVoice={() => { setPreviewCallPhoto(false); setCall('voice') }} onClose={() => setPreviewCallPhoto(false)} onEnd={() => {}} />
       : <CallInterestSheet kind={call} context={serviceConversation} onSelectKind={setCall} onClose={closeServiceCall}
-          voiceService={voiceService} onOpenVoice={voiceService ? reviewPermission => { setVoicePrimer({ service: voiceService, reviewPermission }); setCall('voice') } : undefined}
+          voiceService={voiceService} onOpenVoice={voiceService ? async reviewPermission => {
+            if (reviewPermission && !await requestChatFeature('voiceCall', 'review')) return
+            setVoicePrimer({ service: voiceService, reviewPermission: false })
+            setCall('voice')
+          } : undefined}
           onPhotoPreview={call === 'video' && !!person.avatar ? () => setPreviewCallPhoto(true) : undefined} />
     : <CallOverlay person={person} mode={call} onSwitchVoice={() => setCall('voice')} onClose={() => setCall(null)}
         onEnd={(secs) => { const mode = call; setCall(null); push({ kind: 'call', time: nowT(), mode, secs } as Msg); after(500, () => push({ kind: 'him', time: nowT(), text: callLines(lang).end } as Msg)) }} />)
@@ -775,6 +792,13 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
           </button>
         </div>}
         {(!remote.replyNotice || remote.retryText) && composerStatus && <p id="chat-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
+        {worldPrompt && composerStatus === worldPrompt && !remote.replyNotice &&
+          <button type="button" className="min-h-11 px-2 text-sm text-sky-deep" onClick={async () => {
+            if (!await requestChatFeature('worldAction', 'review')) return
+            setWorldPrompt(undefined)
+            setComposerStatus(isZh(lang) ? '已开启世界行动。需要时可以重新发起，不会自动重发。'
+              : 'World actions are on. Ask again when ready. Your message won’t be resent.')
+          }}>{isZh(lang) ? '查看世界行动说明' : 'Review world actions'}</button>}
         {directVoice.status}
         {directVoice.control || <div className="chat-entry-row flex items-end gap-2" data-writing={showSend || undefined}>
           <button onClick={toggleVoice} disabled={!voiceMode && remote.pendingText !== undefined && !remote.editRejectedText} aria-label={voiceMode ? t('talk.keyboardMode') : t('talk.voiceMode')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full ring-1 ring-line bg-paper/70 text-ink-soft active:scale-90 transition-transform disabled:opacity-50">
@@ -870,7 +894,17 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
           {isZh(lang) ? '暂不继续，返回编辑' : 'Not now, return to editing'}
         </button>}>
         <PrivacyStatement scope="directChat" sessionId={serviceConversation.sessionId} onUnauthorized={serviceConversation.onUnauthorized}
-          onOpenSettings={serviceConversation.onOpenSettings} onAgreed={() => { remote.chatPermission?.finish(true) }} />
+          actionLabel={isZh(lang) ? '同意并发送这条消息' : 'Allow and send message'}
+          continuedLabel={isZh(lang) ? '发送这条消息' : 'Send message'}
+          onOpenSettings={serviceConversation.onOpenSettings} onAgreed={async () => {
+            const message = remote.pendingText
+            const revision = draftRevision.current
+            if (!message || document.hidden || !remote.chatPermission?.finish(true, true)) return
+            if (await remote.send(message, remote.pendingInputMode)) {
+              if (revision === draftRevision.current && draft.trim() === message) setDraft('')
+              beam(); haptic(6)
+            }
+          }} />
       </Sheet>}
       {remote.safetySupport && <Sheet title={isZh(lang) ? '先照顾好你自己' : 'Put your safety first'} onClose={remote.dismissSafetySupport}
         footer={<button type="button" onClick={remote.dismissSafetySupport} className="min-h-12 w-full rounded-full btn-dark px-4 text-[15px]">
@@ -1045,15 +1079,23 @@ if(typeof window!=='undefined'&&typeof window.addEventListener==='function')wind
 export function LetterComposer(props: LetterComposerProps) {
   const { person, draftOwner, serviceAccount } = props
   const draftKey = JSON.stringify([draftOwner, serviceAccount && person.serverId ? ['server', person.serverId] : person.localId ? ['identity', person.localId] : ['legacy', person.id]])
-  return <LetterComposerView key={draftKey} {...props} draftKey={draftKey} />
+  const requestPermission = useFeatureRequest(draftKey)
+  return <LetterComposerView key={draftKey} {...props} draftKey={draftKey} requestPermission={requestPermission} />
 }
 
-function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount = false, service, memory }: LetterComposerProps & { draftKey: string }) {
+function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount = false, service, memory, requestPermission }: LetterComposerProps & {
+  draftKey: string; requestPermission: ReturnType<typeof useFeatureRequest>
+}) {
   const { t, lang } = useI18n()
   const night = useContext(NightCtx)
   useStatusTone(night ? 'light' : 'dark')
-  const [draft, setDraft] = useState<LetterDraftRecord>(() => service ? { value: service.draft(), version: {} } : letterDrafts.get(draftKey)
-    ?? { value: { text: '', wantReply: person.letters?.[0]?.wantReply ?? true, when: 'morning' }, version: {} })
+  const [draft, setDraft] = useState<LetterDraftRecord>(() => {
+    if (!service) return letterDrafts.get(draftKey)
+      ?? { value: { text: '', wantReply: person.letters?.[0]?.wantReply ?? true, when: 'morning' }, version: {} }
+    const value = service.draft()
+    const awaitingPreferences = service.snapshot?.status !== 'ready' && !value.text && !value.sourceMemory && !service.pending()
+    return { value: awaitingPreferences ? { ...value, wantReply: false } : value, version: {} }
+  })
   const currentDraft = useRef(draft)
   currentDraft.current = draft
   const initialVersion = useRef(draft.version)
@@ -1068,17 +1110,17 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
   const { text, wantReply, when } = draft.value
   const permissionNeeded = service?.snapshot?.replyPermissionRequired === true
   const needsStorage = service?.snapshot?.error === 'LETTER_STORAGE_PERMISSION_REQUIRED' && !service.pending()
-  const hint = needsStorage
-    ? (isZh(lang) ? '仍可写草稿。请在「我 → 隐私与 AI 说明」查看书信保存。' : 'You can still write. Check Letter storage in Me → Privacy & AI.')
+  const hint = needsStorage || permissionNeeded
+    ? wantReply
+      ? (isZh(lang) ? '寄出前会请你确认 AI 回信。关闭后可以只保存原信。' : 'Review AI replies before sending. Switch off to save just your letter.')
+      : needsStorage
+        ? (isZh(lang) ? '保存时再确认，草稿可以继续写。' : 'Keep writing. You can review storage when you save.')
+        : (isZh(lang) ? '只保存原信，不会请 AI 回信。' : 'Save your letter without an AI reply.')
     : !repliesPaused
     ? !service || !wantReply ? t('letter.reply.ai') : when === 'morning'
       ? (isZh(lang) ? '按寄出时的时区，早上 8 点开始写 · AI 撰写' : 'AI starts at 8 AM in this time zone.')
       : (isZh(lang) ? '寄出后开始等候 AI 回信' : 'AI will start after you send.')
-    : permissionNeeded
-      ? wantReply
-        ? (isZh(lang) ? '尚未允许 AI 回信。关掉回信，仍可保存原信。' : 'AI replies need permission. Switch off replies to save your letter.')
-        : (isZh(lang) ? '可在「我 → 隐私与 AI 说明」查看回信权限。' : 'Check Letter replies in Me → Privacy & AI.')
-      : wantReply
+    : wantReply
         ? (isZh(lang) ? 'AI 回信暂不可用。关闭回信后，仍可将信存进信匣。' : 'AI replies are paused. Turn replies off to save your letter.')
         : (isZh(lang) ? 'AI 回信暂不可用，仍可保存原信。' : 'AI replies are paused. You can still save your letter.')
   const memoryCharacters = memory ? [...memory.body.trim()] : []
@@ -1152,14 +1194,28 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
     return true
   }, true, 55, nativeBackRoot)
   const seal = async () => {
-    if (sealing.current || submitting.current || needsStorage || (repliesPaused && wantReply)) return
+    if (sealing.current || submitting.current || (repliesPaused && !permissionNeeded && wantReply)) return
     const sentDraft = currentDraft.current
     const tx = sentDraft.value.text.trim(); if (!tx) return
     if (serviceAccount && !service) { setNotice(isZh(lang) ? '信件暂时无法寄出，内容已保留，请稍后重试。' : 'Your letter could not be sent right now. Its text is kept; please try again later.'); after(2400, () => setNotice(null)); return }
     let letter: Letter
     if (service) {
       submitting.current = true; setBusy(true); setNotice(null)
-      try { letter = letterView(await service.send(sentDraft.value), nid(), lang) }
+      try {
+        if (!service.pending() && (needsStorage || (permissionNeeded && wantReply) || !historyReady)) {
+          const allowed = await requestPermission(wantReply ? 'letterReply' : 'letter',
+            needsStorage || permissionNeeded ? 'review' : 'check')
+          if (!allowed || !active.current || sentDraft !== currentDraft.current) return
+          await service.refresh()
+          if (!active.current || sentDraft !== currentDraft.current || service.pending()) return
+          if (service.snapshot.status !== 'ready' || (wantReply && service.snapshot.replyAvailable === false)) {
+            setNotice(isZh(lang) ? '这封信还没寄出，原文已保留。请检查回信选项或稍后重试。'
+              : 'Your letter is still a draft. Check the reply option or try again later.')
+            return
+          }
+        }
+        letter = letterView(await service.send(sentDraft.value), nid(), lang)
+      }
       catch (error) {
         if (active.current) { setNotice(letterMessage(error, isZh(lang))); after(4000, () => setNotice(null)) }
         return
@@ -1226,7 +1282,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
           {stage === 'fly' && <span className="absolute left-1/2 top-1/2 h-3 w-3 -ml-1.5 rounded-full dot-fly" style={{ background: '#fff7e6', boxShadow: '0 0 18px 6px rgba(235,201,149,0.85)', ['--dx' as string]: '0px', ['--dy' as string]: '-360px' } as React.CSSProperties} />}
         </div>
         <div className={`letter-controls shrink-0 px-5 pb-[max(36px,var(--app-safe-bottom))] transition-opacity duration-300 ${stage === 'write' ? '' : 'opacity-0 pointer-events-none'}`}>
-          <div inert={locked} className="rounded-2xl glass-light overflow-hidden"><Switch on={wantReply} disabled={needsStorage || repliesPaused && !wantReply} onToggle={() => updateDraft({ wantReply: !currentDraft.current.value.wantReply })} label={t('letter.reply')}
+          <div inert={locked} className="rounded-2xl glass-light overflow-hidden"><Switch on={wantReply} disabled={repliesPaused && !permissionNeeded && !wantReply} onToggle={() => updateDraft({ wantReply: !currentDraft.current.value.wantReply })} label={t('letter.reply')}
             desc={uncertain ? undefined : hint} /></div>
           {wantReply && (
             <div className="mt-2.5 flex gap-1 rounded-full bg-black/[0.04] p-1">
@@ -1240,12 +1296,11 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
                 ? (isZh(lang) ? '尚未确认。重试仍按原时区预约早上 8 点回信。' : 'Not confirmed yet. Retry keeps 8 AM in the original time zone.')
                 : (isZh(lang) ? '尚未确认。重试仍会请 TA 现在回信。' : 'Not confirmed yet. Retry requests a reply now.')}
           </p>}
-          {(needsStorage || repliesPaused && !permissionNeeded) && service && <button type="button" disabled={service.snapshot.status==='loading'}
+          {repliesPaused && !permissionNeeded && service && <button type="button" disabled={service.snapshot.status==='loading'}
             className="min-h-11 w-full text-sm text-sky-deep" onClick={()=>void service.refresh(true)}>
-            {needsStorage ? (isZh(lang) ? '重新查看保存权限' : 'Check storage permission') :
-              (isZh(lang) ? '重新查询回信是否可用' : 'Check reply availability again')}
+            {isZh(lang) ? '重新查询回信是否可用' : 'Check reply availability again'}
           </button>}
-          <button onClick={() => void seal()} disabled={!text.trim() || busy || needsStorage || stage !== 'write' || (repliesPaused && wantReply)} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
+          <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write' || (repliesPaused && !permissionNeeded && wantReply)} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
             {busy ? (isZh(lang) ? '正在确认…' : 'Checking…') : uncertain ? (isZh(lang) ? '按原选择重试' : 'Retry this letter')
               : wantReply ? (isZh(lang) ? '寄出并请 TA 回信' : 'Send and request a reply') : (isZh(lang) ? '只保存到信匣' : 'Save to letterbox only')}
           </button>
@@ -1471,6 +1526,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
   const remote = useServiceConversation(serviceConversation, undefined, text => {
     if (draft.trim() === text) storeDraft('')
   })
+  const requestGathering = useFeatureRequest(remote.key)
   const [note] = useState<Msg>(() => ({ id: nid(), kind: 'note', text: t('gather.note') }))
   const thread = useMemo(() => serviceConversation ? [note, ...remote.messages] : demoThread, [serviceConversation, note, remote.messages, demoThread])
   const draftRevision = useRef(0)
@@ -1525,7 +1581,16 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
       if (remote.sending) return
       setComposerStatus(null)
       const revision = draftRevision.current
-      void (remote.retryText ? remote.retryText() : remote.send(tx)).then(accepted => { if (accepted) { if (revision === draftRevision.current && draft.trim() === tx) setDraft(''); haptic(6) } })
+      const submit = async () => {
+        if (remote.retryText) return remote.retryText()
+        if (!await requestGathering('gather') || revision !== draftRevision.current) return false
+        return remote.send(tx)
+      }
+      void submit().then(accepted => {
+        if (!accepted) return
+        if (revision === draftRevision.current && draft.trim() === tx) setDraft('')
+        haptic(6)
+      })
       return
     }
     if (serviceAccount) { unavailable(); return }

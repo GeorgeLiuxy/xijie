@@ -15,6 +15,7 @@ import { MemoryReader } from './MemoryReader'
 import { useBookmarkedMemories } from './MemoryBookmarks'
 import { useBrowserBackStep } from './mobile/back'
 import { AutomaticMemoryControls } from './AutomaticMemoryControls'
+import { useFeatureRequest } from './auth/FeatureConsent'
 import { letterMessage, unreadReplies, type LetterService, type LetterSnapshot } from './serviceLetters'
 import type {ReminderService,ReminderSetting} from './serviceReminders'
 import type {MemoryImportService} from './serviceMemoryImports'
@@ -164,6 +165,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
     ? letterSnapshot ? unreadReplies(letterSnapshot) : []
     : letters.filter(l => l.replyNew && l.reply).map(l => ({ letterId: String(l.id), id: String(l.id) })),
     [sheet, serviceAccount, letterSnapshot, serviceAccount ? undefined : person.letters])
+  const requestLetterAccess = useFeatureRequest(person.serverId)
   const inbox = useLetterReading(sheet === 'letters', !!letter || !!readingMemory, unread, letterService, letterSnapshot,
     containsInitialLetter ? initialLetterId : undefined)
   const closeLetter = () => {
@@ -306,6 +308,10 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
           </button>}
           <div ref={inbox.list} className="mt-4 space-y-4">
             {serviceAccount && !letters.length && letterSnapshot?.status !== 'ready' && <p role="status" className="py-3 text-center text-[13px] text-muted">{letterSnapshot?.status === 'error' ? letterMessage(letterSnapshot.error, lang.startsWith('zh'), 'read') : lang.startsWith('zh') ? '正在读取信匣…' : 'Loading the letterbox…'}</p>}
+            {serviceAccount && letterService && letterSnapshot?.error === 'LETTER_STORAGE_PERMISSION_REQUIRED' &&
+              <button type="button" className="min-h-11 w-full text-sm text-sky-deep" onClick={async () => {
+                if (await requestLetterAccess('letterAccess', 'review')) await letterService.refresh()
+              }}>{lang.startsWith('zh') ? '查看信匣说明' : 'Review letterbox storage'}</button>}
             {(!serviceAccount || letterSnapshot?.status === 'ready') && letters.length === 0 && <p className="py-3 text-center text-[13px] text-muted">{t('space.letters.empty')}</p>}
             {initialLetterId && letterSnapshot?.status === 'ready' && !containsInitialLetter && <p role="status" className="py-2 text-center text-[13px] text-muted">{lang.startsWith('zh') ? '这封回信已无法打开。' : 'This reply is no longer available.'}</p>}
             {letters.map(l => {
