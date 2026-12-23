@@ -21,6 +21,7 @@ export type LetterService = {
   draft: () => LetterDraft
   saveDraft: (draft: LetterDraft) => void
   pending: () => LetterIntent | undefined
+  needsStorageReview: (controller: AbortController) => Promise<boolean>
   inFlight: () => LetterDelivery | undefined
   send: (draft: LetterDraft) => Promise<LetterDTO>
   refresh: (force?: boolean) => Promise<void>
@@ -74,7 +75,7 @@ const code = (error: unknown) => error instanceof LetterError ? error.code : 'LE
 export function createLetterService(context: LetterContext, onSnapshot: (value: LetterSnapshot) => void, isCurrent: () => boolean = () => true): LetterService {
   let active = true, authority = 0, reading = 0, readRunning: Promise<void> | undefined, sending: LetterDelivery | undefined, acknowledging = false
   let snapshot: LetterSnapshot = { status: 'loading', records: [] }, intent: LetterIntent | undefined, draft: LetterDraft | undefined
-  let lastSentWantsReply = true
+  let lastSentWantsReply = false
   let readIntent: { key: string; throughReplyId: string } | undefined
   const requests = new Set<AbortController>(), root = '/v1/persons/' + context.personId + '/letters'
   const prefix = 'xijie.letter.' + context.accountId + '.' + context.personId
@@ -82,7 +83,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   const check = (revision = authority) => { if (!live() || revision !== authority) throw new DOMException('Letter scope changed', 'AbortError') }
   const remember = (suffix: string, value?: unknown) => { try { if (value === undefined) sessionStorage.removeItem(prefix + suffix); else sessionStorage.setItem(prefix + suffix, JSON.stringify(value)) } catch { /* This live scope still retains its original operation. */ } }
   try {
-    lastSentWantsReply = sessionStorage.getItem(prefix + '.wantReply') !== 'false'
+    lastSentWantsReply = sessionStorage.getItem(prefix + '.wantReply') === 'true'
     const stored = JSON.parse(sessionStorage.getItem(prefix + '.draft') ?? 'null') as LetterDraft
     if (validDraft(stored)) draft = stored
     const pending = JSON.parse(sessionStorage.getItem(prefix + '.intent') ?? 'null') as LetterIntent
@@ -92,7 +93,8 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
     if (read && uuid.test(read.key) && uuid.test(read.throughReplyId)) readIntent = read
   } catch { /* A malformed browser record cannot establish a server resource. */ }
   function emit(value: LetterSnapshot) { if (live()) { snapshot = value; onSnapshot(value) } }
-  async function request<T>(path: string, revision: number, init?: RequestInit, external?: AbortController): Promise<{ data: T; meta?: { nextCursor?: string | null; replyAvailable?: boolean; replyPermissionRequired?: boolean } }> {
+  type Page = { nextCursor?: string | null; replyAvailable?: boolean; replyPermissionRequired?: boolean }
+  async function request<T, Meta = Page>(path: string, revision: number, init?: RequestInit, external?: AbortController): Promise<{ data: T; meta?: Meta }> {
     check(revision)
     const controller = external ?? new AbortController(); requests.add(controller)
     const timer = setTimeout(() => controller.abort(), 15000)
@@ -103,7 +105,8 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
       if (!response.ok) {
         const failure = new LetterError(response.status, body?.error?.code ?? 'LETTER_REQUEST_FAILED',
           response.headers?.get('X-Xijie-Rejected-Letter'))
-        if (response.status === 401 || response.status === 404 || response.status === 403 && failure.code !== 'LETTER_REPLY_PERMISSION_REQUIRED') {
+        if (response.status === 401 || path.startsWith(root) &&
+            (response.status === 404 || response.status === 403 && failure.code !== 'LETTER_REPLY_PERMISSION_REQUIRED')) {
           authority++; reading++; readRunning = undefined; requests.forEach(request => request.abort())
           emit({ status: 'error', records: [], error: failure.code })
         }
@@ -172,6 +175,24 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   }
   const service: LetterService = {
     get snapshot() { return snapshot },
+    async needsStorageReview(controller) {
+      // Only the open, inaccessible letterbox needs this read. A new writer
+      // can start immediately. Always leave a recovery route for older mail.
+      type Status = {
+        currentAuthorizationVersions?: { private_letter_storage?: number }
+        currentDecisions?: Record<string, unknown>
+        letterStorage?: { allowed?: boolean; authorizationVersion?: number }
+      }
+      try {
+        const { data, meta } = await request<unknown[], Status>('/v1/accounts/me/consents?limit=1', authority, undefined, controller)
+        const decisions = meta?.currentDecisions
+        const unused = Array.isArray(data) && decisions && typeof decisions === 'object' && !Array.isArray(decisions)
+          && !Object.prototype.hasOwnProperty.call(decisions, 'private_letter_storage')
+          && meta.currentAuthorizationVersions?.private_letter_storage === 0
+          && meta.letterStorage?.allowed === false && meta.letterStorage.authorizationVersion === 0
+        return !unused
+      } catch { return true }
+    },
     draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(snapshot.error !== 'LETTER_STORAGE_PERMISSION_REQUIRED' && snapshot.replyAvailable !== false && lastSentWantsReply),
     saveDraft(value) {
       check()
@@ -262,13 +283,13 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
 export function letterMessage(error: unknown, zh: boolean, mode: 'send' | 'read' = 'send') {
   const value = error instanceof LetterError ? error.code : typeof error === 'string' ? error : ''
   if (mode === 'read') {
-    if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '可以先写信。保存或查看信件时再确认。' : 'You can write now. Review storage when you save or open letters.'
+    if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '可以先写信，写好后存入私人信匣。' : 'Write a letter and keep it in your private letterbox.'
     if (value === 'NOT_FOUND') return zh ? '这位人物或信匣已无法打开，请返回后重新选择。' : 'This person or letterbox is unavailable. Go back and choose again.'
     return zh ? '信匣暂时没能打开，请稍后再试。' : 'The letterbox could not be opened. Try again shortly.'
   }
   if (value === 'MODEL_EXECUTION_UNAVAILABLE') return zh ? '暂时收不到回信，信还在草稿里。可以稍后再寄，也可以关掉回信，只保存到信匣。' : 'Replies are unavailable. Your draft is here. Try again later or turn off replies to save it to your letterbox.'
   if (value === 'LETTER_REPLY_PERMISSION_REQUIRED') return zh ? '原文已保留。再寄出时可确认 AI 回信，也可以只保存信件。' : 'Your draft is here. Review AI replies when you send again, or save the letter only.'
-  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '原文已保留。再保存时可确认书信保存。' : 'Your draft is here. Review storage when you save again.'
+  if (value === 'LETTER_STORAGE_PERMISSION_REQUIRED') return zh ? '原文已保留。书信保存已关闭，可以在这里重新选择。' : 'Your draft is here. Letter storage is off. You can review it here.'
   if (value === 'LETTER_MEMORY_SOURCE_CHANGED') return zh ? '这段珍藏已变更或无法打开。信的内容已保留，可以重新选择原文或移除关联后再封存。' : 'This memory has changed or is unavailable. Your letter is kept. Choose the original again or remove the link before sealing.'
   if (value === 'INVALID_ARGUMENT') return zh ? '请检查信的内容（最多一万字）和送达时间，再试一次。' : 'Check the letter text (up to 10,000 characters) and delivery time, then try again.'
   if (value === 'LETTER_HISTORY_TOO_LARGE') return zh ? '信件较多，这次没能全部打开，请稍后重新打开信匣。' : 'There are many letters, and not all could be opened. Reopen the letterbox later.'
@@ -302,7 +323,7 @@ export function useServiceLetters(context?: LetterContext) {
         if (document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) void service.refresh(true)
       }, 75)
     })
-    refresh(); const timer = window.setInterval(() => { if (!context?.updates?.connected) refresh() }, 5000)
+    refresh(); const timer = window.setInterval(() => { if (!context?.updates?.connected && service.snapshot.error !== 'LETTER_STORAGE_PERMISSION_REQUIRED') refresh() }, 5000)
     window.addEventListener('online', refresh); window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', changed); document.addEventListener('visibilitychange', refresh)
     window.addEventListener('xijie:reported-message-hidden', changed)
     return () => { stop?.(); if (trailing) window.clearTimeout(trailing); service.dispose(); window.clearInterval(timer); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); window.removeEventListener('xijie:reported-message-hidden', changed); document.removeEventListener('visibilitychange', refresh) }

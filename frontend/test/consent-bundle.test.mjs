@@ -19,11 +19,11 @@ const storage = () => {
 }
 
 async function harness(store = storage(), includeSpeech = false) {
-  const calls = [], events = [], changed = [], unauthorized = []
+  const calls = [], events = [], changes = [], changed = [], unauthorized = []
   let fetcher
   const sandbox = vm.createContext({
     fetch: (...args) => fetcher(...args), Headers, Response, AbortSignal, AbortController, DOMException, crypto: globalThis.crypto, Event,
-    sessionStorage: store, window: { dispatchEvent: event => events.push(event.type) },
+    sessionStorage: store, window: { dispatchEvent: event => { events.push(event.type); changes.push(event) } },
   })
   const modules = Object.fromEntries(Object.entries(source).map(([name, code]) => [name, new vm.SourceTextModule(code, { context: sandbox })]))
   await modules.consentBundle.link(name => { assert.equal(name, './consentPurposes'); return modules.consentPurposes })
@@ -104,7 +104,7 @@ async function harness(store = storage(), includeSpeech = false) {
   }
   const seedAll = (id = sessionId) => purposes.forEach(purpose => seed(purpose, id))
   return {
-    client, sessionId, purposes, definitions, policies, store, calls, writes, changed, unauthorized, events, seed, seedAll, record,
+    client, sessionId, purposes, definitions, policies, store, calls, writes, changed, unauthorized, events, changes, seed, seedAll, record,
     scopes: Object.keys(modules.consentPurposes.namespace.featureUses),
     pendingKey: id => 'xijie.consent-bundle.intent.' + id,
     legacyKey: (id, purpose) => modules.consentPurposes.namespace.permissionIntentKey(id, purpose),
@@ -687,4 +687,91 @@ test('an interrupted AI letter grant reuses its receipt key without resending an
   assert.equal(attempts.length,2)
   assert.equal(attempts[0].key,attempts[1].key)
   assert.equal(h.changed.length,1)
+})
+
+test('an explicit personal save never starts AI, never reopens a withdrawn purpose or acknowledges a notice', async t => {
+  for (const [scope, purpose] of [['letter','private_letter_storage'], ['gift','virtual_gift_storage']]) {
+    await t.test(scope, async () => {
+      const h = await harness(undefined, true)
+      const {api} = h.client(undefined, undefined, scope)
+      assert.equal(await api.saveAsRequested(), false)
+      assert.equal(h.writes.length, 0)
+      h.seed('privacy_notice')
+      assert.equal(await api.saveAsRequested(), true)
+      assert.deepEqual(h.writes.map(w => w.body.purpose), [purpose])
+      assert.equal(await api.saveAsRequested(), true)
+      assert.equal(h.writes.length, 1)
+      h.policies.get(purpose).version++
+      assert.equal(await api.saveAsRequested(), false)
+      assert.equal(h.writes.length, 1)
+    })
+    await t.test(scope + ' after withdrawal', async () => {
+      const h = await harness(undefined, true)
+      h.seed('privacy_notice')
+      const key = scope === 'letter' ? 'letterStorage' : 'giftStorage'
+      h.metaTransform = meta => {
+        meta.currentDecisions[purpose] = 'revoke'
+        meta.currentAuthorizationVersions[purpose] = 2
+        meta[key] = {allowed:false, authorizationVersion:2}
+        return meta
+      }
+      assert.equal(await h.client(undefined, undefined, scope).api.saveAsRequested(), false)
+      assert.equal(h.writes.length, 0)
+    })
+  }
+  const h = await harness(undefined, true)
+  h.seed('privacy_notice')
+  for (const scope of ['all', 'story', 'directChat', 'personPhotos', ...h.scopes.filter(s => s !== 'letter' && s !== 'gift')]) {
+    assert.equal(await h.client(undefined, undefined, scope).api.saveAsRequested(), false, scope)
+  }
+  assert.equal(h.writes.length, 0)
+})
+
+test('keep chats only for new, unrelated letter or gift grants with stable privacy and chat access', async () => {
+  for (const scenario of ['letter', 'gift', 'letterReply', 'renew', 'changed', 'noHistory', 'newNotice', 'unknown']) {
+    const h = await harness(undefined, true)
+    if (scenario !== 'newNotice') h.seed('privacy_notice')
+    if (scenario !== 'noHistory' && scenario !== 'newNotice') h.seed(story)
+    if (scenario === 'renew') {
+      h.seed('private_letter_storage')
+      h.record(h.sessionId, 'private_letter_storage').decision = 'revoke'
+    }
+    h.metaTransform = meta => {
+      if (scenario !== 'unknown') meta.directTextProcessing = {...meta.aiTextProcessing}
+      meta.requiresProductionModelConsent = true
+      if (scenario === 'changed' && h.writes.length) {
+        meta.storyStorage.authorizationVersion++
+        meta.currentAuthorizationVersions[story]++
+      }
+      return meta
+    }
+    const scope = ['gift','letterReply'].includes(scenario) ? scenario : 'letter'
+    const {api} = h.client(undefined, undefined, scope)
+    await api.grant(await api.load())
+    assert.equal(h.changes.length, 1)
+    assert.equal(h.changes[0].retainChatCache, ['letter','gift','letterReply'].includes(scenario), scenario)
+  }
+})
+
+test('a lost first-save response resumes only a confirmed grant for that purpose and current document', async () => {
+  for (const scenario of ['confirmed', 'changed', 'withdrawn', 'stillMissing']) {
+    const h = await harness(undefined, true), purpose = 'private_letter_storage'
+    h.seed('privacy_notice')
+    h.afterPost = () => { throw TypeError('offline') }
+    if (scenario === 'stillMissing') h.beforeFetch = call => {
+      if (call.method === 'POST') throw TypeError('offline')
+    }
+    const save = () => h.client(undefined, undefined, 'letter').api
+    await assert.rejects(save().saveAsRequested(), /offline/)
+    assert.equal(save().hasPending, true)
+    if (scenario === 'changed') h.policies.get(purpose).version++
+    if (scenario === 'withdrawn') {
+      h.seed(purpose)
+      h.record(h.sessionId, purpose).decision = 'revoke'
+    }
+    assert.equal(await save().saveAsRequested(), scenario === 'confirmed', scenario)
+    assert.equal(save().hasPending, scenario !== 'confirmed')
+    assert.equal(h.calls.filter(call => call.method === 'POST').length, 1)
+    assert.equal(h.changes.length, scenario === 'confirmed' ? 1 : 0)
+  }
 })

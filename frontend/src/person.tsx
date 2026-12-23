@@ -1110,12 +1110,12 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
   const { text, wantReply, when } = draft.value
   const permissionNeeded = service?.snapshot?.replyPermissionRequired === true
   const needsStorage = service?.snapshot?.error === 'LETTER_STORAGE_PERMISSION_REQUIRED' && !service.pending()
-  const hint = needsStorage || permissionNeeded
+  const hint = service && !wantReply
+    ? (isZh(lang) ? '信件和已读记录私密保存在你的账号里，不会请 AI 回信。' : 'Your account keeps letters and read status private. No AI reply.')
+    : needsStorage || permissionNeeded
     ? wantReply
       ? (isZh(lang) ? '寄出前会请你确认 AI 回信。关闭后可以只保存原信。' : 'Review AI replies before sending. Switch off to save just your letter.')
-      : needsStorage
-        ? (isZh(lang) ? '保存时再确认，草稿可以继续写。' : 'Keep writing. You can review storage when you save.')
-        : (isZh(lang) ? '只保存原信，不会请 AI 回信。' : 'Save your letter without an AI reply.')
+      : (isZh(lang) ? '只保存原信，不会请 AI 回信。' : 'Save your letter without an AI reply.')
     : !repliesPaused
     ? !service || !wantReply ? t('letter.reply.ai') : when === 'morning'
       ? (isZh(lang) ? '按寄出时的时区，早上 8 点开始写 · AI 撰写' : 'AI starts at 8 AM in this time zone.')
@@ -1204,7 +1204,11 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
       try {
         if (!service.pending() && (needsStorage || (permissionNeeded && wantReply) || !historyReady)) {
           const allowed = await requestPermission(wantReply ? 'letterReply' : 'letter',
-            needsStorage || permissionNeeded ? 'review' : 'check')
+            !wantReply ? 'save' : needsStorage || permissionNeeded ? 'review' : 'check', () => {
+              if (!active.current) return
+              setNotice(isZh(lang) ? '暂时无法保存，原文已保留。请稍后再试。' : 'Unable to save right now. Your draft is here. Try again shortly.')
+              after(4000, () => setNotice(null))
+            })
           if (!allowed || !active.current || sentDraft !== currentDraft.current) return
           await service.refresh()
           if (!active.current || sentDraft !== currentDraft.current || service.pending()) return
@@ -1301,7 +1305,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
             {isZh(lang) ? '重新查询回信是否可用' : 'Check reply availability again'}
           </button>}
           <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write' || (repliesPaused && !permissionNeeded && wantReply)} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
-            {busy ? (isZh(lang) ? '正在确认…' : 'Checking…') : uncertain ? (isZh(lang) ? '按原选择重试' : 'Retry this letter')
+            {busy ? wantReply ? (isZh(lang) ? '正在确认…' : 'Checking…') : (isZh(lang) ? '正在保存…' : 'Saving…') : uncertain ? (isZh(lang) ? '按原选择重试' : 'Retry this letter')
               : wantReply ? (isZh(lang) ? '寄出并请 TA 回信' : 'Send and request a reply') : (isZh(lang) ? '只保存到信匣' : 'Save to letterbox only')}
           </button>
         </div>

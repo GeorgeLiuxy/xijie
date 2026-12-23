@@ -34,6 +34,8 @@ def verify(browser, origin, locale, output):
         if not path.startswith('/v1/'):
             return route.continue_()
         data, meta = [], dict(nextCursor=None)
+        if cases.get('offline') and path == '/v1/policies/current':
+            return route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE'}})
         if consent.handle(route):
             if cases['step'] == 'storage' and 'private_letter_storage' in consent.grants:
                 cases['step'] = 'save'
@@ -46,7 +48,7 @@ def verify(browser, origin, locale, output):
         if path == root:
             assert req.headers['x-xijie-expected-session'] == session
             if req.method == 'GET':
-                if cases['step']=='storage':
+                if cases['step'] in ('storage','withdrawn'):
                     return route.fulfill(status=403,json={'error':{'code':'LETTER_STORAGE_PERMISSION_REQUIRED'}})
                 meta.update(policy)
                 data = records
@@ -105,6 +107,13 @@ def verify(browser, origin, locale, output):
 
     page = start('Asia/Shanghai')
     try:
+        recover = '查看以前的信' if zh else 'Access earlier letters'
+        empty = inbox()
+        expect(empty).to_contain_text('可以先写信' if zh else 'Write a letter')
+        expect(empty.get_by_role('button',name=recover)).to_have_count(0)
+        assert not consent.grants and not writes
+        snap('unused-letterbox')
+        page.reload()
         page.locator('.app-bottom-nav button').last.tap()
         page.locator('.me-days').tap()
         page.locator('.dates-actions button').first.tap()
@@ -112,7 +121,7 @@ def verify(browser, origin, locale, output):
         text = compose.locator('textarea')
         switch = compose.get_by_role('switch')
         seal = compose.locator('.letter-seal')
-        expect(compose).to_contain_text('保存时再确认' if zh else 'Keep writing')
+        expect(compose).to_contain_text('私密保存在你的账号里' if zh else 'keeps letters and read status private')
         expect(switch).to_be_enabled()
         expect(switch).to_have_attribute('aria-checked','false')
         one = '今天是你的生日。想把这句话悄悄留下。' if zh else 'It’s your birthday. I just wanted to write that down.'
@@ -121,31 +130,24 @@ def verify(browser, origin, locale, output):
         expect(seal).to_contain_text('只保存到信匣' if zh else 'Save to letterbox only')
         assert not writes and not consent.grants
         assert not [path for path, _ in consent.calls if '/policies/' in path]
-        seal.tap()
-        dialog = page.get_by_role('dialog', name='把信留在信匣' if zh else 'Keep this letter', exact=True)
-        primary = dialog.locator('.me-primary')
-        expect(primary).to_be_enabled()
-        expect(primary).to_have_text('同意并保存原信' if zh else 'Allow and save letter')
-        expect(dialog).not_to_contain_text('OpenAI')
-        expect(primary).to_be_in_viewport(ratio=0.99)
-        assert not writes and not consent.grants
-        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
-        snap('storage-choice')
-        dialog.locator('summary').click()
-        expect(dialog.locator('.me-privacy-document-part')).to_have_count(2)
-        expect(dialog).to_contain_text('Fixture terms for private_letter_storage')
-        expect(primary).to_be_in_viewport(ratio=0.99)
-        dialog.locator('summary').click()
-        dialog.get_by_role('button',name='暂不开启，返回' if zh else 'Not now',exact=True).tap()
-        expect(dialog).to_have_count(0)
-        expect(text).to_have_value(one)
-        assert not writes and not consent.grants
+        # A save is already the user's deliberate choice. No sheet between
+        # this control and saving a first private letter. No optional AI purpose.
         assert compose.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
         seal.scroll_into_view_if_needed()
+        expect(seal).to_be_in_viewport(ratio=0.98)
         snap('letter-only')
+        dialog = page.get_by_role('dialog', name='把信留在信匣' if zh else 'Keep this letter', exact=True)
+        cases['offline'] = True
         seal.tap()
-        primary.tap()
+        expect(page.get_by_text('暂时无法保存' if zh else 'Unable to save right now',exact=False)).to_be_visible()
+        expect(text).to_have_value(one)
+        expect(text).to_be_editable()
+        expect(dialog).to_have_count(0)
+        assert not writes and not consent.grants
+        cases['offline'] = False
+        seal.tap()
         expect(text).to_have_count(0)
+        expect(dialog).to_have_count(0)
         assert consent.grants == ['private_letter_storage'], consent.grants
         assert len(writes)==1 and writes[0]['replyMode']=='none'
         cases['step']='ask'
@@ -227,7 +229,30 @@ def verify(browser, origin, locale, output):
         expect(box).to_contain_text(three)
         assert len(writes)==5 and not errors, errors
         assert consent.grants == ['private_letter_storage','person_letter_replies','production_model_execution']
-        print('PASS',locale,'date to letterbox, refusal, save, resume, lost response, travel, withdrawal')
+        # A prior withdrawal has its own recovery route. A save alone can
+        # neither renew it nor accidentally send the new draft.
+        cases['step'] = 'withdrawn'
+        consent.versions['private_letter_storage'] += 1
+        consent.decisions['private_letter_storage'] = 'revoke'
+        page.reload()
+        box = inbox()
+        expect(box.get_by_role('button',name=recover)).to_be_visible()
+        expect(box).not_to_contain_text(three)
+        box.get_by_role('button',name='写一封信' if zh else 'Write a letter',exact=True).tap()
+        text = page.locator('.letter-layout textarea')
+        expect(page.locator('.letter-layout').get_by_role('switch')).to_have_attribute('aria-checked','false')
+        draft = '先想一想。' if zh else 'Let me think.'
+        text.fill(draft)
+        page.locator('.letter-seal').tap()
+        review = page.get_by_role('dialog', name='把信留在信匣' if zh else 'Keep this letter', exact=True)
+        expect(review.locator('.me-primary')).to_be_enabled()
+        snap('restore-letter-storage')
+        review.get_by_role('button',name='暂不开启，返回' if zh else 'Not now',exact=True).tap()
+        expect(review).to_have_count(0)
+        expect(text).to_have_value(draft)
+        assert consent.decisions['private_letter_storage'] == 'revoke'
+        assert len(writes) == 5 and len(records) == 3 and len(consent.grants) == 3 and not errors
+        print('PASS',locale,'unused inbox, direct save, AI choice, refusal, lost response, travel, withdrawn storage, retained draft')
     except Exception:
         snap('failure')
         raise

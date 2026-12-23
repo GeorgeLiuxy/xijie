@@ -5,14 +5,14 @@ import { permissionOptions as purposes, type ProcessingPurpose } from './consent
 import { documentTitles, PrivacyStatement } from './PrivacyStatement'
 
 const groups = [
-  { zh: '人物与记忆', en: 'Characters and memories', items: ['private_story_storage', 'private_person_photo_storage', 'private_person_voice_storage', 'private_photo_storage'] },
+  { zh: '账号内保存', en: 'Saved to your account', items: ['private_story_storage', 'private_letter_storage', 'virtual_gift_storage'] },
+  { zh: '照片与原声', en: 'Photos and voice recordings', items: ['private_person_photo_storage', 'private_person_voice_storage', 'private_photo_storage'] },
   { zh: '对话与声音', en: 'Conversations and sound', items: ['ai_text_processing', 'private_chat_photo_storage', 'person_chat_image_replies', 'private_chat_reply_speech', 'person_voice_calls', 'person_gather_replies'] },
-  { zh: '书信', en: 'Letters', items: ['private_letter_storage', 'person_letter_replies'] },
-  { zh: '赠礼与留影', en: 'Gifts and photos', items: ['virtual_gift_storage', 'gift_delivery_photo_storage', 'person_gift_returns'] },
+  { zh: '书信与赠礼', en: 'Letters and gifts', items: ['person_letter_replies', 'gift_delivery_photo_storage', 'person_gift_returns'] },
   { zh: '世界与故事', en: 'Worlds and stories', items: ['person_world_actions', 'person_story_branches', 'person_offline_life'] },
   { zh: '共用服务', en: 'Shared services', items: ['production_model_execution'] },
 ] satisfies Array<{ zh: string; en: string; items: ProcessingPurpose[] }>
-type Status = 'on' | 'off' | 'chat' | 'review' | 'unknown'
+type Status = 'on' | 'off' | 'chat' | 'review' | 'unknown' | 'onSave'
 type Overview = Partial<Record<ProcessingPurpose, Status>>
 
 // The summary is only a label. Each expanded control loads fresh policies and
@@ -25,6 +25,11 @@ function overview(meta: Record<string, any>): Overview {
     const granted = meta.currentDecisions[purpose] === 'grant'
     if (!Number.isSafeInteger(version) || version < 0 || state?.authorizationVersion !== version || typeof state?.allowed !== 'boolean'
         || state.allowed && (!version || !granted)) continue
+    if ((purpose === 'private_letter_storage' || purpose === 'virtual_gift_storage') && version === 0
+        && !Object.prototype.hasOwnProperty.call(meta.currentDecisions, purpose)) {
+      result[purpose] = 'onSave'
+      continue
+    }
     const chat = meta.directTextProcessing
     result[purpose] = purpose === 'ai_text_processing' && !state.allowed && granted && chat?.allowed === true && chat.authorizationVersion === version
       ? 'chat' : state.allowed && (purpose !== 'private_story_storage' || state.privateFeedAllowed === true)
@@ -79,13 +84,13 @@ export function PermissionSettings(props: { sessionId: string; onUnauthorized: (
     }
   }, [props.sessionId, refresh])
   const labels: Record<Status, string> = zh
-    ? { on: '已开启', off: '未开启', chat: '仅私聊', review: '需核对', unknown: '待确认' }
-    : { on: 'On', off: 'Off', chat: 'Chat only', review: 'Review', unknown: 'Check' }
+    ? { on: '已开启', off: '未开启', chat: '仅私聊', review: '需核对', unknown: '待确认', onSave: '保存时选择' }
+    : { on: 'On', off: 'Off', chat: 'Chat only', review: 'Review', unknown: 'Check', onSave: 'On save' }
   const enabled = summary && Object.values(summary).filter(v => v === 'on' || v === 'chat').length
   const needsReview = summary && (Object.keys(summary).length < purposes.length || Object.values(summary).includes('review'))
   return <section className="min-w-0" aria-label={zh ? '管理授权' : 'Manage permissions'}>
     <h3>{zh ? '管理授权' : 'Manage permissions'}</h3>
-    <p>{zh ? '不用逐项开启。第一次用到时再选择，随时可以在这里调整或撤回。' : 'No setup needed. Choose as you go and change or withdraw permission here.'}</p>
+    <p>{zh ? '保存信件无需提前设置。使用 AI 时会单独询问，之后可在这里调整或撤回。' : 'No setup needed to save letters. AI features ask separately. Change or withdraw your choices here.'}</p>
     <div className="my-3 flex gap-1 rounded-full bg-cloud p-1" role="group" aria-label={zh ? '筛选授权' : 'Filter permissions'}>
       {[true, false].map(filter => <button key={String(filter)} type="button" aria-pressed={enabledOnly === filter}
         onClick={() => { setActive(undefined); setEnabledOnly(filter) }}

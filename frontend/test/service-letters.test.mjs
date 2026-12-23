@@ -150,7 +150,9 @@ test('only a confirmed send sets the next reply choice for the same account and 
   const open = (who = owner) => h.api.createLetterService(who, () => {})
   const first = open()
   const prefix = 'xijie.letter.' + owner.accountId + '.' + owner.personId
-  assert.equal(first.draft().wantReply, true)
+  assert.equal(first.draft().wantReply, false)
+  await first.refresh()
+  assert.equal(first.draft().wantReply, false)
   const choice = { text: '这封不用回。', wantReply: false, when: 'now', sourceMemory }
   first.saveDraft(choice)
   await assert.rejects(first.send(choice))
@@ -167,7 +169,7 @@ test('only a confirmed send sets the next reply choice for the same account and 
   assert.equal(reopened.draft().wantReply, false)
   for (const who of [{ ...owner, accountId: randomUUID() }, { ...owner, personId: randomUUID() }]) {
     const other = open(who)
-    assert.equal(other.draft().wantReply, true)
+    assert.equal(other.draft().wantReply, false)
     other.dispose()
   }
   const reply = { text: '这封可以回。', wantReply: true, when: 'now' }
@@ -334,4 +336,25 @@ test('letter consent metadata explains a pause and rejects contradictory or mixe
   assert.equal(service.snapshot.records.length,0)
  }
  service.dispose()
+})
+
+test('the letterbox only hides its recovery button when a current account has never used storage', async () => {
+  for (const scenario of ['new', 'withdrawn', 'earlier', 'unknown', 'offline']) {
+    const a = actor()
+    const h = await load(async (path, init) => {
+      assert.equal(path, '/v1/accounts/me/consents?limit=1')
+      assert.equal(init.headers.get('X-Xijie-Expected-Session'), a.sessionId)
+      assert.equal(init.method, undefined)
+      if (scenario === 'offline') throw Error('offline')
+      const authorizationVersion = scenario === 'earlier' ? 2 : 0
+      return Response.json({data:[], meta: {
+        currentAuthorizationVersions:{private_letter_storage:authorizationVersion},
+        currentDecisions:scenario === 'withdrawn' ? {private_letter_storage:'revoke'} : {},
+        letterStorage:scenario === 'unknown' ? undefined : {allowed:false, authorizationVersion},
+      }})
+    })
+    const service = h.api.createLetterService(a, () => {})
+    assert.equal(await service.needsStorageReview(new AbortController()), scenario !== 'new', scenario)
+    service.dispose()
+  }
 })

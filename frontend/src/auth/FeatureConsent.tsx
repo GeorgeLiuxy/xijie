@@ -126,7 +126,8 @@ function disclosure(feature: FeatureUse, index: 0 | 1, value?: ConsentSnapshot) 
   </>
 }
 
-type Request = (feature: FeatureUse, signal: AbortSignal, review: boolean) => Promise<FeatureUse | undefined>
+type Trigger = 'check' | 'review' | 'save'
+type Request = (feature: FeatureUse, signal: AbortSignal, mode: Trigger, onSaveUnavailable?: () => void) => Promise<FeatureUse | undefined>
 type Prompt = { feature: FeatureUse; checking: boolean; finish: (result?: FeatureUse) => void }
 export const FeatureRequestContext = createContext<Request | null>(null)
 
@@ -139,10 +140,10 @@ export function useFeatureRequest(key: string | number | undefined) {
     lifetime.current = controller
     return () => { controller.abort(); lifetime.current = null }
   }, [key, request])
-  return useCallback((feature: FeatureUse, mode: 'check' | 'review' = 'check') => {
+  return useCallback((feature: FeatureUse, mode: Trigger = 'check', onSaveUnavailable?: () => void) => {
     const controller = lifetime.current
     if (!controller || !request) return Promise.resolve(undefined)
-    return request(feature, controller.signal, mode === 'review')
+    return request(feature, controller.signal, mode, onSaveUnavailable)
   }, [request, key])
 }
 
@@ -152,7 +153,7 @@ export function useFeaturePrompts(sessionId: string | undefined, onUnauthorized:
   const current = useRef<Prompt | null>(null)
   const refresh = useRef(onUnauthorized)
   refresh.current = onUnauthorized
-  const request = useCallback<Request>((feature, signal, review) => new Promise(resolve => {
+  const request = useCallback<Request>((feature, signal, mode, onSaveUnavailable) => new Promise(resolve => {
     if (!sessionId || signal.aborted || current.current || document.visibilityState === 'hidden') { resolve(undefined); return }
     const controller = new AbortController()
     const cancel = () => finish()
@@ -166,21 +167,29 @@ export function useFeaturePrompts(sessionId: string | undefined, onUnauthorized:
       setPrompt(undefined)
       resolve(!signal.aborted && document.visibilityState !== 'hidden' ? result : undefined)
     }
+    const review = mode === 'review'
+    const save = mode === 'save' && (feature === 'letter' || feature === 'gift')
     const task = { feature, checking: !review, finish }
     current.current = task
     signal.addEventListener('abort', cancel, { once: true })
     document.addEventListener('visibilitychange', hidden)
     if (review) { setPrompt(task); return }
-    const timer = window.setTimeout(() => { if (current.current === task) setPrompt(task) }, 450)
+    // A save already has a progress indicator on the initiating control.
+    const timer = save ? undefined : window.setTimeout(() => { if (current.current === task) setPrompt(task) }, 450)
     const client = consentBundle({ sessionId, onUnauthorized: () => refresh.current() }, controller.signal, i ? 'en' : 'zh-CN', feature)
-    void client.alreadyAllowed().then(allowed => {
+    const result = save ? client.saveAsRequested() : client.alreadyAllowed()
+    void result.then(allowed => {
       if (current.current !== task) return
       if (allowed) finish(feature)
       else setPrompt({ ...task, checking: false })
     }).catch(error => {
       if (current.current !== task) return
       if (error instanceof ConsentError && error.status === 401) cancel()
-      else setPrompt({ ...task, checking: false })
+      else if (save && onSaveUnavailable && (!(error instanceof ConsentError) || error.status >= 500 || [408, 429].includes(error.status))) {
+        // A connection error is not a reason to ask for a new permission.
+        cancel()
+        onSaveUnavailable()
+      } else setPrompt({ ...task, checking: false })
     }).finally(() => window.clearTimeout(timer))
   }), [sessionId, i])
   useLayoutEffect(() => () => current.current?.finish(), [request])

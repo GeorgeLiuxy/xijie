@@ -181,6 +181,8 @@ def verify(browser, origin, zh, output):
     shot('enabled-permissions')
     button('按功能查看','By feature').tap()
     expect(purposes).to_have_count(19)
+    expect(group.get_by_role('heading', name='账号内保存' if zh else 'Saved to your account')).to_be_visible()
+    expect(group).to_contain_text('保存时选择' if zh else 'On save')
     expect(button('按功能查看','By feature')).to_have_attribute('aria-pressed','true')
     expect(group).to_contain_text('未开启' if zh else 'Off')
     row = purposes.nth(10)

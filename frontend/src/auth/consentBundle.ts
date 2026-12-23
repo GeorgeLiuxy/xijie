@@ -41,6 +41,15 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
   const permitted: Purpose[] = ['privacy_notice', ...requestedFor(true).map(item => item.purpose)]
   const storageKey = 'xijie.consent-bundle.intent.' + context.sessionId + (scope === 'all' ? '' : '.' + scope)
   const displayed = new WeakSet<ConsentSnapshot>()
+  // The storage controls name the precise outcome before the user taps.
+  // Only a new, single-purpose save can use that action as the decision.
+  // Never extend it to a notice, an AI service, sharing or device access.
+  const savePurpose = scope === 'letter' ? 'private_letter_storage' : scope === 'gift' ? 'virtual_gift_storage' : undefined
+  const firstSave = new WeakSet<ConsentSnapshot>()
+  // A new letter or gift record cannot take away an existing conversation.
+  // Keep that distinction local to a completed, verified grant. A resumed
+  // intent, change of notice, renewal or withdrawal still resets the cache.
+  const chatAccess = new WeakMap<ConsentSnapshot, string>()
   // The policy index and account decisions are always fetched afresh. Only immutable, versioned
   // document text is reused while this session’s action sheet is open.
   const readDocuments = new Map<string, string>()
@@ -160,6 +169,20 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
     // An unresolved earlier withdrawal can still change a currently allowed purpose.
     if (legacyIntents(snapshot).some(item => item.steps.some(step => step.body.expectedAuthorizationVersion === versions[step.body.purpose]
       && step.body.policyId === selected[step.body.purpose].id && step.body.version === selected[step.body.purpose].version))) snapshot.complete = false
+    if (savePurpose && requested.length === 1 && requested[0].purpose === savePurpose && noticeAcknowledged
+      && versions[savePurpose] === 0 && !Object.prototype.hasOwnProperty.call(meta.currentDecisions, savePurpose)
+      && !intent && !legacyIntents(snapshot).length) firstSave.add(snapshot)
+    if (noticeAcknowledged && (feature === 'letter' || feature === 'letterReply' || feature === 'gift')) {
+      const storage = meta.storyStorage, text = meta.aiTextProcessing, direct = meta.directTextProcessing
+      const versions = meta.currentAuthorizationVersions
+      if (storage?.allowed === true && storage.authorizationVersion === versions.private_story_storage
+        && natural(storage.authorizationVersion) && storage.authorizationVersion > 0 && meta.currentDecisions.private_story_storage === 'grant'
+        && natural(versions.ai_text_processing) && text?.authorizationVersion === versions.ai_text_processing
+        && direct?.authorizationVersion === versions.ai_text_processing && typeof text.allowed === 'boolean' && typeof direct.allowed === 'boolean') {
+        chatAccess.set(snapshot, JSON.stringify([versions.privacy_notice, storage.authorizationVersion, storage.privateFeedAllowed,
+          versions.ai_text_processing, text.allowed, direct.allowed]))
+      }
+    }
     if (feature || profile || onboarding || scope === 'postPhotos') displayed.add(snapshot)
     return snapshot
   }
@@ -180,7 +203,7 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
   function clearSuperseded(snapshot: ConsentSnapshot) {
     for (const old of legacyIntents(snapshot)) if (old.steps.every(step => snapshot.versions[step.body.purpose] > step.body.expectedAuthorizationVersion)) sessionStorage.removeItem(old.key)
   }
-  async function execute(): Promise<ConsentSnapshot> {
+  async function execute(previousChatAccess?: string): Promise<ConsentSnapshot> {
     if (!intent) throw new ConsentError(409, 'CONSENT_INTENT_MISSING')
     try {
       while (intent.steps.length) {
@@ -197,7 +220,9 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
         remember(); throw new ConsentError(412, 'CONSENT_CHANGED')
       }
       clearSuperseded(snapshot); remember()
-      context.onChanged?.(); window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), { featureGranted: feature }))
+      const retainChatCache = !!previousChatAccess && previousChatAccess === chatAccess.get(snapshot)
+      context.onChanged?.()
+      window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), { featureGranted: feature, retainChatCache }))
       return snapshot
     } catch (error) {
       if (error instanceof ConsentError && error.status >= 400 && error.status < 500) remember()
@@ -214,10 +239,11 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
     return onboarding && Object.entries(snapshot.versions).some(([purpose, version]) =>
       version > 0 && !(purpose === 'privacy_notice' ? snapshot.noticeAcknowledged : snapshot.allowed[purpose]))
   }
-  const grant = (shown: ConsentSnapshot, storageOnly: boolean) => exclusive(async () => {
+  const grant = (shown: ConsentSnapshot, storageOnly: boolean, saving = false) => exclusive(async () => {
       if (intent) throw new ConsentError(409, 'CONSENT_PENDING')
       if (!shown || storageOnly && !onboarding || (feature || profile || onboarding || scope === 'postPhotos') && !displayed.has(shown)) throw new ConsentError(412, 'CONSENT_CHANGED')
       const current = await load(storageOnly)
+      if (saving && (!firstSave.has(shown) || !firstSave.has(current))) throw new ConsentError(412, 'CONSENT_CHANGED')
       if (scope === 'directChat' && (current.directChatModelAvailable === false || shown.directChatModelAvailable === false)) throw new ConsentError(503, 'DIRECT_CHAT_MODEL_UNAVAILABLE')
       const reviewed = storageOnly ? policySignature(['privacy_notice', 'private_story_storage'], shown.policies) : shown.signature
       if (current.signature !== reviewed || previousDecisionChanged(current)) throw new ConsentError(412, 'CONSENT_CHANGED')
@@ -247,11 +273,35 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
           && v.body.policyId === current.policies[item.purpose].id && v.body.version === current.policies[item.purpose].version))).map(item => step(item.purpose))]
       if (!steps.length) { clearSuperseded(current); return current }
       remember({ signature: current.signature, steps, ...(onboarding ? { storageOnly } : {}) })
-      return execute()
+      const firstGrants = steps.every(({ body }) => body.decision === 'grant' && body.expectedAuthorizationVersion === 0
+        && ['private_letter_storage', 'virtual_gift_storage', 'person_letter_replies', 'production_model_execution'].includes(body.purpose))
+      return execute(firstGrants ? chatAccess.get(current) : undefined)
     })
   return {
     isFirstUse,
     alreadyAllowed,
+    // Called only by an explicit save button with its scope disclosed inline.
+    // If anything changed or was withdrawn, return to the normal review flow.
+    async saveAsRequested(): Promise<boolean> {
+      if (!savePurpose) return false
+      const shown = await load()
+      if (intent) {
+        // A lost first-save response can already have been committed. Verify
+        // the exact policy and receipt before continuing, never write twice.
+        if (!shown.complete || shown.signature !== intent.signature || shown.versions[savePurpose] !== 1
+          || intent.steps.length > 1 || intent.steps.some(({ body }) => body.purpose !== savePurpose
+            || body.expectedAuthorizationVersion !== 0 || body.policyId !== shown.policies[savePurpose].id
+            || body.version !== shown.policies[savePurpose].version) || legacyIntents(shown).length) return false
+        remember()
+        context.onChanged?.()
+        window.dispatchEvent(new Event('xijie:consents-changed'))
+        return true
+      }
+      if (shown.complete) return true
+      if (!firstSave.has(shown)) return false
+      const result = await grant(shown, false, true)
+      return result.complete && !intent
+    },
     load: () => load(onboarding && intent?.storageOnly),
     get hasPending() { return !!intent },
     grant: (shown: ConsentSnapshot) => grant(shown, onboarding && shown?.directChatModelAvailable !== true),
