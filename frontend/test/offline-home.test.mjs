@@ -126,6 +126,48 @@ test('projection keeps only ordered display fields, excluding private service ob
   assert.equal(projectHome(Array(205).fill(people[0]), [], []).length, 200)
 })
 
+test('an empty local read only allows early sign-in when the native session is explicitly absent', async () => {
+  for (const hint of [true, false, undefined, 'false']) {
+    const h = await harness({ response: () => ({ sessionPresent: hint }) })
+    const checking = { kind: 'checking' }
+    assert.equal(h.nativeSessionStep(checking, h.render(), false), 'checking')
+    await settle()
+    const local = h.render()
+    assert.equal(local.snapshot, null)
+    assert.equal(h.nativeSessionStep(checking, local, false), hint === false ? null : 'checking')
+    const unavailable = { kind: 'unavailable', restoreHome: true, retryable: true }
+    assert.equal(h.nativeSessionStep(unavailable, local, false), hint === false ? null : 'reconnect')
+    assert.equal(h.nativeSessionStep({ ...unavailable, session: session() }, local, false), 'reconnect')
+    assert.equal(h.nativeSessionStep({ ...unavailable, wasSignedIn: true, restoreHome: false }, local, false), 'reconnect')
+    assert.equal(h.nativeSessionStep({ ...unavailable, restoreHome: false }, local, false), null)
+    assert.equal(h.nativeSessionStep({ kind: 'signed-out' }, local, false), null)
+    assert.equal(h.nativeSessionStep(signedIn(session()), local, false), null)
+    assert.equal(h.nativeSessionStep(undefined, local, false), null)
+    assert.deepEqual(h.storage, [])
+    h.unmount()
+  }
+})
+
+test('local timeout never means signed out, and a delayed read cannot revive a rejected account', async () => {
+  for (const outcome of ['cached', 'missing', 'signed-out']) {
+    const pending = Promise.withResolvers()
+    const h = await harness({ response: method => method === 'read' ? pending.promise : {} })
+    const checking = { kind: 'checking' }
+    h.render()
+    h.advance(451)
+    assert.equal(h.render().reading, false)
+    assert.equal(h.nativeSessionStep(checking, h.render(), false), 'checking')
+    if (outcome === 'signed-out') h.render({ view: { kind: 'signed-out' } })
+    pending.resolve({ snapshot: snapshot(session()), sessionPresent: outcome !== 'missing' })
+    await settle()
+    const home = h.render()
+    assert.equal(!!home.snapshot, outcome === 'cached')
+    assert.equal(home.sessionPresent, outcome === 'signed-out' ? undefined : outcome === 'cached')
+    if (outcome !== 'signed-out') assert.equal(h.nativeSessionStep(checking, home, !!home.snapshot), null)
+    h.unmount()
+  }
+})
+
 test('native cold start can read locally before verification and clears on expiry even after a background pause', async () => {
   for (const background of [true, false]) {
     const first = session()

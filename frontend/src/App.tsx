@@ -16,7 +16,7 @@ import { TodaySuggestion } from './TodaySuggestion'
 import { MemorySheet } from './MemorySheet'
 import type { Memory } from './model'
 import { consentBundle } from './auth/consentBundle'
-import { StatusBar, ReturnSplash, AuthFlow, BottomNav, MePage, type EmbeddedAuthControls, type NavKey } from './shell'
+import { StatusBar, ReturnSplash, SessionRecovery, AuthFlow, BottomNav, MePage, type EmbeddedAuthControls, type NavKey } from './shell'
 import { chatPushClient, type PushTarget } from './mobile/chatPush'
 import type { IdentitySession } from './auth/useIdentitySession'
 import { useClientActivity } from './operations/activity'
@@ -65,7 +65,7 @@ import type { GiftOpenOptions, GiftReceipt } from './gifts/types'
 import { GiftWishGlow } from './gifts/GiftWishGlow'
 import { WingMark } from './brand/WingMark'
 import { isNativeRuntime, useNativeBack } from './mobile/back'
-import { useOfflineHome } from './mobile/offlineHome'
+import { nativeSessionStep, useOfflineHome } from './mobile/offlineHome'
 import { threadWriter } from './mobile/offlineThreads'
 import { conversationEvents } from './conversationEvents'
 import { finishNativeLaunch } from './mobile/launch'
@@ -1136,7 +1136,16 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setTones((s) => [...s, { id, tone }])
     return () => setTones((s) => s.filter((x) => x.id !== id))
   }, [])
-  const checkingSession = native ? !user && home.reading : identity?.view.kind === 'checking'
+  const restoring = native && !deletionOverlay && !identity?.pending
+    ? nativeSessionStep(identity?.view, home, !!cachedHome) : null
+  const [slowRestore, setSlowRestore] = useState(false)
+  useEffect(() => {
+    if (restoring !== 'checking') { setSlowRestore(false); return }
+    const timer = window.setTimeout(() => setSlowRestore(true), 2200)
+    return () => window.clearTimeout(timer)
+  }, [restoring])
+  const retrySession = restoring === 'reconnect' || (restoring === 'checking' && (slowRestore || (offline && !home.reading)))
+  const checkingSession = native ? restoring === 'checking' && !retrySession : identity?.view.kind === 'checking'
   useLayoutEffect(() => {
     if (native && !checkingSession && frame.current) finishNativeLaunch(frame.current, calm)
   }, [native, checkingSession, calm, !!cachedHome, !!user])
@@ -1543,7 +1552,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
           <div ref={content} inert={!!iris} className="absolute inset-0 z-10" style={contentZoomStyle(zoomed ? LARGE_CONTENT_ZOOM : 1, legacyZoomBounds)}>
             <div className="absolute inset-0" hidden={switchingAccount} inert={overlayOpen || switchingAccount}>
             {checkingSession && <p role="status" className="sr-only">{isZh(lang) ? '正在确认会话…' : 'Checking your session…'}</p>}
-            {!user && !checkingSession && !cachedHome && (embedded ? <AuthFlow intro={intro && !onLeaveDeletion} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message}
+            {retrySession && identity && <SessionRecovery offline={offline} connecting={restoring === 'checking'}
+              onRetry={() => identity.refresh(true)} />}
+            {!user && !checkingSession && !retrySession && !cachedHome && (embedded ? <AuthFlow intro={intro && !onLeaveDeletion} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message}
               onCancelDeletion={onLeaveDeletion} onOpenReceipt={onOpenReceipt}
               onGuest={() => {onLeaveDeletion?.(); setGuestJourney(true)}} onExplore={() => {onLeaveDeletion?.(); setGuestWorlds(true)}} /> : <AuthFlow intro={intro} onTheme={setTheme} onDone={finishLogin} />)}
             {cachedHome && route.s === 'home' && <Home cached={cachedHome} people={[]} chats={{}} serviceAccount giftOwner={draftOwner}

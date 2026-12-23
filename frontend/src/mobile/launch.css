@@ -21,7 +21,7 @@
 }
 .native-app .app-launch > span,
 .native-launch + #root > .app-launch,
-.native-launch + #root .auth-checking { display: none; }
+.native-launch + #root .auth-checking:not(.session-recovery) { display: none; }
 .app-launch.native-launch::before,
 .app-launch.native-launch::after {
   content: '';
@@ -119,17 +119,17 @@
   .native-launch:not(.calm)::before { will-change: opacity; }
   .native-launch:not(.calm)::after { animation: launchReveal .32s ease-in-out both; }
   .native-launch[data-into=home]::before { animation: launchReveal .24s ease-in-out both; }
-  .native-launch[data-into=login]::before { animation: launchReveal .25s .115s ease-in-out both; }
+  .native-launch:is([data-into=login], [data-into=recovery])::before { animation: launchReveal .25s .115s ease-in-out both; }
   .native-launch[data-into] .launch-emblem::before { animation: launchReveal var(--flight-time) ease-in both; }
-  .native-launch[data-into=login] .launch-emblem,
+  .native-launch:is([data-into=login], [data-into=recovery]) .launch-emblem,
   .auth-root[data-playing=true] .auth-butterfly {
     animation: launchLand var(--flight-time) var(--flight-ease) both;
   }
-  .native-launch[data-into=login] .launch-glass {
+  .native-launch:is([data-into=login], [data-into=recovery]) .launch-glass {
     animation: launchBank var(--flight-time) ease-in-out both;
   }
-  .native-launch[data-into=login] + #root .auth-root .auth-butterfly { visibility: hidden; }
-  .native-launch[data-into=login] + #root .auth-root .auth-wordmark,
+  .native-launch:is([data-into=login], [data-into=recovery]) + #root :is(.auth-root, .session-recovery) .auth-butterfly { visibility: hidden; }
+  .native-launch:is([data-into=login], [data-into=recovery]) + #root :is(.auth-root, .session-recovery) .auth-wordmark,
   .auth-root[data-playing=true] .auth-wordmark {
     animation: launchName .2s calc(var(--flight-time, .56s) * .64) ease-out both;
   }
@@ -140,14 +140,14 @@
   /* Keep both tracks in page space. The leading end travels with the
      butterfly. The back of the dash clears the path before it settles. */
   @supports (offset-path: path("M0 0 L1 1")) {
-    .native-launch[data-into=login] .launch-emblem, .auth-root[data-playing=true] .auth-butterfly {
+    .native-launch:is([data-into=login], [data-into=recovery]) .launch-emblem, .auth-root[data-playing=true] .auth-butterfly {
       offset-path: var(--flight);
       offset-rotate: 0deg;
       offset-anchor: center;
       --straight-x: 0px;
       --straight-y: 0px;
     }
-    .native-launch[data-into=login] .launch-trails, .auth-root[data-playing=true] .launch-trails {
+    .native-launch:is([data-into=login], [data-into=recovery]) .launch-trails, .auth-root[data-playing=true] .launch-trails {
       display: block;
       position: absolute;
       inset: 0;

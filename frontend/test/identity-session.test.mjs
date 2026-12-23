@@ -71,6 +71,23 @@ test('only transient startup failures may show a cached home, and a partially ve
   }
 })
 
+test('a failed recheck preserves only a recovery hint until the server confirms sign-out', async () => {
+  const { session } = actor()
+  let status = 200
+  const h = await harness({ native: true, identityRead: path => status === 200
+    ? data(path === '/v1/sessions/current' ? session : { id: session.accountId, displayName: 'Synthetic' })
+    : Response.json({}, { status }) })
+  assert.equal(h.current.view.kind, 'signed-in')
+  for (status of [503, 503, 401]) {
+    await h.current.refresh(true)
+    const { view } = h.render()
+    assert.equal(view.kind, status === 401 ? 'signed-out' : 'unavailable')
+    assert.equal(!!view.wasSignedIn, status !== 401)
+    assert.ok(!view.restoreHome && !view.account && !view.session)
+  }
+  h.unmount()
+})
+
 test('native logout retires the verified view on DELETE success without depending on a follow-up GET', async () => {
   const { session } = actor()
   let deleted = false

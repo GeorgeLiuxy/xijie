@@ -65,9 +65,10 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
     endTransition?.()
     return
   }
-  const logo = frame.querySelector<HTMLElement>('.auth-root .auth-butterfly')
+  const logo = frame.querySelector<HTMLElement>(':is(.auth-root, .session-recovery) .auth-butterfly')
+  const destination = !logo ? 'home' : logo.closest('.session-recovery') ? 'recovery' : 'login'
   if (layer.dataset.into) {
-    if ((layer.dataset.into === 'login') !== !!logo) endTransition?.()
+    if (layer.dataset.into !== destination) endTransition?.()
     return
   }
   layer.setAttribute('aria-hidden', 'true')
@@ -112,5 +113,5 @@ export function finishNativeLaunch(frame: HTMLElement, calm: boolean) {
   }
   // ::before's glow finishes earlier and also reports the emblem as its target.
   emblem.onanimationend = event => { if (event.target === emblem && !event.pseudoElement) close() }
-  layer.dataset.into = logo ? 'login' : 'home'
+  layer.dataset.into = destination
 }

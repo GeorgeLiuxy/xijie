@@ -11,7 +11,7 @@ export type HomeRow = { name: string; world: WorldId; group: boolean; preview: s
 type Owner = { accountId: string; sessionId: string; expiresAt: number }
 export type HomeSnapshot = Owner & { version: 1; rows: HomeRow[]; savedAt: number }
 type Session = { accountId: string; id: string; expiresAt: string }
-type Bridge = { nativePromise(plugin: string, method: string, options: object): Promise<{ snapshot?: string; binding?: string }> }
+type Bridge = { nativePromise(plugin: string, method: string, options: object): Promise<{ snapshot?: string; binding?: string; sessionPresent?: boolean }> }
 const maxRows = 200
 const id = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 async function native(method: 'read' | 'clear' | 'bind' | 'write', data: object = {}) {
@@ -119,10 +119,23 @@ function writer(owner: Owner) {
   return { renew, save(rows: HomeRow[]) { pending = rows; void flush() }, stop() { stopped = true; pending = undefined } }
 }
 
+// A cold read can finish before either identity request. Neither an empty
+// cache nor its 450 ms deadline means the user signed out. Only an explicit
+// absence lets a new installation show its local entry while offline.
+export function nativeSessionStep(view: IdentitySession['view'] | undefined,
+  home: { reading: boolean; sessionPresent?: boolean }, showingHome: boolean) {
+  if (!view || showingHome || view.kind === 'signed-in' || view.kind === 'signed-out') return null
+  if (home.reading) return 'checking'
+  if (view.kind === 'checking') return home.sessionPresent === false ? null : 'checking'
+  if (view.session || view.wasSignedIn || (view.restoreHome && home.sessionPresent !== false)) return 'reconnect'
+  return null
+}
+
 export function useOfflineHome(view: IdentitySession['view'] | undefined, enabled: boolean, ready: boolean | 'contacts',
   people: Person[], summaries: ConversationSummary[], worlds: WorldCard[]) {
   const active = !!view && isNativeRuntime() && location.pathname === '/'
   const [saved, setSaved] = useState<HomeSnapshot | null>()
+  const [sessionPresent, setSessionPresent] = useState<boolean>()
   const generation = useRef(0)
   const empty = useRef(false)
   const invalidated = useRef<ConversationSummary[] | undefined>(undefined)
@@ -137,6 +150,7 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     current.current?.stop()
     current.current = undefined
     setSaved(null)
+    setSessionPresent(undefined)
     if (typeof Event === 'function') window.dispatchEvent(new Event('xijie:offline-home-cleared'))
     void native('clear').catch(() => {})
   }, [active])
@@ -149,9 +163,8 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     let mounted = true
     empty.current = false
     const read = ++generation.current
-    // Do not wait for the network, or indefinitely for a legacy/unresponsive plugin.
-    // A slow read can still restore the home until someone begins using the
-    // login page. After that, leave their form and any open sheet in place.
+    // Bound the local read independently of the network. A late snapshot
+    // must not displace a form the user has started to fill in.
     const events = ['pointerdown', 'focusin', 'keydown']
     function keepForm() {
       if (read === generation.current) generation.current++
@@ -166,9 +179,10 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
       setSaved(null)
       if (!session) for (const event of events) document.addEventListener(event, keepForm, true)
     }, 450)
-    void native('read').then(({ snapshot }) => {
+    void native('read').then(({ snapshot, sessionPresent }) => {
       if (!mounted || read !== generation.current) return
-      const next = decodeHome(snapshot)
+      setSessionPresent(typeof sessionPresent === 'boolean' ? sessionPresent : undefined)
+      const next = sessionPresent === false ? null : decodeHome(snapshot)
       if (next && session && !sameHome(next, session)) {
         if (view.kind !== 'signed-in') { clear(); return }
         // AppInner was mounted for this newly verified account and session.
@@ -237,5 +251,5 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
   }, [allowed, view, saved, ready, people, summaries, worlds])
 
   const snapshot = allowed && saved && saved.expiresAt > Date.now() && (!session || sameHome(saved, session)) ? saved : null
-  return { snapshot, reading: allowed && saved === undefined, clear }
+  return { snapshot, reading: allowed && saved === undefined, sessionPresent: allowed ? sessionPresent : undefined, clear }
 }

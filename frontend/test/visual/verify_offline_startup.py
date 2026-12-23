@@ -16,7 +16,8 @@ def verify(browser, origin, out):
     account, session, person, world, conversation, message = [str(uuid4()) for _ in range(6)]
     expiry = datetime.now(timezone.utc) + timedelta(hours=1)
     stamp = datetime.now(timezone.utc).isoformat()
-    state = dict(mode='offline', snapshot=None, thread=None, preview='明天去海边', writes=[], errors=[], history_reads=0)
+    state = dict(mode='offline', snapshot=None, local_session=False, thread=None, preview='明天去海边',
+                 writes=[], errors=[], history_reads=0)
     reply = '还记得上次潮水漫过栈桥吗？'
 
     def cache(_source, method, data):
@@ -35,7 +36,7 @@ def verify(browser, origin, out):
 
     def bridge(_source, method, data):
         if method == 'read':
-            return {'snapshot': state['snapshot']}
+            return {'snapshot': state['snapshot'], 'sessionPresent': state['local_session']}
         if method == 'clear':
             state['snapshot'] = None
             state['thread'] = None
@@ -113,10 +114,18 @@ def verify(browser, origin, out):
       nativePromise: async (p,m,d) => p==='OfflineHome'?window.offlineBridge(m,d):p==='OfflineCache'?window.cacheBridge(m,d):{}};
       window.changeNetwork = value => {Object.defineProperty(navigator, 'onLine', {get:()=>value, configurable:true});
         window.dispatchEvent(new Event(value?'online':'offline'))};
+      // Detect even a single frame of sign-in controls before the correct screen settles.
+      window.sawEntry = false;
+      new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node.matches?.('.auth-root') || node.querySelector?.('.auth-root')) window.sawEntry = true
+        }
+      }).observe(document, {childList:true, subtree:true});
       if (location.search.includes('slow')) {
         const original = window.fetch;
+        const stall = location.search.includes('profile') ? '/v1/accounts/me' : '/v1/sessions/current';
         window.fetch = (path, options) => {
-          if (path === '/v1/sessions/current' && !window.stalled) {
+          if (path === stall && !window.stalled) {
             window.stalled = true;
             return new Promise((_, reject) => options.signal.addEventListener('abort', () => {
               window.cancelled = true;
@@ -166,6 +175,42 @@ def verify(browser, origin, out):
         expect(phone).to_be_visible()
         assert page.evaluate('window.cancelled')
         assert not state['writes']
+        # A returning user can have a session but no stored home, e.g. right
+        # after sign-in. Delay each of the two identity reads independently.
+        state['local_session'] = True
+        for stage in ('slow', 'slow-profile'):
+            state.update(mode='online', snapshot=None)
+            page.goto(origin + '/?' + stage)
+            page.wait_for_function('window.stalled')
+            page.wait_for_selector('.auth-root, .session-recovery', state='visible')
+            assert not page.evaluate('window.sawEntry'), 'sign-in rendered during ' + stage
+            expect(page.locator('.meet-conversation')).to_have_count(0)
+            capture(stage)
+            if stage == 'slow':
+                page.evaluate('changeNetwork(false)')
+                page.evaluate('changeNetwork(true)')
+            else:
+                page.get_by_role('button', name='重试', exact=True).tap()
+            expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
+            assert page.evaluate('window.cancelled && !window.sawEntry')
+        for mode in ('gateway', 'offline'):
+            state.update(mode=mode, snapshot=None)
+            page.goto(origin + '/?' + mode)
+            expect(page.locator('.session-recovery')).to_be_visible()
+            assert not page.evaluate('window.sawEntry')
+            capture('restore-' + mode)
+            state['mode'] = 'online'
+            if mode == 'offline':
+                page.evaluate('changeNetwork(true)')
+            else:
+                page.get_by_role('button', name='重试', exact=True).tap()
+            expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
+            assert not page.evaluate('window.sawEntry')
+        state.update(mode='anonymous', snapshot=None)
+        page.goto(origin)
+        expect(phone).to_be_visible()
+        expect(page.locator('.session-recovery')).to_have_count(0)
+        expect(page.locator('.meet-conversation')).to_have_count(0)
         state['mode'] = 'online'
         page.goto(origin)
         expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
@@ -231,6 +276,7 @@ def verify(browser, origin, out):
         page.get_by_role('button', name='重试', exact=True).tap()
         expect(phone).to_be_visible()
         assert not state['snapshot'] and not state['thread']
+        state['local_session'] = False
         state['mode'] = 'gateway'
         page.goto(origin)
         expect(login).to_be_visible()

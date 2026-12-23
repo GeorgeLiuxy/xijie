@@ -27,7 +27,7 @@ type View =
   | { kind: 'checking' }
   | { kind: 'signed-out' }
   | { kind: 'signed-in'; account: Account; session: Session }
-  | { kind: 'unavailable'; retryable: boolean; restoreHome: boolean; session?: Session }
+  | { kind: 'unavailable'; retryable: boolean; restoreHome: boolean; wasSignedIn: boolean; session?: Session }
 
 export type IdentityAction = 'cancel' | 'logout'
 export type IdentityNotice = 'cancelled' | 'failed' | 'request-error' | 'google-link-required' | 'google-linked-elsewhere' | 'google-trial-restricted' | 'google-proof-expired' | 'google-picker-unavailable'
@@ -312,8 +312,11 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         // Never resurrect it during sign-in, a rejected session, or an account change.
         const restoreHome = reconnectRead.current && entry.current?.callback !== 'success'
           && (opening.kind === 'checking' || opening.kind === 'unavailable' && opening.restoreHome)
+        // Keep a failed refresh distinct from an explicit sign-out without
+        // retaining the old account or permitting its home to be restored.
+        const wasSignedIn = opening.kind === 'signed-in' || opening.kind === 'unavailable' && opening.wasSignedIn
         const next: View = error instanceof IdentityRequestError && error.status === 401 ? { kind: 'signed-out' }
-          : { kind: 'unavailable', retryable: reconnectRead.current, restoreHome,
+          : { kind: 'unavailable', retryable: reconnectRead.current, restoreHome, wasSignedIn,
             session: observed ?? (opening.kind === 'unavailable' ? opening.session : undefined) }
         if (next.kind === 'signed-out' && opening.kind === 'unavailable' && isNativeRuntime()) setProviderRetry(n => n + 1)
         verifiedView.current=next;setView(next)

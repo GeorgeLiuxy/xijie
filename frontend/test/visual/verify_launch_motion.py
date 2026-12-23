@@ -12,20 +12,21 @@ origin = 'https://launch.invalid/'
 
 
 def verify(browser, root, case, platform):
-    compact = case == 'compact'
+    recovery = case in ('recovery', 'recovery-calm')
+    compact = case == 'compact' or recovery
     theme = 'night' if case in ('compact', 'cached', 'calm') else 'day'
-    reduced = case in ('calm', 'system')
+    reduced = case in ('calm', 'system', 'recovery-calm')
     page = browser.new_page(viewport=dict(width=320, height=568) if compact else dict(width=390, height=844),
                             is_mobile=True, has_touch=True, locale='zh-CN', service_workers='block',
                             color_scheme='light' if theme == 'night' else 'dark',
-                            reduced_motion='reduce' if case == 'system' else 'no-preference')
+                            reduced_motion='reduce' if case in ('system', 'recovery-calm') else 'no-preference')
     errors, writes, missing, media = [], [], [], []
     page.on('pageerror', lambda e: errors.append(str(e)))
     now = int(time.time() * 1000)
     snapshot = dict(version=1, accountId=str(uuid4()), sessionId=str(uuid4()), expiresAt=now + 60000,
                     savedAt=now - 6000, rows=[dict(name='阿岚', world='tide', group=False, preview='明天见')])
     settings = dict(platform=platform, insets=case == 'login', prefs=dict(theme=theme, calm=case == 'calm'),
-                    snapshot=json.dumps(snapshot) if case == 'cached' else None)
+                    snapshot=json.dumps(snapshot) if case == 'cached' else None, sessionPresent=recovery or case == 'cached')
     page.add_init_script('const setup = ' + json.dumps(settings) + """
         localStorage.setItem('elysium.v1', JSON.stringify(setup.prefs))
         Object.defineProperty(navigator, 'onLine', {value: false})
@@ -37,7 +38,7 @@ def verify(browser, root, case, platform):
               window.opening = {night: layer.classList.contains('night'), animations: animations.length,
                 visibleTrails: !!layer.querySelector('.launch-trails')?.getClientRects().length,
                 hovering: animations.filter(a => a.animationName === 'launchHover').length}
-              return {snapshot: setup.snapshot}
+              return {snapshot: setup.snapshot, sessionPresent: setup.sessionPresent}
             }
             return {}
           }
@@ -88,7 +89,7 @@ def verify(browser, root, case, platform):
         new MutationObserver(records => {
           for (const {target} of records) {
             const mark = target.querySelector('.launch-emblem')
-            const logo = document.querySelector('.auth-root .auth-butterfly')
+            const logo = document.querySelector(':is(.auth-root, .session-recovery) .auth-butterfly')
             const animation = mark.getAnimations().find(a => a.effect.target === mark && !a.effect.pseudoElement)
             if (!animation) throw Error('Missing handoff animation')
             const duration = animation.effect.getTiming().duration
@@ -115,7 +116,7 @@ def verify(browser, root, case, platform):
               retained:target.isConnected,
               transparent:getComputedStyle(target).pointerEvents === 'none' && target.getAttribute('aria-hidden') === 'true',
               sweeps:target.querySelectorAll('.launch-comet').length,
-              ready:!!document.querySelector('.auth-form button, .meet-conversation')})
+              ready:!!document.querySelector('.auth-form button, .meet-conversation, .session-recovery [role=status]')})
             if (setup.insets) {
               // Late platform insets move the mark after the first measurement.
               window.landingMark = mark
@@ -143,7 +144,11 @@ def verify(browser, root, case, platform):
 
     page.route('**/*', serve)
     page.goto(origin, wait_until='domcontentloaded')
-    if case == 'cached':
+    if recovery:
+        expect(page.locator('.session-recovery [role=status]')).to_contain_text('联网后会自动重试')
+        expect(page.locator('.auth-root, .meet-conversation, .session-recovery button')).to_have_count(0)
+        expect(page.locator('.session-recovery [role=status]')).to_be_in_viewport()
+    elif case == 'cached':
         expect(page.locator('.meet-conversation')).to_contain_text('明天见')
         expect(page.locator('.auth-root')).to_have_count(0)
         page.locator('.meet-conversation').tap()
@@ -192,7 +197,7 @@ def verify(browser, root, case, platform):
         handoff = results[0]
         left, right = handoff['folds']
         assert left * right < -.5, (case, handoff)
-        assert handoff['into'] == ('home' if case == 'cached' else 'login'), results
+        assert handoff['into'] == ('home' if case == 'cached' else 'recovery' if recovery else 'login'), results
         assert handoff['retained'] and handoff['ready'] and handoff['transparent'] and handoff['sweeps'] == 2, results
         assert 0 < handoff['duration'] < 650 and handoff['drift'] < 1, results
         assert handoff['hiddenTrails'] == (case == 'cached'), results
@@ -211,6 +216,6 @@ if __name__ == '__main__':
     with sync_playwright() as pw:
         for index, path in enumerate(sys.argv[1:]):
             browser = (pw.chromium if index == 0 else pw.webkit).launch()
-            for case in ('login', 'compact', 'tap', 'cached', 'system', 'calm'):
+            for case in ('login', 'compact', 'tap', 'cached', 'recovery', 'recovery-calm', 'system', 'calm'):
                 verify(browser, Path(path).resolve(), case, 'android' if index == 0 else 'ios')
             browser.close()

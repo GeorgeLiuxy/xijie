@@ -140,12 +140,16 @@ public final class OfflineHomePlugin extends Plugin {
             if (cookie == null) {
                 BINDINGS.invalidate();
                 delete();
-                call.resolve(new JSObject());
+                call.resolve(new JSObject().put("sessionPresent", false));
                 return;
             }
             String value = loadSnapshot(origin, cookie, null);
             if (value != null) OfflineCachePlugin.restore(getContext(), scope(new JSONObject(value)), OfflineHomeScope.digest(origin, cookie));
-            call.resolve(value == null ? new JSObject() : new JSObject().put("snapshot", value));
+            // A missing snapshot says nothing about the current sign-in.
+            // Only the server can verify it. Keep the cookie in the WebView.
+            JSObject result = new JSObject().put("sessionPresent", true);
+            if (value != null) result.put("snapshot", value);
+            call.resolve(result);
         });
     }
 

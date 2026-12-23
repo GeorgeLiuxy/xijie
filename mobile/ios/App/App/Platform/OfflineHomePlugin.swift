@@ -114,19 +114,27 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
     @objc func read(_ call: CAPPluginCall) {
         perform(call, fields: []) { _, source in
             let generation = self.generation
-            let cookie = try? await source.cookie()
-            guard generation == self.generation else { return [:] }
+            let cookie: String
             do {
-                guard let cookie else { throw CaptureFailure.changed }
+                cookie = try await source.cookie()
+            } catch {
+                guard generation == self.generation else { return [:] }
+                try self.erase()
+                guard (error as? CaptureFailure)?.status == 401 else { throw error }
+                return ["sessionPresent": false]
+            }
+            guard generation == self.generation else { return [:] }
+            // This hint only controls the launch UI. It never grants access.
+            do {
                 let key = OfflineHomeFile.key(cookie: cookie, origin: source.origin)
-                guard let data = try OfflineHomeFile.read(using: key) else { return [:] }
+                guard let data = try OfflineHomeFile.read(using: key) else { return ["sessionPresent": true] }
                 let identity = try OfflineHomeIdentity(snapshot: data)
                 guard let snapshot = String(data: data, encoding: .utf8) else { throw CaptureFailure.invalid }
                 self.expire(identity)
-                return ["snapshot": snapshot]
+                return ["sessionPresent": true, "snapshot": snapshot]
             } catch {
                 try self.erase()
-                return [:]
+                return ["sessionPresent": true]
             }
         }
     }

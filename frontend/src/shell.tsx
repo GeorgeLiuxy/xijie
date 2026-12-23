@@ -109,6 +109,35 @@ export function ReturnSplash({ worlds, checking = false }: { worlds: WorldId[]; 
   )
 }
 
+/** Recovery never offers a new login while the current account is unresolved. */
+export function SessionRecovery({ offline, connecting, onRetry }: {
+  offline: boolean; connecting: boolean; onRetry: () => Promise<void>
+}) {
+  const { lang } = useI18n()
+  const zh = isZh(lang)
+  const [retrying, setRetrying] = useState(false)
+  const message = offline
+    ? zh ? '网络已断开，联网后会自动重试。' : 'You’re offline. We’ll reconnect automatically.'
+    : connecting || retrying
+      ? zh ? '正在连接西界…' : 'Connecting to Elynear…'
+      : zh ? '暂时无法确认登录状态，请稍后重试。' : 'We couldn’t confirm your sign-in. Please try again.'
+  return <div className="session-recovery auth-return auth-checking absolute inset-0">
+    <div className="auth-body">
+      <AuthBrand />
+      <div className="px-7 text-center text-sm pb-[calc(1rem+var(--app-safe-bottom))]">
+        <p role="status" className="text-ink-soft">{message}</p>
+        {!offline && <button type="button" disabled={retrying}
+          className="auth-accent auth-method-link mt-2 min-w-24 disabled:opacity-60"
+          onClick={async () => {
+            if (retrying) return
+            setRetrying(true)
+            try { await onRetry() } finally { setRetrying(false) }
+          }}>{zh ? '重试' : 'Try again'}</button>}
+      </div>
+    </div>
+  </div>
+}
+
 /* ============================== 登录 ============================== */
 /* 启动时的蝶翼在登录页原位落定，触摸或聚焦立即结束。 */
 export type EmbeddedAuthControls = {
