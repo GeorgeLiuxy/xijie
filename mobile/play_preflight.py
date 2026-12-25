@@ -1,5 +1,6 @@
 """Offline checks for the reviewed Play kit. No build, install, launch or account access."""
 import argparse
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -8,13 +9,30 @@ import sys
 from zipfile import BadZipFile
 
 from verify_installed_service import (
-    CURRENT_PLAY_AAB, HERE, PACKAGE, RETURN_URL, TARGETS, read, verify_current_play,
+    CURRENT_PLAY_AAB, CURRENT_UPLOAD_CERT, HERE, PACKAGE, RETURN_URL, TARGETS, read, verify_current_play,
     verify_return_resolution,
 )
 
 CODE, VERSION = 20261223, '1.0.4'
 APK_SHA256 = '9b3da76feca1ca3879a412a3a30a9dcf8dd21bf9002c27010261f03c4c7dc313'
 ORIGIN = 'https://app.reunion.chat'
+# Effective time in Google's reset acknowledgement, independent of the
+# self-signed X.509 certificate's local notBefore timestamp.
+UPLOAD_VALID_FROM = datetime(2026, 12, 27, 3, 55, tzinfo=timezone.utc)
+
+
+def upload_key_status(now, play_upload_der=None):
+    """No clock or certificate file by itself proves Play has accepted a release."""
+    status = 'WAIT_FOR_ACTIVATION' if now < UPLOAD_VALID_FROM else 'CHECK_PLAY_CONSOLE'
+    if play_upload_der is not None:
+        if now < UPLOAD_VALID_FROM:
+            raise ValueError('Google Play blocks new uploads until the upload key reset takes effect.')
+        if (play_upload_der.is_symlink() or not play_upload_der.is_file()
+                or not 0 < play_upload_der.stat().st_size <= 64 * 1024
+                or sha256(play_upload_der.read_bytes()).hexdigest() != CURRENT_UPLOAD_CERT):
+            raise ValueError('Download the matching upload certificate in DER format from Play Console.')
+        status = 'CERTIFICATE_FILE_MATCHES'
+    return dict(uploadKeyValidFrom=UPLOAD_VALID_FROM.isoformat(), uploadKeyCheck=status)
 
 
 def candidate_files(candidates):
@@ -30,7 +48,7 @@ def candidate_files(candidates):
     return apk, aab, mobile / '.tmp/release-web'
 
 
-def check_candidate(candidates, signed=None):
+def check_candidate(candidates, signed=None, play_upload_der=None):
     apk, aab, web = candidate_files(candidates)
     result = subprocess.check_output([
         sys.executable, '-EB', str(HERE / 'verify-release.py'), str(apk),
@@ -51,6 +69,7 @@ def check_candidate(candidates, signed=None):
                    deviceLogin='NOT_RUN', payment='NOT_RUN')
     if signed is not None:
         summary.update(verify_current_play('play', aab, signed), uploadSignature='VERIFIED')
+        summary.update(upload_key_status(datetime.now(timezone.utc), play_upload_der))
     return summary
 
 
@@ -101,11 +120,15 @@ def device_status(transport):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidates', type=Path, required=True, help='Directory containing the numbered kits')
-    parser.add_argument('--signed', type=Path, help='Check the signed return against this exact kit')
+    parser.add_argument('--signed', type=Path, help='Check the exact reviewed Mac-signed AAB and its contents')
+    parser.add_argument('--play-upload-der', type=Path,
+                        help='After activation, compare a fresh Play upload certificate with the signed build')
     parser.add_argument('--transport-id', type=int, help='Read package metadata for Android user 0 on this transport')
     args = parser.parse_args()
+    if args.play_upload_der is not None and args.signed is None:
+        parser.error('--play-upload-der requires --signed.')
     try:
-        result = check_candidate(args.candidates, args.signed)
+        result = check_candidate(args.candidates, args.signed, args.play_upload_der)
     except (OSError, ValueError, BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, f'Play preflight failed: {error}\n')
     if args.transport_id is not None:

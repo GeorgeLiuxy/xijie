@@ -76,7 +76,7 @@ PY
         exec "$@"
         ;;
     *)
-        print -u2 'Usage: mobile/mac-play [check | test | verify [--signed AAB] [--transport-id ID] | run COMMAND ...]'
+        print -u2 'Usage: mobile/mac-play [check | test | verify [--signed AAB [--play-upload-der DER]] [--transport-id ID] | run COMMAND ...]'
         exit 2
         ;;
 esac

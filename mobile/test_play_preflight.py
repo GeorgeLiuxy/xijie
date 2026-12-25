@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from hashlib import sha256
 import io
 import json
@@ -10,6 +11,37 @@ import play_preflight as preflight
 
 
 class PlayPreflightTests(unittest.TestCase):
+    def test_reset_time_is_utc_and_never_assumes_play_is_ready(self):
+        local_time = datetime.fromisoformat('2026-12-27T11:55:00+08:00')
+        before = local_time - timedelta(microseconds=1)
+        self.assertEqual(preflight.upload_key_status(before), {
+            'uploadKeyValidFrom': '2026-12-27T03:55:00+00:00', 'uploadKeyCheck': 'WAIT_FOR_ACTIVATION'})
+        self.assertEqual(preflight.upload_key_status(local_time)['uploadKeyCheck'], 'CHECK_PLAY_CONSOLE')
+        self.assertEqual(preflight.upload_key_status(local_time + timedelta(days=1))['uploadKeyCheck'],
+                         'CHECK_PLAY_CONSOLE')
+
+    def test_der_comparison_requires_time_and_current_certificate(self):
+        with TemporaryDirectory() as tmp, patch.object(preflight, 'CURRENT_UPLOAD_CERT', sha256(b'new').hexdigest()):
+            current = Path(tmp) / 'upload_cert.der'
+            start = preflight.UPLOAD_VALID_FROM
+            current.write_bytes(b'new')
+            with self.assertRaisesRegex(ValueError, 'blocks new uploads'):
+                preflight.upload_key_status(start - timedelta(seconds=1), current)
+            self.assertEqual(preflight.upload_key_status(start, current)['uploadKeyCheck'], 'CERTIFICATE_FILE_MATCHES')
+            for data in (b'legacy', b'application signer', b'', b'x' * 65537):
+                current.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, 'DER format'):
+                    preflight.upload_key_status(start, current)
+
+    def test_upload_certificate_never_substitutes_for_the_signed_bundle(self):
+        args = ['play_preflight.py', '--candidates', '.', '--play-upload-der', 'upload_cert.der']
+        with patch('sys.argv', args), patch('sys.stderr', new_callable=io.StringIO) as err, \
+                patch.object(preflight, 'check_candidate') as check:
+            with self.assertRaises(SystemExit):
+                preflight.main()
+            self.assertIn('requires --signed', err.getvalue())
+            check.assert_not_called()
+
     def test_newer_looking_companion_is_not_a_play_install(self):
         metadata = preflight.device_inventory(
             'package:app.elysium.xijie.sessionqa versionCode:20261224  installer=null\n'

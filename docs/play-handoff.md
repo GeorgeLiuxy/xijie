@@ -4,43 +4,47 @@
 
 ## 当前交接 · 1.0.4（20261223）
 
-本次只使用现有单人内部测试轨道。客户端源码为 [2e25702](https://github.com/GeorgeLiuxy/xijie/commit/2e25702c634dbcb937f9acbf4bdb891b2a9bb155)，截至 12 月 25 日新增的验收工具、记录及服务端修复没有修改客户端。已选定 `app.elysium.xijie` 的全球计费版本，连接主站。该构建号只对应以下内容。
+**已在 Mac 签名，等待 Play 启用上传密钥。** 2026 年 12 月 25 日，现有 Elynear 应用已受理重置。Google 回执给出的生效时间是 **12 月 27 日 03:55 UTC（北京时间 11:55）**。生效前 Google 暂停接收新的 AAB 和 APK。生效后原 Windows 上传密钥不能再发新版。此次仅更换[上传密钥](https://support.google.com/googleplay/android-developer/answer/9842756?hl=en)，Play 应用分发证书、OAuth 和 App Links 均保持原样。
+
+只使用原有的 Elynear Pixel 8 单人内部测试名单。客户端源码为 [2e25702](https://github.com/GeorgeLiuxy/xijie/commit/2e25702c634dbcb937f9acbf4bdb891b2a9bb155)，截至 12 月 25 日新增的验收工具、记录及服务端修复没有修改客户端。已选定 `app.elysium.xijie` 的全球计费版本，连接主站。该构建号只对应以下内容。
 
 | 核对对象 | SHA-256 |
 | --- | --- |
 | 原始未签名 AAB | `0ab41a8176fb238e9dba3e6e8d1edb7c81b44609012a1992f9f5d090e4afa459` |
 | 同次构建的未签名 APK，仅用于比对 | `9b3da76feca1ca3879a412a3a30a9dcf8dd21bf9002c27010261f03c4c7dc313` |
 | 交接文件 `Elynear-Play-1.0.4-20261223-0ab41a81.zip` | `89bb8e117d7e6c17c8cdb7739d7f36688cef493ed4cbdda278c9dff76af6ca92` |
-| 原上传证书 | `dee72d029a030c852883e683d14c6f2665b2cca692375fc5000532a4493645f0` |
+| Mac 已签名 AAB，23,624,892 字节 | `37dba98191cad6a045088061bdfccd41fe083fe8b32bf9a502089d12b951e2b4` |
+| Mac 上传证书，按 DER 计算 | `538f098fcd894daecfc26398fb63404902445ce76e0b4f614a9d81b182577d67` |
+| 原 Windows 上传证书，仅供历史比对 | `dee72d029a030c852883e683d14c6f2665b2cca692375fc5000532a4493645f0` |
 
 ### 中断后从 Mac 继续
 
-Mac 留存的原始文件位于 `~/Library/Application Support/Elynear/Android/Play/Candidates/20261223/Elynear-Play-1.0.4-20261223-0ab41a81/`。恢复时先核对上表中的压缩包摘要，完整解压到同名空目录，保留隐藏目录。不要用工作区里后来生成的网页替换它。Mac 工具和本地回归见[终端操作](../mobile/README.md#在-mac-上继续-play-内测)。
+已核对 688 个原始条目的内容与完整签名，仅新增三个签名文件。同次构建的 APK 只供本地验包。Mac 端保留原交接目录及隐藏目录中的网页。目录损坏时先核对上表的压缩包摘要，在空目录解压。原交接包的 `01-Sign.cmd` 和 `Verify-Return.py` 绑定历史密钥，当前版本使用下列[终端操作](../mobile/README.md#在-mac-上继续-play-内测)。不要为同一构建号重新编译、重签或替换网页。
 
 ```sh
-./mobile/mac-play verify
-# 收到签回文件后
+PLAY_HOME="$HOME/Library/Application Support/Elynear/Android/Play"
+KIT="$PLAY_HOME/Candidates/20261223/Elynear-Play-1.0.4-20261223-0ab41a81"
+SIGNED_AAB="$PLAY_HOME/Signed/20261223/xijie-20261223-play-signed.aab"
 ./mobile/mac-play verify --signed "$SIGNED_AAB"
-# 从 adb devices -l 取得本次连接的 transport_id 后
-./mobile/mac-play verify --signed "$SIGNED_AAB" --transport-id "$TRANSPORT_ID"
 ```
 
-未提供签回文件时仅检查原始候选。退出码 1 表示候选或签名检查失败。选了设备后，若手机断开、版本或安装来源不符、系统回跳异常，会保留候选结果并返回 2。即使得到 `METADATA_MATCH_ONLY`，仍需完成下文的基包和真实登录核对。手机断开或终端重启时，先查当前轨道和手机安装情况，避免重复上传或装回旧版本。
+不提供 `--signed` 只查原始候选。`uploadSignature=VERIFIED` 表示本地签名通过。`WAIT_FOR_ACTIVATION` 表示尚未到 Google 通知的时间。到时只提示 `CHECK_PLAY_CONSOLE`，本地时钟无法证明申请最终生效。
 
-### 由原发布用户签名并通过 Play 验收
+### 生效后只交付到原单人内测
 
-1. 原 Windows 发布用户将该压缩包完整解压到空目录，运行 `01-Sign.cmd`。沿用原上传密钥和已有构建，无需再编译。只带回 `RETURN-TO-MAC/xijie-20261223-play-signed.aab`。
-2. 用 Mac 端留存的原交接包运行 `python3 -I -B Verify-Return.py "$SIGNED_AAB"`。验证原上传证书、688 项原始内容与完整签名，记录签回文件的 SHA-256。再次确认构建号可用、轨道和单人名单后，只上传该 AAB。签名文件与密钥均不入库。
-3. 等 20261223 在该测试轨道可用，从 Play 安装，保留旧体验包的数据。使用同一版本的 Play 已签名通用 APK 核对受保护的分发代码。将 `KIT` 指向 Mac 端核验过的原始解压目录，在仓库根目录执行以下只读检查。
+1. 回到原应用的 **App signing → Upload key**，确认处理结束。在空目录下载最新上传证书 DER。不要复用上次下载的旧证书或应用分发证书。将 `PLAY_UPLOAD_DER` 设为刚下载的文件，运行 `./mobile/mac-play verify --signed "$SIGNED_AAB" --play-upload-der "$PLAY_UPLOAD_DER"`。需返回 `CERTIFICATE_FILE_MATCHES`。这只说明所给文件匹配。控制台仍有待处理提示或证书不符时停止。
+2. 复核全部构建号、草稿、轨道和受众。12 月 25 日的最高构建号为 20261221。若 20261223 已出现，先核实已有记录，勿重复上传。仅向现有单人内部测试上传上表的 Mac 签名 AAB。未授权其他轨道、扩大名单、公开发布、付款或服务端部署。
+3. 等 20261223 在该轨道可用，从 Google Play 安装，保留独立包数据。用 `./mobile/mac-play run adb devices -l` 取得 Pixel 8 本次的 `TRANSPORT_ID`。从 Play 下载对应版本的已签名通用 APK，将 `PLAY_UNIVERSAL_APK` 指向它。在仓库根目录执行以下只读检查。
 
 ```sh
-python3 -B mobile/verify_installed_service.py --transport-id "$TRANSPORT_ID" --kind play \
+./mobile/mac-play verify --signed "$SIGNED_AAB" --transport-id "$TRANSPORT_ID"
+./mobile/mac-play run python3 -EB mobile/verify_installed_service.py --transport-id "$TRANSPORT_ID" --kind play \
   --play-baseline "$KIT/mobile/artifacts/xijie-20261223-play-unsigned.aab" \
   --candidate "$SIGNED_AAB" --play-universal "$PLAY_UNIVERSAL_APK" \
   --web-root "$KIT/mobile/.tmp/release-web"
 ```
 
-本次需要 `buildScope=CURRENT_PLAY` 和 `androidReturnResolution=RESOLVED_TO_PLAY_APP`。工具向系统查询默认处理程序，不指定目标应用，也不启动登录。若系统仍交给浏览器，检查设备关联状态及用户设置。此项与系统 Google 账号选择、授权和应用会话建立分开验收。基包检查不覆盖语言、密度和架构分包，更不能证明收信或购买成功。
+`verify` 退出码 1 表示候选或证书检查失败，2 表示设备检查未通过。手机断开仍保留本地验包结果。`METADATA_MATCH_ONLY` 仅说明安装信息匹配。基包比对需要 `buildScope=CURRENT_PLAY` 和 `androidReturnResolution=RESOLVED_TO_PLAY_APP`。工具向系统查询默认处理程序，不指定目标应用，也不启动登录。若系统仍交给浏览器，检查设备关联状态及用户设置。此项与本人选择 Google 账号、授权和应用会话建立分开验收。基包检查不覆盖语言、密度和架构分包，不能证明收信或购买成功。
 
 ## 12 月 23 日实际交付 · 1.0.3 历史记录
 

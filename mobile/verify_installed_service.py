@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from internal_signing import require_signer
-from verify_play_handoff import UPLOAD_CERT
+from verify_play_handoff import UPLOAD_CERT as LEGACY_UPLOAD_CERT
 from native_auth_package_checks import aapt_manifest, protobuf_manifest, verify_auth_dex, verify_auth_manifest
 from service_entry import verify_entry, verify_service_client, verify_staged_web
 
@@ -22,6 +22,10 @@ PACKAGE = 'app.elysium.xijie'
 # The reviewed, unsigned Play upload from 2e25702. A version number alone
 # doesn't distinguish two rebuilds of the same release.
 CURRENT_PLAY_AAB = '0ab41a8176fb238e9dba3e6e8d1edb7c81b44609012a1992f9f5d090e4afa459'
+# The upload-key reset affects only the upload, never Android App Links or
+# the Play distribution signer. Bind the new pin to the one signed 1.0.4 file.
+CURRENT_PLAY_SIGNED_AAB = '37dba98191cad6a045088061bdfccd41fe083fe8b32bf9a502089d12b951e2b4'
+CURRENT_UPLOAD_CERT = '538f098fcd894daecfc26398fb63404902445ce76e0b4f614a9d81b182577d67'
 RETURN_URL = 'https://app.reunion.chat/native-auth/complete'
 # Observed on both Play Console's signed universal APK and the store-delivered
 # base APK. This is distinct from the application and upload signers.
@@ -172,22 +176,23 @@ def compare_play_payloads(original, universal, installed):
                 deliveredDexSha256=installed['classes.dex'].hex())
 
 
-def verify_upload(bundle):
+def verify_upload(bundle, certificate):
     java = shutil.which('java')
     if not java:
         raise ValueError('Java 21 is required to verify the signed upload bundle.')
-    return read(java, HERE / 'android/VerifyBundleSignature.java', bundle, UPLOAD_CERT).strip()
+    return read(java, HERE / 'android/VerifyBundleSignature.java', bundle, certificate).strip()
 
 
 def verify_current_play(kind, baseline, bundle):
     """Bind one reviewed unsigned build to its signed return, including non-DEX resources."""
     if kind != 'play' or bundle.suffix != '.aab' or baseline.suffix != '.aab':
         raise ValueError('Current Play verification requires the original unsigned AAB and its signed AAB.')
+    for path in (baseline, bundle):
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size < 32 * 1024 * 1024:
+            raise ValueError('Expected a regular, non-empty Play bundle under 32 MiB.')
     original_bytes = baseline.read_bytes()
     if sha256(original_bytes).hexdigest() != CURRENT_PLAY_AAB:
         raise ValueError('Unsigned AAB is not the current reviewed Play build.')
-    if not 0 < bundle.stat().st_size < 32 * 1024 * 1024:
-        raise ValueError('Unexpected signed Play bundle size.')
     digest = sha256(bundle.read_bytes()).hexdigest()
     with ZipFile(BytesIO(original_bytes)) as original, ZipFile(bundle) as signed:
         names = set(signed.namelist())
@@ -204,11 +209,14 @@ def verify_current_play(kind, baseline, bundle):
             if (entry.file_size != signed.getinfo(entry.filename).file_size
                     or original.read(entry) != signed.read(entry.filename)):
                 raise ValueError('Signed Play build differs from the approved candidate.')
-    if verify_upload(bundle) != f'Verified signed bundle entries: {len(expected)}':
+    if digest != CURRENT_PLAY_SIGNED_AAB:
+        raise ValueError('Signed AAB is not the reviewed Mac upload.')
+    if verify_upload(bundle, CURRENT_UPLOAD_CERT) != f'Verified signed bundle entries: {len(expected)}':
         raise ValueError('The upload signature does not cover the full Play build.')
     if sha256(bundle.read_bytes()).hexdigest() != digest:
         raise ValueError('Signed Play build changed during verification.')
-    return dict(unsignedAabSha256=CURRENT_PLAY_AAB, signedAabSha256=digest, signedEntries=len(expected))
+    return dict(unsignedAabSha256=CURRENT_PLAY_AAB, signedAabSha256=digest, signedEntries=len(expected),
+                uploadCertificate=CURRENT_UPLOAD_CERT)
 
 
 def verify_return_resolution(output):
@@ -220,10 +228,23 @@ def verify_return_resolution(output):
     return 'RESOLVED_TO_PLAY_APP'
 
 
-def verify_play_delivery(installed, bundle, universal, manifest, info, signer, aapt):
+def delivery_upload(bundle, reviewed):
+    """Reuse a verified current build only while its exact signed bytes still match."""
+    digest = sha256(bundle.read_bytes()).hexdigest()
+    certificate = CURRENT_UPLOAD_CERT if digest == CURRENT_PLAY_SIGNED_AAB else LEGACY_UPLOAD_CERT
+    if reviewed is None:
+        # Historical diagnostics do not establish acceptance for the current build.
+        verify_upload(bundle, certificate)
+    elif (digest != CURRENT_PLAY_SIGNED_AAB or digest != reviewed['signedAabSha256']
+          or certificate != reviewed['uploadCertificate']):
+        raise ValueError('Signed Play build changed before delivery comparison.')
+    return dict(uploadCertificate=certificate, bundleSha256=digest)
+
+
+def verify_play_delivery(installed, bundle, universal, manifest, info, signer, aapt, reviewed=None):
     if bundle.suffix != '.aab' or universal.suffix != '.apk':
         raise ValueError('Provide the signed upload AAB and the signed Play universal APK.')
-    verify_upload(bundle)
+    upload = delivery_upload(bundle, reviewed)
     reference_info = read(signer, 'verify', '--verbose', '--print-certs', universal)
     actual = distribution_signer(info, True)
     if distribution_signer(reference_info, True) != actual:
@@ -237,8 +258,9 @@ def verify_play_delivery(installed, bundle, universal, manifest, info, signer, a
         compare_identity(original, manifest)
         verify_auth_manifest(original, PACKAGE, play=True, push=True)
         payload_report = compare_play_payloads(payload(source, bundle=True), payload(reference), payload(apk))
-    return dict(**payload_report, distributionCertificate=actual, sourceStampCertificate=PLAY_STAMP,
-                uploadCertificate=UPLOAD_CERT, bundleSha256=sha256(bundle.read_bytes()).hexdigest(),
+    if sha256(bundle.read_bytes()).hexdigest() != upload['bundleSha256']:
+        raise ValueError('Signed Play build changed during delivery comparison.')
+    return dict(**payload_report, **upload, distributionCertificate=actual, sourceStampCertificate=PLAY_STAMP,
                 universalSha256=sha256(universal.read_bytes()).hexdigest())
 
 
@@ -284,7 +306,7 @@ def inspect(installed, args, installer):
     if universal is None:
         compare_candidate(installed, args.candidate, manifest, args.kind)
     else:
-        delivery = verify_play_delivery(installed, args.candidate, universal, manifest, info, signer, aapt)
+        delivery = verify_play_delivery(installed, args.candidate, universal, manifest, info, signer, aapt, current)
     push = any(item['attrs'].get('android:name') == 'android.permission.POST_NOTIFICATIONS'
                for item in manifest['children'] if item['tag'] == 'uses-permission')
     if (play and not push) or (args.kind in SIDE_BY_SIDE and push):

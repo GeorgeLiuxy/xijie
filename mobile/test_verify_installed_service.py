@@ -10,7 +10,8 @@ from zipfile import ZipFile
 
 from internal_signing import check_original_key, internal_home, require_signer
 from verify_installed_service import (
-    PACKAGE, PLAY_STAMP, compare_candidate, compare_play_payloads, distribution_signer, installed_path, payload,
+    CURRENT_UPLOAD_CERT, LEGACY_UPLOAD_CERT, PACKAGE, PLAY_STAMP, compare_candidate, compare_play_payloads,
+    delivery_upload, distribution_signer, installed_path, payload,
     protected_manifest, verify_current_play, verify_play_source, verify_return_profile, verify_return_resolution,
     verify_service_config,
 )
@@ -68,7 +69,9 @@ class CurrentPlayBuild(TestCase):
         self.write(self.baseline, self.files)
         self.write(self.bundle, {**self.signature, **self.files})
         self.pin = sha256(self.baseline.read_bytes()).hexdigest()
+        self.signed_pin = sha256(self.bundle.read_bytes()).hexdigest()
         self.enterContext(patch('verify_installed_service.CURRENT_PLAY_AAB', self.pin))
+        self.enterContext(patch('verify_installed_service.CURRENT_PLAY_SIGNED_AAB', self.signed_pin))
         self.signature_check = self.enterContext(patch('verify_installed_service.verify_upload',
                                                        return_value='Verified signed bundle entries: 4'))
 
@@ -81,8 +84,8 @@ class CurrentPlayBuild(TestCase):
     def test_matching_payload_also_requires_complete_signature(self):
         result = verify_current_play('play', self.baseline, self.bundle)
         self.assertEqual(result, {'unsignedAabSha256': self.pin, 'signedEntries': 4,
-                                  'signedAabSha256': sha256(self.bundle.read_bytes()).hexdigest()})
-        self.signature_check.assert_called_once_with(self.bundle)
+                                  'signedAabSha256': self.signed_pin, 'uploadCertificate': CURRENT_UPLOAD_CERT})
+        self.signature_check.assert_called_once_with(self.bundle, CURRENT_UPLOAD_CERT)
         self.signature_check.return_value = 'Verified signed bundle entries: 3'
         with self.assertRaisesRegex(ValueError, 'full Play build'):
             verify_current_play('play', self.baseline, self.bundle)
@@ -99,7 +102,7 @@ class CurrentPlayBuild(TestCase):
         self.signature_check.assert_not_called()
 
     def test_changed_file_before_signature_check_completes_is_rejected(self):
-        def replace_file(path):
+        def replace_file(path, certificate):
             self.write(path, {**self.signature, **self.files, 'base/resources.pb': b'other'})
             return 'Verified signed bundle entries: 4'
         self.signature_check.side_effect = replace_file
@@ -121,14 +124,52 @@ class CurrentPlayBuild(TestCase):
         self.signature_check.assert_not_called()
 
     def test_duplicate_entries_and_mismatched_signature_are_rejected(self):
+        exact = self.bundle.read_bytes()
         with self.assertWarns(UserWarning), ZipFile(self.bundle, 'a') as archive:
             archive.writestr('base/dex/classes.dex', b'code')
         with self.assertRaisesRegex(ValueError, 'Duplicate'):
             verify_current_play('play', self.baseline, self.bundle)
-        self.write(self.bundle, {**self.signature, **self.files})
+        self.bundle.write_bytes(exact)
         self.signature_check.side_effect = ValueError('Wrong signer')
         with self.assertRaisesRegex(ValueError, 'Wrong signer'):
             verify_current_play('play', self.baseline, self.bundle)
+
+    def test_different_signature_files_cannot_replace_the_signed_release(self):
+        self.write(self.bundle, {**self.signature, **self.files, 'META-INF/PLAY.RSA': b'another'})
+        with self.assertRaisesRegex(ValueError, 'reviewed Mac upload'):
+            verify_current_play('play', self.baseline, self.bundle)
+        self.signature_check.assert_not_called()
+
+    def test_linked_or_missing_upload_files_are_not_accepted(self):
+        missing = self.bundle.with_name('missing.aab')
+        with self.assertRaisesRegex(ValueError, 'regular'):
+            verify_current_play('play', self.baseline, missing)
+        link = self.bundle.with_name('alias.aab')
+        try:
+            link.symlink_to(self.bundle)
+        except OSError:
+            # Creating symbolic links can require administrator rights on Windows.
+            return
+        with self.assertRaisesRegex(ValueError, 'regular'):
+            verify_current_play('play', self.baseline, link)
+        self.signature_check.assert_not_called()
+
+    def test_only_the_exact_current_bundle_uses_the_new_upload_certificate(self):
+        self.assertNotEqual(CURRENT_UPLOAD_CERT, LEGACY_UPLOAD_CERT)
+        current = verify_current_play('play', self.baseline, self.bundle)
+        self.assertEqual(delivery_upload(self.bundle, current),
+                         {'uploadCertificate': CURRENT_UPLOAD_CERT, 'bundleSha256': self.signed_pin})
+        self.signature_check.assert_called_once_with(self.bundle, CURRENT_UPLOAD_CERT)
+        self.signature_check.reset_mock()
+        delivery_upload(self.bundle, None)
+        self.signature_check.assert_called_once_with(self.bundle, CURRENT_UPLOAD_CERT)
+        self.signature_check.reset_mock()
+        self.bundle.write_bytes(b'historical')
+        with self.assertRaisesRegex(ValueError, 'changed before delivery'):
+            delivery_upload(self.bundle, current)
+        self.signature_check.assert_not_called()
+        self.assertEqual(delivery_upload(self.bundle, None)['uploadCertificate'], LEGACY_UPLOAD_CERT)
+        self.signature_check.assert_called_once_with(self.bundle, LEGACY_UPLOAD_CERT)
 
     def test_real_default_handler_must_be_the_play_app(self):
         target = PACKAGE + '/app.elysium.figma.dev.MainActivity'
