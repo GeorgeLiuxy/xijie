@@ -66,7 +66,7 @@ function fixture({native=true,current=true,corrupt=false,missing=false,registrat
       assert.equal(options.headers['X-Xijie-Login-Version'],'2')
       const sdk = typeof native === 'function' ? native(options.headers['User-Agent']) : native
       return Response.json({data:[{id:'google',enabled:true,nativeHandoffEnabled:true,nativeSdkEnabled:sdk}],
-        meta:{loginPolicy:{channels:['account','google'],maintenance:false,registration}}})
+        meta:{loginPolicy:{channels:['account','google'],preferred:'account',maintenance:false,registration}}})
     }
     if(path==='/.well-known/assetlinks.json') return Response.json(androidLinks([cert]))
     if(path.startsWith('/legal/')) return new Response(await readFile(new URL('../../../frontend/public'+path,import.meta.url),'utf8'))
@@ -111,6 +111,35 @@ test('free preflight stays independent and billing preflight checks both Play bu
   assert.deepEqual(await probe(true,[free]),['google_android_play_v1'])
   assert.deepEqual(await probe(true,[paid]),['google_android'])
   assert.deepEqual(await probe(true,[free,paid,internal]),['google_android_internal'])
+})
+
+test('Play policy must surface Google and keep Elynear account access independently of the free build', async () => {
+  const original = fixture({native:agent => agent.includes('ElynearRelease/')})
+  async function probe(policy) {
+    const results = await audit(async (url,options) => {
+      const result = await original(url,options)
+      if (!url.endsWith('/v1/auth/providers') || !options.headers['User-Agent'].endsWith('/play-v1')) return result
+      const reply = await result.json()
+      Object.assign(reply.meta.loginPolicy, policy)
+      return Response.json(reply)
+    }, [cert], {includeBilling:true})
+    const failures = results.filter(row => !row.ok)
+    assert.ok(failures.every(row => row.name === 'google_android_play_v1'))
+    return failures.map(row => row.details)
+  }
+  assert.deepEqual(await probe({}), [])
+  assert.deepEqual(await probe({promotedChannels:['google']}), [])
+  assert.deepEqual(await probe({preferred:'google',promotedChannels:['account']}), [])
+  assert.deepEqual(await probe({preferred:'auto',channels:['guest','google','account'],promotedChannels:['account']}), [])
+  assert.deepEqual(await probe({preferred:'google',promotedChannels:['google']}), ['Elynear account hidden on Play'])
+  assert.deepEqual(await probe({preferred:'guest'}), ['Invalid primary Play login method'])
+  assert.deepEqual(await probe({promotedChannels:['account']}), ['Google login hidden on Play'])
+  for (const promotedChannels of [[], 'google', ['google','google'], ['google','guest']]) {
+    assert.equal((await probe({promotedChannels})).length,1)
+  }
+  for (const channels of [['google','guest'], 'google,account', ['google','account','google']]) {
+    assert.equal((await probe({channels})).length,1)
+  }
 })
 
 test('billing preflight catches an old live frontend even with upgraded Android identity',async () => {

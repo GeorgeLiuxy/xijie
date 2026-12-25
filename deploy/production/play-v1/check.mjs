@@ -13,6 +13,22 @@ const origin = 'https://app.reunion.chat'
 const sha = body => createHash('sha256').update(body).digest('hex')
 const normalize = body => body.replace(/\r\n?/g, '\n').trim()
 
+// An enabled provider can still be hidden in "More sign-in options".
+// On the Play login screen the primary method is separate from the list
+// of promoted alternatives. A guest action is never the primary method.
+function playLoginChoices({channels, preferred, promotedChannels}) {
+  if (!Array.isArray(channels) || new Set(channels).size !== channels.length ||
+      !channels.includes('account')) return 'Missing or ambiguous Elynear account access on Play'
+  const primary = preferred === 'auto' ? channels.find(id => id !== 'guest') : preferred
+  if (!primary || primary === 'guest' || !channels.includes(primary)) return 'Invalid primary Play login method'
+  if (promotedChannels === undefined) return true
+  if (!Array.isArray(promotedChannels) || new Set(promotedChannels).size !== promotedChannels.length ||
+      promotedChannels.some(id => id === 'guest' || !channels.includes(id))) return 'Invalid promoted Play login methods'
+  if (primary !== 'google' && !promotedChannels.includes('google')) return 'Google login hidden on Play'
+  if (primary !== 'account' && !promotedChannels.includes('account')) return 'Elynear account hidden on Play'
+  return true
+}
+
 export async function candidate() {
   const read = async name => JSON.parse(await readFile(own(name + '.candidate.json'), 'utf8'))
   const privacy = await read('privacy'), purposes = await read('material')
@@ -117,7 +133,8 @@ export async function audit(request = fetch, certs = [], {includeBilling = false
         !meta?.loginPolicy?.channels?.includes('google') || meta.loginPolicy.maintenance !== false)
       return 'Google login or Android handoff unavailable'
     if (!release) return !google[0].nativeSdkEnabled || 'Internal Android build must use browser handoff'
-    return google[0].nativeSdkEnabled === true || 'Native Google login unavailable'
+    if (google[0].nativeSdkEnabled !== true) return 'Native Google login unavailable'
+    return release === 'play-v1' ? playLoginChoices(meta.loginPolicy) : true
   }
   await Promise.all([
     check('google_android', () => androidGoogle('free-v1')),
