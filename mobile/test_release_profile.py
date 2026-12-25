@@ -4,7 +4,7 @@ import struct
 from unittest import TestCase, main
 from zipfile import ZipFile
 
-from native_auth_package_checks import (bundle_page_size, native_library_inventory, release_google_audience,
+from native_auth_package_checks import (android_web_assets, bundle_page_size, native_library_inventory, release_google_audience,
                                        verify_google_picker, verify_release_web_profile, verify_release_push, verify_no_advertising_id)
 
 
@@ -14,6 +14,31 @@ FREE = 'ElynearMarket/global ElynearRelease/free-v1'
 PAID = 'ElynearMarket/global ElynearRelease/play-v1'
 INTERNAL = 'ElynearMarket/global'
 MAINLAND = 'ElynearMarket/mainland'
+
+
+class AndroidWebAssets(TestCase):
+    def assets(self, scripts, bundle):
+        prefix = 'base/assets/' if bundle else 'assets/'
+        with ZipFile(BytesIO(), 'w') as archive:
+            archive.writestr(prefix + 'public/index.html', b'web')
+            archive.writestr(prefix + 'dexopt/baseline.prof', b'profile')
+            for script in scripts:
+                archive.writestr(prefix + 'native-bridge.js', script)
+            return android_web_assets(archive, bundle)
+
+    def test_bridge_is_compared_separately_from_web_assets_and_android_profiles(self):
+        apk = self.assets([b'bridge'], False)
+        self.assertEqual(set(apk), {'native-bridge.js', 'public/index.html'})
+        self.assertEqual(apk, self.assets([b'bridge'], True))
+        self.assertNotEqual(apk, self.assets([b'other bridge'], True))
+
+    def test_bridge_must_exist_once_and_be_nonempty_in_both_formats(self):
+        for bundle in (False, True):
+            for scripts in ([], [b'']):
+                with self.subTest(bundle=bundle, scripts=scripts), self.assertRaisesRegex(ValueError, 'bridge'):
+                    self.assets(scripts, bundle)
+            with self.assertWarns(UserWarning), self.assertRaisesRegex(ValueError, 'Duplicate'):
+                self.assets([b'first', b'second'], bundle)
 
 
 def audience(agent, market='global', billing=False, client=CLIENT):

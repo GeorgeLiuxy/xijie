@@ -97,6 +97,21 @@ class PlayPreflightTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Missing'):
                 preflight.candidate_files(root)
 
+    def test_preflight_requires_the_reviewed_bridge_and_full_web_build(self):
+        report = dict(result='PASS', package=preflight.PACKAGE, versionCode=preflight.CODE,
+                      versionName=preflight.VERSION, origin=preflight.ORIGIN, market='global',
+                      aabSha256=preflight.CURRENT_PLAY_AAB, stagedAssetCount=120,
+                      nativeBridgeSha256=preflight.BRIDGE_SHA256, googleAudienceChecked=True,
+                      nativeGoogleCapabilityCodeVerified=True, pushNotificationsConfigured=True,
+                      billingEnabled=True)
+        with patch.object(preflight, 'candidate_files', return_value=('app.apk', 'app.aab', 'web')), \
+                patch.object(preflight.subprocess, 'check_output', return_value=json.dumps(report)) as release:
+            self.assertEqual(preflight.check_candidate('.')['nativeBridgeSha256'], preflight.BRIDGE_SHA256)
+            for change in [dict(stagedAssetCount=119), dict(nativeBridgeSha256='0' * 64)]:
+                release.return_value = json.dumps({**report, **change})
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'release verification'):
+                    preflight.check_candidate('.')
+
     def test_a_disconnected_phone_does_not_erase_the_offline_result(self):
         args = ['play_preflight.py', '--candidates', '.', '--transport-id', '1']
         result = dict(unsignedKit='VERIFIED', installedPayload='NOT_CHECKED')

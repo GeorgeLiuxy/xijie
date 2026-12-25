@@ -15,6 +15,7 @@ from verify_installed_service import (
 
 CODE, VERSION = 20261223, '1.0.4'
 APK_SHA256 = '9b3da76feca1ca3879a412a3a30a9dcf8dd21bf9002c27010261f03c4c7dc313'
+BRIDGE_SHA256 = '44ae55c944c91d5ebeb1ca2374e831d7920d1af6464faef8f0001a96252109bc'
 ORIGIN = 'https://app.reunion.chat'
 # Effective time in Google's reset acknowledgement, independent of the
 # self-signed X.509 certificate's local notBefore timestamp.
@@ -59,12 +60,13 @@ def check_candidate(candidates, signed=None, play_upload_der=None):
     report = json.loads(result)
     required = dict(result='PASS', package=PACKAGE, versionCode=CODE, versionName=VERSION,
                     origin=ORIGIN, market='global', aabSha256=CURRENT_PLAY_AAB,
+                    stagedAssetCount=120, nativeBridgeSha256=BRIDGE_SHA256,
                     googleAudienceChecked=True, nativeGoogleCapabilityCodeVerified=True,
                     pushNotificationsConfigured=True, billingEnabled=True)
     if any(report.get(k) != v for k, v in required.items()):
         raise ValueError('Unexpected Play release verification result.')
     summary = {k: report[k] for k in required if k != 'result'}
-    summary.update(stagedAssetCount=report['stagedAssetCount'], unsignedKit='VERIFIED',
+    summary.update(unsignedKit='VERIFIED',
                    uploadSignature='NOT_CHECKED', installedPayload='NOT_CHECKED',
                    deviceLogin='NOT_RUN', payment='NOT_RUN')
     if signed is not None:

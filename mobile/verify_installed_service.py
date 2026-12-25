@@ -1,4 +1,4 @@
-"""Read the installed Android base APK and compare it with this build. Never installs or launches."""
+"""Read installed Android APKs and compare them with this build. Never installs or launches."""
 import argparse
 from hashlib import sha256
 from io import BytesIO
@@ -9,11 +9,13 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from zipfile import ZIP_STORED, ZipFile
 
 from internal_signing import require_signer
 from verify_play_handoff import UPLOAD_CERT as LEGACY_UPLOAD_CERT
-from native_auth_package_checks import aapt_manifest, protobuf_manifest, verify_auth_dex, verify_auth_manifest
+from native_auth_package_checks import (
+    aapt_manifest, android_web_assets, native_library_inventory, protobuf_manifest, verify_auth_dex, verify_auth_manifest,
+)
 from service_entry import verify_entry, verify_service_client, verify_staged_web
 
 
@@ -64,6 +66,80 @@ def installed_path(output, package):
     return paths[0]
 
 
+def configuration_paths(output, base):
+    """Only accept configuration APKs installed alongside this exact base APK."""
+    parent = base.removesuffix('base.apk')
+    parts = {}
+    for line in output.splitlines():
+        if not line.startswith('package:') or line == 'package:' + base:
+            continue
+        path = line.removeprefix('package:')
+        name = path.removeprefix(parent)
+        if (not path.startswith(parent) or not re.fullmatch(r'split_config\.[A-Za-z0-9_-]+\.apk', name)
+                or name.casefold() in parts):
+            raise ValueError('Unexpected or duplicate Play configuration APK.')
+        parts[name.casefold()] = path
+    return sorted(parts.values())
+
+
+def check_configuration(manifest, name, code):
+    attrs = manifest['attrs']
+    if (attrs.get('package') != PACKAGE or attrs.get('android:versionCode') != code
+            or attrs.get('split') != name.removeprefix('split_').removesuffix('.apk')):
+        raise ValueError('Play configuration APK identity differs from the base.')
+    apps = [node for node in manifest['children'] if node['tag'] == 'application']
+    if len(apps) != 1 or apps[0]['attrs'].get('android:hasCode') is not False:
+        raise ValueError('Expected a configuration APK without executable DEX.')
+
+
+def check_libraries(bundle, apks, abi):
+    """Compare native code for the device ABI across the base and all configuration APKs."""
+    with ZipFile(bundle) as source:
+        expected = {k: v for k, v in native_library_inventory(source, bundle=True).items()
+                    if k.split('/')[1] == abi}
+    if not expected:
+        raise ValueError('Device ABI is missing from the reviewed Play bundle.')
+    actual = {}
+    for index, path in enumerate(apks):
+        with ZipFile(path) as archive:
+            if index and any(name.endswith('.dex') or name.startswith((
+                    'assets/public/', 'assets/capacitor.', 'assets/native-bridge.js')) for name in archive.namelist()):
+                raise ValueError('Unexpected app payload in a configuration APK.')
+            libraries = native_library_inventory(archive)
+            if actual.keys() & libraries.keys() or any(archive.getinfo(name).compress_type != ZIP_STORED
+                                                       for name in libraries):
+                raise ValueError('Duplicate or compressed native library.')
+            actual.update(libraries)
+    if actual != expected:
+        raise ValueError('Installed native libraries differ from the reviewed Play bundle.')
+    return len(actual)
+
+
+def inspect_configurations(device, paths, installed, args, report):
+    tools = args.sdk / 'build-tools/36.0.0'
+    signer = tools / ('apksigner.bat' if os.name == 'nt' else 'apksigner')
+    aapt = tools / ('aapt2.exe' if os.name == 'nt' else 'aapt2')
+    align = tools / ('zipalign.exe' if os.name == 'nt' else 'zipalign')
+    abi = read(*device, 'shell', 'getprop', 'ro.product.cpu.abi').strip()
+    apks, hashes = [installed], {}
+    for path in paths:
+        split = installed.with_name(path.rsplit('/', 1)[1])
+        read(*device, 'pull', path, split)
+        info = read(signer, 'verify', '--verbose', '--print-certs', split)
+        if distribution_signer(info) != report['installedCertificate']:
+            raise ValueError('Play configuration APK signer differs from the base.')
+        manifest = aapt_manifest(read(aapt, 'dump', 'xmltree', split, '--file', 'AndroidManifest.xml'))
+        check_configuration(manifest, split.name, report['versionCode'])
+        apks.append(split)
+        hashes[split.name] = sha256(split.read_bytes()).hexdigest()
+    for apk in apks:
+        read(align, '-c', '-P', '16', '4', apk)
+    count = check_libraries(args.candidate, apks, abi)
+    if sha256(args.candidate.read_bytes()).hexdigest() != CURRENT_PLAY_SIGNED_AAB:
+        raise ValueError('Signed Play build changed during split inspection.')
+    return dict(abi=abi, nativeLibrariesMatched=count, configurationApksSha256=hashes)
+
+
 def verify_play_source(installer, certificates):
     # pm list packages -i can pad columns and returns substring matches for
     # other packages installed alongside this one. Require one exact record.
@@ -104,17 +180,13 @@ def verify_return_profile(application, kind):
 
 
 def payload(archive, bundle=False):
-    assets = 'base/assets/' if bundle else 'assets/'
     dex = 'base/dex/' if bundle else ''
-    hashes = {}
+    hashes = android_web_assets(archive, bundle)
     for entry in archive.infolist():
-        if entry.is_dir():
+        if entry.is_dir() or not entry.filename.startswith(dex):
             continue
-        if entry.filename.startswith((assets + 'public/', assets + 'capacitor.')):
-            key = entry.filename[len(assets):]
-        elif entry.filename.startswith(dex) and re.fullmatch(r'classes\d*\.dex', entry.filename[len(dex):]):
-            key = entry.filename[len(dex):]
-        else:
+        key = entry.filename[len(dex):]
+        if not re.fullmatch(r'classes\d*\.dex', key):
             continue
         if key in hashes:
             raise ValueError('Duplicate packaged entry: ' + key)
@@ -319,7 +391,8 @@ def inspect(installed, args, installer):
         return_profile = verify_return_profile(app, args.kind)
         if app['attrs'].get('android:debuggable') or app['attrs'].get('android:allowBackup', True):
             raise ValueError('A non-debuggable service build with backups disabled is required.')
-        files = {k[7:]: v for k, v in payload(apk).items() if k.startswith('public/')}
+        assets = android_web_assets(apk)
+        files = {k[7:]: v for k, v in assets.items() if k.startswith('public/')}
         entry = verify_entry(apk.read('assets/public/index.html'), 'service', 'global', files)
         count = verify_staged_web(args.web_root, files)
         verify_service_client(b'\n'.join(apk.read('assets/public/' + k) for k in files
@@ -334,6 +407,7 @@ def inspect(installed, args, installer):
                 package=package, serviceOrigin=origin, versionCode=manifest['attrs']['android:versionCode'],
                 versionName=manifest['attrs']['android:versionName'], entryProfile=entry,
                 baseSha256=sha256(installed.read_bytes()).hexdigest(), stagedAssetCount=count,
+                installedCertificate=certificates[0], nativeBridgeSha256=assets['native-bridge.js'].hex(),
                 evidence='Signed upload and matching Play-protected universal code and assets' if delivery else
                 'Play installer, signer, AAB identity, DEX and web assets' if play else 'identical signed APK',
                 **({'playDelivery': delivery} if delivery else {}),
@@ -347,7 +421,7 @@ def main():
     parser.add_argument('--kind', choices=TARGETS, required=True, help='Global service builds only')
     parser.add_argument('--candidate', type=Path, required=True, help='Play AAB or exact signed local APK')
     parser.add_argument('--play-baseline', type=Path,
-                        help='Check the current signed Play build against its pinned unsigned AAB and resolve its return link')
+                        help='Verify this Play build, installed configuration APKs and the default sign-in return handler')
     parser.add_argument('--play-universal', type=Path,
                         help='For protected Play builds only, the signed universal APK from Play Console for this version')
     parser.add_argument('--web-root', type=Path, required=True, help='Original Vite output for this build')
@@ -362,15 +436,20 @@ def main():
     package = TARGETS[args.kind]
     with TemporaryDirectory(prefix='elynear-installed-') as folder:
         installed = Path(folder) / 'base.apk'
-        path = installed_path(read(*device, 'shell', 'pm', 'path', '--user', '0', package), package)
+        paths = read(*device, 'shell', 'pm', 'path', '--user', '0', package)
+        path = installed_path(paths, package)
         read(*device, 'pull', path, installed)
         installer = read(*device, 'shell', 'pm', 'list', 'packages', '-i', '--user', '0', package)
         report = inspect(installed, args, installer)
         if args.play_baseline:
+            splits = configuration_paths(paths, path)
+            report['playSplits'] = inspect_configurations(device, splits, installed, args, report)
+            report['verificationScope'] = 'installed Android base and configuration APKs'
             report['androidReturnResolution'] = verify_return_resolution(read(
                 *device, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', '--user', '0',
                 '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', RETURN_URL))
-        if installed_path(read(*device, 'shell', 'pm', 'path', '--user', '0', package), package) != path:
+        after = read(*device, 'shell', 'pm', 'path', '--user', '0', package)
+        if installed_path(after, package) != path or (args.play_baseline and configuration_paths(after, path) != splits):
             raise ValueError('Package changed during inspection.')
         print(json.dumps(report, indent=2))
 

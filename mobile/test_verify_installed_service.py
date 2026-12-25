@@ -6,12 +6,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from internal_signing import check_original_key, internal_home, require_signer
 from verify_installed_service import (
     CURRENT_UPLOAD_CERT, LEGACY_UPLOAD_CERT, PACKAGE, PLAY_STAMP, compare_candidate, compare_play_payloads,
-    delivery_upload, distribution_signer, installed_path, payload,
+    check_configuration, check_libraries, configuration_paths, delivery_upload, distribution_signer,
+    inspect_configurations, installed_path, main, payload,
     protected_manifest, verify_current_play, verify_play_source, verify_return_profile, verify_return_resolution,
     verify_service_config,
 )
@@ -265,7 +266,7 @@ class InstalledPackage(TestCase):
     def test_play_matches_identity_code_and_bundled_files_after_splitting(self):
         entries = {'assets/public/index.html': b'entry', 'assets/public/assets/video.mp4': b'video',
                    'assets/capacitor.config.json': b'config', 'assets/capacitor.plugins.json': b'plugins',
-                   'classes.dex': b'code', 'classes2.dex': b'more'}
+                   'assets/native-bridge.js': b'bridge', 'classes.dex': b'code', 'classes2.dex': b'more'}
         manifest = {'attrs': {'package': PACKAGE, 'android:versionCode': 30, 'android:versionName': '1.0.3'}}
         with TemporaryDirectory() as folder, patch('verify_installed_service.protobuf_manifest', return_value=manifest):
             bundle = Path(folder) / 'release.aab'
@@ -298,6 +299,93 @@ class InstalledPackage(TestCase):
                 archive.writestr('assets/public/main.js', b'updated')
             with self.assertRaises(ValueError):
                 payload(archive)
+
+class PlayConfigurationPackages(TestCase):
+    def test_split_change_during_pull_never_reports_success(self):
+        parent = '/data/app/~~salt/' + PACKAGE + '-abcd==/'
+        before = f'package:{parent}base.apk\npackage:{parent}split_config.en.apk'
+        args = ['verify_installed_service.py', '--kind', 'play', '--transport-id', '7', '--sdk', 'sdk',
+                '--web-root', 'web', '--play-baseline', 'original.aab', '--candidate', 'upload.aab']
+        outputs = [before, '', '', PACKAGE + '/app.elysium.figma.dev.MainActivity', before.replace('.en.', '.zh.')]
+        with patch('sys.argv', args), patch('verify_installed_service.read', side_effect=outputs), \
+                patch('verify_installed_service.inspect', return_value={}), \
+                patch('verify_installed_service.inspect_configurations') as inspect, patch('builtins.print') as output:
+            with self.assertRaisesRegex(ValueError, 'changed during inspection'):
+                main()
+            self.assertEqual(inspect.call_args.args[1], [parent + 'split_config.en.apk'])
+            output.assert_not_called()
+
+    def test_split_paths_stay_with_one_installation_and_are_order_independent(self):
+        parent = '/data/app/~~salt/' + PACKAGE + '-abcd==/'
+        base = parent + 'base.apk'
+        locale = parent + 'split_config.en.apk'
+        native = parent + 'split_config.arm64_v8a.apk'
+        output = f'package:{locale}\r\npackage:{base}\r\npackage:{native}\r\n'
+        self.assertEqual(configuration_paths(output, base), [native, locale])
+        self.assertEqual(configuration_paths('package:' + base, base), [])
+        for bad in [locale, locale.replace('.en.', '.EN.'), locale.replace('salt', 'other'),
+                    parent + '../split_config.zh.apk', parent + 'split_feature.apk', parent + 'base2.apk']:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                configuration_paths(output + 'package:' + bad, base)
+
+    def test_configuration_identity_must_match_filename_version_and_package(self):
+        data = dict(attrs={'package': PACKAGE, 'android:versionCode': 42, 'split': 'config.zh'},
+                    children=[dict(tag='application', attrs={'android:hasCode': False})])
+        name = 'split_config.zh.apk'
+        check_configuration(data, name, 42)
+        for field in data['attrs']:
+            bad = deepcopy(data)
+            bad['attrs'][field] = 'other'
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'identity'):
+                check_configuration(bad, name, 42)
+        for attrs in [{}, {'android:hasCode': True}]:
+            bad = deepcopy(data)
+            bad['children'][0]['attrs'] = attrs
+            with self.assertRaisesRegex(ValueError, 'DEX'):
+                check_configuration(bad, name, 42)
+
+    def test_split_signed_by_another_key_stops_before_processing_its_content(self):
+        with TemporaryDirectory() as folder:
+            args = Mock(sdk=Path(folder))
+            path = '/data/app/dir/split_config.zh.apk'
+            wrong = 'Signer #1 certificate SHA-256 digest: ' + 'a' * 64
+            with patch('verify_installed_service.read', side_effect=['arm64-v8a', '', wrong]) as read:
+                with self.assertRaisesRegex(ValueError, 'signer differs'):
+                    inspect_configurations(['adb', '-t', '7'], [path], Path(folder) / 'base.apk',
+                                           args, {'installedCertificate': 'b' * 64})
+                self.assertEqual(read.call_args_list[1].args[:5], ('adb', '-t', '7', 'pull', path))
+                self.assertEqual(read.call_count, 3)
+
+    def test_all_native_files_must_match_and_configuration_apks_cannot_override_code(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            bundle, base, split = root / 'app.aab', root / 'base.apk', root / 'split_config.x86.apk'
+            lib = 'lib/x86/libcounter.so'
+            elf = b'\x7fELF\x01\x01' + bytes(52)
+            with ZipFile(bundle, 'w') as source:
+                source.writestr('base/' + lib, elf)
+                source.writestr('base/lib/armeabi-v7a/libcounter.so', elf)
+            with ZipFile(base, 'w') as apk:
+                apk.writestr('classes.dex', b'base')
+            with ZipFile(split, 'w') as apk:
+                apk.writestr(lib, elf)
+            self.assertEqual(check_libraries(bundle, [base, split], 'x86'), 1)
+            for inputs, abi in [([base], 'x86'), ([base, split, split], 'x86'), ([base, split], 'arm64-v8a'),
+                                ([base, split], 'armeabi-v7a')]:
+                with self.subTest(abi=abi, count=len(inputs)), self.assertRaises(ValueError):
+                    check_libraries(bundle, inputs, abi)
+            for extra in ['classes2.dex', 'assets/public/index.html', 'assets/native-bridge.js', 'assets/capacitor.config.json']:
+                with ZipFile(split, 'w') as apk:
+                    apk.writestr(lib, elf)
+                    apk.writestr(extra, b'overridden')
+                with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'payload'):
+                    check_libraries(bundle, [base, split], 'x86')
+            for content, compression in [(elf + b'changed', 0), (elf, ZIP_DEFLATED)]:
+                with ZipFile(split, 'w', compression=compression) as apk:
+                    apk.writestr(lib, content)
+                with self.assertRaises(ValueError):
+                    check_libraries(bundle, [base, split], 'x86')
+
 
 class PlayProtection(TestCase):
     def test_only_an_exact_play_reference_can_explain_the_one_changed_dex(self):

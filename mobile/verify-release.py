@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from service_entry import verify_entry, verify_service_client, verify_staged_web
 from release_artifacts import save_verified_pair
 from native_auth_package_checks import (aapt_manifest, protobuf_manifest, release_google_audience, verify_app_labels,
-                                       native_library_inventory, bundle_page_size,
+                                       android_web_assets, native_library_inventory, bundle_page_size,
                                        verify_auth_manifest, verify_auth_dex, verify_release_market, verify_release_push, verify_release_web_profile)
 
 parser=argparse.ArgumentParser()
@@ -80,16 +80,6 @@ def verify_release_manifest(tree):
     'android.intent.category.DEFAULT','android.intent.category.BROWSABLE'
  }, 'Sign-in link must be reachable from the browser.'
  return {'versionCode':version_code,'versionName':version_name,'minSdk':24,'targetSdk':36,'nativeAppLinkHost':origin.hostname}
-def packaged_web(archive,prefix):
- # Compare uncompressed web bytes only. APK-specific dex profiles are not part of the React build.
- files={}
- for item in archive.infolist():
-  if item.is_dir() or not item.filename.startswith(prefix):continue
-  relative=item.filename[len(prefix):]
-  if not relative.startswith(('public/','capacitor.')):continue
-  assert relative not in files,'Duplicate web asset: '+relative
-  files[relative]=hashlib.sha256(archive.read(item)).digest()
- return files
 def verify_launcher_icons(resources,tree):
  # AAPT optimizes resource paths in release packages. Resolve the actual IDs
  # from the installed application rather than guessing a res/ filename.
@@ -148,7 +138,7 @@ with zipfile.ZipFile(args.apk) as apk:
  assert 'assets/public/release-offline.html' in apk.namelist()
  offline=apk.read('assets/public/release-offline.html').decode('utf-8-sig')
  assert f'href="{args.origin.rstrip("/")}/"' in offline and '{{APP_HOME}}' not in offline, 'Offline retry must return to the release service.'
- web_assets=packaged_web(apk,'assets/')
+ web_assets=android_web_assets(apk)
  public={key.removeprefix('public/'):value for key,value in web_assets.items() if key.startswith('public/')}
  profile=verify_entry(apk.read('assets/public/index.html'),'service',args.market,public)
  if args.web_root:
@@ -218,7 +208,7 @@ if args.aab:
   assert config['appName']==app_label
   assert config['appId']=='app.elysium.xijie' and config['server']['url']==args.origin.rstrip('/')
   assert config['android']['webContentsDebuggingEnabled'] is False and config['android']['allowMixedContent'] is False
-  assert packaged_web(bundle,'base/assets/')==web_assets, 'AAB and APK contain different frontend or host assets.'
+  assert android_web_assets(bundle,bundle=True)==web_assets, 'AAB and APK contain different frontend or host assets.'
   bundled=b''.join(bundle.read(name) for name in names if name.startswith('base/assets/public/assets/') and name.endswith('.js'))
   assert all(value in bundled for value in [b'xijie.voice.v1',b'xijie-voice-capture',b'xijie.album.review.',b'REVIEW_RESULT_UNKNOWN'])
   assert any(b'NativeAuthPlugin' in bundle.read(name) and b'AndroidKeyStore' in bundle.read(name) for name in names if name.endswith('.dex'))
@@ -245,6 +235,7 @@ if args.aab:
  report.update({'aab':str(args.aab.resolve()),'aabSha256':hashlib.sha256(args.aab.read_bytes()).hexdigest(),'aabBundledFrontend':'service build with voice and shared goal reviews','aabJarSigningCertificatesPresent':signing_certificates})
  report['aabNativeAuth']=dict(bundle_auth_manifest,**bundle_auth_dex)
 report['webIndexSha256']=web_assets['public/index.html'].hex()
+report['nativeBridgeSha256']=web_assets['native-bridge.js'].hex()
 report['stagedFrontendMatched']=True if args.web_root else 'NOT_RUN'
 report['verificationScope']='local package inspection only'
 target=base/'artifacts'/('release-play-verification.json' if args.play else 'release-verification.json')

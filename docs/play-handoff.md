@@ -44,7 +44,11 @@ SIGNED_AAB="$PLAY_HOME/Signed/20261223/xijie-20261223-play-signed.aab"
   --web-root "$KIT/mobile/.tmp/release-web"
 ```
 
-`verify` 退出码 1 表示候选或证书检查失败，2 表示设备检查未通过。手机断开仍保留本地验包结果。`METADATA_MATCH_ONLY` 仅说明安装信息匹配。基包比对需要 `buildScope=CURRENT_PLAY` 和 `androidReturnResolution=RESOLVED_TO_PLAY_APP`。工具向系统查询默认处理程序，不指定目标应用，也不启动登录。若系统仍交给浏览器，检查设备关联状态及用户设置。此项与本人选择 Google 账号、授权和应用会话建立分开验收。基包检查不覆盖语言、密度和架构分包，不能证明收信或购买成功。
+`verify` 退出码 1 表示候选或证书检查失败，2 表示设备检查未通过。手机断开仍保留本地验包结果。`METADATA_MATCH_ONLY` 仅说明安装信息匹配。第二条命令成功后检查以下三项。
+
+- `buildScope=CURRENT_PLAY`。核对原始 AAB、签名 AAB 和 Play 分发来源。基包的 DEX、网页、Capacitor 配置与 `native-bridge.js` 应匹配同版本的 Play 通用 APK。
+- `playSplits`。逐一检查手机已安装的语言、密度和架构分包的分发签名、包名、构建号、分包标识、无 DEX 声明及压缩包对齐。再核对本机架构的原生库与 AAB 内容、ELF 对齐。记录各分包摘要。检查中途安装路径集合变化时，等 Play 更新结束再重试。语言和图片仍需在屏幕上查看。
+- `androidReturnResolution=RESOLVED_TO_PLAY_APP`。工具查询系统默认处理程序，不指定目标应用，也不启动登录。若系统仍交给浏览器，检查设备关联状态及用户设置。本人选账号、授权、进入应用、收信和支付须分别验证。
 
 ## 12 月 23 日实际交付 · 1.0.3 历史记录
 

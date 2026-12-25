@@ -12,6 +12,24 @@ import zipfile
 ANDROID = 'http://schemas.android.com/apk/res/android'
 
 
+def android_web_assets(archive, bundle=False):
+    """Hash the WebView files and the Capacitor runtime injected outside public/."""
+    prefix = 'base/assets/' if bundle else 'assets/'
+    files = {}
+    for item in archive.infolist():
+        if item.is_dir() or not item.filename.startswith(prefix):
+            continue
+        name = item.filename[len(prefix):]
+        if name != 'native-bridge.js' and not name.startswith(('public/', 'capacitor.')):
+            continue
+        if name in files:
+            raise ValueError('Duplicate host asset: ' + name)
+        files[name] = hashlib.sha256(archive.read(item)).digest()
+    if files.get('native-bridge.js') in (None, hashlib.sha256(b'').digest()):
+        raise ValueError('Missing or empty Capacitor native bridge.')
+    return files
+
+
 def verify_app_labels(badging, market='global'):
     """Check aapt2's packaged names, including the launcher and both Chinese scripts."""
     default = {'global': 'Elynear', 'mainland': '西界'}[market]

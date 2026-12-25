@@ -241,7 +241,7 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 2026 年 12 月 16 日，Pixel 8 上的 Play 版已通过系统选择器完成 Google 登录，正式回跳地址解析到 `app.elysium.xijie`。旧内测包与 Google 试验包均已停用，保留原数据。该机正式包已验证自愿订阅、解绑和重新开启，回收后台进程后收到一次无正文诊断通知。实际未读聊天触发和点击定位仍需单独验收。后续在该机测试优先通过同一 Play 轨道更新。详见[商店安装验收记录](../docs/play-v1-review.md)。
 
-**当前 1.0.4（20261223）已在 Mac 签名。** Google 正在处理上传密钥重置，生效时间与后续检查见[该版本的签名和验收步骤](../docs/play-handoff.md)。`--play-baseline` 会核对本次候选的全部内容与系统默认回跳。其他检查报告标为 `DIAGNOSTIC_ONLY`。
+**当前 1.0.4（20261223）已在 Mac 签名。** Google 正在处理上传密钥重置，生效时间与后续检查见[该版本的签名和验收步骤](../docs/play-handoff.md)。`--play-baseline` 会核对本次签名候选、基包的网页与原生桥接、已安装的配置分包、设备架构对应的原生库及系统默认回跳。其他检查报告标为 `DIAGNOSTIC_ONLY`。
 
 以下命令仅用于今后有客户端变更的新候选。先核对控制台与已交接的构建号。Mac 上从仓库根目录执行 `./mobile/mac-play run pwsh -NoProfile`，在该 PowerShell 会话中使用正式包专用 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
 
