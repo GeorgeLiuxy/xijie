@@ -1,0 +1,82 @@
+#!/bin/zsh -f
+# Project-local tools for the Mac. Never source a signing profile or change shell defaults.
+set -euo pipefail
+umask 077
+repo=${0:A:h:h}
+root="$HOME/Library/Application Support/Elynear"
+tools="$root/Toolchains"
+play="$root/Android/Play"
+if [[ -x "$tools/jdk21/Contents/Home/bin/java" ]]; then
+    export JAVA_HOME="$tools/jdk21/Contents/Home"
+fi
+export JAVA_HOME=${JAVA_HOME:?Set JAVA_HOME to JDK 21}
+export ANDROID_HOME=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-"$HOME/Library/Android/sdk"}}
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export PATH="$tools/node22/bin:$tools/python3/bin:$tools/pnpm/bin:$tools/pwsh:$JAVA_HOME/bin:$ANDROID_HOME/build-tools/36.0.0:$ANDROID_HOME/platform-tools:$PATH"
+export POWERSHELL_TELEMETRY_OPTOUT=1
+unset XIJIE_ANDROID_KEYSTORE XIJIE_ANDROID_KEY_ALIAS XIJIE_ANDROID_STORE_PASSWORD XIJIE_ANDROID_KEY_PASSWORD
+unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS CLASSPATH PYTHONOPTIMIZE
+
+case ${1:-check} in
+    check)
+        (( $# <= 1 )) || { print -u2 'check takes no extra arguments.'; exit 2; }
+        cd "$repo"
+        python3 -IB - <<'PY'
+import os, shutil, subprocess, sys
+from pathlib import Path
+if sys.version_info < (3, 11):
+    raise SystemExit('Use Python 3.11+.')
+import tomllib
+tools = tomllib.loads(Path('.mise.toml').read_text())['tools']
+sdk = Path(os.environ['ANDROID_HOME'])
+if not (sdk / 'platforms/android-36/android.jar').is_file():
+    raise SystemExit('Install Android SDK platform 36.')
+for path in [sdk / 'platform-tools/adb', *(sdk / 'build-tools/36.0.0' / name
+             for name in ('aapt2', 'apksigner', 'dexdump', 'zipalign'))]:
+    if not os.access(path, os.X_OK):
+        raise SystemExit(f'Missing Android tool: {path.name}')
+for name, args, expected in [
+    ('node', ['-p', 'process.versions.node'], tools['node']),
+    ('pnpm', ['--version'], tools['npm:pnpm']),
+    ('javac', ['-version'], '21'),
+    ('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+              '$PSVersionTable.PSVersion.ToString()'], '7.4+'),
+]:
+    if not shutil.which(name):
+        raise SystemExit(f'Install {name} {expected}.')
+    version = subprocess.check_output([name, *args], text=True, timeout=30).strip().removeprefix('javac ')
+    if name == 'pwsh':
+        ok = tuple(map(int, version.split('.')[:2])) >= (7, 4)
+    elif name == 'pnpm':
+        ok = version == expected
+    else:
+        ok = version.split('.')[0] == expected
+    if not ok:
+        raise SystemExit(f'Expected {name} {expected}, found {version}.')
+    print(name, version)
+print('Python', sys.version.split()[0], '· Android SDK 36 · Build Tools 36.0.0')
+PY
+        exec mobile/android/gradlew -p mobile/android --no-daemon --offline --console=plain help
+        ;;
+    test)
+        (( $# == 1 )) || { print -u2 'test takes no extra arguments.'; exit 2; }
+        cd "$repo"
+        python3 -EB -m unittest discover -s mobile -p 'test_*.py'
+        pnpm exec tsc --noEmit
+        node --experimental-strip-types --experimental-vm-modules --test --test-concurrency=4 \
+            frontend/test/*.test.mjs deploy/production/android-internal/native-return.test.mjs
+        ;;
+    verify)
+        shift
+        exec python3 -EB "$repo/mobile/play_preflight.py" --candidates "$play/Candidates" "$@"
+        ;;
+    run)
+        shift
+        (( $# )) || { print -u2 'Supply a development command.'; exit 2; }
+        exec "$@"
+        ;;
+    *)
+        print -u2 'Usage: mobile/mac-play [check | test | verify [--signed AAB] [--transport-id ID] | run COMMAND ...]'
+        exit 2
+        ;;
+esac

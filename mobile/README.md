@@ -4,6 +4,20 @@ Google Play 的内部测试、封闭测试和正式发布共用 `app.elysium.xij
 
 桌面名称跟随系统语言。全球版默认显示 **Elynear**，简体和繁体中文显示「西界」。大陆版默认显示「西界」，英语显示 **Elynear**。应用、启动入口和聊天通知共用 `@string/app_name`。并排安装时用包名、签名和版本号核对渠道，不给桌面名称添加测试后缀。切换应用内的内容语言不会直接更改桌面名称。
 
+## 在 Mac 上继续 Play 内测
+
+在仓库根目录使用 [mac-play](mac-play)。它只调整子进程环境，不改终端配置，不继承 Android 签名变量。检查、测试和验包可以分开运行。验包只读原始文件，不重建、不安装、不启动手机应用。
+
+```sh
+./mobile/mac-play check
+./mobile/mac-play test
+./mobile/mac-play verify
+```
+
+- `check` 检查 [.mise.toml](../.mise.toml) 中的 Node 和 pnpm、Python 3.11+、JDK 21、PowerShell 7.4+、Android SDK 36 和 Build Tools 36.0.0，再用 Gradle 离线加载工程。首次使用需备妥 Gradle 8.13 和依赖缓存。可使用现有的 `PATH`、`JAVA_HOME` 和 `ANDROID_HOME`。也可在 `~/Library/Application Support/Elynear/Toolchains` 下使用专用的 `jdk21/Contents/Home`、`node22/bin`、`python3/bin`、`pnpm/bin` 和 `pwsh`。局部工具优先。
+- `test` 运行移动端单元测试、TypeScript 检查、前端及 Android 登录回跳测试。需要项目的 Node 依赖。单独执行命令可用 `./mobile/mac-play run pnpm exec tsc --noEmit`。
+- `verify` 从 `~/Library/Application Support/Elynear/Android/Play/Candidates` 读取[已选定候选](../docs/play-handoff.md)。检查未签名 AAB、匹配的 APK 和暂存网页。用 `--signed` 增加签回文件核验。用 `--transport-id` 只读查询手机的包名、构建号、安装来源和默认回跳。未指定设备时不访问手机。
+
 ## 早期主站内测与 USB 联调
 
 早期的主站联调使用 `mobile/artifacts/elynear-v1-internal.apk`，包名 `app.elysium.figma.dev`，固定连接 `https://app.reunion.chat`。下列记录只供维护旧渠道。当前 Pixel 8 交付统一使用 Google Play 的内部测试轨道。停止使用 `--google-trial`，Gradle 也会拒绝 `-PxijieGoogleTrial=true`。

@@ -9,8 +9,25 @@
 | 核对对象 | SHA-256 |
 | --- | --- |
 | 原始未签名 AAB | `0ab41a8176fb238e9dba3e6e8d1edb7c81b44609012a1992f9f5d090e4afa459` |
+| 同次构建的未签名 APK，仅用于比对 | `9b3da76feca1ca3879a412a3a30a9dcf8dd21bf9002c27010261f03c4c7dc313` |
 | 交接文件 `Elynear-Play-1.0.4-20261223-0ab41a81.zip` | `89bb8e117d7e6c17c8cdb7739d7f36688cef493ed4cbdda278c9dff76af6ca92` |
 | 原上传证书 | `dee72d029a030c852883e683d14c6f2665b2cca692375fc5000532a4493645f0` |
+
+### 中断后从 Mac 继续
+
+Mac 留存的原始文件位于 `~/Library/Application Support/Elynear/Android/Play/Candidates/20261223/Elynear-Play-1.0.4-20261223-0ab41a81/`。恢复时先核对上表中的压缩包摘要，完整解压到同名空目录，保留隐藏目录。不要用工作区里后来生成的网页替换它。Mac 工具和本地回归见[终端操作](../mobile/README.md#在-mac-上继续-play-内测)。
+
+```sh
+./mobile/mac-play verify
+# 收到签回文件后
+./mobile/mac-play verify --signed "$SIGNED_AAB"
+# 从 adb devices -l 取得本次连接的 transport_id 后
+./mobile/mac-play verify --signed "$SIGNED_AAB" --transport-id "$TRANSPORT_ID"
+```
+
+未提供签回文件时仅检查原始候选。退出码 1 表示候选或签名检查失败。选了设备后，若手机断开、版本或安装来源不符、系统回跳异常，会保留候选结果并返回 2。即使得到 `METADATA_MATCH_ONLY`，仍需完成下文的基包和真实登录核对。手机断开或终端重启时，先查当前轨道和手机安装情况，避免重复上传或装回旧版本。
+
+### 由原发布用户签名并通过 Play 验收
 
 1. 原 Windows 发布用户将该压缩包完整解压到空目录，运行 `01-Sign.cmd`。沿用原上传密钥和已有构建，无需再编译。只带回 `RETURN-TO-MAC/xijie-20261223-play-signed.aab`。
 2. 用 Mac 端留存的原交接包运行 `python3 -I -B Verify-Return.py "$SIGNED_AAB"`。验证原上传证书、688 项原始内容与完整签名，记录签回文件的 SHA-256。再次确认构建号可用、轨道和单人名单后，只上传该 AAB。签名文件与密钥均不入库。
