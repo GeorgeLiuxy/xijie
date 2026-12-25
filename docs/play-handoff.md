@@ -4,7 +4,7 @@
 
 ## 当前交接 · 1.0.4（20261223）
 
-本次只使用现有单人内部测试轨道。客户端源码为 [2e25702](https://github.com/GeorgeLiuxy/xijie/commit/2e25702c634dbcb937f9acbf4bdb891b2a9bb155)，之后的验收工具与记录没有修改客户端。已选定 `app.elysium.xijie` 的全球计费版本，连接主站。该构建号只对应以下内容。
+本次只使用现有单人内部测试轨道。客户端源码为 [2e25702](https://github.com/GeorgeLiuxy/xijie/commit/2e25702c634dbcb937f9acbf4bdb891b2a9bb155)，截至 12 月 25 日新增的验收工具、记录及服务端修复没有修改客户端。已选定 `app.elysium.xijie` 的全球计费版本，连接主站。该构建号只对应以下内容。
 
 | 核对对象 | SHA-256 |
 | --- | --- |

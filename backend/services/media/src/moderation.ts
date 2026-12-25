@@ -286,7 +286,9 @@ export class MediaModerationStore {
       if (state === 'approved' && media.status === 'verifying') {
         // Only a deliberately parked review job may resume. This never revives
         // revoked, failed, exhausted or quarantined work and never publishes bytes.
-        await db.query(`UPDATE media_jobs SET state='queued',attempt_id=NULL,lease_until=NULL,retry_at=clock_timestamp(),finished_at=NULL,failure_code=NULL,updated_at=clock_timestamp(),version=version+1
+        // retry_at has millisecond precision. Rounding up can hide a just-approved
+        // job from a worker polling immediately after the transaction commits.
+        await db.query(`UPDATE media_jobs SET state='queued',attempt_id=NULL,lease_until=NULL,retry_at=date_trunc('milliseconds',clock_timestamp()),finished_at=NULL,failure_code=NULL,updated_at=clock_timestamp(),version=version+1
           WHERE account_id=$1 AND media_id=$2 AND media_version=$3 AND kind='verify' AND state='blocked' AND failure_code='MEDIA_REVIEW_PENDING'`, [row.account_id, row.media_id, row.media_version])
       } else if (state === 'rejected') {
         await this.reject(db, row)

@@ -19,7 +19,7 @@ test('query ranks all authorized history before its 200-candidate bound and reta
   return (await f.pool.query('SELECT id FROM automatic_memory_entries WHERE generation_job_id=$1',[job.id])).rows[0].id
  }
  const a=f.account(),obsolete=await remember(a,message(a,'旧约定的地点不是霁蓝码头。','100'))
- const targetMessage=message(a,'更正：地点是霁蓝码头（ＡＺＵＲＥ　ＨＡＲＢＯＲ）。','101'),target=await remember(a,targetMessage,[obsolete])
+ const targetMessage=message(a,'更正：地点是霁蓝码头（ＡＺＵＲＥ　ＨＡＲＢＯＲ），也叫달빛항구。','101'),target=await remember(a,targetMessage,[obsolete])
  const b=f.account(),foreign=await remember(b,message(b,'另一个账号也提到霁蓝码头。','1','2026-11-12T02:30:00.000Z'))
  const otherPerson={...a.person,id:randomUUID()};f.people.set(otherPerson.id,otherPerson)
  const other=await remember({...a,person:otherPerson},message({...a,person:otherPerson},'另一个人物的霁蓝码头。','1','2026-11-12T02:30:00.000Z'))
@@ -36,9 +36,9 @@ test('query ranks all authorized history before its 200-candidate bound and reta
   SELECT j.account_id,j.person_id,j.source_record_id,j.id,0,'message',j.source_id,1,'user_reported',j.source_created_at,j.source_sequence,j.context_refs,'日常',x.body,x.body,1,1,1,1
   FROM automatic_memory_jobs j JOIN jsonb_to_recordset($3::jsonb) AS x(id uuid,at timestamptz,sequence bigint,body text) ON j.source_id=x.id WHERE j.account_id=$1 AND j.person_id=$2`,[a.id,a.person.id,JSON.stringify(records)])
  assert.ok(!(await store.context(a.id,a.person.id,'')).some(entry=>entry.id===target),'unqueried recent fallback remains bounded')
- for(const query of ['霁蓝码头','AZURE HARBOR']){
+ for(const query of ['霁蓝码头','AZURE HARBOR','달빛항구']){
   const matches=await store.context(a.id,a.person.id,query)
-  assert.equal(matches[0].id,target,query)
+  assert.equal(matches[0]?.id,target,query)
   assert.ok(matches.every(entry=>![obsolete,foreign,other].includes(entry.id)))
   assert.ok(matches.length<=8)
  }

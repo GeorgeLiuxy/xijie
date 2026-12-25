@@ -242,7 +242,9 @@ export class AutomaticMemoryStore{
   }):[]
   // Rank the entire visible history before applying the RPC/processing bound.
   // Parameters are literal substrings; SQL wildcard characters never become patterns.
-  const normalized="regexp_replace(lower(normalize(COALESCE(e.corrected_body,e.body)||' '||COALESCE(e.corrected_topic,e.topic),NFKC)),'[^[:alnum:]]+',' ','g')"
+  // In PostgreSQL's C locale, [:alnum:] excludes even Han and Hangul letters.
+  // Only collapse separators here. The Unicode matcher below decides relevance.
+  const normalized="regexp_replace(lower(normalize(COALESCE(e.corrected_body,e.body)||' '||COALESCE(e.corrected_topic,e.topic),NFKC)),'[[:space:][:punct:][:cntrl:]]+',' ','g')"
   const rows=(await this.pool.query<EntryRow>(`SELECT e.* FROM automatic_memory_entries e JOIN automatic_memory_sources s ON s.id=e.source_record_id
    WHERE e.account_id=$1 AND e.person_id=$2 AND e.state='active' AND s.state='active' AND s.source_version=e.source_version
    AND e.account_access_version=$6 AND e.person_access_version=$7 AND e.authorization_version=$8

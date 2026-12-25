@@ -376,6 +376,24 @@ test('data export includes pending media state and review facts without inventin
  assert.equal(serialized.includes('bytesBase64'),false)
 })
 
+test('a worker can claim an approved photo immediately and a repeated decision cannot restart it',async t=>{
+ const f=await fixture(t),upload=await f.allocate('conversation_attachment')
+ const parked=await f.run()
+ const media=await f.store.row(f.accountId,upload.media.id)
+ const review=await f.store.moderation.current(f.accountId,media.id,media.version)
+ const command=randomUUID()
+ const approve=()=>f.store.moderation.decide(review.id,command,review.version,{decision:'approve',reasonCode:'safe'},operator)
+ await approve()
+ // The first poll after commit must work without a timer or a polling loop.
+ const resumed=await f.engine.claim()
+ assert.equal(resumed?.id,parked.id)
+ assert.notEqual(resumed.attempt_id,parked.attempt_id)
+ await approve()
+ assert.equal(await f.engine.claim(),undefined)
+ await f.engine.run(resumed)
+ assert.equal((await f.store.get(f.accountId,media.id)).status,'ready')
+})
+
 test('account erasure removes pending and approved reviews, commands, evidence audits and all bytes; late approval stays denied',async t=>{
  const f=await fixture(t),pending=await f.allocate();await f.run()
  const pendingRow=await f.store.row(f.accountId,pending.media.id),pendingReview=await f.store.moderation.current(f.accountId,pendingRow.id,pendingRow.version)
