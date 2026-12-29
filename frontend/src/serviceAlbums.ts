@@ -1,21 +1,34 @@
 import type {ReferralContext} from './serviceReferrals'
 import { isPlayRelease } from './commerce/freePlay'
 import type {GiftGoal,GiftTarget,GoalKind} from './gifts/types'
-export type AlbumContribution={id:string;text:string;status:'pending'|'approved'|'rejected'|'withdrawn';version:number;seat:number|null;rejectionReason?:string;adoption?:{status:'pending'|'fulfilled'|'revoked';memoryId?:string}|null;reward?:{status:'pending'|'fulfilled'}|null}
+export type AlbumReward={status:'pending'}|{status:'fulfilled';receiptId:string;grantedAt:string}
+export type AlbumContribution={id:string;text:string;status:'pending'|'approved'|'rejected'|'withdrawn';version:number;seat:number|null;rejectionReason?:string;adoption?:{status:'pending'|'fulfilled'|'revoked';memoryId?:string}|null;reward?:AlbumReward|null}
 export type AlbumViewerScope={kind:'anonymous'|'account';id:string;accountId?:string;sessionId?:string}
 export type Album={kind?:GoalKind;rulesVersion?:1|2;capacity?:5|8;id:string;personId:string;title:string;message:string;url:string|null;status:'active'|'complete'|'closed';version:number;createdAt:string;current:number;target:6|20;contributions:AlbumContribution[]}
 export type PublicAlbum={kind?:GoalKind;rulesVersion?:1|2;capacity?:5|8;title:string;message:string;current:number;target:6|20;status:'active'|'complete'|'closed';contribution:AlbumContribution|null;viewerScope?:AlbumViewerScope}
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const token=/^[A-Za-z0-9_-]{43}$/
-export class AlbumError extends Error{constructor(readonly status:number,readonly code:string){super(code)}}
+export class AlbumError extends Error{constructor(readonly status:number,readonly code:string,readonly retryAfter=0){super(code)}}
 async function request<T>(path:string,context?:ReferralContext,init:RequestInit={}){
  const headers=new Headers(init.headers);if(context)headers.set('X-Xijie-Expected-Session',context.sessionId)
  const response=await fetch(path,{...init,headers,signal:init.signal?AbortSignal.any([init.signal,AbortSignal.timeout(15000)]):AbortSignal.timeout(15000),credentials:'same-origin',cache:'no-store',redirect:'error'})
- const value=await response.json();if(init.signal?.aborted)throw new DOMException('Canceled','AbortError')
+ if(response.status===429){
+  const seconds=Number(response.headers.get('Retry-After'))
+  throw new AlbumError(429,'RATE_LIMITED',Number.isSafeInteger(seconds)&&seconds>0?Math.min(seconds,86400):30)
+ }
+ const value=await response.json().catch(()=>null);if(init.signal?.aborted)throw new DOMException('Canceled','AbortError')
  if(!response.ok){if(response.status===401)context?.onUnauthorized();throw new AlbumError(response.status,value?.error?.code??'UNAVAILABLE')}
  if(value?.data===undefined)throw new AlbumError(502,'INVALID_RESPONSE');return value as {data:T;meta?:{nextCursor?:string|null}}
 }
-function validateContribution(v:AlbumContribution){if(!v||!uuid.test(v.id)||typeof v.text!=='string'||!['pending','approved','rejected','withdrawn'].includes(v.status)||!Number.isSafeInteger(v.version)||v.version<1||v.seat!==null&&(!Number.isSafeInteger(v.seat)||v.seat<1||v.seat>8))throw new AlbumError(502,'INVALID_RESPONSE');return v}
+function validateReward(reward:AlbumReward){
+ if(reward?.status==='pending')return
+ if(reward?.status!=='fulfilled'||!uuid.test(reward.receiptId)||typeof reward.grantedAt!=='string'||!Number.isFinite(Date.parse(reward.grantedAt)))throw new AlbumError(502,'INVALID_RESPONSE')
+}
+function validateContribution(v:AlbumContribution){
+ if(!v||!uuid.test(v.id)||typeof v.text!=='string'||!['pending','approved','rejected','withdrawn'].includes(v.status)||!Number.isSafeInteger(v.version)||v.version<1||v.seat!==null&&(!Number.isSafeInteger(v.seat)||v.seat<1||v.seat>8))throw new AlbumError(502,'INVALID_RESPONSE')
+ if(v.reward!=null)validateReward(v.reward)
+ return v
+}
 const parts=['门牌','窗','灯','长椅','花箱','屋顶']
 const accepted=(_kind:GoalKind,c:AlbumContribution)=>c.status==='approved'
 function validateCommon(v:PublicAlbum|Album){const kind=v?.kind??'album',target=kind==='flight'?20:6,initial=kind==='flight'?4:1;if(!v||!['album','home','flight'].includes(kind)||typeof v.title!=='string'||typeof v.message!=='string'||v.status!=='closed'&&(!v.title.trim()||!v.message.trim())||v.target!==target||!Number.isSafeInteger(v.current)||v.current<initial||v.current>target||kind==='flight'&&(v.current-initial)%2!==0||v.capacity!==undefined&&v.capacity!==(kind==='flight'?8:5)||v.rulesVersion!==undefined&&![1,2].includes(v.rulesVersion)||!['active','complete','closed'].includes(v.status))throw new AlbumError(502,'INVALID_RESPONSE')}
@@ -49,6 +62,9 @@ async function publicSession(signal?:AbortSignal):Promise<ReferralContext|undefi
 async function publicRead(id:string,signal?:AbortSignal){const context=await publicSession(signal),v=(await request<PublicAlbum>('/v1/public/shared-albums/'+id,context,{signal})).data,scope=v?.viewerScope;if(!scope||!['anonymous','account'].includes(scope.kind)||!/^[a-f0-9]{64}$/.test(scope.id)||scope.kind==='account'&&!context)throw new AlbumError(502,'INVALID_RESPONSE');publicAlbum(v,id);const viewer:AlbumViewerScope={kind:scope.kind,id:scope.id,...(scope.kind==='account'?{accountId:context!.accountId,sessionId:context!.sessionId}:{})};return {value:v,viewer,context:scope.kind==='account'?context:undefined}}
 async function recoverSubmitted(id:string,captured:Awaited<ReturnType<typeof publicRead>>,signal?:AbortSignal){
  if(!captured.value.contribution)return
+ if(captured.context&&captured.value.contribution.reward){
+  try{sessionStorage.removeItem('xijie.album.reward.account.'+captured.context.accountId+'.'+captured.value.contribution.id)}catch{}
+ }
  const candidates:string[]=[];try{for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(key&&(key==='xijie.album.submit.'+id||key.startsWith('xijie.album.submit.')&&key.endsWith('.'+id)))candidates.push(key)}}catch{return}
  for(const key of candidates){const saved=albumPending(key);if(!saved||saved.viewer?.kind==='account'&&saved.viewer.accountId!==captured.viewer.accountId||saved.viewer?.kind==='anonymous'&&captured.viewer.kind==='anonymous'&&saved.viewer.id!==captured.viewer.id)continue;try{const result=(await request<{state:string;contribution:AlbumContribution}>('/v1/public/shared-albums/'+id+'/submission-commands/'+saved.key,captured.context,{signal,headers:{'X-Xijie-Album-Viewer':captured.viewer.id}})).data;if(result?.state!=='accepted'||validateContribution(result.contribution).id!==captured.value.contribution.id)throw new AlbumError(502,'INVALID_RESPONSE');sessionStorage.removeItem(key)}catch(error){if(signal?.aborted)throw error;/* A 404 never establishes ownership of an old unscoped draft. */}}
 }
@@ -63,7 +79,19 @@ export async function contributeAlbum(id:string,text:string,signal?:AbortSignal,
 export async function withdrawAlbum(id:string,contributionId:string,signal?:AbortSignal,expected?:AlbumViewerScope){if(!token.test(id)||!uuid.test(contributionId))throw new AlbumError(400,'INVALID_ARGUMENT');const captured=await publicRead(id,signal);if(expected&&(captured.viewer.id!==expected.id||captured.viewer.kind!==expected.kind))throw new AlbumError(409,'ALBUM_VIEWER_CHANGED');await command('/v1/public/shared-albums/'+id+'/contributions/'+contributionId+'/withdraw',{},'xijie.album.withdraw.'+viewerKey(captured.viewer)+'.'+contributionId,captured.context,signal,v=>{const c=validateContribution(v as AlbumContribution);if(c.id!==contributionId||c.status!=='withdrawn'||c.text!=='')throw new AlbumError(502,'INVALID_RESPONSE')},captured.viewer);return readAlbum(id,undefined,signal)}
 export async function adoptAlbum(context:ReferralContext,id:string,contributionId:string,signal?:AbortSignal){if(!uuid.test(id)||!uuid.test(contributionId))throw new AlbumError(400,'INVALID_ARGUMENT');return command<{status:'pending'|'fulfilled'|'revoked';memoryId?:string}>('/v1/shared-albums/'+id+'/contributions/'+contributionId+'/adopt',{},'xijie.album.adopt.'+context.accountId+'.'+contributionId,context,signal,v=>{const a=v as typeof v&{albumId:string;contributionId:string};if(a.albumId!==id||a.contributionId!==contributionId||!['pending','fulfilled','revoked'].includes(a.status)||a.status==='fulfilled'&&!uuid.test(a.memoryId??''))throw new AlbumError(502,'INVALID_RESPONSE')})}
 export async function closeAlbum(context:ReferralContext,id:string,signal?:AbortSignal){if(!uuid.test(id))throw new AlbumError(400,'INVALID_ARGUMENT');await command('/v1/shared-albums/'+id+'/close',{},'xijie.album.close.'+context.accountId+'.'+id,context,signal,v=>{const a=v as Album;ownerAlbum(a);if(a.id!==id||a.status!=='closed')throw new AlbumError(502,'INVALID_RESPONSE')});return readAlbum(id,context,signal)}
-export async function claimAlbum(id:string,signal?:AbortSignal,expected?:AlbumViewerScope){if(!token.test(id))throw new AlbumError(400,'INVALID_ARGUMENT');const captured=await publicRead(id,signal);if(expected&&(captured.viewer.id!==expected.id||captured.viewer.kind!==expected.kind))throw new AlbumError(409,'ALBUM_VIEWER_CHANGED');if(!captured.context){location.assign('/?sharedAlbum='+encodeURIComponent(id));return null}await recoverSubmitted(id,captured,signal);return command<{status:'pending'|'fulfilled'}>('/v1/public/shared-albums/'+id+'/reward',{},'xijie.album.reward.'+id,captured.context,signal,v=>{const r=v as typeof v&{receiptId?:string;grantedAt?:string};if(!['pending','fulfilled'].includes(r.status)||r.status==='fulfilled'&&(!uuid.test(r.receiptId??'')||!Number.isFinite(Date.parse(r.grantedAt??''))))throw new AlbumError(502,'INVALID_RESPONSE')})}
+export async function claimAlbum(id:string,signal?:AbortSignal,expected?:AlbumViewerScope,contributionId?:string){
+ if(!token.test(id))throw new AlbumError(400,'INVALID_ARGUMENT')
+ const captured=await publicRead(id,signal),contribution=captured.value.contribution
+ if(expected&&(captured.viewer.id!==expected.id||captured.viewer.kind!==expected.kind||captured.viewer.accountId!==expected.accountId)
+   ||contributionId&&contribution?.id!==contributionId)throw new AlbumError(409,'ALBUM_VIEWER_CHANGED')
+ if(!captured.context){location.assign('/?sharedAlbum='+encodeURIComponent(id));return null}
+ if(contribution?.status!=='approved')throw new AlbumError(409,'CONTRIBUTION_NOT_APPROVED')
+ await recoverSubmitted(id,captured,signal)
+ const storageKey='xijie.album.reward.account.'+captured.context.accountId+'.'+contribution.id
+ // A confirmed receipt or a pending claim already exists. Never send another claim to check it.
+ if(contribution.reward)return contribution.reward
+ return command<AlbumReward>('/v1/public/shared-albums/'+id+'/reward',{},storageKey,captured.context,signal,validateReward,{...captured.viewer,sessionId:undefined})
+}
 
 
 export type AlbumReviewSnapshot={id:string;text:string;status:AlbumContribution['status'];version:number}

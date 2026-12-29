@@ -1,3 +1,4 @@
+import { needsCurrentSelfHarmSupport } from '../../backend/runtime/companion-safety.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -35,7 +36,7 @@ test('only the server reply can be reported and a restricted reply keeps its ori
 function componentHarness(name,extra={}){
  let si=0,ri=0,ei=0,tid=0;const states=[],refs=[],effects=[],pending=[],timers=new Map();let haptics=0
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useContext:()=>false}
- const context=vm.createContext({...hooks,React:{createElement:element},useContentReports:()=>undefined,useI18n:()=>({lang:'zh-CN',t:k=>labels[k]??k}),useStatusTone(){},NightCtx:{},letterDrafts:new Map(),useNativeBack(){},isZh:()=>true,letterMessage:()=> '封存结果尚未确认，信的内容已保留',letterView:value=>({id:1,text:value.body}),nid:()=>1,fmtDate:()=> '2026年11月13日',nextMorning:()=>1,isTomorrow:()=>false,fxPrefs:{calm:false},haptic(){haptics++},chime(){},I:{X:'X'},WorldScene:'WorldScene',Arrival:'Arrival',LetterGlyph:'LetterGlyph',Switch:'Switch',Toast:'Toast',Lens:'Lens',window:{setTimeout(fn,ms){timers.set(++tid,{fn,ms});return tid}},clearTimeout:id=>timers.delete(id),...extra})
+ const context=vm.createContext({...hooks,needsCurrentSelfHarmSupport,SafetySupport:'SafetySupport',React:{createElement:element},useContentReports:()=>undefined,useI18n:()=>({lang:'zh-CN',t:k=>labels[k]??k}),useStatusTone(){},NightCtx:{},letterDrafts:new Map(),useNativeBack(){},isZh:()=>true,letterMessage:()=> '封存结果尚未确认，信的内容已保留',letterView:value=>({id:1,text:value.body}),nid:()=>1,fmtDate:()=> '2026年11月13日',nextMorning:()=>1,isTomorrow:()=>false,fxPrefs:{calm:false},haptic(){haptics++},chime(){},I:{X:'X'},WorldScene:'WorldScene',Arrival:'Arrival',LetterGlyph:'LetterGlyph',Switch:'Switch',Toast:'Toast',Lens:'Lens',window:{setTimeout(fn,ms){timers.set(++tid,{fn,ms});return tid}},clearTimeout:id=>timers.delete(id),...extra})
  const component=vm.runInContext(compile(fn(name))+'\n'+name,context)
  return {render(props){si=ri=ei=0;const result=component(props);while(pending.length)pending.shift()();return result},timers,get haptics(){return haptics},unmount(){effects.forEach(e=>e.cleanup?.())}}
 }

@@ -20,6 +20,7 @@ private struct ExportSession: Decodable {
 private final class ExportJob {
     let request: String
     let grant: String
+    var contentPath: String { "/v1/accounts/me/data-requests/" + request + "/content" }
     let session: String
     let operation: String
     let origin: URL
@@ -95,7 +96,7 @@ public final class DataExportPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPick
     }
 
     @objc func save(_ call: CAPPluginCall) {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [self] in
             do {
                 let job = try ExportJob(call: call, origin: self.origin())
                 guard self.active == nil else { throw ExportFailure(409, "REQUEST_IN_PROGRESS") }
@@ -165,8 +166,7 @@ public final class DataExportPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPick
             do {
                 let cookie = try await cookie(for: job)
                 job.sessionCookie = cookie
-                let contentPath = "/v1/accounts/me/data-requests/" + job.request + "/content?grant=" + job.grant
-                let body = try await fetch(contentPath, job, cookie, limit: exportLimit)
+                let body = try await fetch(job.contentPath, job, cookie, limit: exportLimit)
                 let digest = try await validate(body, request: job.request)
                 try await verifySession(job, cookie)
                 let saved = try await publish(body, digest: digest, job: job, folder: folder)
@@ -212,6 +212,9 @@ public final class DataExportPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPick
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
         request.setValue(job.session, forHTTPHeaderField: "X-Xijie-Expected-Session")
+        if path == job.contentPath {
+            request.setValue(job.grant, forHTTPHeaderField: "X-Xijie-Export-Grant")
+        }
         let originHeader = job.origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         request.setValue(originHeader, forHTTPHeaderField: "Origin")
         request.setValue("application/json", forHTTPHeaderField: "Accept")

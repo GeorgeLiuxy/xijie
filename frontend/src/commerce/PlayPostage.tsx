@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
-import { createOrdersClient, type OrderServiceContext } from './serviceOrders'
+import { checkoutPause, createOrdersClient, type OrderServiceContext } from './serviceOrders'
 import { lookupPlayPrice, type StorePrice } from './playCatalog'
 import { RecordHelp } from './RecordHelp'
 import { usePlayBilling } from './PlayBilling'
 import type { PlayState } from './playPayments'
 
-export function playProgressMessage(phase: PlayState['phase'], zh: boolean) {
+export function playProgressMessage(phase: PlayState['phase'], zh: boolean, retryAt?: number) {
   return {
     idle: '',
     clear: zh ? '未查到待处理的购买，已完成的交易可在订单记录中查看。' : 'No outstanding purchases. Completed purchases are in Order history.',
@@ -19,6 +19,7 @@ export function playProgressMessage(phase: PlayState['phase'], zh: boolean) {
     refunded: zh ? '退款已确认。' : 'Refund confirmed.',
     review: zh ? '这笔付款需要进一步核对，请勿重复购买。' : 'Your payment is under review. Please don’t pay again.',
     retry: zh ? '暂时无法确认付款结果，请先查询进度。' : 'Payment status is unavailable. Check before purchasing again.',
+    limited: checkoutPause(zh, retryAt),
     unavailable: zh ? '暂时无法购买，请稍后重新读取商店信息。' : 'Purchasing is unavailable. Refresh store details later.',
     changed: zh ? '商店价格有变，请重新读取。' : 'The price changed. Refresh the store information.',
     mismatch: zh ? '这笔购买与当前账号不匹配，请切换到购买时的账号。' : 'This purchase belongs to another account. Sign in with the original account.',
@@ -55,9 +56,10 @@ export function PlayPostage({ context, onOrder }: { context: OrderServiceContext
     }
   }, [context.accountId, context.sessionId, retry])
 
-  const message = playProgressMessage(state.phase, zh)
+  const message = playProgressMessage(state.phase, zh, state.retryAt)
   const refresh = () => { setRetry(n => n + 1); void billing?.sync(true) }
-  const canBuy = billing && price && typeof price === 'object' && price.priceMicros
+  const paused = state.retryAt && ['consumed','cancelled','refunded'].includes(state.phase)
+  const canBuy = !paused && billing && price && typeof price === 'object' && price.priceMicros
     && ['idle', 'clear', 'consumed', 'cancelled', 'refunded'].includes(state.phase)
   return <>
   {price === 'loading' ? <p role="status" className="checkout-empty">{zh ? '正在读取商店价格…' : 'Checking store prices…'}</p>
@@ -77,6 +79,7 @@ export function PlayPostage({ context, onOrder }: { context: OrderServiceContext
   </div>}
   {billing && <div className="play-checkout">
     {message && <p role="status">{message}</p>}
+    {paused && <p role="status">{checkoutPause(zh, state.retryAt)}</p>}
     {canBuy && typeof price === 'object' && price && <button type="button" className="checkout-primary btn-dark" disabled={state.busy}
       onClick={() => {
         const controller = new AbortController()

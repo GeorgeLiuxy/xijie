@@ -12,14 +12,17 @@ const invalid = () => new OrderServiceError(502, 'INVALID_RESPONSE')
 export function validateProduct(p: CheckoutProduct): CheckoutProduct {
   if (!p || typeof p.id !== 'string' || !/^[a-z0-9-]{1,80}$/.test(p.id) || !positive(p.version) || typeof p.name !== 'string' || !p.name.trim() || p.name.length > 500 || /\p{C}/u.test(p.name)
     || !positive(p.units) || p.assetType !== 'postage' || p.assetId !== 'postage' || !positive(p.price?.amount) || !/^[A-Z]{3}$/.test(p.price.currency) || typeof p.channel !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(p.channel)) throw invalid()
-  return p
+  // Only the public item snapshot belongs in a durable checkout journal.
+  return { id: p.id, version: p.version, name: p.name, units: p.units, assetType: p.assetType, assetId: p.assetId,
+    price: { amount: p.price.amount, currency: p.price.currency }, channel: p.channel }
 }
 const sameProduct = (a: CheckoutProduct, b: CheckoutProduct) => a.id === b.id && a.version === b.version && a.name === b.name && a.units === b.units && a.assetType === b.assetType && a.assetId === b.assetId && a.channel === b.channel && a.price.amount === b.price.amount && a.price.currency === b.price.currency
-function validQuote(v: CheckoutQuote) {
+function validQuote(v: CheckoutQuote): CheckoutQuote {
   if (!v || !uuid.test(v.quoteId) || v.quantity !== 1 || v.pricingSource !== 'server_quote' || !instant(v.createdAt) || !instant(v.expiresAt) || Date.parse(v.expiresAt) <= Date.parse(v.createdAt)) throw invalid()
   const p = validateProduct(v.productSnapshot)
   if (v.channel !== p.channel || v.price?.amount !== p.price.amount || v.price.currency !== p.price.currency) throw invalid()
-  return v
+  return { quoteId: v.quoteId, productSnapshot: p, quantity: 1, channel: p.channel, pricingSource: 'server_quote',
+    price: p.price, createdAt: v.createdAt, expiresAt: v.expiresAt }
 }
 function quote(v: CheckoutQuote, product: CheckoutProduct) { validQuote(v); if (!sameProduct(v.productSnapshot, product)) throw invalid(); return v }
 // Only a normal browser can enter hosted checkout. A partial or failing native
@@ -40,6 +43,10 @@ function checkoutPlatform() {
 // These responses come after receipt lookup, before the server accepts a new
 // operation. Timeouts, generic 503s and malformed responses remain recoverable.
 const unavailable = (error: unknown) => error instanceof OrderServiceError && error.status === 503 && error.code === 'PURCHASE_UNAVAILABLE'
+const declinedPurchase = (error: unknown) => unavailable(error) || error instanceof OrderServiceError && error.checkoutLimited
+const hasRefund = (v: OrderView) => v.playStatus === 'refunded' || !!v.refund && v.refund.status !== 'failed'
+const canRequestRefund = (v: OrderView) => v.paymentState === 'paid' && v.fulfillmentStatus === 'fulfilled'
+  && !hasRefund(v) && (v.channel !== 'google-play' || v.playStatus === 'ready')
 
 export function createCheckoutClient(context: OrderServiceContext, storage?: Pick<Storage, 'getItem' | 'setItem'>) {
   if (!uuid.test(context.accountId) || !uuid.test(context.sessionId)) throw new OrderServiceError(400, 'INVALID_ARGUMENT')
@@ -74,10 +81,10 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
     const check = () => { if (!active || captured !== epoch || controller.signal.aborted) throw new DOMException('Canceled', 'AbortError') }
     try {
       check()
-      const response = await fetch(path, { method: command ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+      const response = await fetch(path, { method: command ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal,
         headers: { 'X-Xijie-Expected-Session': context.sessionId, ...(command ? { 'Content-Type': 'application/json', 'Idempotency-Key': command.key } : {}) }, ...(command ? { body: JSON.stringify(command.body) } : {}) })
-      check(); let value; try { value = await response.json() } catch { check(); throw invalid() }; check()
-      if (!response.ok) { if (response.status === 401) context.onUnauthorized(); throw new OrderServiceError(response.status, value?.error?.code ?? 'UNAVAILABLE') }
+      check(); let value; try { value = await response.json() } catch { check(); if (response.ok) throw invalid() }; check()
+      if (!response.ok) { if (response.status === 401) context.onUnauthorized(); throw OrderServiceError.fromResponse(response, value?.error?.code) }
       if (value?.data === undefined) throw invalid()
       return value
     } catch (error) {
@@ -101,23 +108,26 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
     } finally { busy = false }
   }
   const assertOrder = (v: OrderView, id?: string, product?: CheckoutProduct) => { validateOrder(v); if (id && v.orderId !== id || product && !sameProduct(v.productSnapshot, product)) throw invalid(); return v }
-  const action = (kind: 'attempt' | 'close' | 'refund', id: string) => locked(async () => {
+  const action = (kind: 'attempt' | 'close' | 'refund', id: string, expected?: CheckoutProduct) => locked(async () => {
     if (kind === 'attempt' && !hostedCheckoutAvailable) throw new OrderServiceError(503, 'PURCHASE_UNAVAILABLE')
     if (!uuid.test(id)) throw new OrderServiceError(400, 'INVALID_ARGUMENT')
     let j = load()
     if (!j.command) {
-      const current = await orders.read(id)
+      const current = assertOrder(await orders.read(id), id, expected)
+      if (kind === 'attempt' && current.channel === 'google-play') throw new OrderServiceError(503, 'PURCHASE_UNAVAILABLE')
       if (kind === 'attempt' && (current.paymentState === 'confirming' || current.paymentState === 'paid' || current.paymentState === 'closed')) return current
       if (kind === 'close' && current.paymentState !== 'awaiting_payment') return current
-      if (kind === 'refund' && (current.paymentState !== 'paid' || current.fulfillmentStatus !== 'fulfilled' || current.refund && current.refund.status !== 'failed')) return current
+      if (kind === 'refund' && !canRequestRefund(current)) return current
     }
     j = command(j, kind, {}, id)
     const endpoint = kind === 'attempt' ? 'payment-attempts' : kind === 'refund' ? 'refunds' : 'close'
     try {
-      const value = assertOrder((await request('/v1/orders/' + id + '/' + endpoint, j.command)).data, id)
+      const value = assertOrder((await request('/v1/orders/' + id + '/' + endpoint, j.command)).data, id, expected)
+      if (kind === 'refund' && !value.refund && !hasRefund(value) || kind === 'attempt' && !value.attemptSummary || kind === 'close' && value.paymentState !== 'closed') throw invalid()
       save({ ...j, command: undefined }); return value
     } catch (error) {
-      if ((kind === 'attempt' || kind === 'refund') && unavailable(error)
+      if (kind === 'attempt' && declinedPurchase(error) || kind === 'refund' && unavailable(error)
+        || kind === 'refund' && error instanceof OrderServiceError && error.status === 429 && error.code === 'REFUND_RETRY_LIMITED'
         || kind === 'refund' && error instanceof OrderServiceError && error.status === 503 && error.code === 'PROVIDER_CONFIGURATION_CHANGED') {
         save({ ...j, command: undefined })
         throw error
@@ -125,16 +135,16 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
       // Review is a durable, explicitly rejected automatic refund. Read its own
       // fact; an unknown response or malformed success keeps the original key.
       if (kind === 'refund' && error instanceof OrderServiceError && error.code === 'REFUND_REQUIRES_REVIEW') {
-        const value = await orders.read(id)
+        const value = assertOrder(await orders.read(id), id, expected)
         if (value.refund?.status === 'review' || value.playStatus === 'used') { save({ ...j, command: undefined }); return value }
       }
       // These explicit business rejections follow permanent receipt lookup on
       // the server. Confirm the changed fact before releasing an unaccepted key.
       if (error instanceof OrderServiceError && (
         kind === 'attempt' && ['ORDER_NOT_PAYABLE','PAYMENT_ATTEMPT_PENDING'].includes(error.code)
-        || kind === 'close' && ['ORDER_ALREADY_PAID','PAYMENT_OUTCOME_UNKNOWN'].includes(error.code)
+        || kind === 'close' && ['ORDER_ALREADY_PAID','ORDER_ALREADY_CLOSED','PAYMENT_OUTCOME_UNKNOWN'].includes(error.code)
         || kind === 'refund' && ['ORDER_NOT_REFUNDABLE','REFUND_ALREADY_PENDING'].includes(error.code))) {
-        const value = await orders.read(id)
+        const value = assertOrder(await orders.read(id), id, expected)
         // Play can decline a new request while the worker finishes consumption.
         // This explicit rejection follows command lookup. It is not a lost reply.
         if (kind === 'refund' && error.code === 'ORDER_NOT_REFUNDABLE' && value.channel === 'google-play' && !value.refund) {
@@ -167,7 +177,7 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
     },
     buy(product: CheckoutProduct) { return locked(async () => {
       if (!hostedCheckoutAvailable) throw new OrderServiceError(503, 'PURCHASE_UNAVAILABLE')
-      validateProduct(product); let j = load()
+      product = validateProduct(product); let j = load()
       if (j.command && j.command.kind !== 'quote' && j.command.kind !== 'order') throw new OrderServiceError(409, 'CHECKOUT_PENDING')
       if (j.purchase && !sameProduct(j.purchase.product, product)) throw new OrderServiceError(409, 'CHECKOUT_PENDING')
       if (!j.purchase) { j = { ...j, purchase: { product: structuredClone(product) } }; save(j) }
@@ -177,7 +187,7 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
         let value: CheckoutQuote
         try { value = validQuote((await request('/v1/purchase-quotes', j.command)).data) }
         catch (error) {
-          if (unavailable(error)) save({ version: 1, accountId: context.accountId })
+          if (declinedPurchase(error)) save({ version: 1, accountId: context.accountId })
           throw error
         }
         const original = j.purchase!.product
@@ -198,14 +208,32 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
       } catch (error) {
         // The server checks permanent receipts before expiry. QUOTE_EXPIRED
         // proves this order command was not accepted and can be replaced.
-        if (unavailable(error) || error instanceof OrderServiceError && error.status === 409 && error.code === 'QUOTE_EXPIRED') save({ version: 1, accountId: context.accountId })
+        if (declinedPurchase(error) || error instanceof OrderServiceError && error.status === 409 && error.code === 'QUOTE_EXPIRED') save({ version: 1, accountId: context.accountId })
         throw error
       }
     }) },
-    startPayment: (id: string) => action('attempt', id),
-    close: (id: string) => action('close', id),
-    refund: (id: string) => action('refund', id),
-    read: orders.read,
+    startPayment: (id: string, expected?: CheckoutProduct) => action('attempt', id, expected),
+    close: (id: string, expected?: CheckoutProduct) => action('close', id, expected),
+    refund: (id: string, expected?: CheckoutProduct) => action('refund', id, expected),
+    async read(id: string, signal?: AbortSignal) {
+      let pending: Command | undefined
+      try { pending = load().command } catch { /* Keep history readable without device storage. */ }
+      const value = await orders.read(id, signal)
+      // A lost refund response can already be reflected on this exact order.
+      // A failed refund may predate the command, so keep that key for replay.
+      if (pending?.kind === 'refund' && pending.orderId === id && hasRefund(value)) {
+        try {
+          await locked(async () => {
+            const j = load()
+            if (j.command?.orderId === id && j.command.kind === 'refund' && j.command.key === pending.key) save({ ...j, command: undefined })
+          })
+        } catch (error) {
+          // Read-only history must also work on devices without writable storage.
+          if (!(error instanceof OrderServiceError && ['RECOVERY_STORAGE_UNAVAILABLE', 'IN_PROGRESS'].includes(error.code))) throw error
+        }
+      }
+      return value
+    },
     list: orders.list,
     finishPurchase: (id: string) => locked(async () => {
       const current = await orders.read(id)
@@ -213,7 +241,8 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
       // A payment or cancellation can lose its response. Only a fresh terminal
       // state for this exact order makes that operation safe to retire.
       const j = load()
-      const settled = j.command?.orderId === id && (j.command.kind === 'attempt' || j.command.kind === 'close')
+      const settled = j.command?.orderId === id && (j.command.kind === 'attempt' || j.command.kind === 'close'
+        || j.command.kind === 'refund' && hasRefund(current))
       const completed = j.purchase?.orderId === id
       if (settled || completed) save({ ...j, purchase: completed ? undefined : j.purchase, command: settled ? undefined : j.command })
       return current

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { isZh, useI18n } from '../i18n'
-import { permissionIntentKey as intentKey, type ProcessingPurpose, type Purpose } from './consentPurposes'
+import { featureUses, permissionIntentKey as intentKey, type ProcessingPurpose, type Purpose } from './consentPurposes'
 
 type Policy = { id: string; kind: string; version: number; documentUrl: string; privateFeedProcessingEnabled?: boolean }
 type Decision = { policyId: string; version: number; purpose: Purpose; decision: 'acknowledge' | 'grant' | 'revoke'; expectedAuthorizationVersion: number }
@@ -134,7 +134,7 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
   async function request(path: string, signal: AbortSignal, init?: RequestInit) {
     const headers = new Headers(init?.headers)
     headers.set('X-Xijie-Expected-Session', sessionId)
-    const response = await fetch(path, { ...init, headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), credentials: 'same-origin', cache: 'no-store' })
+    const response = await fetch(path, { ...init, headers, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), credentials: 'same-origin', cache: 'no-store' })
     if (!response.ok) throw new PermissionError(response.status)
     return response
   }
@@ -281,7 +281,8 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
         rememberIntent(sessionId, purpose, intent.steps.length ? intent : undefined)
         setPending(intent.steps.length ? intent : undefined)
         changed.current?.()
-        window.dispatchEvent(new Event('xijie:consents-changed'))
+        const stopCapture = current.body.decision === 'revoke' && featureUses.voiceCall.some(item => item === current.body.purpose)
+        window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), { confirmedChange: true, stopCapture }))
       }
       const refreshed = await load(signal)
       if (live() && refreshed) setMessage(zh ? '你的选择已保存。' : 'Permission settings were updated.')

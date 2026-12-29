@@ -4,6 +4,19 @@ export type ChatChange = 'ready' | 'disconnected' | 'messages' | 'jobs' | 'lette
 type Listener = (change: ChatChange) => void
 export type ChatEvents = { readonly connected: boolean; listen: (fn: Listener) => () => void }
 
+// The server can send delay seconds or an HTTP date. Bound the local timer,
+// ignore malformed input and stagger clients when a busy service reopens.
+export function conversationRetryAt(response: Response, code?: string) {
+  if (response.status !== 429 && response.status !== 503) return 0
+  const now = Date.now()
+  const raw = response.headers?.get('Retry-After')?.trim() ?? ''
+  const delay = /^\d{1,10}$/.test(raw) ? Number(raw) * 1000
+    : /^[A-Z][a-z]{2}, .{20,30} GMT$/.test(raw) ? Date.parse(raw) - now : NaN
+  if (!Number.isFinite(delay) && response.status !== 429 && code !== 'SERVICE_BUSY') return 0
+  const wait = Number.isFinite(delay) ? Math.min(86400000, Math.max(1000, delay)) : 2000
+  return now + wait + Math.floor(Math.random() * 500)
+}
+
 export function conversationEvents(sessionId: string) {
   let connected = false
   const listeners = new Set<Listener>()
@@ -11,7 +24,7 @@ export function conversationEvents(sessionId: string) {
     for (const fn of [...listeners]) fn(event)
   }
   function start(revoked: () => void) {
-    let stopped = false, attempt = 0, timer = 0
+    let stopped = false, attempt = 0, timer = 0, resumeAt = 0
     let current: AbortController | undefined
     const visible = () => document.visibilityState !== 'hidden' && navigator.onLine !== false
     function stopStream() {
@@ -24,6 +37,8 @@ export function conversationEvents(sessionId: string) {
     async function open() {
       if (current || stopped || !visible()) return
       window.clearTimeout(timer)
+      const remaining = resumeAt - Date.now()
+      if (remaining > 0) { timer = window.setTimeout(open, remaining); return }
       const controller = new AbortController()
       current = controller
       const valid = () => !stopped && current === controller && !controller.signal.aborted
@@ -47,6 +62,7 @@ export function conversationEvents(sessionId: string) {
         if (!valid()) return
         if (response.status === 401 || response.status === 403) { deny(); return }
         if (response.status !== 200 || !response.body || !/^text\/event-stream(?:;|$)/i.test(response.headers.get('Content-Type') ?? '')) {
+          resumeAt = conversationRetryAt(response)
           unsupported = [400,404,405,501].includes(response.status) || response.ok
           return
         }
@@ -82,7 +98,8 @@ export function conversationEvents(sessionId: string) {
           stopStream()
           if (!stopped && visible() && !unsupported) {
             const delay = Math.min(60000, 1500 * 2 ** Math.min(attempt++, 6))
-            timer = window.setTimeout(open, delay + Math.floor(Math.random() * 500))
+            resumeAt = Math.max(resumeAt, Date.now() + delay + Math.floor(Math.random() * 500))
+            timer = window.setTimeout(open, Math.max(1, resumeAt - Date.now()))
           }
         }
       }

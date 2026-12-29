@@ -1,3 +1,4 @@
+import { visibleCompanionText } from '../../../backend/runtime/companion-safety.mjs'
 import type { Msg } from '../model'
 
 type Owner = { accountId: string; sessionId: string }
@@ -35,6 +36,7 @@ export function decodeThread(raw: string | undefined, expected: Identity): Local
     for (const item of row.lines) {
       if (!uuid.test(item.id) || seen.has(item.id) || typeof item.text !== 'string' || !item.text ||
           typeof item.self !== 'boolean' || !Number.isSafeInteger(item.at) || !Number.isFinite(new Date(item.at).getTime())) return
+      if (!item.self) item.text = visibleCompanionText(item.text)
       seen.add(item.id)
     }
     return row

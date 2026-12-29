@@ -30,7 +30,25 @@ export function playOrderNote(v: OrderView, copy: (cn: string, en: string) => st
   }
 }
 export type OrderPage = { data: OrderView[]; meta: { nextCursor: string | null } }
-export class OrderServiceError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
+export class OrderServiceError extends Error {
+  constructor(readonly status: number, readonly code: string, readonly retryAt?: number) { super(code) }
+  get checkoutLimited() { return this.status === 429 && this.code === 'CHECKOUT_LIMITED' }
+  static fromResponse(response: Response, code: unknown) {
+    const seconds = response.status === 429 ? response.headers?.get('Retry-After') : null
+    const retryAt = seconds && /^[1-9]\d{0,4}$/.test(seconds) && Number(seconds) <= 86400
+      ? Date.now() + Number(seconds) * 1000 : undefined
+    return new OrderServiceError(response.status, typeof code === 'string' ? code : 'UNAVAILABLE', retryAt)
+  }
+}
+export function checkoutPause(zh: boolean, retryAt?: number) {
+  const seconds = retryAt && Math.ceil((retryAt - Date.now()) / 1000)
+  if (!seconds || seconds < 1) return zh ? '暂时无法新购，请稍后重试。已有订单仍可查询。' : 'Please try purchasing later. Existing orders are still available.'
+  const [unit, divisor] = seconds < 60 ? [zh ? '秒' : 'second', 1] as const
+    : seconds < 3600 ? [zh ? '分钟' : 'minute', 60] as const : [zh ? '小时' : 'hour', 3600] as const
+  const count = Math.ceil(seconds / divisor)
+  const time = `${count} ${unit}${!zh && count !== 1 ? 's' : ''}`
+  return zh ? `请在约 ${time}后再试购买。已有订单仍可查询。` : `Try purchasing again in about ${time}. Existing orders are still available.`
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0
 const text = (v: unknown): v is string => typeof v === 'string' && !!v.trim() && v.length <= 500 && !/\p{C}/u.test(v)
@@ -39,6 +57,7 @@ const price = (v: Price | null | undefined): v is Price => !!v && positive(v.amo
 const invalid = () => new OrderServiceError(502, 'INVALID_RESPONSE')
 export function validateCheckoutLaunch(value: CheckoutLaunch) {
   let url: URL
+  if (typeof value?.url !== 'string' || !/^https?:\/\//i.test(value.url) || /[\\\s\p{C}]/u.test(value.url)) throw invalid()
   try { url = new URL(value?.url) } catch { throw invalid() }
   if (value.type !== 'redirect' || !time(value.expiresAt) || url.username || url.password || value.url.length > 4096
     || url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname) && (import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD !== true)) throw invalid()
@@ -55,10 +74,14 @@ export function validateOrder(v: OrderView): OrderView {
     || v.fulfillmentStatus === 'fulfilled' && v.paymentState !== 'paid'
     || a !== null && (!a || !uuid.test(a.attemptId) || !['preparing','pending','succeeded','failed','closed'].includes(a.status)
       || a.launch !== undefined && (v.paymentState !== 'confirming' || !['preparing','pending'].includes(a.status)))
-    || r !== null && (!r || !uuid.test(r.refundId) || !['reserved','pending','refunded','failed','review'].includes(r.status) || r.failureCode !== null && !text(r.failureCode))
+    || r !== null && (!r || v.paymentState !== 'paid' || v.fulfillmentStatus !== 'fulfilled' || !uuid.test(r.refundId) || !['reserved','pending','refunded','failed','review'].includes(r.status) || r.failureCode !== null && !text(r.failureCode))
     || v.refundStatus !== (r ? r.status === 'reserved' || r.status === 'review' ? 'requested' : r.status : 'none')) throw invalid()
-  if (v.playStatus !== undefined && (v.channel !== 'google-play' || !['ready','confirming','review','partial','refunded','used'].includes(v.playStatus))) throw invalid()
-  if (a?.launch !== undefined) validateCheckoutLaunch(a.launch)
+  if (v.playStatus !== undefined && (v.channel !== 'google-play' || v.fulfillmentStatus !== 'fulfilled'
+    || !['ready','confirming','review','partial','refunded','used'].includes(v.playStatus))) throw invalid()
+  if (a?.launch !== undefined) {
+    if (v.channel === 'google-play' || a.status !== 'pending') throw invalid()
+    validateCheckoutLaunch(a.launch)
+  }
   return v
 }
 
@@ -84,12 +107,12 @@ export function createOrdersClient(context: OrderServiceContext) {
     signal?.addEventListener('abort', cancel, { once: true }); controllers.add(controller)
     try {
       check()
-      const response = await fetch(path, { method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal, headers: { 'X-Xijie-Expected-Session': sessionId } })
+      const response = await fetch(path, { method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal, headers: { 'X-Xijie-Expected-Session': sessionId } })
       check()
       let body
-      try { body = await response.json() } catch { check(); throw invalid() }
+      try { body = await response.json() } catch { check(); if (response.ok) throw invalid() }
       check()
-      if (!response.ok) { if (response.status === 401) context.onUnauthorized(); throw new OrderServiceError(response.status, body?.error?.code ?? 'UNAVAILABLE') }
+      if (!response.ok) { if (response.status === 401) context.onUnauthorized(); throw OrderServiceError.fromResponse(response, body?.error?.code) }
       if (body?.data === undefined) throw invalid()
       return body
     } catch (error) {

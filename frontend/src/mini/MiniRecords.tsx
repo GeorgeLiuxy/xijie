@@ -80,7 +80,7 @@ function AccountEntry() {
       document.removeEventListener('visibilitychange', visibility); window.removeEventListener('focus', resume)
     }
   }, [recheck])
-  const checking = view.kind === 'checking' || checkingReturn
+  const checking = view.kind === 'checking' || checkingReturn || identity.historyCheck === 'checking'
   const embedded: EmbeddedAuthControls = {
     phoneOnly: true, state: 'ready', providers: { apple: false, google: false, wechat: false },
     startProvider: async () => { throw Error('Phone login required') },
@@ -92,15 +92,15 @@ function AccountEntry() {
     {checking && <p role="status" className="px-5 py-12">{zh ? '正在确认西界账号…' : 'Checking your Elynear account…'}</p>}
     <div hidden={checking}>
       {view.kind === 'signed-out' && <div className="relative h-[100dvh] min-h-[320px]">
-        <AuthFlow intro={false} embedded={embedded} method={method} onMethodChange={setMethod}
+        <AuthFlow key={identity.loginRevision} intro={false} embedded={embedded} method={method} onMethodChange={setMethod}
           message={zh ? '登录西界账号，查看或写下你的私人文字记录。' : 'Sign in to your Elynear account to read and write private records.'} />
       </div>}
-      {view.kind === 'unavailable' && <div className="px-5 py-12">
+      {(view.kind === 'unavailable' || identity.historyCheck === 'retry') && <div className="px-5 py-12">
         <h1 className="font-serif text-3xl">{zh ? '我的记录' : 'My records'}</h1>
         <p role="alert" className="mt-4">{zh ? '暂时无法连接西界账号服务，请稍后重试。' : 'The account service is unavailable. Please try again.'}</p>
         <button type="button" className={action} onClick={() => { void recheck() }}>{zh ? '重新连接' : 'Reconnect'}</button>
       </div>}
-      {view.kind === 'signed-in' && scope && <RecordBook key={scope} view={view} revision={revision} onUnauthorized={recheck}
+      {view.kind === 'signed-in' && !identity.historyCheck && scope && <RecordBook key={scope} view={view} revision={revision} onUnauthorized={recheck}
         savedText={savedDraft?.scope === scope ? savedDraft.text : undefined} keepDraft={keepDraft}
         draft={draft?.scope === scope ? draft.text : ''} setDraft={text => setDraft({ scope, text })}
         onLogout={() => identity.perform('logout')} />}

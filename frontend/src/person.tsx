@@ -1,3 +1,5 @@
+import { SafetySupport } from './SafetySupport'
+import { needsCurrentSelfHarmSupport } from '../../backend/runtime/companion-safety.mjs'
 import { useDirectVoice, serviceVoiceMessagesEnabled } from './useDirectVoice'
 import { useServiceChatVoices } from './serviceChatVoices'
 import { offlineModels, localChat, splitModels, stopReading, readOffline, referenceKey } from './mobile/offlineModels'
@@ -145,7 +147,9 @@ function MessageRow({ id, serverId, highlighted, children }: { id: number; serve
 }
 
 const retryLabel = (zh: boolean) => zh ? '重试' : 'Retry'
-const retryNotice = (zh: boolean) => zh ? '还没确认是否发出。重试会沿用这条消息。' : 'Send not confirmed. Retry uses the same message.'
+const retryNotice = (zh: boolean, waiting = false) => waiting
+  ? zh ? '服务暂时繁忙，原文已保留。稍后会自动核对是否发出。' : 'The service is busy. Your text is kept. We’ll check whether it was sent shortly.'
+  : zh ? '还没确认是否发出。重试会沿用这条消息。' : 'Send not confirmed. Retry uses the same message.'
 
 function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftOwner, focusMessageId, memoryContext, onDismissMemoryContext, readAloud, onUpdate, onPersist, onLetter, onGather, onGift, onReceivedGift, onProfile, onEcho, startCall, captureOperationId, captureRequestId, onCaptureConsumed, enter, overlayRoot, serviceAccount = false, serviceConversation, memoryService }: {
   returnKey?: object
@@ -271,7 +275,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const [toast, setToast] = useState<string | null>(null)
   const [worldPrompt, setWorldPrompt] = useState<string>()
   const [composerFeedback, setComposerStatus] = useState<string | null>(null)
-  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : branchPaused
+  const composerStatus = remote.retryText ? retryNotice(isZh(lang), remote.retryWaiting) : branchPaused
     ? isZh(lang) ? '这条故事线暂时不能发送。可以回看对话，继续写草稿。' : 'Sending is paused on this storyline. You can read it and keep writing a draft.'
     : composerFeedback
   useEffect(()=>{if(callHistory.error)setToast(callHistory.error)},[callHistory.error])
@@ -392,17 +396,20 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     const at = Date.now() + delay
     return { id: nid(), at, time: fmtTime(lang, new Date(at)), text, canRemember }
   }
+  const [localSupport, setLocalSupport] = useState(false)
   const send = (text: string) => {
     const tx = text.trim(); if (!tx) return
     if (draftOnly) return
+    const needsSupport = needsCurrentSelfHarmSupport(tx)
+    if (!serviceConversation && needsSupport) { setLocalSupport(true); return }
     if (serviceConversation) {
-      if (remote.sending) return
+      if (remote.sending || !!remote.retryWaiting) return
       setComposerStatus(null)
       const inputMode = remote.pendingInputMode ?? (dictatedDraft ? 'transcribed' : 'typed')
       const submittedFromDraft = tx === draft.trim()
       const submittedRevision = draftRevision.current
       setPanel(false)
-      if (remote.pendingText === undefined) {
+      if (!needsSupport && remote.pendingText === undefined) {
         const recall = encounterChat.ask(tx)
         if (recall !== 'pass') {
           if (recall === 'accepted') {
@@ -839,7 +846,7 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             <Gift className="h-[22px] w-[22px]" weight="duotone" aria-hidden />
           </button>
           </div>
-          {showSend && <button onClick={() => send(displayedDraft)} disabled={!!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform pop-in">{remote.retryText ? <span className="px-2 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>}
+          {showSend && <button onClick={() => send(displayedDraft)} disabled={!!serviceConversation && (remote.sending || !!remote.retryWaiting)} aria-busy={!!serviceConversation && (remote.sending || !!remote.retryWaiting)} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform pop-in">{remote.retryText ? <span className="px-2 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>}
           <button onClick={() => { if (holdSession.current) cancelHold(); setPanel(v => !v); haptic(6) }} aria-label={t('talk.more')} aria-expanded={panel} aria-controls={panel ? 'chat-actions' : undefined} className="chat-more h-11 w-11 shrink-0 flex items-center justify-center rounded-full text-ink-soft active:scale-90"><I.Plus className="h-6 w-6" /></button>
         </div>}
         {directVoice.notice}
@@ -906,14 +913,10 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
             }
           }} />
       </Sheet>}
-      {remote.safetySupport && <Sheet title={isZh(lang) ? '先照顾好你自己' : 'Put your safety first'} onClose={remote.dismissSafetySupport}
-        footer={<button type="button" onClick={remote.dismissSafetySupport} className="min-h-12 w-full rounded-full btn-dark px-4 text-[15px]">
-          {isZh(lang) ? '返回聊天' : 'Return to chat'}
-        </button>}>
-        <p className="text-[15px] leading-relaxed text-ink">{isZh(lang)
-          ? '如果你可能马上伤害自己，请立即联系当地紧急服务，或请身边信任的人过来陪你。你不必独自面对。'
-          : 'If you might hurt yourself soon, contact your local emergency services now or ask someone you trust to come and stay with you. You do not have to face this alone.'}</p>
-      </Sheet>}
+      {(remote.safetySupport || localSupport) && <SafetySupport lang={lang} chat onClose={() => {
+        setLocalSupport(false)
+        remote.dismissSafetySupport()
+      }} />}
       {callOverlay && (overlayTarget ? createPortal(callOverlay, overlayTarget) : callOverlay)}
       {memoryContextOverlay && (overlayTarget ? createPortal(memoryContextOverlay, overlayTarget) : memoryContextOverlay)}
       {savedMemoryOverlay && (overlayTarget ? createPortal(savedMemoryOverlay, overlayTarget) : savedMemoryOverlay)}
@@ -1028,6 +1031,8 @@ export function LetterCard({ l, person, onReadSource }: { l: Letter; person: Per
   }
   const servicePending = l.serverId && l.wantReply && !l.reply ? l.replyState === 'failed'
     ? (zh ? '回信暂未完成 · AI 撰写' : 'The reply could not be completed · Written by AI')
+    : l.replyFailure?.code === 'SELF_HARM_SUPPORT_REQUIRED'
+      ? (zh ? '原信已保存，这次不会生成 AI 回信。' : 'Your letter is saved. There will be no AI reply this time.')
     : l.replyFailure?.code === 'CONTENT_RESTRICTED'
       ? (zh ? '这封 AI 回信已隐藏，原信仍在。' : 'This AI reply is hidden. Your original letter is still here.')
     : l.replyState === 'blocked' || l.replyState === 'canceled'
@@ -1151,6 +1156,13 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
     setDraft(next)
   }
   const [stage, setStage] = useState<'write' | 'fold' | 'fly' | 'done'>('write')
+  const [letterSupport, setLetterSupport] = useState(false)
+  const supportOpen = useRef(false)
+  const closeAfterSupport = useRef(false)
+  const finishLetter = () => {
+    if (supportOpen.current) closeAfterSupport.current = true
+    else onClose()
+  }
   const uncertain = !!service?.pending() && !busy && stage === 'write'
   const [notice, setNotice] = useState<string | null>(null)
   useEffect(() => {
@@ -1165,7 +1177,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
       if (saved.clientLetterId !== resumed.key || currentDraft.current.version !== initialVersion.current) { release(); return }
       sealing.current = true
       setStage('done')
-      after(1400, onClose)
+      after(1400, finishLetter)
     }, error => {
       if (!present || !active.current) return
       release()
@@ -1197,6 +1209,11 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
     if (sealing.current || submitting.current || (repliesPaused && !permissionNeeded && wantReply)) return
     const sentDraft = currentDraft.current
     const tx = sentDraft.value.text.trim(); if (!tx) return
+    if (sentDraft.value.wantReply && needsCurrentSelfHarmSupport(tx)) {
+      supportOpen.current = true
+      setLetterSupport(true)
+      if (!service) return
+    }
     if (serviceAccount && !service) { setNotice(isZh(lang) ? '信件暂时无法寄出，内容已保留，请稍后重试。' : 'Your letter could not be sent right now. Its text is kept; please try again later.'); after(2400, () => setNotice(null)); return }
     let letter: Letter
     if (service) {
@@ -1231,11 +1248,11 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
       if (!service) { onSent(letter); if (letterDrafts.get(draftKey)?.version === sentDraft.version) letterDrafts.delete(draftKey) }
     }
     haptic([8, 40, 12])
-    if (fxPrefs.calm) { deliver(); setStage('done'); after(1400, onClose); return }
+    if (fxPrefs.calm) { deliver(); setStage('done'); after(1400, finishLetter); return }
     setStage('fold')
     after(650, () => setStage('fly'))
     after(1500, () => { setStage('done'); deliver(); chime('tick') })
-    after(2900, onClose)
+    after(2900, finishLetter)
   }
   return (
     <div ref={nativeBackRoot} role="dialog" aria-modal="true" aria-label={t('letter.to', { name: person.name })} className="absolute inset-0 z-[90] overflow-hidden" style={{ background: 'var(--wb)' }}>
@@ -1310,6 +1327,11 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
           </button>
         </div>
       </div>
+      {letterSupport && <SafetySupport lang={lang} onClose={() => {
+        supportOpen.current = false
+        setLetterSupport(false)
+        if (closeAfterSupport.current) onClose()
+      }} />}
       {stage === 'done' && <Toast text={t('letter.kept')} />}
       {notice && <Toast text={notice} />}
     </div>
@@ -1344,6 +1366,10 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
     else onClose()
   }
   const lastVoiceFeedback=useRef('')
+  const voiceAlert=useRef<HTMLParagraphElement>(null)
+  useEffect(()=>{
+    if(voice.error&&st==='primer')voiceAlert.current?.scrollIntoView({block:'center',behavior:'instant'})
+  },[voice.error,st])
   useEffect(()=>{if(voice.error&&voice.error!==lastVoiceFeedback.current)onServiceFeedback?.(voice.error);lastVoiceFeedback.current=voice.error},[voice.error,onServiceFeedback])
   useEffect(()=>{if(realVoice&&voice.call&&['ended','failed','expired'].includes(voice.call.state))onClose()},[realVoice,voice.call?.state,onClose])
   const nativeBackRoot = useRef<HTMLDivElement>(null)
@@ -1406,7 +1432,7 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
             <p className="call-secondary mt-2 text-[13.5px]">{preview?(zh?'仅预览资料照片，不使用麦克风或摄像头。':'Profile photo preview only. Microphone and camera are not used.'):realVoice?(zh?'连接后，OpenAI 会处理麦克风声音和必要的人物资料，用标准 AI 合成声音回应。不会开启摄像头。':'When connected, OpenAI processes your microphone audio and necessary character details to respond in a standard AI voice. Your camera stays off.'):t('call.primer.note')}</p>
             <button onClick={start} disabled={realVoice&&voice.busy} className="call-primary mt-5 min-h-14 px-9 py-2 rounded-full btn-light text-[16.5px] font-semibold tracking-[0.12em] active:scale-[0.98] transition-transform">{preview?(zh?'开始预览':'Start preview'):realVoice&&voice.busy?(zh?'正在准备…':'Preparing…'):t('call.connect')}</button>
             {realVoice&&voiceService&&<details open={reviewPermission} className="mt-3 text-left text-[12px]"><summary>{zh?'查看语音处理授权':'Voice processing permission'}</summary><VoiceCallsPermission sessionId={voiceService.sessionId} onUnauthorized={voiceService.onUnauthorized}/></details>}
-            {realVoice&&voice.error&&<p role="alert" className="call-secondary mt-3 text-[13px]">{voice.error}</p>}
+            {realVoice&&voice.error&&<p ref={voiceAlert} role="alert" className="call-secondary mt-3 text-[13px]">{voice.error}</p>}
           </div>
         ) : (
           <div className="mt-4 w-full text-center">
@@ -1542,7 +1568,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
   const [composerFeedback, setComposerStatus] = useState<string | null>(null)
   const gatherPaused = !!serviceConversation && remote.canSend === false &&
     (remote.pendingText === undefined || !!remote.editRejectedText)
-  const composerStatus = remote.retryText ? retryNotice(isZh(lang)) : gatherPaused
+  const composerStatus = remote.retryText ? retryNotice(isZh(lang), remote.retryWaiting) : gatherPaused
     ? people.length < 2
       ? isZh(lang) ? '围坐至少需要两位人物，暂时不能发送。可以回看对话，继续写草稿。' : 'A gathering needs at least two people. You can still read and write a draft.'
       : isZh(lang) ? '围坐暂时不能发送。可以回看对话，继续写草稿。' : 'Sending is paused. You can read the gathering and keep writing a draft.'
@@ -1579,10 +1605,12 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
     return true
   }, selected !== null, 10, nativeBackRoot)
   useEffect(() => () => timers.current.forEach(clearTimeout), [])
+  const [localSupport, setLocalSupport] = useState(false)
   const send = () => {
     const tx = displayedDraft.trim(); if (!tx || gatherPaused) return
+    if (!serviceConversation && needsCurrentSelfHarmSupport(tx)) { setLocalSupport(true); return }
     if (serviceConversation) {
-      if (remote.sending) return
+      if (remote.sending || !!remote.retryWaiting) return
       setComposerStatus(null)
       const revision = draftRevision.current
       const submit = async () => {
@@ -1647,9 +1675,13 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
         {composerStatus && <p id="gather-composer-status" role="status" className="px-2 pb-2 text-[12px] leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{composerStatus}</p>}
         <div className="flex items-end gap-2">
           <textarea value={displayedDraft} readOnly={!!serviceConversation && (remote.sending || remote.pendingText !== undefined && !remote.editRejectedText)} onChange={(e) => { remote.editRejectedText?.(); setComposerStatus(null); setDraft(e.target.value) }} rows={1} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229 && !window.matchMedia?.('(pointer: coarse)').matches) { e.preventDefault(); send() } }} aria-label={t('talk.ph')} aria-describedby={composerStatus ? 'gather-composer-status' : undefined} placeholder={t('talk.ph')} className="min-w-0 flex-1 min-h-11 max-h-28 resize-none rounded-[22px] bg-paper ring-1 ring-line px-4 py-2.5 text-[16px] leading-6 text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
-          <button onClick={send} disabled={gatherPaused || !displayedDraft.trim() || !!serviceConversation && remote.sending} aria-busy={!!serviceConversation && remote.sending} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform">{remote.retryText ? <span className="px-3 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>
+          <button onClick={send} disabled={gatherPaused || !displayedDraft.trim() || !!serviceConversation && (remote.sending || !!remote.retryWaiting)} aria-busy={!!serviceConversation && (remote.sending || !!remote.retryWaiting)} aria-label={remote.retryText ? retryLabel(isZh(lang)) : t('talk.send')} className="chat-send h-11 min-w-11 shrink-0 flex items-center justify-center rounded-full btn-dark active:scale-90 transition-transform">{remote.retryText ? <span className="px-3 text-[14px]">{retryLabel(isZh(lang))}</span> : <I.Send className="h-5 w-5" />}</button>
         </div>
       </div>
+      {(remote.safetySupport || localSupport) && <SafetySupport lang={lang} chat onClose={() => {
+        setLocalSupport(false)
+        remote.dismissSafetySupport()
+      }} />}
     </div>
   )
 }

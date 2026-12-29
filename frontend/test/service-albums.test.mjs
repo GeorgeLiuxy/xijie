@@ -15,6 +15,38 @@ async function harness(fetch,storage=new Map(),free=false){
 }
 const contribution=()=>({id:randomUUID(),text:'投稿人主动写下的正文',status:'pending',version:1,seat:null,reward:null})
 const album=()=>({id:randomUUID(),personId:randomUUID(),title:'公开标题',message:'公开附言',url:'http://localhost/gifts/'+'b'.repeat(43),status:'active',version:1,createdAt:new Date().toISOString(),current:1,target:6,contributions:[]})
+
+test('an accepted album claim only checks pending and fulfilled receipts, including after a lost response',async()=>{
+ const id='x'.repeat(43),actor={accountId:randomUUID(),id:randomUUID()},viewerScope={kind:'account',id:'f'.repeat(64)}
+ const own={...contribution(),status:'approved',seat:1},issued={status:'fulfilled',receiptId:randomUUID(),grantedAt:new Date().toISOString()}
+ const calls=[],h=await harness(async(path,init)=>{
+  if(path==='/v1/sessions/current')return response(actor)
+  if(path.endsWith('/reward')){
+   calls.push([init.headers.get('Idempotency-Key'),init.headers.get('X-Xijie-Expected-Session')])
+   if(calls.length===1)return new Response('private-limit',{status:429,headers:{'Retry-After':'5'}})
+   own.reward={status:'pending'}
+   throw new TypeError('response lost')
+  }
+  return response({...album(),viewerScope,contribution:own})
+ })
+ const viewer=(await h.api.readAlbum(id)).album.viewerScope
+ const claim=()=>h.api.claimAlbum(id,undefined,viewer,own.id)
+ await assert.rejects(claim(),{code:'RATE_LIMITED',retryAfter:5})
+ assert.equal(h.storage.size,1)
+ await assert.rejects(claim(),/response lost/)
+ assert.deepEqual(calls[0],calls[1])
+ assert.equal((await claim()).status,'pending')
+ assert.equal(h.storage.size,0)
+ for(const reward of [{status:'fulfilled'},{...issued,receiptId:'invalid'},{...issued,grantedAt:'invalid'},{status:'unknown'}]){
+  own.reward=reward
+  await assert.rejects(claim(),{code:'INVALID_RESPONSE'})
+ }
+ own.reward=issued
+ assert.equal((await claim()).receiptId,issued.receiptId)
+ actor.accountId=randomUUID()
+ await assert.rejects(claim(),{code:'ALBUM_VIEWER_CHANGED'})
+ assert.equal(calls.length,2)
+})
 test('free Play prevents new shared wishes and contributions before networking and preserves earlier wishes',async()=>{
  const calls=[],v=album(),ctx={accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized:assert.fail}
  const h=await harness(async path=>{calls.push(path);return response(v)},new Map(),true)

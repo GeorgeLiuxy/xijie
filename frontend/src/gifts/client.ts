@@ -30,7 +30,7 @@ export type InviteStatus = {
   inviteId: string | null
   publicName: string
   rewards: string[]
-  friends: { joinedAt: number; memoryAt: number | null }[]
+  friends: { joinedAt: number; memoryAt: number | null; rewardedAt?: number | null }[]
 }
 const inviteRequest = <T>(path: string, body?: object) => request<T>('/api/invites/' + path, body)
 let visitorSession: Promise<unknown> | undefined

@@ -8,8 +8,8 @@ const statuses = ['created', 'verifying', 'pending', 'credited', 'consumed', 'ca
 type Status = typeof statuses[number]
 type Ref = { intentId?: string; purchaseId?: string }
 type Progress = Ref & { status: Status; reviewResolved?: boolean; orderId?: string; productId?: string; obfuscatedAccountId?: string; currency?: string; amount?: number }
-type Phase = Exclude<Status, 'created'> | 'idle' | 'clear' | 'opening' | 'retry' | 'unavailable' | 'changed' | 'mismatch'
-export type PlayState = { phase: Phase; orderId?: string; purchaseId?: string; busy: boolean }
+type Phase = Exclude<Status, 'created'> | 'idle' | 'clear' | 'opening' | 'retry' | 'unavailable' | 'limited' | 'changed' | 'mismatch'
+export type PlayState = { phase: Phase; orderId?: string; purchaseId?: string; busy: boolean; retryAt?: number }
 const product = { productId: 'postage_40' }
 const invalid = () => new OrderServiceError(502, 'INVALID_RESPONSE')
 const validId = (v: unknown): v is string => typeof v === 'string' && uuid.test(v)
@@ -22,6 +22,8 @@ function readProgress(raw: unknown, request: Ref): Progress {
     || item.reviewResolved !== undefined && (typeof item.reviewResolved !== 'boolean'
       || item.reviewResolved && (item.status !== 'review' || !validId(item.purchaseId)))
     || request.intentId && item.intentId !== request.intentId || request.purchaseId && item.purchaseId !== request.purchaseId
+    || item.status === 'created' && (item.orderId != null || item.purchaseId != null)
+    || item.status !== 'created' && !validId(item.purchaseId)
     || ['credited', 'consumed'].includes(item.status) && !validId(item.orderId)) throw invalid()
   return item
 }
@@ -56,14 +58,19 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
   let epoch = 0, active = false, locked = false, queued = false
   let ref: Ref = {}, intentKey: string | undefined
   let lastCredit = '', verifiedPurchase: string | undefined
+  let purchaseRetryAt = 0
   const listeners = new Set<() => void>()
   const requests = new Set<AbortController>()
-  function emit(phase: Phase, orderId?: string) {
+  function emit(phase: Phase, orderId?: string, retryAt?: number) {
+    if (purchaseRetryAt > Date.now() && ['idle','clear','limited','consumed','cancelled','refunded'].includes(phase)) {
+      if (phase === 'idle' || phase === 'clear') phase = 'limited'
+      retryAt = purchaseRetryAt
+    }
     // Only an account-scoped response from this session can supply the
     // support reference. Persisted progress is only a lookup hint.
     const show = !orderId && verifiedPurchase && verifiedPurchase === ref.purchaseId &&
       ['pending','review','verifying','retry'].includes(phase)
-    state = { phase, busy: locked, ...(orderId ? { orderId } : {}), ...(show ? { purchaseId: verifiedPurchase } : {}) }
+    state = { phase, busy: locked, ...(orderId ? { orderId } : {}), ...(show ? { purchaseId: verifiedPurchase } : {}), ...(retryAt ? { retryAt } : {}) }
     listeners.forEach(listener => listener())
   }
   // Only public progress identifiers are retained. Neither tokens nor account
@@ -98,7 +105,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
     if (!active) return
     if (erased()) return erase()
     if (locked) { if (!price) queued = true; return }
-    if (price && (!price.priceMicros || !/^[1-9]\d{0,15}$/.test(price.priceMicros)
+    if (price && (purchaseRetryAt > Date.now() || !price.priceMicros || !/^[1-9]\d{0,15}$/.test(price.priceMicros)
       || price.currency !== 'SGD' || price.units !== 40 || ['review','pending','credited','verifying','mismatch','retry'].includes(state.phase))) return
     const owner = epoch
     const check = () => {
@@ -116,17 +123,17 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       requests.add(controller)
       try {
         const response = await fetch('/v1/play/' + path, {
-          method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+          method: body ? 'POST' : 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal,
           headers: { 'X-Xijie-Expected-Session': context.sessionId,
             ...(body ? { 'Content-Type': 'application/json', 'Idempotency-Key': id! } : {}) },
           ...(body ? { body: JSON.stringify(body) } : {}),
         })
         check()
-        const result = await response.json()
+        const result = await response.json().catch(() => null)
         check()
         if (!response.ok) {
           if (response.status === 401) context.onUnauthorized()
-          throw new OrderServiceError(response.status, result?.error?.code ?? 'UNAVAILABLE')
+          throw OrderServiceError.fromResponse(response, result?.error?.code)
         }
         return result?.data
       } finally { stop(); requests.delete(controller) }
@@ -197,13 +204,26 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       }
       if (!price || launchSignal?.aborted) {
         if (price) emit('idle')
-        else if (!ref.purchaseId && !ref.intentId && ['retry', 'mismatch', 'unavailable', 'changed', 'idle', 'clear'].includes(state.phase)) {
+        else if (!ref.purchaseId && !ref.intentId && ['retry', 'mismatch', 'unavailable', 'limited', 'changed', 'idle', 'clear'].includes(state.phase)) {
           emit(explicit ? 'clear' : 'idle')
         }
         return
       }
       intentKey ??= crypto.randomUUID()
-      const intent = readProgress(await request('intents', { skuId: 'postage-40', version: 1 }, intentKey), {})
+      let intent: Progress
+      try {
+        intent = readProgress(await request('intents', { skuId: 'postage-40', version: 1 }, intentKey), {})
+      } catch (error) {
+        check()
+        // This particular request can be declined before opening Play. A
+        // receipt submission failure must keep its recovery reference instead.
+        if (error instanceof OrderServiceError && error.checkoutLimited) {
+          purchaseRetryAt = error.retryAt ?? 0
+          emit('limited')
+          return
+        }
+        throw error
+      }
       check()
       if (!intent.intentId || intent.productId !== product.productId || typeof intent.obfuscatedAccountId !== 'string'
         || !binding.test(intent.obfuscatedAccountId)) throw invalid()
@@ -255,12 +275,12 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       else if (code === 'PLAY_OWNED') { emit('retry'); queued = true }
       else if (code === 'PLAY_LAUNCH_UNAVAILABLE') { remember({}); emit('unavailable') }
       else if (!found && !launchRequested && (preparing || (code === 'PLAY_UNAVAILABLE' && !ref.intentId && !ref.purchaseId))) emit('unavailable')
-      else if (!found && !ref.purchaseId && (code === 'PURCHASE_UNAVAILABLE' || code === 'GOOGLE_PLAY_UNAVAILABLE')) emit('unavailable')
-      else emit('retry', state.orderId)
+      else if (!found && !launchRequested && !ref.purchaseId && !ref.intentId && (code === 'PURCHASE_UNAVAILABLE' || code === 'GOOGLE_PLAY_UNAVAILABLE')) emit('unavailable')
+      else emit('retry', state.orderId, error instanceof OrderServiceError ? error.retryAt : undefined)
     } finally {
       if (active && epoch === owner) {
         locked = false
-        emit(state.phase, state.orderId)
+        emit(state.phase, state.orderId, state.retryAt)
         if (queued) { queued = false; void execute() }
       }
     }

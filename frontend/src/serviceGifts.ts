@@ -525,7 +525,11 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         // Authorization and session checks can fail after the transaction committed. Only
         // errors guaranteed to precede acceptance release the original retry identity.
         if (live() && !accepted && error instanceof GiftServiceError && error.status >= 400 && error.status < 500
-          && ['VALIDATION_FAILED','INSUFFICIENT_ASSET','CATALOG_VERSION_CHANGED','GIFT_UNAVAILABLE','VOUCHER_NOT_APPLICABLE'].includes(error.code)) { remember(personId); void refresh() }
+          && (error.status === 422 && error.code === 'SELF_HARM_SUPPORT_REQUIRED'
+            || ['VALIDATION_FAILED','INSUFFICIENT_ASSET','CATALOG_VERSION_CHANGED','GIFT_UNAVAILABLE','VOUCHER_NOT_APPLICABLE'].includes(error.code))) {
+          remember(personId)
+          if (error.code !== 'SELF_HARM_SUPPORT_REQUIRED') void refresh()
+        }
         throw error
       } finally { scope.sending.delete(personId) }
     }

@@ -43,9 +43,9 @@ function harness(visibilityState = 'visible') {
       let writer
       const request = {
         url, options, signal,
-        reply(status = 200, mime = 'text/event-stream; charset=utf-8') {
+        reply(status = 200, mime = 'text/event-stream; charset=utf-8', headers = {}) {
           const body = new ReadableStream({start(c) {writer=c}})
-          resolve(new Response(body,{status,headers:{'Content-Type':mime}}))
+          resolve(new Response(body,{status,headers:{'Content-Type':mime,...headers}}))
         },
         send(value) { writer.enqueue(typeof value==='string' ? new TextEncoder().encode(value) : value) },
         end() { writer.close() },
@@ -61,7 +61,7 @@ function harness(visibilityState = 'visible') {
   const exports = {}, sessionId = randomUUID()
   const math = Object.create(Math)
   math.random = () => 0
-  script.runInNewContext({exports,fetch,window,document,navigator,AbortController,TextDecoder,Math:math})
+  script.runInNewContext({exports,fetch,window,document,navigator,AbortController,TextDecoder,Math:math,Date:class extends Date { static now(){return now} }})
   const stream = exports.conversationEvents(sessionId)
   const unsubscribe = stream.listen(value => events.push(value))
   const stop = stream.start(() => { denied++ })
@@ -240,4 +240,23 @@ test('unknown, premature, malformed, and oversized frames cannot keep polling di
   assert.equal(app.stream.connected,false)
   assert.deepEqual(app.events,[])
   app.stop()
+})
+
+test('a busy stream honors retry seconds and dates despite waking, hiding and reconnecting', async () => {
+  for (const [status, header, delay] of [[503,'20',20000],[429,new Date(30000).toUTCString(),30000],[429,'invalid',2000]]) {
+    const app=harness()
+    app.requests[0].reply(status,'application/json',{'Retry-After':header})
+    await settle()
+    app.visible('hidden')
+    app.visible('visible')
+    app.window.dispatchEvent(new Event('online'))
+    app.window.dispatchEvent(new Event('pageshow'))
+    await app.tick(delay-1)
+    assert.equal(app.requests.length,1)
+    await app.tick(1)
+    assert.equal(app.requests.length,2)
+    app.stop()
+    await app.tick(90000)
+    assert.equal(app.requests.length,2)
+  }
 })

@@ -49,7 +49,7 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
   connectTimer.current=undefined
   microphone.current?.getTracks().forEach(track=>{track.onended=null;track.stop()});microphone.current=null
   if(processor.current){processor.current.port.onmessage=null;processor.current.disconnect();processor.current=null}
-  clearPlayback();if(audio.current)void audio.current.close().catch(()=>{});audio.current=null;gain.current=null
+  clearPlayback();captionId.current='';if(audio.current)void audio.current.close().catch(()=>{});audio.current=null;gain.current=null
   const ws=socket.current;socket.current=null
   if(ws){ws.onmessage=ws.onerror=ws.onclose=null;ws.close(1000)}
  }
@@ -73,6 +73,12 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
   if(problem instanceof DOMException&&problem.name==='NotAllowedError')return zh?'没有开启麦克风。请在设备设置中允许西界使用麦克风，再试一次。':'Microphone access is off. Allow Elynear to use it in your device settings, then retry.'
   if(problem instanceof DOMException&&['NotFoundError','NotReadableError'].includes(problem.name))return zh?'暂时无法使用麦克风，可以先发文字消息。':'The microphone is unavailable. You can send a text message instead.'
   if(problem instanceof VoiceRequestError){
+   if(problem.code==='SELF_HARM_SUPPORT_REQUIRED')return zh
+    ?'如果你已受伤或可能马上伤害自己，请立即联系当地急救服务。尽量远离可能伤害自己的物品，请信任的人现在来陪你。'
+    :'If you’re injured or might hurt yourself soon, contact your local emergency services now. Move away from anything you could use to hurt yourself if you can, and ask someone you trust to stay with you now.'
+   if(problem.code==='VOICE_RESPONSE_UNAVAILABLE')return zh
+    ?'这次语音回复已停止，麦克风已关闭。你仍可以发文字消息。'
+    :'The voice reply has stopped and your microphone is off. You can still send a text message.'
    if(['VOICE_CALL_PERMISSION_REQUIRED','STORAGE_PERMISSION_REQUIRED','AI_PERMISSION_REQUIRED'].includes(problem.code))return zh?'这次通话暂时无法开始。请到「我」里的「隐私与 AI 说明」查看同意状态；如果已同意，请稍后再试。':'The call cannot start. Review your agreement in Me → Privacy & AI. If you already agreed, try again later.'
    if(['VOICE_CALLS_DISABLED','MODEL_NOT_CONFIGURED','MODEL_EXECUTION_UNAVAILABLE'].includes(problem.code))return zh?'AI 语音通话暂时不可用，可以先发文字消息。':'AI voice calls are unavailable right now. You can send a text message instead.'
    if(problem.code==='MODEL_BUDGET_EXCEEDED')return zh?'暂时无法开始更多通话，请稍后再试。':'No more calls can start right now. Please try again later.'
@@ -121,6 +127,10 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
    setError(zh?'已停止通话并关闭麦克风。准备好后可以重新连接。':'The call and microphone have stopped. Reconnect when ready.')
   }
   const hidden=()=>{if(document.visibilityState==='hidden')suspend()}
+  const restricted = (event: Event & { stopCapture?: boolean }) => {
+   if (event.stopCapture === true) suspend()
+  }
+  window.addEventListener('xijie:consents-changed', restricted)
   const erased=(event:Event)=>{if(service&&(event as CustomEvent<{accountId?:string}>).detail?.accountId===service.accountId){suspend();remember(service);controller.abort()}}
   window.addEventListener('xijie:private-drafts-erased',erased)
   window.addEventListener('offline',suspend)
@@ -128,6 +138,7 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
   document.addEventListener('visibilitychange',hidden)
   return()=>{
    controller.abort();window.clearInterval(timer)
+   window.removeEventListener('xijie:consents-changed', restricted)
    window.removeEventListener('xijie:private-drafts-erased',erased)
    window.removeEventListener('offline',suspend)
    window.removeEventListener('pagehide',suspend)
@@ -195,7 +206,7 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
     if(!eventData||typeof eventData!=='object')return
     if(eventData.type==='caption'&&typeof eventData.delta==='string'){if(captionId.current!==eventData.responseId){captionId.current=eventData.responseId;setCaption('')}setCaption(prior=>(prior+eventData.delta).slice(-6000));return}
     if(eventData.type==='listening'||eventData.type==='thinking'){setPhase(eventData.type);if(eventData.type==='listening')clearPlayback();return}
-    if(eventData.type==='interrupted'){clearPlayback();setPhase('listening');return}
+    if(eventData.type==='interrupted'){clearPlayback();setCaption('');setPhase('listening');return}
     if(eventData.type==='error')fail(typeof eventData.code==='string'?new VoiceRequestError(503,eventData.code):null)
    }
    ws.onerror=ws.onclose=()=>fail(null)

@@ -6,7 +6,8 @@ import {test} from 'node:test'
 import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
 const compile=async name=>ts.transpileModule(await readFile(new URL('../src/'+name,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
-const safetyCode=await compile('../../backend/services/conversations/src/conversation-safety.ts')
+const safetyCode=await readFile(new URL('../../backend/runtime/companion-safety.mjs',import.meta.url),'utf8')
+const eventsCode=await compile('conversationEvents.ts')
 const [giftCode,chatCode,textCode,mediaCode,photoCode,captureCode]=await Promise.all([compile('serviceGifts.ts'),compile('serviceConversations.ts'),compile('gifts/messageText.ts'),compile('serviceMedia.ts'),compile('serviceChatPhotos.ts'),compile('mobile/chatCapture.ts')])
 const response=data=>new Response(JSON.stringify({data,meta:{nextCursor:null,afterCursor:null}}))
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r))}
@@ -316,6 +317,7 @@ async function harness(fetcher,storage=new Map(),nativeBridge,network={onLine:tr
  const gifts=new vm.SourceTextModule(giftCode,{context});await gifts.link(n=>imports[n]);await gifts.evaluate();imports['./serviceGifts']=gifts
  const text=new vm.SourceTextModule(textCode,{context});await text.link(n=>imports[n]);await text.evaluate();imports['./gifts/messageText']=text
  const safety=new vm.SourceTextModule(safetyCode,{context})
+ const events=new vm.SourceTextModule(eventsCode,{context});await events.link(n=>imports[n]);await events.evaluate();imports['./conversationEvents']=events
  await safety.link(n=>imports[n]);await safety.evaluate();imports['../../backend/services/conversations/src/conversation-safety']=safety
  const chat=new vm.SourceTextModule(chatCode,{context});await chat.link(n=>imports[n]);await chat.evaluate()
  const personSource=await readFile(new URL('../src/person.tsx',import.meta.url),'utf8'),personAst=ts.createSourceFile('person.tsx',personSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),talk=personAst.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='TalkTab')
@@ -1929,5 +1931,136 @@ test('a fast first send waits for permissions and transmits the exact draft only
  assert.equal(writes[0].body.inputMode,'transcribed')
  assert.equal(writes[0].body.clientMessageId,writes[0].key)
  assert.equal(writes[0].key,key)
+ h.unmount()
+})
+
+const congested = (status = 503, seconds = '8') => Response.json(
+  {error:{code:status===429?'RATE_LIMITED':'SERVICE_BUSY'}}, {status,headers:{'Retry-After':seconds}})
+
+for (const accepted of [false,true]) test('busy chat waits for a verified read before '+(accepted?'retiring an accepted send':'allowing a manual same-key retry'),async()=>{
+ const f=fixture(),clock=new Map(),storage=new Map(),posts=[],reads=[],job=randomUUID()
+ let row,notify
+ const service={...f.context,updates:{connected:true,listen(fn){notify=fn;return ()=>{}}}}
+ const h=await harness(async(path,init)=>{
+  assert.equal(init.headers.get('X-Xijie-Expected-Session'),service.sessionId)
+  assert.equal(init.redirect,'error')
+  assert.equal(init.referrerPolicy,'no-referrer')
+  if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+  if(path.includes('/messages?')){reads.push(path);return response(row?[row]:[])}
+  if(path.endsWith('/messages')){
+   const body=JSON.parse(init.body)
+   posts.push([init.headers.get('Idempotency-Key'),body])
+   if(accepted || posts.length>1)row={...f.text,...body,generationJobId:job}
+   if(posts.length===1)return congested(accepted?503:429)
+   return response({message:row,generationJobId:job})
+  }
+  if(path.endsWith(job))return response({id:job,state:'running',version:1})
+  return response([])
+ },storage,undefined,{onLine:true},clock)
+ h.render(service);await settle()
+ assert.equal(await h.render(service).send('原稿','transcribed'),false)
+ const waiting=h.render(service)
+ assert.equal(waiting.pendingText,'原稿')
+ assert.equal(waiting.retryWaiting,true)
+ const stale=waiting.retryText
+ assert.equal(await stale(),false)
+ for(let i=0;i<12;i++){h.dispatch('focus');h.dispatch('online');notify('messages')}
+ await settle()
+ assert.equal(posts.length,1);assert.equal(reads.length,1)
+ assert.equal(clock.size,1);assert([...clock.values()][0]>7000)
+ clock.advance(9000);h.dispatch('online');await settle()
+ const checked=h.render(service)
+ assert.equal(posts.length,1)
+ assert.equal(reads.length,2)
+ assert(!checked.retryWaiting)
+ if(accepted){
+  assert.equal(checked.pendingText,undefined)
+  assert.equal(checked.messages[0].text,'原稿')
+  assert.equal(await stale(),false)
+ }else{
+  assert.equal(checked.pendingText,'原稿')
+  assert.equal(await checked.retryText(),true)
+  assert.deepEqual(posts[0],posts[1])
+ }
+ assert.equal(storage.size,0)
+ h.unmount()
+})
+
+test('restored retry delays stay with the original account and stop after teardown',async()=>{
+ const f=fixture(),other=fixture(),storage=new Map(),clock=new Map(),seen=[]
+ const h=await harness(async(path,init)=>{
+  const session=init.headers.get('X-Xijie-Expected-Session')
+  const owner=session===f.context.sessionId?f:other
+  if(path==='/v1/conversations')return response({id:owner.conversationId,kind:'direct',personId:owner.personId})
+  if(path.endsWith('/messages'))return congested()
+  if(path.includes('/messages?'))seen.push(session)
+  return response([])
+ },storage,undefined,{onLine:true},clock)
+ h.render(f.context);await settle()
+ await h.render(f.context).send('只有原账户可见')
+ h.render(other.context);await settle()
+ assert.equal(h.render(other.context).pendingText,undefined)
+ assert.deepEqual(seen,[f.context.sessionId,other.context.sessionId])
+ h.render(f.context);await settle()
+ assert.equal(h.render(f.context).pendingText,'只有原账户可见')
+ assert(h.render(f.context).retryWaiting)
+ assert.equal(seen.length,2)
+ h.unmount()
+ assert.equal(clock.size,0)
+})
+
+test('a busy opening keeps input editable, never posts it after waiting, and releases it on edit',async()=>{
+ const f=fixture(),opening=defer(),clock=new Map(),posts=[]
+ let slow=true
+ const h=await harness(async(path,init)=>{
+  if(path==='/v1/conversations')return slow?opening.promise:response({id:f.conversationId,personId:f.personId,kind:'direct'})
+  if(path.endsWith('/messages'))posts.push(init.body)
+  return response([])
+ },new Map(),undefined,{onLine:true},clock)
+ h.render(f.context);await settle()
+ const sent=h.render(f.context).send('打开前的原稿')
+ opening.resolve(congested())
+ assert.equal(await sent,false)
+ const view=h.render(f.context)
+ assert.equal(view.pendingText,'打开前的原稿')
+ assert.equal(view.retryText,undefined)
+ assert.equal(typeof view.editRejectedText,'function')
+ view.editRejectedText()
+ assert.equal(h.render(f.context).pendingText,undefined)
+ slow=false;clock.advance(9000);h.dispatch('focus');await settle()
+ assert.equal(posts.length,0)
+ h.unmount()
+})
+
+test('a busy status batch pauses remaining generation reads and ignores concurrent wake events',async()=>{
+ const f=fixture(),clock=new Map(),reads=[],jobs=[]
+ const rows=Array.from({length:31},(_,i)=>({...f.text,id:randomUUID(),generationJobId:randomUUID(),sequence:String(i+1)}))
+ const h=await harness(async path=>{
+  if(path==='/v1/conversations')return response({id:f.conversationId,personId:f.personId,kind:'direct'})
+  if(path.includes('/messages?')){reads.push(path);return response(rows)}
+  if(path.includes('/generation-jobs/')){jobs.push(path);return congested()}
+  return response([])
+ },new Map(),undefined,{onLine:true},clock)
+ h.render(f.context);await settle()
+ h.dispatch('online');h.dispatch('focus');await settle()
+ assert.equal(jobs.length,4)
+ assert.equal(reads.length,1)
+ clock.advance(9000);h.dispatch('focus');await settle()
+ assert.equal(jobs.length,8)
+ assert.equal(reads.length,2)
+ h.unmount()
+})
+
+test('unread checks use a single retry timer during congestion even without further stream events',async()=>{
+ const clock=new Map(),session=randomUUID()
+ let calls=0
+ const h=await harness(async()=>++calls===1?congested(429):response([]),new Map(),undefined,{onLine:true},clock)
+ h.renderUnread(session);await settle()
+ h.dispatch('online');h.dispatch('focus');h.dispatch('xijie:consents-changed');await settle()
+ assert.equal(calls,1);assert.equal(clock.size,1)
+ clock.advance(9000)
+ const fn=[...clock.keys()][0]
+ clock.delete(fn);fn();await settle()
+ assert.equal(calls,2)
  h.unmount()
 })

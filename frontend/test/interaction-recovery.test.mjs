@@ -12,7 +12,7 @@ const nodes = node => !node || typeof node !== 'object' ? [] : [node, ...(node.p
 const response = (data, meta) => new Response(JSON.stringify({ data, ...(meta ? { meta } : {}) }))
 const actor = () => ({ accountId: randomUUID(), sessionId: randomUUID(), personId: randomUUID(), onUnauthorized() {} })
 
-async function ui(file, name, { fetch, storage = new Map(), imports = {}, globals = {}, args = [], transform = code => code } = {}) {
+async function ui(file, name, { fetch, storage = new Map(), imports = {}, globals = {}, args = [], transform = code => code, lang = 'zh-CN' } = {}) {
   let si = 0, ri = 0, ei = 0, mi = 0, props, tree, rendering = false, changedDuringRender = false
   const states = [], refs = [], effects = [], memos = [], queued = []
   const context = vm.createContext({ React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
@@ -35,7 +35,7 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
     const module = new vm.SourceTextModule(compile(path === file ? transform(source) : source), { context }); cache.set(path, module)
     await module.link(async specifier => {
       if (specifier === 'react') return react
-      if (specifier.endsWith('/i18n')) return synthetic({ useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true, fmtTime: () => '' })
+      if (specifier.endsWith('/i18n')) return synthetic({ useI18n: () => ({ lang }), isZh: () => lang.startsWith('zh'), fmtTime: () => '' })
       if (imports[specifier]) return synthetic(imports[specifier])
       if (specifier === '../auth/FeatureConsent') return synthetic({ useFeatureRequest: () => async feature => feature })
       if (specifier === './encounter-review') return synthetic({ EncounterControls() {}, EncounterReview() {} })
@@ -253,7 +253,7 @@ test('denial, revoked agreement, missing or malformed voice service cannot creat
 })
 
 test('cancel, hide, connection loss, account change and unmount release a late microphone without creating a session', async () => {
-  for (const operation of ['end', 'hide', 'offline', 'switch', 'unmount']) {
+  for (const operation of ['end', 'hide', 'offline', 'withdraw', 'switch', 'unmount']) {
     let finish, stopped = 0
     const requests = [], globals = voiceGlobals(() => new Promise(resolve => { finish = resolve }))
     const h = await ui('voiceCalls.ts', 'useVoiceCall', { globals, fetch: async path => { requests.push(path); return response(ready) } })
@@ -264,6 +264,7 @@ test('cancel, hide, connection loss, account change and unmount release a late m
     if (operation === 'end') await h.tree.end()
     if (operation === 'hide') { globals.document.visibilityState = 'hidden'; globals.document.dispatchEvent(new Event('visibilitychange')) }
     if (operation === 'offline') globals.window.dispatchEvent(new Event('offline'))
+    if (operation === 'withdraw') globals.window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), {stopCapture:true}))
     if (operation === 'switch') h.render({ ...user, sessionId: randomUUID() })
     if (operation === 'unmount') h.unmount()
     finish({ getTracks: () => [{ stop() { stopped++ } }] })
@@ -274,10 +275,10 @@ test('cancel, hide, connection loss, account change and unmount release a late m
   }
 })
 
-test('verified voice connects only to the granted same-origin socket, passes audio after server acknowledgement and releases once', async () => {
-  for (const operation of ['end', 'offline', 'grant-expiry', 'grant-origin']) {
+test('verified voice checks grants and stops capture, playback and captions on interruption and safety signals', async () => {
+  for (const operation of ['end', 'offline', 'withdraw', 'grant-expiry', 'grant-origin', 'support-zh', 'support-en', 'unavailable-zh', 'unavailable-en']) {
     const user = { ...actor(), conversationId: randomUUID() }, id = randomUUID(), requests = [], sent = []
-    let micStops = 0, socket, capture, closed = 0
+    let micStops = 0, socket, capture, closed = 0, played = 0, stopped = 0
     const track = { stop() { micStops++ } }
     const created = { id, personId: user.personId, conversationId: user.conversationId, mode: 'voice', version: 1,
       state: 'created', createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60000).toISOString(),
@@ -286,11 +287,15 @@ test('verified voice connects only to the granted same-origin socket, passes aud
       assert.equal(options.video, false)
       return { getTracks: () => [track], getAudioTracks: () => [track] }
     }, {
+      ArrayBuffer,
       AudioContext: class {
         async resume() {} async close() { closed++ }
+        currentTime = 0
         audioWorklet = { async addModule() {} }
         createGain() { return { gain: {}, connect() {} } }
         createMediaStreamSource() { return { connect() {} } }
+        createBuffer(_channels, size, rate) { return { duration: size / rate, getChannelData: () => new Float32Array(size) } }
+        createBufferSource() { return { connect() {}, start() { played++ }, stop() { stopped++ } } }
       },
       AudioWorkletNode: class { constructor() { capture = this } port = {}; connect(target) { return target } disconnect() {} },
       WebSocket: class {
@@ -301,7 +306,8 @@ test('verified voice connects only to the granted same-origin socket, passes aud
         close() { this.readyState = 3 }
       },
     })
-    const h = await ui('voiceCalls.ts', 'useVoiceCall', { globals, fetch: async (path, init) => {
+    const lang = operation.endsWith('-en') ? 'en' : 'zh-CN'
+    const h = await ui('voiceCalls.ts', 'useVoiceCall', { globals, lang, fetch: async (path, init) => {
       requests.push(path)
       if (path === capabilityUrl) return response(ready)
       if (path === '/v1/conversations/' + user.conversationId + '/call-sessions') return response(created)
@@ -322,7 +328,44 @@ test('verified voice connects only to the granted same-origin socket, passes aud
       capture.port.onmessage({ data: 'audio' }); h.tree.mute()
       capture.port.onmessage({ data: 'muted' }); h.tree.interrupt()
       assert.deepEqual(sent, ['audio', JSON.stringify({type:'mute',muted:true}), JSON.stringify({type:'interrupt'})])
-      if (operation === 'end') await h.tree.end()
+      globals.window.dispatchEvent(new Event('xijie:consents-changed'))
+      assert.equal(socket.readyState, 1, 'unrelated permission updates do not interrupt a call')
+      if (operation.startsWith('support-') || operation.startsWith('unavailable-')) {
+        h.tree.mute()
+        assert.equal(track.enabled, true)
+        const needsSupport = operation.startsWith('support-')
+        const code = needsSupport ? 'SELF_HARM_SUPPORT_REQUIRED' : 'VOICE_RESPONSE_UNAVAILABLE'
+        const handle = socket.onmessage, send = capture.port.onmessage, connectionLost = socket.onclose
+        const caption = { data: JSON.stringify({ type: 'caption', responseId: 'resp_demo', delta: 'transient caption' }) }
+        handle(caption)
+        handle({ data: new ArrayBuffer(16) })
+        handle({ data: new ArrayBuffer(16) })
+        assert.equal(h.render().phase, 'replying')
+        assert.equal(h.tree.caption, 'transient caption')
+        handle({ data: JSON.stringify({ type: 'error', code }) })
+        assert.equal(micStops, 1)
+        assert.equal(stopped, 2)
+        assert.equal(closed, 1)
+        // Already queued browser callbacks must not clear guidance or resume a stopped call.
+        handle(caption); handle({ data: new ArrayBuffer(16) }); send({ data: 'late' }); connectionLost()
+        await settle()
+        const view = h.render()
+        assert.equal(view.call, undefined)
+        assert.equal(view.phase, 'primer')
+        assert.equal(view.caption, '')
+        assert.equal(view.busy, false)
+        assert.equal(played, 2)
+        assert(!sent.includes('late'))
+        assert.doesNotMatch(view.error, /再试|重试|try again|retry|SELF_HARM|VOICE_RESPONSE/u)
+        if (needsSupport) assert.match(view.error, lang === 'en' ? /emergency services now.*someone you trust/ : /当地急救服务.*信任的人/)
+        else {
+          assert.match(view.error, lang === 'en' ? /microphone is off.*text message/ : /麦克风已关闭.*文字消息/)
+          assert.doesNotMatch(view.error, /emergency services|急救/)
+        }
+        assert.equal(h.storage.size, 0)
+      }
+      else if (operation === 'end') await h.tree.end()
+      else if (operation === 'withdraw') globals.window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), {stopCapture:true}))
       else globals.window.dispatchEvent(new Event('offline'))
       assert.equal(socket.readyState, 3)
       assert.equal(capture.port.onmessage, null)
@@ -332,6 +375,32 @@ test('verified voice connects only to the granted same-origin socket, passes aud
     assert.equal(closed, 1)
     assert.deepEqual(requests, [capabilityUrl, '/v1/conversations/' + user.conversationId + '/call-sessions', '/v1/call-sessions/' + id + '/grants', '/v1/call-sessions/' + id + '/end'])
   }
+})
+
+test('the call overlay brings a new alert into view once without moving the user again on re-render', async () => {
+  const scrolls = [], voice = { phase: 'primer', error: '' }
+  const h = await ui('person.tsx', 'CallOverlay', {
+    transform(source) {
+      const ast = ts.createSourceFile('person.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+      const overlay = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'CallOverlay')
+      return "import {useRef,useState,useEffect,useContext} from 'react'\n" + overlay.getText(ast)
+    },
+    globals: {
+      React: { createElement(type, props, ...children) {
+        if (props?.role === 'alert' && props.ref) props.ref.current = { scrollIntoView: opts => scrolls.push(opts.behavior) }
+        return { type, props: { ...props, children } }
+      } },
+      useI18n: () => ({ lang: 'en', t: key => key }), isZh: () => false, useVoiceCall: () => voice,
+      NightCtx: { value: false }, callLines() {}, useStatusTone() {}, useNativeBack() {}, clearTimeout,
+      I: {}, WorldScene: 'Scene', Lens: 'Lens', VoiceCallsPermission: 'Permission',
+    },
+  })
+  h.render({ person: { name: 'Ari' }, mode: 'voice', serviceAccount: true, voiceService: actor() })
+  assert.deepEqual(scrolls, [])
+  voice.error = 'Synthetic support message'
+  h.render(); h.render()
+  assert.deepEqual(scrolls, ['instant'])
+  h.unmount()
 })
 
 test('a paused scheduler blocks new choices while an opted-in owner can still pause and check for recovery', async () => {

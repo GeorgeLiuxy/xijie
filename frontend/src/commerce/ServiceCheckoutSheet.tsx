@@ -10,7 +10,7 @@ import { usePlayBilling } from './PlayBilling'
 import { useRefreshAfterCheckout } from './PurchaseEntry'
 import { isFreePlayRelease } from './freePlay'
 import { createCheckoutClient, type CheckoutProduct } from './serviceCheckout'
-import { orderProductName, playOrderNote, OrderServiceError, validateCheckoutLaunch, type OrderServiceContext, type OrderView } from './serviceOrders'
+import { checkoutPause, orderProductName, playOrderNote, OrderServiceError, validateCheckoutLaunch, type OrderServiceContext, type OrderView } from './serviceOrders'
 
 type View = { kind: 'purchase' | 'orders' } | { kind: 'detail'; id: string; fromOrders?: boolean }
 export function ServiceCheckout({ context, initialView, onClose, onChanged }: { context: OrderServiceContext; initialView: 'purchase' | 'orders'; onClose: () => void; onChanged?: () => void }) {
@@ -26,12 +26,19 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
   const [pendingId, setPendingId] = useState<string | undefined>()
   const [retry, setRetry] = useState(0)
   const [refundReview, setRefundReview] = useState<OrderView | null>(null)
+  const [retryAt, setRetryAt] = useState(0)
+  const opened = useRef<OrderView | null>(null)
+  useEffect(() => {
+    if (!retryAt) return
+    const timer = window.setTimeout(() => setRetryAt(0), Math.max(0, retryAt - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [retryAt])
   const active = useRef(false), revision = useRef(0), lock = useRef<number | null>(null), scroll = useRef<HTMLDivElement>(null), heading = useRef<HTMLHeadingElement>(null)
   const detailId = view.kind === 'detail' ? view.id : null
   const product = client.hostedCheckoutAvailable && ready ? recoveryProduct ?? products.find(p => p.id === productId) ?? products[0] : undefined
   const pendingElsewhere = Boolean(pending && (pendingId && pendingId !== detailId || pending === 'quote' || pending === 'order'))
   const resume = pendingElsewhere ? undefined : pending
-  const canRefund = order && !pending && (!order.playStatus || order.playStatus === 'ready') && order.paymentState === 'paid'
+  const canRefund = order && !pending && (order.channel !== 'google-play' || order.playStatus === 'ready') && order.paymentState === 'paid'
     && order.fulfillmentStatus === 'fulfilled' && (!order.refund || order.refund.status === 'failed')
   const refundBusy = busy || !!order && play.orderId === order.orderId && play.phase === 'credited'
   useEffect(() => {
@@ -49,6 +56,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       : code === 'QUOTE_EXPIRED' ? copy('这份价格信息已过期，请重新下单查看最新价格。', 'This price has expired. Start the order again to see the current price.')
       : code === 'PRICE_CHANGED' ? copy('商品或价格刚刚更新，请查看新价格后再确认下单。', 'The item or price has changed. Review the updated price before placing your order.')
       : code === 'REFUND_REQUIRES_REVIEW' ? copy('退款申请正在审核，可在这笔订单里查看进度。', 'Your refund request is under review. Check its progress on this order.')
+      : code === 'REFUND_RETRY_LIMITED' ? copy('这笔退款已多次未能完成，请稍后再试。你仍可查看订单或联系支持。', 'Several refund attempts failed. Try again later. You can still check the order or contact support.')
       : code === 'ORDER_NOT_REFUNDABLE' ? copy('这笔订单暂时不能申请退款，请稍后查看订单进度。', 'This order is not currently eligible for a refund. Check its status again later.')
       : code === 'RECOVERY_STORAGE_UNAVAILABLE' ? copy('当前设备暂时无法保存付款进度，请稍后重试。已有订单仍可在「订单记录」查看。', 'This device cannot save payment progress right now. Retry later; existing orders remain in Order history.')
       : code === 'CHECKOUT_PENDING' ? copy('上次付款还没有完成，请到「订单记录」打开那笔订单继续。', 'Your previous payment is not finished. Open that order in Order history to continue.')
@@ -68,6 +76,11 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
     try { await operation() }
     catch (cause) {
       if (!live() || cause instanceof DOMException && cause.name === 'AbortError') return
+      if (cause instanceof OrderServiceError && cause.checkoutLimited) {
+        if (cause.retryAt) setRetryAt(cause.retryAt)
+        else setError(checkoutPause(zh))
+        return
+      }
       const privateReadFailed = cause instanceof OrderServiceError && [401, 403, 404].includes(cause.status)
       if (privateReadFailed) setOrder(null)
       if (privateReadFailed || cause instanceof OrderServiceError && cause.code === 'PURCHASE_UNAVAILABLE') {
@@ -83,7 +96,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
     setOrder(value); setError('')
     if (value.paymentState === 'paid') latest.current.onChanged?.()
   }, [client])
-  useEffect(() => { active.current = true; client.activate(); return () => { active.current = false; revision.current++; client.dispose() } }, [client])
+  useLayoutEffect(() => { active.current = true; client.activate(); return () => { active.current = false; revision.current++; client.dispose() } }, [client])
   useEffect(() => {
     revision.current++; setError(''); setOrder(null); setReady(false); setRefundReview(null)
     if (view.kind === 'orders' || view.kind === 'purchase' && !client.hostedCheckoutAvailable) return
@@ -93,6 +106,10 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       // The original order must be readable even if its catalogue disappeared.
       const original = client.pendingOrderId ?? client.purchase?.orderId
       if (original) { setView({ kind: 'detail', id: original }); return }
+      // An accepted order can lose its response before its ID is available.
+      // Keep the original quote and key reachable even with the catalog offline.
+      const unfinished = client.pending === 'order' ? client.purchase : undefined
+      if (unfinished) { setProducts([unfinished.product]); setEnabled(true); setReady(true); rememberState(); return }
       const result = await client.products()
       if (!active.current || captured !== revision.current) return
       setProducts(result.data); setEnabled(result.purchasingEnabled); setProductId(result.data[0]?.id ?? ''); setReady(true); rememberState()
@@ -100,10 +117,10 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
   }, [view.kind, detailId, client, perform, refreshOrder, retry])
   useEffect(() => {
     if (!detailId || !order || order.paymentState !== 'confirming' && order.playStatus !== 'confirming' && order.refund?.status !== 'reserved' && order.refund?.status !== 'pending' && order.refund?.status !== 'review') return
-    const read = () => { if (document.visibilityState !== 'hidden') void perform(() => refreshOrder(detailId), true) }
+    const read = () => { if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void perform(() => refreshOrder(detailId), true) }
     const timer = window.setInterval(read, 10000)
-    window.addEventListener('focus', read); document.addEventListener('visibilitychange', read)
-    return () => { window.clearInterval(timer); window.removeEventListener('focus', read); document.removeEventListener('visibilitychange', read) }
+    window.addEventListener('online', read); window.addEventListener('focus', read); document.addEventListener('visibilitychange', read)
+    return () => { window.clearInterval(timer); window.removeEventListener('online', read); window.removeEventListener('focus', read); document.removeEventListener('visibilitychange', read) }
   }, [detailId, order?.paymentState, order?.playStatus, order?.refund?.status, perform, refreshOrder])
   useLayoutEffect(() => { scroll.current?.scrollTo({ top: 0 }); heading.current?.focus({ preventScroll: true }) }, [view.kind, detailId, reviewing])
   const amount = (price: CheckoutProduct['price']) => { const format = new Intl.NumberFormat(lang, { style: 'currency', currency: price.currency }); return format.format(price.amount / 10 ** (format.resolvedOptions().maximumFractionDigits ?? 2)) }
@@ -135,9 +152,10 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
     if (value.paymentState === 'paid') latest.current.onChanged?.()
   }
   const update = (kind: 'attempt' | 'close' | 'refund') => {
-    if (!detailId) return
+    if (!detailId || !order || order.orderId !== detailId) return
     void perform(async () => {
-      const value = await (kind === 'attempt' ? client.startPayment(detailId) : kind === 'close' ? client.close(detailId) : client.refund(detailId))
+      const expected = order.productSnapshot
+      const value = await (kind === 'attempt' ? client.startPayment(detailId, expected) : kind === 'close' ? client.close(detailId, expected) : client.refund(detailId, expected))
       accept(value)
       if (kind === 'close' && value.paymentState !== 'closed') {
         setError(value.paymentState === 'paid'
@@ -146,15 +164,19 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       }
     })
   }
-  const paymentLink = client.hostedCheckoutAvailable ? order?.attemptSummary?.launch : undefined
+  const paymentLink = client.hostedCheckoutAvailable && !error && order?.channel !== 'google-play' ? order?.attemptSummary?.launch : undefined
   const launch = paymentLink && Date.parse(paymentLink.expiresAt) > Date.now() ? paymentLink : undefined
   const openPayment = () => {
-    if (!launch || !order || order.paymentState !== 'confirming') return
+    if (!launch || !order || order.paymentState !== 'confirming' || opened.current === order) return
     try {
       validateCheckoutLaunch(launch)
       if (Date.parse(launch.expiresAt) <= Date.now()) { setError(copy('付款入口已过期，请查询原订单的最新状态。','This payment link expired. Check the original order status.')); return }
       // Navigation occurs only on this explicit click. Returning from the
       // cashier never marks the order paid; the server remains authoritative.
+      opened.current = order
+      // Require another authoritative read before reopening this link, even
+      // on a double tap or when the cashier closes without a callback.
+      setOrder({ ...order, attemptSummary: { ...order.attemptSummary!, launch: undefined } })
       window.open(launch.url, '_blank', 'noopener,noreferrer')
     } catch { setError(copy('付款入口暂时无法打开，请查询原订单。','The payment page is unavailable. Check the original order.')) }
   }
@@ -195,6 +217,8 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       <div className="checkout-header-actions"><button className="checkout-text-action" disabled={busy} onClick={() => setView({ kind: 'orders' })}>{copy('订单记录','Order history')}</button><button type="button" data-context-close className="checkout-close" aria-label={copy('关闭','Close')} disabled={busy} onClick={onClose}><X size={21} aria-hidden /></button></div></header>
     <div ref={scroll} className="checkout-scroll scroll-quiet" aria-busy={busy}>
       {error && <p className="checkout-error" role="alert">{error} <button className="checkout-text-action" disabled={busy} onClick={() => detailId ? void perform(() => refreshOrder(detailId)) : setRetry(n => n + 1)}>{detailId ? copy('查询原订单','Check original order') : copy('重新查询','Retry')}</button></p>}
+      {!!retryAt && (view.kind === 'purchase' || order?.paymentState === 'awaiting_payment') &&
+        <p className="checkout-error" role="status">{checkoutPause(zh, retryAt)}</p>}
       {view.kind === 'purchase' && !client.hostedCheckoutAvailable && <PlayPostage context={context} onOrder={id => setView({ kind: 'detail', id })} />}
       {view.kind === 'purchase' && product && <>
         <div className="checkout-product"><span className="checkout-symbol"><Stamp weight="duotone" size={30} aria-hidden /></span><div><h3>{product.name}</h3><p>{copy(`含 ${product.units} 邮资，可用于寄送虚拟礼物`, `${product.units} postage units for virtual gifts`)}</p></div><strong>{amount(product.price)}</strong></div>
@@ -216,9 +240,9 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       </div>}
       {busy && <p className="checkout-empty" role="status">{copy('正在查询…','Checking…')}</p>}
     </div>
-    {view.kind === 'purchase' && product && <footer className="checkout-footer"><button className="checkout-primary btn-dark" disabled={busy || !enabled && !recoveryProduct} onClick={() => void perform(async () => accept(await client.buy(product)))}>{busy ? copy('正在创建…','Creating…') : recoveryProduct ? copy('继续创建订单','Continue creating order') : copy('创建订单','Create order')}</button></footer>}
+    {view.kind === 'purchase' && product && <footer className="checkout-footer"><button className="checkout-primary btn-dark" disabled={busy || !!retryAt || !enabled && !recoveryProduct} onClick={() => void perform(async () => accept(await client.buy(product)))}>{busy ? copy('正在创建…','Creating…') : recoveryProduct ? copy('继续创建订单','Continue creating order') : copy('创建订单','Create order')}</button></footer>}
     {view.kind === 'detail' && order && <footer className="checkout-footer">
-      {client.hostedCheckoutAvailable && !pending && order.paymentState === 'awaiting_payment' && <button className="checkout-primary btn-dark" disabled={busy} onClick={() => update('attempt')}>{copy('前往收银台付款','Continue to checkout')}</button>}
+      {client.hostedCheckoutAvailable && order.channel !== 'google-play' && !pending && order.paymentState === 'awaiting_payment' && <button className="checkout-primary btn-dark" disabled={busy || !!retryAt} onClick={() => update('attempt')}>{copy('前往收银台付款','Continue to checkout')}</button>}
       {order.paymentState === 'confirming' && launch && <button className="checkout-primary btn-dark" disabled={busy} onClick={openPayment}>{copy('继续付款','Continue payment')}</button>}
       {order.paymentState === 'confirming' && !launch && <button className="checkout-primary btn-dark" disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询支付结果','Check payment')}</button>}
       {['paid','closed'].includes(order.paymentState) && <button className="checkout-primary btn-dark" disabled={busy} onClick={() => void perform(async () => { await client.finishPurchase(order.orderId); if (active.current) onClose() })}>{copy('完成','Done')}</button>}
@@ -230,7 +254,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
         {order.refund && <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询退款进度','Check refund status')}</button>}
         {client.hostedCheckoutAvailable && resume === 'attempt' && !['paid','closed'].includes(order.paymentState) && <button disabled={busy} onClick={() => update('attempt')}>{copy('继续上次付款','Continue previous payment')}</button>}
         {cancelling && <button disabled={busy} onClick={() => update('close')}>{copy('继续取消订单','Continue cancellation')}</button>}
-        {resume === 'refund' && <button disabled={refundBusy} onClick={() => setRefundReview(order)}>{copy('继续申请退款','Continue refund request')}</button>}
+        {resume === 'refund' && (!order.refund || order.refund.status === 'failed') && order.playStatus !== 'refunded' && <button disabled={refundBusy} onClick={() => setRefundReview(order)}>{copy('继续申请退款','Continue refund request')}</button>}
       </div>
     </footer>}
   </ContextSheet>

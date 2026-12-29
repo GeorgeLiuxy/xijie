@@ -1,3 +1,4 @@
+import { visibleCompanionText } from '../../../backend/runtime/companion-safety.mjs'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { WORLD_IDS, type WorldId } from '../i18n'
 import type { IdentitySession } from '../auth/useIdentitySession'
@@ -32,6 +33,7 @@ export function decodeHome(raw?: string): HomeSnapshot | null {
         && (row.personId === undefined || !row.group && typeof row.personId === 'string' && id.test(row.personId))
         && (row.conversationId === undefined || !!row.personId && typeof row.conversationId === 'string' && id.test(row.conversationId))
         && (row.at === undefined || Number.isSafeInteger(row.at) && Number.isFinite(new Date(row.at).getTime())))) return null
+    for (const row of v.rows) if (!row.self) row.preview = visibleCompanionText(row.preview)
     return v
   } catch { return null }
 }

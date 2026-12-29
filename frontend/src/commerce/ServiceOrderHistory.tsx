@@ -79,7 +79,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
         <button className="checkout-text-action" disabled={play.busy} onClick={() => void billing.sync(true)}>
           {play.busy ? copy('正在查询…', 'Checking…') : copy('查询未完成的购买', 'Check unfinished purchases')}
         </button>
-        {play.phase !== 'idle' && play.phase !== 'consumed' && <p className="text-sm text-ink-soft" role="status">{playProgressMessage(play.phase, zh)}</p>}
+        {play.phase !== 'idle' && play.phase !== 'consumed' && <p className="text-sm text-ink-soft" role="status">{playProgressMessage(play.phase, zh, play.retryAt)}</p>}
         {play.purchaseId && <RecordHelp kind="purchase" id={play.purchaseId} zh={zh} context={context}/>}
       </>}
       {!id && <SupportHistory key={context.accountId+context.sessionId} context={context} zh={zh}/>}

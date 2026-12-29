@@ -73,6 +73,7 @@ public class DataExportPlugin extends Plugin {
         File temporary;
         String cookie;
         Digest downloaded;
+        String contentPath() { return "/v1/accounts/me/data-requests/" + request + "/content"; }
         Job(PluginCall call, String request, String grant, String session, String operation, String origin) {
             this.call = call; this.request = request; this.grant = grant; this.session = session; this.operation = operation; this.origin = origin;
             this.name = "xijie-data-" + request + ".json";
@@ -133,7 +134,7 @@ public class DataExportPlugin extends Plugin {
             URI wanted = new URI(job.origin), shown = new URI(page);
             if (shown.getHost() == null || shown.getRawUserInfo() != null || !wanted.getScheme().equals(shown.getScheme())
                 || !wanted.getHost().equalsIgnoreCase(shown.getHost()) || port(wanted) != port(shown)) throw new Failure(401, "UNAUTHENTICATED");
-            String cookie = CookieManager.getInstance().getCookie(job.origin + "/v1/accounts/me/data-requests/" + job.request + "/content");
+            String cookie = CookieManager.getInstance().getCookie(job.origin + job.contentPath());
             if (cookie == null || cookie.isEmpty()) {
                 if (knownOutdatedWebView()) throw new Failure(503, "EXPORT_WEBVIEW_OUTDATED");
                 throw new Failure(401, "UNAUTHENTICATED");
@@ -154,6 +155,7 @@ public class DataExportPlugin extends Plugin {
         connection.setRequestMethod("GET");
         connection.setRequestProperty("Cookie", job.cookie);
         connection.setRequestProperty("X-Xijie-Expected-Session", job.session);
+        if (path.equals(job.contentPath())) connection.setRequestProperty("X-Xijie-Export-Grant", job.grant);
         connection.setRequestProperty("Origin", job.origin);
         connection.setRequestProperty("Accept", "application/json");
         connection.setRequestProperty("Accept-Encoding", "identity");
@@ -287,7 +289,7 @@ public class DataExportPlugin extends Plugin {
                 job.target = getContext().getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (job.target == null) throw new Failure(503, "EXPORT_SAVE_FAILED"); remember(job);
             }
-            HttpURLConnection connection = connect(job, "/v1/accounts/me/data-requests/" + job.request + "/content?grant=" + job.grant);
+            HttpURLConnection connection = connect(job, job.contentPath());
             try (InputStream input = connection.getInputStream()) {
                 if (job.media) job.downloaded = write(job, input);
                 else {

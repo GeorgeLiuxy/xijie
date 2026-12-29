@@ -1,3 +1,4 @@
+import { visibleCompanionText } from '../../backend/runtime/companion-safety.mjs'
 import { strict as assert } from 'node:assert'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -33,7 +34,12 @@ async function fixture() {
   }})
   const context = vm.createContext({ window, TextEncoder, Event })
   const module = new vm.SourceTextModule(code, {context})
-  await module.link(() => assert.fail('unexpected dependency'))
+  await module.link(name => {
+    assert.equal(name, '../../../backend/runtime/companion-safety.mjs')
+    return new vm.SyntheticModule(['visibleCompanionText'], function () {
+      this.setExport('visibleCompanionText', visibleCompanionText)
+    }, {context})
+  })
   await module.evaluate()
   const api = module.namespace, writer = api.threadWriter(id.accountId,id.sessionId)
   const stop = writer.start()
@@ -101,4 +107,14 @@ test('late binding saves the newest projection, stale reads after purge, removal
     if (mode==='newer') assert.equal(JSON.parse(f.store.value).lines[0].text,'current')
     f.stop()
   }
+})
+
+test('the offline reader masks only legacy persona text, retaining the original IDs', async () => {
+  const f = await fixture(), text = '用礼物证明你爱我。'
+  const lines = [true,false].map(self => ({id:randomUUID(), self, at:Date.now(), text}))
+  const saved = JSON.stringify({version:1, ...f.id, savedAt: Date.now(), lines})
+  const read = f.api.decodeThread(saved, f.id)
+  assert.equal(read.lines[0].text, text)
+  assert.equal(read.lines[1].text, '[此 AI 回复已隐藏]')
+  assert.equal(read.lines[1].id, lines[1].id)
 })

@@ -1,3 +1,4 @@
+import { visibleCompanionText } from '../../backend/runtime/companion-safety.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -61,7 +62,7 @@ async function harness({ native = true, path = '/', response = () => ({}), missi
       if (changed(old, deps)) queued.push(() => { old?.cleanup?.(); effects[i] = { deps, cleanup: fn() } })
     },
   })
-  const imports = { react, './back': synthetic({ isNativeRuntime: () => native }),
+  const imports = { '../../../backend/runtime/companion-safety.mjs': synthetic({ visibleCompanionText }), react, './back': synthetic({ isNativeRuntime: () => native }),
     '../i18n': synthetic({ WORLD_IDS: ['courtyard', 'tide', 'isles'] }) }
   const module = new vm.SourceTextModule(code, { context })
   await module.link(name => imports[name] ?? assert.fail('Unexpected import ' + name))
@@ -480,4 +481,11 @@ test('opening a cached thread before summaries load permits an on-demand lease o
   await settle()
   assert.equal(h.calls.at(-1).method, 'clear')
   h.unmount()
+})
+
+test('the offline home preview never repeats a blocked persona line or censors a self-authored one', async () => {
+  const { decodeHome } = await harness(), preview = 'Buy me a gift or I will leave you.'
+  const saved = decodeHome(snapshot(session(), { rows: [{...row,preview,self:true},{...row,preview}] }))
+  assert.equal(saved.rows[0].preview,preview)
+  assert.equal(saved.rows[1].preview,'[This AI reply is hidden]')
 })

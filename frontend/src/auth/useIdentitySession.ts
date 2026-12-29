@@ -3,6 +3,7 @@ import type { SmsChallenge } from './preview'
 import {isNativeRuntime} from '../mobile/back'
 import {nativeAuth,type NativePending,type NativeCapabilities,type SocialProvider} from './nativeAuth'
 import { validPasswordPolicy, validAuthentication, validChallenge, validProgress, authUuid, type AuthPurpose, type PasswordService } from './password'
+import { announcePrivacyChange, watchPrivacyChanges } from './privacySync'
 import {clearKnownChatCapture} from '../mobile/chatCapture'
 import { platform } from '../operations/platform'
 import { readLoginPolicy, rememberGuestAvailability, type LoginPolicy } from './loginPolicy'
@@ -128,6 +129,10 @@ function storeAttempt(attempt: PendingAttempt | null) {
 export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   const [initialEntry] = useState<Entry>(() => phoneOnly ? { callback: null, attempt: null } : readEntry())
   const [view, setView] = useState<View>({ kind: 'checking' })
+  const [resetReceipt, setResetReceipt] = useState<string>()
+  const [loginRevision, setLoginRevision] = useState(0)
+  const [historyCheck, setHistoryCheck] = useState<'checking' | 'retry' | null>(null)
+  const frozen = useRef<View | null>(null)
   const verifiedView=useRef<View>(view);verifiedView.current=view
   const authScope = useRef({ key: identityScope(view), deletionEntry })
   if (authScope.current.key !== identityScope(view) || authScope.current.deletionEntry !== deletionEntry) {
@@ -167,16 +172,40 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   const verifyKeys = useRef(new Map<string, string>())
   const passwordArrival=useRef<PendingAttempt|null>(null)
   const clearReturnedFromSwitch = useCallback(() => setReturnedFromSwitch(false), [])
+  // Drop the keyed private tree immediately on confirmed loss of ownership.
+  // A transient network error during a background check must not do this.
+  const retire = useCallback((signedOut = false) => {
+    const previous = verifiedView.current
+    if (previous.kind === 'signed-in') {
+      void clearKnownChatCapture({ accountId: previous.account.id, sessionId: previous.session.id }).catch(() => {})
+    }
+    const next: View = signedOut ? { kind: 'signed-out' }
+      : { kind: 'unavailable', retryable: true, restoreHome: false, wasSignedIn: true }
+    verifiedView.current = next
+    setView(next)
+    setHistoryCheck(null)
+    setResetReceipt(undefined)
+    passwordArrival.current = null
+    verifyKeys.current.clear()
+    providerRequest.current = null
+    smsRequest.current = null
+    setArrival(null)
+    setPending(null)
+    storeAttempt(null)
+  }, [])
+
   useEffect(()=>{
     const erased=(event:Event)=>{
       const accountId=(event as CustomEvent<{accountId?:unknown}>).detail?.accountId,current=verifiedView.current
       if(typeof accountId!=='string'||current.kind!=='signed-in'||current.account.id!==accountId)return
-      void clearKnownChatCapture({ accountId: current.account.id, sessionId: current.session.id }).catch(() => {})
-      activeRead.current?.abort();activeRead.current=null;verifiedView.current={kind:'signed-out'};setView({kind:'signed-out'})
+      activeRead.current?.abort()
+      activeAction.current?.abort()
+      entry.current = null
+      retire(true)
     }
     window.addEventListener('xijie:private-drafts-erased',erased)
     return()=>window.removeEventListener('xijie:private-drafts-erased',erased)
-  },[])
+  },[retire])
   useEffect(()=>{
     if (phoneOnly) return
     setProviderState('loading')
@@ -281,13 +310,15 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
       const session = await readData<Session>('/v1/sessions/current', signal)
       if (!session.id || !session.accountId || !(Date.parse(session.expiresAt) > Date.now())) throw new Error('Invalid session')
       observed = session
+      if (opening.kind === 'signed-in' && (opening.session.id !== session.id || opening.account.id !== session.accountId))
+        retire()
       // Stop showing a different session's local projection immediately, even
       // when the profile read which completes sign-in is still on the wire.
       if (!signal.aborted && isNativeRuntime()) setView(previous =>
         previous.kind === 'checking' || previous.kind === 'unavailable' && previous.restoreHome
           ? { ...previous, session } : previous)
       const account = await readData<Account>('/v1/accounts/me', signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
-      if (typeof account.id !== 'string' || session.accountId !== account.id || typeof account.displayName !== 'string') {
+      if (Date.parse(session.expiresAt) <= Date.now() || typeof account.id !== 'string' || session.accountId !== account.id || typeof account.displayName !== 'string') {
         throw new Error('Account and session do not match')
       }
       if (!signal.aborted) {
@@ -307,12 +338,22 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         }
         setArrival(nextArrival)
         setHasSignedIn(true)
+        setResetReceipt(undefined)
+        setHistoryCheck(null)
         const next:View={ kind: 'signed-in', session, account };verifiedView.current=next;setView(next)
       }
     } catch (error) {
       if (!signal.aborted) {
         reconnectRead.current = error instanceof TypeError || error instanceof DOMException && error.name === 'TimeoutError'
           || error instanceof IdentityRequestError && (error.status === 408 || error.status >= 500)
+        // After a history restore, a network failure cannot authorize the
+        // old screen. Keep its drafts mounted but hidden until verified.
+        if (reconnectRead.current && frozen.current === opening && opening.kind === 'signed-in' &&
+            verifiedView.current === opening && Date.parse(opening.session.expiresAt) > Date.now()) {
+          setHistoryCheck('retry')
+          return
+        }
+        setHistoryCheck(null)
         // Only a transient cold-start failure may keep the native read-only view.
         // Never resurrect it during sign-in, a rejected session, or an account change.
         const restoreHome = reconnectRead.current && entry.current?.callback !== 'success'
@@ -323,13 +364,66 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         const next: View = error instanceof IdentityRequestError && error.status === 401 ? { kind: 'signed-out' }
           : { kind: 'unavailable', retryable: reconnectRead.current, restoreHome, wasSignedIn,
             session: observed ?? (opening.kind === 'unavailable' ? opening.session : undefined) }
+        if (next.kind === 'signed-out' && opening.kind === 'signed-in') retire(true)
         if (next.kind === 'signed-out' && opening.kind === 'unavailable' && isNativeRuntime()) setProviderRetry(n => n + 1)
         verifiedView.current=next;setView(next)
       }
     } finally {
       if (activeRead.current === controller) activeRead.current = null
     }
+  }, [retire])
+
+  const recheckOwner = useCallback(() => {
+    if (verifiedView.current.kind !== 'signed-in') return
+    activeRead.current?.abort()
+    activeAction.current?.abort()
+    entry.current = null
+    retire()
+    void refresh(true)
+  }, [refresh, retire])
+
+  useEffect(() => {
+    if (isNativeRuntime()) return
+    return watchPrivacyChanges(() => {
+      setResetReceipt(undefined)
+      const current = verifiedView.current
+      if (current.kind === 'signed-out') {
+        // Retire pending sign-in forms and one-time codes on a shared cookie
+        // change. Leave the independent guest workspace mounted.
+        authScope.current = { ...authScope.current }
+        activeAction.current?.abort()
+        entry.current = null
+        providerRequest.current = null
+        smsRequest.current = null
+        passwordArrival.current = null
+        verifyKeys.current.clear()
+        setPending(null)
+        storeAttempt(null)
+        setLoginRevision(value => value + 1)
+      }
+      if (activeRead.current && current.kind !== 'signed-in') void refresh(true)
+      else recheckOwner()
+    })
+  }, [refresh, recheckOwner])
+
+  // Browser history can restore a frozen DOM before any effect or fetch runs.
+  // Keep it hidden until the new verified view (or recovery screen) commits.
+  useEffect(() => {
+    const hide = (event: PageTransitionEvent) => {
+      const current = verifiedView.current
+      if (!event.persisted || current.kind !== 'signed-in') return
+      frozen.current = current
+      document.getElementById('root')?.style.setProperty('display', 'none', 'important')
+    }
+    window.addEventListener('pagehide', hide)
+    return () => window.removeEventListener('pagehide', hide)
   }, [])
+  useEffect(() => {
+    if (frozen.current && (historyCheck || frozen.current !== view && view.kind !== 'checking')) {
+      document.getElementById('root')?.style.removeProperty('display')
+      if (!historyCheck) frozen.current = null
+    }
+  }, [view, historyCheck])
 
   useEffect(() => {
     const resume = (event?: Event) => {
@@ -342,7 +436,7 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         return
       }
       if (activeRead.current) return
-      if (reconnectRead.current && verifiedView.current.kind === 'unavailable') void refresh(true)
+      if (reconnectRead.current && (verifiedView.current.kind === 'unavailable' || frozen.current)) void refresh(true)
     }
     window.addEventListener('online', resume)
     document.addEventListener('visibilitychange', resume)
@@ -410,6 +504,8 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
     function restore(opening: Entry) {
       entry.current = opening
       const { callback, attempt } = opening
+      if (callback === 'success' && !isNativeRuntime() && (attempt?.purpose === 'sign_in' || attempt?.purpose === 'switch'))
+        announcePrivacyChange('session')
       setReturnedFromSwitch(callback !== 'success' && attempt?.purpose === 'switch')
       if (callback) {
         const url = new URL(location.href)
@@ -426,6 +522,7 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
 
     function returnFromProvider(event: PageTransitionEvent) {
       if (!event.persisted) return
+      if (frozen.current) setHistoryCheck('checking')
       activeAction.current?.abort()
       activeAction.current = null
       setAction(null)
@@ -442,14 +539,49 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
     }
   }, [initialEntry, phoneOnly, refresh])
 
-  const expiresAt = view.kind === 'signed-in' ? view.session.expiresAt : null
+  const session = view.kind === 'signed-in' ? view.session : undefined
   useEffect(() => {
-    if (!expiresAt) return
-    const remaining = Date.parse(expiresAt) - Date.now()
-    if (!Number.isFinite(remaining)) return
-    const timer = window.setTimeout(() => { void refresh() }, Math.min(2_147_483_647, Math.max(0, remaining) + 1000))
-    return () => window.clearTimeout(timer)
-  }, [expiresAt, refresh])
+    if (!session) return
+    let timer: number
+    let probe: AbortController | undefined
+    function current() {
+      const active = verifiedView.current
+      return active.kind === 'signed-in' && active.session === session
+    }
+    const deadline = () => {
+      if (!current()) return
+      const left = Date.parse(session.expiresAt) - Date.now()
+      if (left <= 0) recheckOwner()
+      else timer = window.setTimeout(deadline, Math.min(left, 2_147_483_647))
+    }
+    const check = async () => {
+      if (!current() || document.visibilityState === 'hidden') return
+      if (Date.parse(session.expiresAt) <= Date.now()) { recheckOwner(); return }
+      if (phoneOnly || probe || nativeReading.current || activeRead.current || activeAction.current || frozen.current || navigator.onLine === false) return
+      probe = new AbortController()
+      try {
+        const live = await readData<Session>('/v1/sessions/current', probe.signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
+        if (current() && (live.id !== session.id || live.accountId !== session.accountId || !(Date.parse(live.expiresAt) > Date.now())))
+          recheckOwner()
+      } catch (error) {
+        // Keep the current form through weak connectivity. A confirmed
+        // revocation or account change retires it even if the next read stalls.
+        if (!probe.signal.aborted && current() && error instanceof IdentityRequestError && [401, 403].includes(error.status))
+          recheckOwner()
+      } finally { probe = undefined }
+    }
+    deadline()
+    window.addEventListener('focus', check)
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.clearTimeout(timer)
+      probe?.abort()
+      window.removeEventListener('focus', check)
+      window.removeEventListener('online', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [session, recheckOwner, phoneOnly])
 
   async function startProvider(provider:SocialProvider,purpose:AuthPurpose,signal:AbortSignal,acceptedTerms?:string,useBrowser=false){
     const currentScope=requestScope(signal)
@@ -542,7 +674,9 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
       const result=await readData<{ status: 'verified' | 'incorrect' | 'expired' }>('/v1/auth/sms-challenges/' + encodeURIComponent(challenge.id) + '/verify', signal, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ code }),
       })
-      currentScope();return result
+      currentScope()
+      if (result.status === 'verified' && !isNativeRuntime() && pending?.purpose !== 'reauthenticate') announcePrivacyChange('session')
+      return result
     } catch (error) {
       currentScope()
       if (error instanceof IdentityRequestError && error.status === 410) return { status: 'expired' } as const
@@ -604,6 +738,16 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
       const assigned=input.action==='register' && input.body.identifier===undefined
       if (assigned ? parseAccountIdentifier(value.assignedIdentifier)?.method!=='account' : value.assignedIdentifier!==undefined)
         throw new IdentityRequestError(502,'INVALID_RESPONSE')
+      if (input.action === 'change' || input.action === 'email-set-password') {
+        // The server has already revoked this session. Only its one-time
+        // receipt can survive; the private account tree must go away now.
+        activeRead.current?.abort()
+        activeAction.current?.abort()
+        entry.current = null
+        retire(true)
+        setResetReceipt(value.recoveryCode)
+      }
+      if (!isNativeRuntime() && (purpose || input.action === 'change' || input.action === 'email-set-password')) announcePrivacyChange('session')
       if(purpose){
         passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})}
       }
@@ -611,13 +755,13 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
     },
     policy:async signal=>{const value=await passwordData<unknown>('/v1/auth/password-policy',signal);if(!validPasswordPolicy(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     authentication:async signal=>{if(view.kind!=='signed-in')throw new IdentityRequestError(401,'UNAUTHENTICATED');const value=await passwordData<unknown>('/v1/accounts/me/authentication',signal);if(!validAuthentication(value))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
-    signIn:async(input,key,signal)=>{const check=requestScope(signal);if(input.purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();const value=await passwordData<{status:string}>('/v1/auth/password-attempts',signal,'POST',deletionEntry && input.purpose==='sign_in'?{...input,existingAccountOnly:true}:input,key);if(value.status!=='verified')throw new IdentityRequestError(502,'INVALID_RESPONSE');passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose:input.purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})};return{status:'verified'}},
+    signIn:async(input,key,signal)=>{const check=requestScope(signal);if(input.purpose==='switch'&&view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();const value=await passwordData<{status:string}>('/v1/auth/password-attempts',signal,'POST',deletionEntry && input.purpose==='sign_in'?{...input,existingAccountOnly:true}:input,key);if(value.status!=='verified')throw new IdentityRequestError(502,'INVALID_RESPONSE');if(!isNativeRuntime())announcePrivacyChange('session');passwordArrival.current={attemptId:key,expiresAt:new Date(Date.now()+300000).toISOString(),purpose:input.purpose,...(view.kind==='signed-in'?{previousAccountId:view.account.id}:{})};return{status:'verified'}},
     challenge:async(input,key,signal)=>{const value=await passwordData<unknown>('/v1/auth/password-challenges',signal,'POST',input,key);if(!validChallenge(value)||value.purpose!==input.purpose)throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     verify:async(id,code,key,signal)=>{if(!authUuid.test(id))throw new IdentityRequestError(400,'INVALID_ARGUMENT');const value=await passwordData<{status:string}>('/v1/auth/password-challenges/'+id+'/verify',signal,'POST',{code},key);if(!['verified','incorrect','expired'].includes(value.status))throw new IdentityRequestError(502,'INVALID_RESPONSE');return value as {status:'verified'|'incorrect'|'expired'}},
     save:async(id,value,key,signal)=>{if(!authUuid.test(id))throw new IdentityRequestError(400,'INVALID_ARGUMENT');const result=await passwordData<{status:string;requiresSignIn:boolean}>('/v1/auth/password-challenges/'+id+'/password',signal,'PUT',{password:value},key);if(result.status!=='completed'||result.requiresSignIn!==true)throw new IdentityRequestError(502,'INVALID_RESPONSE');return{status:'completed',requiresSignIn:true}},
     status:async(id,signal)=>{if(!authUuid.test(id))throw new IdentityRequestError(400,'INVALID_ARGUMENT');const value=await passwordData<unknown>('/v1/auth/password-challenges/'+id,signal);if(!validProgress(value)||value.id!==id)throw new IdentityRequestError(502,'INVALID_RESPONSE');return value},
     cancel:async(id,signal)=>{const check=requestScope(signal);if(!authUuid.test(id))return;await request('/v1/auth/password-challenges/'+id,signal,{method:'DELETE',headers:passwordHeaders(crypto.randomUUID())});check()},
-    changed:async()=>{const check=requestScope(new AbortController().signal);if(view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();if(isNativeRuntime())await nativeAuth('clear').catch(()=>{});check();entry.current=null;storeAttempt(null);setPending(null);await refresh()},
+    changed:async()=>{const check=requestScope(new AbortController().signal);setResetReceipt(undefined);if(view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{});check();if(isNativeRuntime())await nativeAuth('clear').catch(()=>{});check();entry.current=null;storeAttempt(null);setPending(null);await refresh()},
     refresh,
   }
 
@@ -648,17 +792,12 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         if(view.kind==='signed-in')await clearKnownChatCapture({accountId:view.account.id,sessionId:view.session.id}).catch(()=>{})
         await request('/v1/sessions/current', signal, { method: 'DELETE', headers: sessionHeader })
         if (signal.aborted) return false
-        if (isNativeRuntime()) {
-          activeRead.current?.abort()
-          entry.current = null
-          reconnectRead.current = false
-          verifiedView.current = { kind: 'signed-out' }
-          setView(verifiedView.current)
-          await nativeAuth('clear').catch(()=>{})
-        }
-        storeAttempt(null)
-        setPending(null)
-        if (!isNativeRuntime()) await refresh()
+        activeRead.current?.abort()
+        entry.current = null
+        reconnectRead.current = false
+        retire(true)
+        if (isNativeRuntime()) await nativeAuth('clear').catch(()=>{})
+        else announcePrivacyChange('session')
       }
       return !signal.aborted
     } catch (error) {
@@ -676,7 +815,7 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   const playIntro = !hasSignedIn && !initialEntry.callback && !initialEntry.attempt
   const cancelProvider=async()=>{if(pending?.native)await perform('cancel');else if(isNativeRuntime()&&nativeOperation.current){const old=nativeOperation.current;await nativeAuth('clear',{...(old.attemptId?{attemptId:old.attemptId}:{}),startKey:old.startKey});if(nativeOperation.current===old)nativeOperation.current=null}}
   const retryProviders = useCallback(() => setProviderRetry(n => n + 1), [])
-  return { googleNeedsOtherApp, googleNative:nativeTransports.current.google==='google_sdk', view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,reauthProviders,loginPolicy,providerState,retryProviders,startProvider,cancelProvider,providerProgress,password,reauthenticated,googleLinkAvailable:googleLinkAvailable && providers.google && providerState==='ready',googleLinkRevision,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
+  return { resetReceipt, historyCheck, loginRevision, googleNeedsOtherApp, googleNative:nativeTransports.current.google==='google_sdk', view, pending, action, notice, refresh, perform, requestCode, verifyCode, completeEmbedded, completePassword, providers,reauthProviders,loginPolicy,providerState,retryProviders,startProvider,cancelProvider,providerProgress,password,reauthenticated,googleLinkAvailable:googleLinkAvailable && providers.google && providerState==='ready',googleLinkRevision,arrival, playIntro, returnedFromSwitch, clearReturnedFromSwitch }
 }
 
 export type IdentitySession = ReturnType<typeof useIdentitySession>

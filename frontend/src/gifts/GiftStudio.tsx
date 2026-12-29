@@ -1,4 +1,6 @@
 import { GiftRecordAction } from './GiftRecordAction'
+import { needsCurrentSelfHarmSupport, SELF_HARM_SUPPORT_REQUIRED } from '../../../backend/runtime/companion-safety.mjs'
+import { SafetySupport } from '../SafetySupport'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RecordHelp } from '../commerce/RecordHelp'
 import { MaterialGuidance } from '../auth/MaterialGuidance'
@@ -109,6 +111,18 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
   const [compactStep, setCompactStep] = useState<'choose' | 'confirm'>(() => initialGift || selectedId ? 'confirm' : 'choose')
   const [compactSource, setCompactSource] = useState<'for-them' | 'bag'>(() => (initialSource ?? preferred) === 'inventory' ? 'bag' : 'for-them')
   const [error, setError] = useState('')
+  const [showSupport, setShowSupport] = useState(false)
+  const support = useRef<{ receipt?: GiftReceipt } | null>(null)
+  const openSupport = () => {
+    support.current ??= {}
+    setShowSupport(true)
+  }
+  const closeSupport = () => {
+    const receipt = support.current?.receipt
+    support.current = null
+    setShowSupport(false)
+    if (receipt) onReceipt?.(receipt)
+  }
   const [permissionError, setPermissionError] = useState<string>()
   const [confirmedId, setConfirmedId] = useState<string | null>(initialReceipt ?? null)
   const [now, setNow] = useState(Date.now)
@@ -216,6 +230,17 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     : !preferred && canUseReturn ? 'reward'
     : stock > 0 ? 'inventory' : 'trial'
   const goalGift = gift?.effect === 'fuel' || gift?.effect === 'build'
+  const crisisNote = !goalGift && needsCurrentSelfHarmSupport(note)
+  const sendPaused = text('这次没有寄出，也没有扣除邮资、赠礼券或背包物品。附言已保留。', 'Your gift was not sent. No postage, voucher or bag item was used. Your note is still here.')
+  const pauseOffers = crisisNote || error === sendPaused
+  useLayoutEffect(() => {
+    if (showSupport || error !== sendPaused) return
+    // On narrow screens this status can fall below the fixed navigation.
+    const panel = root.current?.querySelector<HTMLElement>('.gs-view-catalog')
+    const notice = panel?.querySelector<HTMLElement>('.gs-selection .gs-form-status')
+    if (panel && notice)
+      panel.scrollTop += Math.max(0, notice.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom)
+  }, [showSupport, error, sendPaused])
   const cost = source === 'trial' ? (gift?.cost ?? 0) * quantity : 0
   const affordable = source === 'inventory' ? stock >= quantity : source === 'reward' ? returnPostage > 0 && canUseReturn : state.credits >= cost
   const openInvite = () => {
@@ -260,7 +285,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     return () => previousFocus.current?.focus({ preventScroll: true })
   }, [inContext])
   useLayoutEffect(() => {
-    if (!compact) return
+    if (!compact || support.current) return
     const focus = compactConfirm
       ? root.current?.querySelector<HTMLButtonElement>('.gs-back')
       : root.current?.querySelector<HTMLButtonElement>('.gs-item[aria-pressed="true"]') ?? root.current?.querySelector<HTMLButtonElement>('.gs-back')
@@ -307,11 +332,28 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
     haptic(6)
   }
 
+  function forwardReceipt(receipt: GiftReceipt) {
+    // A quick-send callback closes the sheet. Keep support open until
+    // dismissed, forwarding only the verified receipt once.
+    if (support.current) support.current.receipt = receipt
+    else onReceipt?.(receipt)
+  }
+
   async function submit() {
-    if (lock.current || !gift || !pendingIntent && !gift.available) return
+    if (lock.current || support.current || !gift || !pendingIntent && !gift.available) return
     if (goalGift) { if (!playRelease) onGoal(gift.effect === 'fuel' ? 'flight' : 'home'); return }
     const input = { target, giftId: gift.id, quantity, note: note.trim(), source }
     const fingerprint = JSON.stringify(input)
+    if (crisisNote) {
+      openSupport()
+      // Only an unsettled request can already have a receipt. Always resolve it
+      // using the original key before telling someone a gift did not go out.
+      if (!pendingIntent && (!service || draft.request?.fingerprint !== fingerprint) && (source !== 'trial' || gift.cost > 0)) {
+        setPermissionError(undefined)
+        setError(sendPaused)
+        return
+      }
+    }
     const request = draft.request?.fingerprint === fingerprint ? draft.request : { fingerprint, id: makeId() }
     updateDraft({ request })
     lock.current = true
@@ -321,15 +363,25 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
       const receipt = service ? await service.send({ ...input, requestId: request.id }) : await sendGift(owner, { ...input, requestId: request.id })
       setConfirmedId(receipt.id)
       setNow(Date.now())
-      if (receipt.status !== 'delivery_failed') {
+      if (!crisisNote && receipt.status !== 'delivery_failed') {
         haptic([9, 35, 15])
         chime('connect')
       }
       clearDraft(request.id)
-      onReceipt?.(receipt)
+      forwardReceipt(receipt)
     } catch (failure) {
       if (failure instanceof DOMException && failure.name === 'AbortError') return
       const code = failure instanceof Error ? failure.message : ''
+      if (code === SELF_HARM_SUPPORT_REQUIRED && failure instanceof Error && 'status' in failure && failure.status === 422) {
+        if (!crisisNote) openSupport()
+        // A pending send restored after reload may be the only remaining copy
+        // of the note. Restore its fields after the definitive rejection.
+        if (getGiftDraft(owner, target).request?.id === request.id)
+          updateDraft({ giftId: gift.id, quantity, source, note, request: null })
+        setPermissionError(undefined)
+        setError(sendPaused)
+        return
+      }
       setPermissionError(['GIFT_STORAGE_PERMISSION_REQUIRED', 'GIFT_PERMISSION_REQUIRED', 'AUTHORIZATION_CHANGED'].includes(code)
         ? 'GIFT_STORAGE_PERMISSION_REQUIRED' : undefined)
       const messages: Record<string, [string, string]> = {
@@ -502,7 +554,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         <div className="gs-selected-head"><span className={'gs-selected-art gs-tint-' + gift.category}><GiftIcon id={gift.id} /></span><div className="min-w-0 flex-1"><h3>{nameOf(gift)}</h3><small>{effectLabel(gift)}</small></div><button className="min-h-11 shrink-0 px-1 text-[13px] text-ink-soft" disabled={busy || !!pendingIntent} onClick={discard}>{text('取消赠礼', 'Cancel gift')}</button></div>
         <p className="gs-outcome">{outcomeOf(gift)}</p>
         {gift.available && !goalGift && <>
-          <label className="gs-note-field"><span>{text('捎句话', 'A note')}</span><textarea rows={1} value={note} maxLength={120} disabled={busy || !!pendingIntent} onChange={event => { updateDraft({ note: event.target.value }); revealSelection(true) }} placeholder={text('想说的话，可以留空', 'Add a few words, if you like')} /></label>
+          <label className="gs-note-field"><span>{text('捎句话', 'A note')}</span><textarea rows={1} value={note} maxLength={120} disabled={busy || !!pendingIntent} onChange={event => { updateDraft({ note: event.target.value }); if (error === sendPaused) setError(''); revealSelection(true) }} placeholder={text('想说的话，可以留空', 'Add a few words, if you like')} /></label>
           {service && <MaterialGuidance field="gift" zh={zh} />}
           {gift.cost > 0 && (stock > 0 || canUseReturn || !!pendingIntent) && <div className="gs-sources" role="group" aria-label={text('使用方式', 'Postage source')}>
             {(stock > 0 || pendingIntent?.body.source === 'inventory') && <button disabled={busy || !!pendingIntent} aria-pressed={source === 'inventory'} onClick={() => { updateDraft({ source: 'inventory' }); setError('') }}><BackpackIcon />{text('背包', 'Bag')} {stock}</button>}
@@ -515,7 +567,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
           <GiftRecordAction choosing code={service.error} zh={zh} retry={() => void service.refresh()} />
         </div> : <div className="gs-send-row">
           {gift.stackable && gift.available && !goalGift ? <div className="gs-quantities" role="group" aria-label={text('赠送数量', 'Gift quantity')}>{[1, 3, 5].map(q => <button key={q} disabled={busy || !!pendingIntent} aria-pressed={quantity === q} onClick={() => { updateDraft({ quantity: q }); setError('') }}>×{q}</button>)}</div> : <span className="gs-small">{goalGift ? text('用于共同目标', 'For a shared wish') : text('一次选择，一份心意', 'One gift, one thought')}</span>}
-          <button className="gs-primary" disabled={busy || !pendingIntent && (!gift.available || !goalGift && !affordable || !!service && service.status !== 'ready')} onClick={submit}>
+          <button className="gs-primary" disabled={busy || !pendingIntent && (!gift.available || !goalGift && !affordable && !crisisNote || !!service && service.status !== 'ready')} onClick={submit}>
             {busy ? <><CircleNotchIcon className="gs-spin" />{text('封件中', 'Sealing')}</> : pendingIntent ? text('继续寄送', 'Continue sending') : !gift.available ? text('服务筹备中', 'Coming later') : goalGift ? text('发起共同目标', 'Start a shared wish') : source === 'inventory' ? text('用背包寄出', 'Send from bag') : source === 'reward' ? text('用券寄出', 'Send with voucher') : text(`寄出 · ${cost} 邮资`, `Send · ${cost} postage`)}
           </button>
         </div>}
@@ -523,10 +575,10 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
         {error && permissionError && service && <GiftRecordAction code={permissionError} zh={zh} retry={() => {
           setError(''); setPermissionError(undefined); void service.refresh()
         }} />}
-        {onPurchase && gift.available && !goalGift && source === 'trial' && !affordable && !canUseReturn && stock < quantity && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service
+        {onPurchase && !pauseOffers && gift.available && !goalGift && source === 'trial' && !affordable && !canUseReturn && stock < quantity && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service
           ? <PurchaseEntry className="gs-invite-inline" disabled={busy || !!pendingIntent} onOpen={onPurchase}>{text('购买邮资', 'Buy postage')}<ArrowUpRightIcon aria-hidden /></PurchaseEntry>
           : <button type="button" className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={onPurchase}>{text('购买邮资（演示）', 'Buy postage (preview)')}<ArrowUpRightIcon aria-hidden /></button>)}
-        {onInvite && !affordable && acceptsPostage(gift) && quantity === 1 && returnPostage === 0 && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={openInvite}><TicketIcon aria-hidden />{text('邀友领券', 'Invite for a voucher')}<ArrowUpRightIcon aria-hidden /></button>}
+        {onInvite && !pauseOffers && !affordable && acceptsPostage(gift) && quantity === 1 && returnPostage === 0 && <button className="gs-invite-inline" disabled={busy || !!pendingIntent} onClick={openInvite}><TicketIcon aria-hidden />{text('邀友领券', 'Invite for a voucher')}<ArrowUpRightIcon aria-hidden /></button>}
         </> : <div className="flex items-center gap-3"><p className="gs-outcome flex-1" role="status">{note ? text('附言已保留，选一件礼物后可继续。', 'Your note is saved. Choose a gift to continue.') : text('先选一件礼物。', 'Choose a gift to begin.')}</p>{(note || preferred) && <button className="min-h-11 shrink-0 px-1 text-[13px] text-ink-soft" onClick={discard}>{text('取消赠礼', 'Cancel gift')}</button>}</div>}
       </section>}
       {compact && !compactConfirm && <div className="gs-compact-footer"><span>{browsingFree ? text('先挑一份免费心意，寄送前再确认。', 'Browse free gifts. Confirm before sending.') : service ? text('寄送时可使用邮资、背包或赠礼券', 'Send with postage, a bag item or a gift voucher') : text('本机虚拟赠礼 · 无真实扣费', 'Local virtual gifts · No real charge')}</span><button disabled={busy || !!pendingIntent} onClick={() => expand('receipts')}>{text('礼物记录', 'Gift records')}<ArrowUpRightIcon aria-hidden /></button></div>}
@@ -582,6 +634,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
   ]
   const visibleTabs = playRelease && !ownGoals.length ? tabs.filter(item => item.id !== 'goals') : tabs
   return <div ref={root} lang={zh ? 'zh-CN' : 'en'} className={'gift-studio' + (large ? ' gs-large' : '') + (compact ? ' gs-compact' + (compactConfirm ? ' gs-compact-confirm' : ' gs-compact-choose') : '')} role={inContext ? undefined : 'dialog'} aria-modal={inContext ? undefined : true} aria-label={text(`给${target.name}挑礼物`, `Gifts for ${target.name}`)} onKeyDown={event => {
+    if (showSupport) return
     if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault(); event.stopPropagation()
       if (busy || lock.current) return
@@ -597,13 +650,13 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
       if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
     }
   }}>
-    <header className="gs-header"><button className="gs-back" disabled={busy} onClick={closeCurrent} aria-label={text('返回', 'Back')}><ArrowLeftIcon /></button><div><h1>{confirmed ? text('寄件回执', 'Parcel receipt') : compactConfirm ? text('确认这份心意', 'Ready to send') : compact ? text('送礼物', 'Send a gift') : text(`给${target.name}挑礼物`, `A gift for ${target.name}`)}</h1>{compact && <p className="gs-compact-recipient">{target.name} · {worldName}</p>}</div>
-      {onInvite && !confirmed ? <button className="gs-credit gs-credit-action" disabled={busy || !!pendingIntent} onClick={openInvite} aria-label={text(`${service?'邮资':'试用邮资'} ${postageLabel}，基础赠礼券 ${voucherLabel} 张，邀友领券`, `${postageLabel} ${service?'postage':'trial postage'}, ${voucherLabel} gift vouchers. Invite for a voucher`)}>
+    <header inert={showSupport} className="gs-header"><button className="gs-back" disabled={busy} onClick={closeCurrent} aria-label={text('返回', 'Back')}><ArrowLeftIcon /></button><div><h1>{confirmed ? text('寄件回执', 'Parcel receipt') : compactConfirm ? text('确认这份心意', 'Ready to send') : compact ? text('送礼物', 'Send a gift') : text(`给${target.name}挑礼物`, `A gift for ${target.name}`)}</h1>{compact && <p className="gs-compact-recipient">{target.name} · {worldName}</p>}</div>
+      {onInvite && !confirmed && !pauseOffers ? <button className="gs-credit gs-credit-action" disabled={busy || !!pendingIntent} onClick={openInvite} aria-label={text(`${service?'邮资':'试用邮资'} ${postageLabel}，基础赠礼券 ${voucherLabel} 张，邀友领券`, `${postageLabel} ${service?'postage':'trial postage'}, ${voucherLabel} gift vouchers. Invite for a voucher`)}>
         <b>{postageLabel}</b><small>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</small><span className="gs-credit-link"><span>{text(`券 ${voucherLabel} · 邀友领券`, `${voucherLabel} vouchers · Invite`)}</span><ArrowUpRightIcon aria-hidden /></span>
       </button> : <span className="gs-credit"><b>{postageLabel}</b><small>{text(service?'邮资':'试用邮资',service?'Postage':'Trial postage')}</small></span>}
     </header>
     {!confirmed && !compact && <div className="gs-context"><img src={worldPreview(target.world, night)} alt="" /><span>{target.name}<small>{worldName}</small></span><em>{service ? text('虚拟寄送', 'Virtual delivery') : text('虚拟寄送 · 无真实扣费', 'Virtual gifts · No real charge')}</em></div>}
-    <main className={'gs-main gs-view-' + tab}>
+    <main inert={showSupport} className={'gs-main gs-view-' + tab}>
       {service && service.status !== 'ready' && !browsingFree && <div className="gs-form-status mx-4 mb-2 shrink-0" role="status">
         {service.status === 'loading' || checkingFree
           ? text('正在读取礼物…', 'Loading gifts…') : giftServiceMessage(service.error, zh)}
@@ -615,6 +668,7 @@ export function GiftStudio({ owner, target, onClose, onVisitSpace, onBackToChat,
       {browsingFree && !compact && <p className="gs-form-status mx-4 shrink-0">{text('可以先挑选免费心意。背包和其他礼物需要查看账号记录。', 'Browse free gifts first. Your bag and other gifts use account records.')}</p>}
       {content}
     </main>
-    {!confirmed && !compact && <nav className="gs-bottom-nav" style={{gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0,1fr))`}} aria-label={text('礼物中心', 'Gift centre')}>{visibleTabs.map(item => <button key={item.id} disabled={busy || !!pendingIntent} aria-current={tab === item.id ? 'page' : undefined} onClick={() => openTab(item.id)}><item.icon weight={tab === item.id ? 'fill' : 'regular'} /><span>{zh ? item.cn : item.en}</span></button>)}</nav>}
+    {!confirmed && !compact && <nav inert={showSupport} className="gs-bottom-nav" style={{gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0,1fr))`}} aria-label={text('礼物中心', 'Gift centre')}>{visibleTabs.map(item => <button key={item.id} disabled={busy || !!pendingIntent} aria-current={tab === item.id ? 'page' : undefined} onClick={() => openTab(item.id)}><item.icon weight={tab === item.id ? 'fill' : 'regular'} /><span>{zh ? item.cn : item.en}</span></button>)}</nav>}
+    {showSupport && <SafetySupport lang={lang} onClose={closeSupport} />}
   </div>
 }

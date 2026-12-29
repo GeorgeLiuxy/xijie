@@ -39,13 +39,14 @@ export function PlayBilling({ context, onChanged, children }: {
         client?.erase()
     }
     const unsubscribe = client.subscribe(() => {
-      const { phase, busy } = client.snapshot()
+      const { phase, busy, retryAt } = client.snapshot()
       window.clearTimeout(timer)
       if (busy) return
       failures = phase === 'retry' ? failures + 1 : 0
       // The worker owns fulfillment even when this WebView goes away.
-      const wait = phase === 'retry' ? Math.min(120000, 2000 * 2 ** Math.min(failures, 6))
-        : phase === 'verifying' || phase === 'credited' ? 4000 : phase === 'pending' ? 30000 : 0
+      const delay = retryAt ? Math.max(1, retryAt - Date.now()) : 0
+      const wait = phase === 'retry' ? Math.max(delay, Math.min(120000, 2000 * 2 ** Math.min(failures, 6)))
+        : phase === 'verifying' || phase === 'credited' ? 4000 : phase === 'pending' ? 30000 : delay
       if (wait) timer = window.setTimeout(() => {
         if (document.visibilityState !== 'hidden' && navigator.onLine !== false) void client.poll()
       }, wait)

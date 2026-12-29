@@ -145,3 +145,32 @@ test('Play item names are localized for display without changing historical snap
  v.productSnapshot.name='历史名称'
  assert.equal(api.orderProductName(v,false),'历史名称')
 })
+
+test('invalid refund and Play status combinations cannot present an unpaid order as credited or refunded',async()=>{
+ const api=await harness(),v=order()
+ for(const status of ['reserved','pending','review','refunded','failed']) {
+   const ref={status,refundId:randomUUID(),failureCode:null}
+   const refundStatus=['reserved','review'].includes(status)?'requested':status
+   assert.throws(()=>api.validateOrder({...v,refund:ref,refundStatus,status:status==='refunded'?'refunded':v.status}),{code:'INVALID_RESPONSE'})
+ }
+ v.channel=v.productSnapshot.channel='google-play'
+ for(const playStatus of ['ready','confirming','refunded','partial'])assert.throws(()=>api.validateOrder({...v,playStatus}),{code:'INVALID_RESPONSE'})
+})
+
+test('malformed unauthorized messages still retire the live session without showing cached orders',async()=>{
+ let unauthorized=0
+ const api=await harness(async()=>new Response('invalid',{status:401}))
+ await assert.rejects(api.createOrdersClient({...context(),onUnauthorized:()=>unauthorized++}).list(),{status:401})
+ assert.equal(unauthorized,1)
+})
+
+test('untrusted retry headers cannot impose arbitrary wait periods or appear in payment copy',async()=>{
+ const api=await harness()
+ for(const header of ['0','3600000','-1','0.5','not-a-delay']) {
+   const e=api.OrderServiceError.fromResponse(new Response(null,{status:429,headers:{'Retry-After':header}}),'CHECKOUT_LIMITED')
+   assert.equal(e.retryAt,undefined)
+   assert(!api.checkoutPause(true,e.retryAt).includes(header))
+ }
+ assert.match(api.checkoutPause(true,Date.now()+90000),/2 分钟/)
+ assert.match(api.checkoutPause(false,Date.now()+90000),/2 minutes/)
+})

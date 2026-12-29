@@ -328,3 +328,144 @@ test('preflight does not cancel an active payment or request a refund before ful
   assert.equal(client.pending,undefined)
   assert.deepEqual(methods,['GET','GET'])
 })
+
+test('only the confirmed pre-acceptance limit releases purchase commands and never blocks cancellation', async () => {
+  for (const stage of ['quote','order','attempt']) {
+    const p=product(),ctx=context(),o=order(p),keys=[]
+    let code='RATE_LIMITED', status=429
+    const h=await harness(async(path,init)=>{
+      assert.equal(init.referrerPolicy,'no-referrer')
+      if (init.method==='GET') return envelope(o)
+      if (path.endsWith('/close')) return envelope({...o,paymentState:'closed',status:'closed'})
+      if (path==='/v1/purchase-quotes' && stage==='order') return envelope(quote(p))
+      keys.push(init.headers['Idempotency-Key'])
+      return Response.json({error:{code}},{status,headers:{'Retry-After':'45'}})
+    })
+    const client=h.api.createCheckoutClient(ctx)
+    const send=()=>stage==='attempt'?client.startPayment(o.orderId):client.buy(p)
+    await assert.rejects(send(),e=>e.code===code)
+    assert.equal(client.pending,stage)
+    status=503;code='CHECKOUT_LIMITED'
+    await assert.rejects(send(),e=>!e.checkoutLimited && e.retryAt===undefined)
+    assert.equal(client.pending,stage)
+    status=429
+    const before=Date.now()
+    await assert.rejects(send(),e=>e.checkoutLimited && e.retryAt>=before+45000 && e.retryAt<=Date.now()+45000)
+    assert.equal(new Set(keys).size,1)
+    assert.equal(client.pending,undefined)
+    assert.equal(client.purchase,undefined)
+    assert.equal((await client.close(o.orderId)).paymentState,'closed')
+  }
+})
+
+test('refund recovery consumes only the same order and a verified refund, even across a new session', async () => {
+  const ctx=context(),store=storage(),current=order(),other=order(),posts=[]
+  for (const o of [current,other]) Object.assign(o,{paymentState:'paid',status:'fulfilled',fulfillmentStatus:'fulfilled',paidAmount:o.price})
+  const h=await harness(async(path,init)=>{
+    if (init.method==='GET') return envelope(path.endsWith(current.orderId)?current:other)
+    posts.push(path)
+    throw Error('lost refund')
+  },store)
+  const first=h.api.createCheckoutClient(ctx)
+  await assert.rejects(first.refund(current.orderId))
+  first.dispose()
+  const client=h.api.createCheckoutClient({...ctx,sessionId:randomUUID()})
+  Object.assign(other,{refundStatus:'pending',refund:{refundId:randomUUID(),status:'pending',failureCode:null}})
+  await client.read(other.orderId)
+  assert.equal(client.pendingOrderId,current.orderId)
+  Object.assign(current,{refundStatus:'failed',refund:{refundId:randomUUID(),status:'failed',failureCode:'DECLINED'}})
+  await client.read(current.orderId)
+  assert.equal(client.pending,'refund')
+  Object.assign(current,{refundStatus:'pending',refund:{refundId:randomUUID(),status:'pending',failureCode:null}})
+  const value=await client.read(current.orderId)
+  assert.equal(value.refund.status,'pending')
+  assert.equal(client.pending,undefined)
+  assert.equal(posts.length,1)
+})
+
+test('a stale refund read cannot clear a replacement command in another tab', async () => {
+  const ctx=context(),store=storage(),o=order(),wait=deferred(),started=deferred()
+  Object.assign(o,{paymentState:'paid',status:'fulfilled',fulfillmentStatus:'fulfilled',paidAmount:o.price})
+  let calls=0
+  const h=await harness(async(path,init)=>{
+    if (init.method==='POST') throw Error('lost refund')
+    if (++calls===1) return envelope(o)
+    started.resolve()
+    return wait.promise
+  },store)
+  const client=h.api.createCheckoutClient(ctx)
+  await assert.rejects(client.refund(o.orderId))
+  const key='xijie.checkout.v1.'+ctx.accountId
+  const read=client.read(o.orderId)
+  await started.promise
+  const replaced=JSON.parse(store.getItem(key))
+  replaced.command.key=randomUUID()
+  store.setItem(key,JSON.stringify(replaced))
+  wait.resolve(envelope({...o,refundStatus:'pending',refund:{refundId:randomUUID(),status:'pending',failureCode:null}}))
+  await read
+  assert.deepEqual(JSON.parse(store.getItem(key)),replaced)
+})
+
+test('fresh preflight verifies the exact product shown before payment, cancellation or refund', async () => {
+  for (const kind of ['startPayment','close','refund']) {
+    const o=order(),posts=[]
+    if (kind==='refund') Object.assign(o,{paymentState:'paid',status:'fulfilled',fulfillmentStatus:'fulfilled',paidAmount:o.price})
+    const h=await harness(async(path,init)=>{
+      if (init.method==='POST') posts.push(path)
+      return envelope(o)
+    })
+    const client=h.api.createCheckoutClient(context())
+    await assert.rejects(client[kind](o.orderId,{...o.productSnapshot,units:100}),{code:'INVALID_RESPONSE'})
+    assert.equal(posts.length,0)
+    assert.equal(client.pending,undefined)
+  }
+})
+
+test('missing Play eligibility, review, partial reversal and used postage cannot submit a fresh refund',async()=>{
+  const o=order(product('google-play')),methods=[]
+  Object.assign(o,{paymentState:'paid',status:'fulfilled',fulfillmentStatus:'fulfilled',paidAmount:o.price})
+  const h=await harness(async(path,init)=>{methods.push(init.method);return envelope(o)})
+  const client=h.api.createCheckoutClient(context())
+  for (const playStatus of [undefined,'confirming','review','partial','used','refunded']) {
+    o.playStatus=playStatus
+    assert.equal((await client.refund(o.orderId)).playStatus,playStatus)
+  }
+  assert(!methods.includes('POST'))
+})
+
+test('a checkout journal retains public quote fields only, excluding arbitrary nested payment data', async () => {
+  const p=product(),q=quote(p),store=storage()
+  const h=await harness(async path=>{
+    if (path==='/v1/purchase-quotes') return envelope({...q,privateToken:'PRIVATE'})
+    throw Error('lost response')
+  },store)
+  p.privateToken='PRIVATE'
+  p.price.transactionId='PRIVATE'
+  await assert.rejects(h.api.createCheckoutClient(context()).buy(p))
+  assert(!JSON.stringify([...store.map]).includes('PRIVATE'))
+})
+
+test('a cancellation that lost a race to another device releases its local command only after reading the closed order',async()=>{
+  const current=order()
+  let posts=0
+  const h=await harness(async (path,init)=>{
+    if(init.method==='GET')return envelope(current)
+    posts++
+    Object.assign(current,{status:'closed',paymentState:'closed'})
+    return deny(409,'ORDER_ALREADY_CLOSED')
+  })
+  const client=h.api.createCheckoutClient(context())
+  assert.equal((await client.close(current.orderId)).paymentState,'closed')
+  assert.equal(client.pending,undefined)
+  assert.equal(posts,1)
+})
+
+test('an explicit failed-refund cooldown leaves order history and other purchases usable',async()=>{
+  const current=order()
+  Object.assign(current,{status:'fulfilled',paymentState:'paid',paidAmount:current.price,fulfillmentStatus:'fulfilled'})
+  const h=await harness(async (path,init)=>init.method==='GET' ? envelope(current) : deny(429,'REFUND_RETRY_LIMITED'))
+  const client=h.api.createCheckoutClient(context())
+  await assert.rejects(client.refund(current.orderId),e=>e.code==='REFUND_RETRY_LIMITED'&&!e.checkoutLimited)
+  assert.equal(client.pending,undefined)
+  assert.equal((await client.read(current.orderId)).paymentState,'paid')
+})

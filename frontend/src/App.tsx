@@ -1,3 +1,5 @@
+import { SafetySupport } from './SafetySupport'
+import { needsCurrentSelfHarmSupport } from '../../backend/runtime/companion-safety.mjs'
 import { useOfflineReplies } from './mobile/useOfflineReplies'
 import { manageReference, referenceKey, stopReading } from './mobile/offlineModels'
 import { removePreviewChatVoice } from './chatVoiceStorage'
@@ -69,6 +71,7 @@ import { threadWriter } from './mobile/offlineThreads'
 import { conversationEvents } from './conversationEvents'
 import { finishNativeLaunch } from './mobile/launch'
 import { ContextSheet } from './mobile/ContextSheet'
+import { RecoveryReceipt } from './auth/AccountAccess'
 import { isFreePlayRelease, isPlayRelease } from './commerce/freePlay'
 import {createAccountProfileClient} from './auth/serviceAccountProfile'
 import {useServiceReminders,reminderText} from './serviceReminders'
@@ -405,7 +408,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     void refreshIdentity?.()
   }), [updates, refreshIdentity])
   const recentThreads = useMemo(() => new RecentThreads(updates), [updates, storyScope, peopleLoad, lang, offline])
-  const summaryClock = useMemo(() => ({ readAt: 0, snapshot: '' }), [recentThreads, summaryAttempt])
+  const summaryClock = useMemo(() => ({ readAt: 0, retryAt: 0, failures: 0, snapshot: '' }), [recentThreads, summaryAttempt])
   useEffect(() => {
     const expire = () => {
       discardFirstInbox()
@@ -520,6 +523,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const [systemInbox, setSystemInbox] = useState(false)
   const giftReturnSystem = useRef(false)
   const incomingReturnSystem = useRef(false)
+  const [commentSupport, setCommentSupport] = useState(false)
   const [serviceNotice, setServiceNotice] = useState<string | null>(null)
   const serviceNoticeTimer = useRef(0)
   const notifiedPhotos = useRef(new Set<string>())
@@ -598,10 +602,12 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
       const age = Date.now() - summaryClock.readAt
       const delay = recentThreads.updates?.connected && summaryClock.readAt ? 90000 : interval
-      timer = window.setTimeout(refresh, queued ? 75 : age >= 0 && age < delay ? delay - age : delay)
+      const normal = queued ? 75 : age >= 0 && age < delay ? delay - age : delay
+      timer = window.setTimeout(refresh, Math.max(normal, summaryClock.retryAt - Date.now()))
     }
     const refresh = () => {
       if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
+      if (summaryClock.retryAt > Date.now()) { schedule(); return }
       reading = true
       queued = false
       window.clearTimeout(timer)
@@ -621,6 +627,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
         // text of an existing message without changing its id.
         const snapshot = JSON.stringify([records, worlds])
         summaryClock.readAt = Date.now()
+        summaryClock.retryAt = 0
+        summaryClock.failures = 0
         recentThreads.reconcile(records)
         if (snapshot === summaryClock.snapshot) return
         summaryClock.snapshot = snapshot
@@ -641,6 +649,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       }).catch(error => {
         if (request.signal.aborted || request !== controller) return
         summaryClock.readAt = 0
+        if (!(error instanceof ConversationError) || error.status === 429 || error.status >= 500) {
+          const delay = Math.min(60000, interval * 2 ** Math.min(summaryClock.failures++, 4))
+          summaryClock.retryAt = Math.max(error instanceof ConversationError ? error.retryAt : 0, Date.now() + delay + Math.floor(Math.random() * 500))
+        }
         if ((error instanceof ConversationError || error instanceof PeopleReadError) && error.status === 401) void refreshIdentity?.()
         else setSummaryStatus('stale')
         if ((error instanceof ConversationError || error instanceof PeopleReadError) && [401, 403].includes(error.status)) {
@@ -1284,11 +1296,13 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     patchPost(id, (x) => ({ ...x, likes: x.likes.includes('me') ? x.likes.filter((a) => a !== 'me') : [...x.likes, 'me'] }))
   }
   const addComment = (id: number, text: string, to?: Author, replyToCommentId?: string) => {
+    const needsSupport = needsCurrentSelfHarmSupport(text)
+    if (needsSupport) setCommentSupport(true)
     if (serviceMode) return socialService?.comment(id, text, replyToCommentId) ?? unavailable('动态评论')
     const post = posts.find((p) => p.id === id); if (!post) return
     patchPost(id, (x) => ({ ...x, comments: [...x.comments, { id: nid(), author: 'me', text, to, at: Date.now() }] }))
     const replier = typeof to === 'number' ? people.find((p) => p.id === to) : typeof post.author === 'number' ? people.find((p) => p.id === post.author) : undefined
-    if (replier) later(2200, () => patchPost(id, (x) => ({ ...x, comments: [...x.comments, { id: nid(), author: replier.id, text: buildReply(lang, replier, text).text, to: 'me', ai: true, at: Date.now() }] })))
+    if (replier && !needsSupport) later(2200, () => patchPost(id, (x) => ({ ...x, comments: [...x.comments, { id: nid(), author: replier.id, text: buildReply(lang, replier, text).text, to: 'me', ai: true, at: Date.now() }] })))
   }
 
   /* ------------------------------ 导航 ------------------------------ */
@@ -1539,7 +1553,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     <GiftServiceContext.Provider value={giftService}>
     <ToneCtx.Provider value={pushTone}>
       <NightCtx.Provider value={night}>
-      <div data-tone={night ? 'night' : 'day'} data-world-view={route.s === 'world' || undefined} className="app-shell min-h-screen w-full flex items-center justify-center py-0 sm:py-8">
+      {identity?.historyCheck && <SessionRecovery offline={offline} connecting={identity.historyCheck === 'checking'} onRetry={() => identity.refresh(true)} />}
+      <div style={identity?.historyCheck ? { display: 'none' } : undefined} data-tone={night ? 'night' : 'day'} data-world-view={route.s === 'world' || undefined} className="app-shell min-h-screen w-full flex items-center justify-center py-0 sm:py-8">
         <div ref={frame} onPointerMove={onTilt}
           className={`app-device-frame ${night ? 'night' : ''} ${calm ? 'calm' : ''} relative w-full max-w-[393px] h-[852px] max-h-screen sm:max-h-[calc(100dvh-64px)] bg-abyss overflow-hidden shadow-[0_40px_100px_-30px_rgba(35,37,83,0.48)] ring-1 ring-black/10 sm:rounded-[46px] isolate`}>
           <PlayBilling context={giftContext} onChanged={() => void giftService?.refresh()}>
@@ -1565,7 +1580,15 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {checkingSession && <p role="status" className="sr-only">{isZh(lang) ? '正在确认会话…' : 'Checking your session…'}</p>}
             {retrySession && identity && <SessionRecovery offline={offline} connecting={restoring === 'checking'}
               onRetry={() => identity.refresh(true)} />}
-            {!user && !checkingSession && !retrySession && !localHome && (embedded ? <AuthFlow intro={intro && !onLeaveDeletion} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message}
+            {identity?.resetReceipt && <ContextSheet label={isZh(lang) ? '登录密码' : 'Sign-in password'} className="me-settings-sheet" closeDisabled onClose={() => {}}>
+              <header className="me-panel-heading"><h2>{isZh(lang) ? '登录密码' : 'Sign-in password'}</h2></header>
+              <div className="me-panel-content"><RecoveryReceipt zh={isZh(lang)} created={false} value={identity.resetReceipt} onDone={() => {
+                authEntry?.setMethod('password')
+                authEntry?.setMessage(isZh(lang) ? '密码已更新，请重新登录。' : 'Password updated. Please sign in again.')
+                void identity.password.changed()
+              }}/></div>
+            </ContextSheet>}
+            {!user && !identity?.resetReceipt && !checkingSession && !retrySession && !localHome && (embedded ? <AuthFlow key={identity?.loginRevision} intro={intro && !onLeaveDeletion} onTheme={setTheme} embedded={embedded} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message}
               onCancelDeletion={onLeaveDeletion} onOpenReceipt={onOpenReceipt}
               onGuest={() => {onLeaveDeletion?.(); setGuestJourney(true)}} onExplore={() => {onLeaveDeletion?.(); setGuestWorlds(true)}} /> : <AuthFlow intro={intro} onTheme={setTheme} onDone={finishLogin} />)}
             {localHome && route.s === 'home' && <Home cached={cachedHome} people={[]} chats={{}} serviceAccount giftOwner={draftOwner}
@@ -1771,7 +1794,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 initialPresentation={gift.options.presentation} onQuickSent={finishQuickGift}
                 onReceipt={receipt => {
                   giftReturnReceived.current = null
-                  if (giftService) setGiftWish({ owner: draftOwner, receipt })
+                  if (giftService && !needsCurrentSelfHarmSupport(receipt.note)) setGiftWish({ owner: draftOwner, receipt })
                 }}
                 large={large} onClose={closeGift} onInvite={playRelease ? undefined : openInvites} onPurchase={freePlay ? undefined : () => openCheckout('purchase')} onVisitSpace={visitGiftSpace} onBackToChat={backToGiftChat} onReceived={showReceivedGift}
                 onAdopt={adoptSharedMemory} adopted={giftPerson.memories.flatMap(memory => memory.source?.kind === 'shared' ? [`${memory.source.goalId}:${memory.source.seat}`] : [])} /></Suspense>}
@@ -1814,6 +1837,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             <div className={`h-1 w-32 rounded-full transition-colors duration-500 ${barTone === 'light' ? 'bg-pearl/45' : 'bg-ink/25'}`} />
           </div>}
           {permissions.sheet}
+          {commentSupport && <SafetySupport lang={lang} onClose={() => setCommentSupport(false)} />}
           {!permissions.sheet && (serviceNotice || memoryStore.notice || socialStore.notice) && <div className="pointer-events-none absolute inset-0 z-[150]"><Toast key={!serviceNotice && !memoryStore.notice ? socialStore.noticeId : undefined} text={serviceNotice ?? memoryStore.notice ?? socialStore.notice!} dark={night} action={!serviceNotice && !memoryStore.notice ? socialStore.noticeAction : undefined} /></div>}
           </ContentReports>
           </MemoryBookmarks>

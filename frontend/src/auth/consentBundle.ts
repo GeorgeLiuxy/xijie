@@ -222,7 +222,7 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
       clearSuperseded(snapshot); remember()
       const retainChatCache = !!previousChatAccess && previousChatAccess === chatAccess.get(snapshot)
       context.onChanged?.()
-      window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), { featureGranted: feature, retainChatCache }))
+      window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), { featureGranted: feature, retainChatCache, confirmedChange: !retainChatCache }))
       return snapshot
     } catch (error) {
       if (error instanceof ConsentError && error.status >= 400 && error.status < 500) remember()
@@ -294,7 +294,7 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
             || body.version !== shown.policies[savePurpose].version) || legacyIntents(shown).length) return false
         remember()
         context.onChanged?.()
-        window.dispatchEvent(new Event('xijie:consents-changed'))
+        window.dispatchEvent(Object.assign(new Event('xijie:consents-changed'), { confirmedChange: true }))
         return true
       }
       if (shown.complete) return true

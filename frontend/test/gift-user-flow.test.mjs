@@ -168,18 +168,18 @@ test('notice inbox only reports no notices after both notification sources have 
 })
 
 class AlbumError extends Error { constructor(status, code) { super(code); this.status = status; this.code = code } }
-async function goalHarness({ claimError, fulfilled = false } = {}) {
+async function goalHarness({ claimError, fulfilled = false, pending = false, claimResult = {status:'fulfilled'} } = {}) {
   const h = hooks(), calls = [], closed = []
-  const own = { id: 'mine', status: 'approved', reward: { status: fulfilled ? 'fulfilled' : 'pending' } }
+  const own = { id: 'mine', status: 'approved', reward: fulfilled ? { status: 'fulfilled' } : pending ? { status: 'pending' } : null }
   const goal = { id: 'invitation', name: '一位朋友', kind: 'home', world: 'warm', message: '一扇蓝窗', current: 2, target: 6, parts: ['门牌', '窗'], isOwner: false, helped: true, canHelp: false, completed: false, contributions: [], album: { status: 'active', url: null, ownContribution: own, viewerScope: { id: 'visitor', kind: 'account' } } }
   const key = JSON.stringify(['invitation', undefined, undefined])
   h.state.push({ key, value: goal }, false, false, '', false, '', 'visitor', 0, fulfilled, false)
-  const code = await functions('../src/gifts/GiftGoals.tsx', ['publicTitle', 'albumIssue', 'GiftGoalView'])
+  const code = await functions('../src/gifts/GiftGoals.tsx', ['publicTitle', 'albumIssue', 'useAlbumWait', 'GiftGoalView'])
   const render = vm.runInNewContext(code + '\nGiftGoalView', { React: { createElement: element }, ...h, useI18n: () => ({ lang: 'zh-CN' }), isZh: () => true,
     useContentReports: () => undefined, isPlayRelease: () => false, AlbumError, I: icons, Suspense: 'Suspense', GiftGoalScene: 'GiftGoalScene', Header: 'Header',
     homeParts: ['门牌', '窗', '灯', '长椅', '花箱', '屋顶'], homePartsEn: ['Nameplate', 'Window', 'Lamp', 'Bench', 'Flower box', 'Roof'],
     albumPending() {}, albumContributionKey: () => 'pending', pendingAlbumReviews: () => [],
-    claimAlbum: async (...args) => { calls.push(args); if (claimError) throw claimError; return { status: 'fulfilled' } },
+    claimAlbum: async (...args) => { calls.push(args); if (claimError) throw claimError; return claimResult },
     URLSearchParams, location: { search: '', origin: 'https://local.test' },
   })
   return { calls, closed, tree() { h.reset(); return render({ id: 'invitation', onClose: () => closed.push(true) }) } }
@@ -198,6 +198,19 @@ test('reopening an awarded shared wish offers the next action rather than anothe
   assert(!nodes(view).some(node => node.type === 'button' && text(node) === '领取赠礼券'))
   nodes(view).find(node => node.type === 'button' && text(node) === '去挑礼物').props.onClick()
   assert.equal(h.calls.length, 0); assert.equal(h.closed.length, 1)
+})
+
+test('a pending voucher request cannot be repeated on a double click or when the same wish reopens', async () => {
+  const h = await goalHarness({ claimResult: { status:'pending' } })
+  const button = nodes(h.tree()).find(n => n.type === 'button' && text(n) === '领取赠礼券')
+  await Promise.all([button.props.onClick(), button.props.onClick()])
+  assert.equal(h.calls.length,1)
+  for (const view of [h.tree(), (await goalHarness({ pending:true })).tree()]) {
+    const waiting=nodes(view).find(n => n.type==='button'&&text(n)==='等待确认')
+    assert.equal(waiting.props.disabled,true)
+    assert.match(text(view),/无需再次领取/)
+    assert.doesNotMatch(text(view),/领取赠礼券|已到账|去挑礼物/)
+  }
 })
 
 test('a closed invitation explains why collection is unavailable without claiming success', async () => {
@@ -219,4 +232,81 @@ test('a failed gift explains the verified reversal without promising an availabl
   assert.match(bill({ ...reversed, source: 'inventory', cost: 0 }, true), /背包/)
   assert.match(bill({ ...reversed, source: 'reward', cost: 0 }, false), /voucher/)
   assert.equal(bill({ ...reversed, status: 'arrived' }, false), undefined)
+})
+
+test('compact gift safety preserves a declined note and forwards one real receipt only after support closes', async () => {
+  const { needsCurrentSelfHarmSupport, SELF_HARM_SUPPORT_REQUIRED } = await import('../../backend/runtime/companion-safety.mjs')
+  const code = await functions('../src/gifts/GiftStudio.tsx', ['GiftStudio'])
+  const noOp = () => {}
+  function scenario({ lang = 'zh-CN', free = false, restored = false, note = '我现在想自杀。' } = {}) {
+    const hooksState = hooks(), sent = [], forwarded = [], sounds = []
+    const item = { id: free ? 'paper-crane' : 'flowers', cost: free ? 0 : 3, category: 'care', name: '礼物', en: 'Gift', audience: ['person'], available: true, effect: 'keepsake' }
+    const target = { identity: 'person', audience: 'person', name: '朋友', world: 'courtyard' }
+    const receipt = { id: 'synthetic-receipt', status: 'in_transit', note, target, lines: [{ snapshot: item, quantity: 1, giftId: item.id }] }
+    const blank = { giftId: null, quantity: 1, note: '', source: null, request: null }
+    const selected = { giftId: item.id, quantity: 1, source: 'trial', note }
+    let draft = restored ? blank : { ...blank, ...selected }, pending = restored ? { definition: item, body: selected } : undefined
+    const service = {
+      status: 'ready', catalog: [item], pending: () => pending,
+      async send(input) {
+        sent.push(input)
+        if (pending) {
+          pending = undefined
+          throw Object.assign(new Error(SELF_HARM_SUPPORT_REQUIRED), { status: 422 })
+        }
+        return receipt
+      },
+    }
+    const context = {
+      ...hooksState, Error, DOMException, needsCurrentSelfHarmSupport, SELF_HARM_SUPPORT_REQUIRED,
+      React: { createElement: element }, useContext: noOp, useLayoutEffect: noOp, useMemo: fn => fn(),
+      useNativeBack: noOp, useStatusTone: noOp, NightCtx: {}, makeId: () => 'draft-key',
+      useGiftService: () => service, usePurchaseEntry: () => ({}), isPlayRelease: () => false,
+      useI18n: () => ({ lang, t: name => name }), isZh: () => lang === 'zh-CN',
+      getGift: () => item, getGiftDraft: () => draft, giftPlacementLabel: noOp,
+      useGiftDraft: () => [draft, patch => { draft = { ...draft, ...patch } }, key => { if (draft.request?.id === key) draft = blank }],
+      useGiftState: () => ({ ...empty(), credits: 9 }), haptic: noOp, chime: sound => sounds.push(sound),
+    }
+    for (const name of ['ArrowLeftIcon','PresentIcon','BackpackIcon','SparkleIcon','PackageIcon','GiftIcon','MaterialGuidance','SafetySupport','PaperPlaneTiltIcon','ArrowUpRightIcon','CircleNotchIcon']) context[name] = name
+    const component = vm.runInNewContext(code + '\nGiftStudio', context)
+    function render() {
+      hooksState.reset()
+      const tree = component({ owner: 'owner', target, compact: true, inContext: true, onReceipt: value => forwarded.push(value) })
+      const controls = nodes(tree)
+      return {
+        submit: controls.find(node => node.props.className === 'gs-primary')?.props.onClick,
+        support: controls.find(node => node.type === 'SafetySupport')?.props,
+        note: controls.find(node => node.type === 'textarea')?.props,
+        text: text(tree),
+      }
+    }
+    return { render, sent, forwarded, sounds, receipt }
+  }
+  const first = scenario()
+  await first.render().submit()
+  assert.equal(first.sent.length, 0)
+  first.render().support.onClose()
+  assert.equal(first.render().note.value, '我现在想自杀。')
+  assert.match(first.render().text, /附言已保留/)
+  const restored = scenario({ lang: 'en', restored: true, note: 'I am going to kill myself tonight.' })
+  await restored.render().submit()
+  assert.equal(restored.sent.length, 1)
+  restored.render().support.onClose()
+  assert.equal(restored.render().note.value, restored.receipt.note)
+  assert.equal(restored.render().note.disabled, false)
+  assert.match(restored.render().text, /Your note is still here/)
+  assert.equal(restored.forwarded.length, 0)
+  const free = scenario({ free: true })
+  const submit = free.render().submit
+  await Promise.all([submit(), submit()])
+  assert.equal(free.sent.length, 1)
+  assert.equal(free.forwarded.length, 0)
+  assert.deepEqual(free.sounds, [])
+  const close = free.render().support.onClose
+  close(); close()
+  assert.deepEqual(free.forwarded, [free.receipt])
+  const ordinary = scenario({ note: '今晚好想你，送你一束花。' })
+  await ordinary.render().submit()
+  assert.equal(ordinary.render().support, undefined)
+  assert.deepEqual(ordinary.forwarded, [ordinary.receipt])
 })

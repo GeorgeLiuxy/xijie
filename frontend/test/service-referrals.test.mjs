@@ -10,7 +10,7 @@ const deny=(status,code)=>new Response(JSON.stringify({error:{code}}),{status})
 const link=()=>({id:randomUUID(),publicName:'分享用称呼',url:'http://localhost/invite/'+'a'.repeat(43),status:'active',version:1,createdAt:new Date().toISOString()})
 const status=link=>({link,records:[],receivedRewardCount:0})
 async function harness(fetch,storage=new Map(),free=false){
- const context=vm.createContext({fetch,crypto:globalThis.crypto,URL,DOMException,AbortController,location:{origin:'http://localhost'},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
+ const context=vm.createContext({fetch,crypto:globalThis.crypto,URL,DOMException,AbortController,AbortSignal,location:{origin:'http://localhost'},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
  const module=new vm.SourceTextModule(code,{context});await module.link(name=>{
    assert.equal(name,'./commerce/freePlay')
    return new vm.SyntheticModule(['isPlayRelease'],function(){this.setExport('isPlayRelease',()=>free)},{context})
@@ -59,4 +59,36 @@ test('a revoked accepted link settles its old creation receipt without exposing 
  const fetch=async(path,init)=>{if(init.method==='POST'){if(++n===1)throw TypeError('lost response');return response({...v,status:'revoked',version:2,url:null})}return response(status(null))}
  let h=await harness(fetch,storage);await assert.rejects(h.api.createReferralClient(ctx).create(v.publicName))
  h=await harness(fetch,storage);const c=h.api.createReferralClient(ctx),result=await c.create('cannot replace');assert.equal(result.inviteId,null);assert.equal(storage.size,0);assert.equal(c.pendingName,undefined)
+})
+
+test('invitation progress does not infer a voucher from joining or saving a first memory',async()=>{
+ const h=await harness(assert.fail),record={id:randomUUID(),joinedAt:'2026-12-01T10:00:00Z',firstMemoryAt:'2026-12-01T11:00:00Z',rewardedAt:null}
+ const parse=(rewardedAt=null,receivedRewardCount=0)=>h.api.referralStatus({...status(null),records:[{...record,rewardedAt}],receivedRewardCount})
+ assert.equal(parse().friends[0].rewardedAt,null)
+ assert.equal(parse().rewardedCount,0)
+ const issued='2026-12-01T12:00:00Z'
+ assert.equal(parse(issued,1).friends[0].rewardedAt,Date.parse(issued))
+ assert.throws(()=>parse(issued),{code:'INVALID_RESPONSE'})
+ assert.throws(()=>parse(record.joinedAt,1),{code:'INVALID_RESPONSE'})
+ record.firstMemoryAt=null
+ assert.throws(()=>parse(issued,1),{code:'INVALID_RESPONSE'})
+ assert.equal(parse().friends[0].memoryAt,null)
+})
+
+test('a non-JSON 429 keeps the invitation key and name and a confirmed status retires the lost receipt',async()=>{
+ const value=link(),calls=[],ctx={accountId:randomUUID(),sessionId:randomUUID(),onUnauthorized:assert.fail}
+ const h=await harness(async(path,init)=>{
+  if(init.method==='GET')return response(status(value))
+  calls.push([init.headers['Idempotency-Key'],init.body])
+  if(calls.length===1)return new Response('private-limiter-detail',{status:429,headers:{'Retry-After':'13'}})
+  throw new TypeError('response lost')
+ })
+ const client=h.api.createReferralClient(ctx)
+ await assert.rejects(client.create(value.publicName),{status:429,code:'RATE_LIMITED',retryAfter:13})
+ assert.equal(client.pendingName,value.publicName)
+ await assert.rejects(client.create('different'))
+ assert.deepEqual(calls[0],calls[1])
+ assert.equal((await client.status()).inviteId,value.id)
+ assert.equal(client.pendingName,undefined)
+ assert.equal(h.storage.size,0)
 })

@@ -14,8 +14,8 @@ const context = { sessionId, accountId: randomUUID(), onUnauthorized() {} }
 const saved = { fileName: 'xijie-data-' + requestId + '.json', bytes: 25, sha256: 'a'.repeat(64) }
 async function harness({ native = false, bridge, fetch } = {}) {
   const calls = [], clicked = [], revoked = [], timers = []
-  const sandbox = vm.createContext({ crypto: globalThis.crypto, DOMException, AbortController, Response,
-    window: { Capacitor: bridge === null ? undefined : { nativePromise: bridge ? async (...args) => { calls.push(args); return bridge(...args) } : undefined }, setTimeout: fn => timers.push(fn) },
+  const sandbox = vm.createContext({ crypto: globalThis.crypto, DOMException, AbortController, Response, Blob,
+    window: { addEventListener() {}, removeEventListener() {}, clearTimeout() {}, Capacitor: bridge === null ? undefined : { nativePromise: bridge ? async (...args) => { calls.push(args); return bridge(...args) } : undefined }, setTimeout: fn => timers.push(fn) },
     URL: { createObjectURL: blob => { assert(blob.size > 0); return 'blob:local-export' }, revokeObjectURL: url => revoked.push(url) },
     document: { createElement: tag => { assert.equal(tag, 'a'); const anchor = { click() { clicked.push({ href: this.href, download: this.download }) } }; return anchor } },
   })
@@ -31,7 +31,7 @@ async function harness({ native = false, bridge, fetch } = {}) {
   return { run: signal => module.namespace.downloadDataExport(requestId, path, context, signal ?? new AbortController().signal), api: module.namespace, calls, clicked, revoked, timers }
 }
 test('web retains JSON Blob filename and does not invoke a native bridge', async () => {
-  const h = await harness({ fetch: async (url, signal, owner) => { assert.equal(url, path); assert.equal(owner.sessionId, sessionId); return new Response('{"schemaVersion":1}', { headers: { 'content-type': 'application/json; charset=utf-8' } }) } })
+  const h = await harness({ fetch: async (url, signal, owner, init) => { assert.equal(url, path.split('?')[0]); assert.equal(init.headers['X-Xijie-Export-Grant'],grantId); assert.equal(owner.sessionId, sessionId); return new Response('{"schemaVersion":1}', { headers: { 'content-type': 'application/json; charset=utf-8' } }) } })
   assert.equal((await h.run()).kind, 'browser')
   assert.deepEqual(h.clicked, [{ href: 'blob:local-export', download: saved.fileName }]); assert.equal(h.calls.length, 0)
   h.timers[0](); assert.deepEqual(h.revoked, ['blob:local-export'])
@@ -77,4 +77,29 @@ test('invalid paths or session UUIDs are rejected before native or network acces
   const h = await harness({ native: true, bridge: () => assert.fail('Unexpected bridge') })
   for (const candidate of [path + '&other=1', 'https://other.test' + path, path.replace(grantId, 'not-a-uuid')]) await assert.rejects(h.api.downloadDataExport(requestId, candidate, context, new AbortController().signal), { code: 'INVALID_RESPONSE' })
   await assert.rejects(h.api.downloadDataExport(requestId, path, { ...context, sessionId: 'bad' }, new AbortController().signal), { code: 'INVALID_RESPONSE' }); assert.equal(h.calls.length, 0)
+})
+
+test('closing the private panel cancels an unfinished stream and retires an already issued blob', async () => {
+  const headers = { 'content-type': 'application/json' }
+  const first = new AbortController(), second = new AbortController()
+  let cancelled = false
+  const h = await harness({ fetch: async () => new Response(new ReadableStream({ cancel() { cancelled = true } }), { headers }) })
+  const pending = h.run(first.signal)
+  await new Promise(resolve => setImmediate(resolve))
+  first.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.equal(cancelled, true)
+  assert.equal(h.clicked.length, 0)
+  const ready = await harness({ fetch: async () => new Response('{}', { headers }) })
+  await ready.run(second.signal)
+  second.abort()
+  assert.deepEqual(ready.revoked,['blob:local-export'])
+})
+
+test('browser refuses unexpected, oversized or incomplete exports before creating a download', async () => {
+  for (const [type, bytes, code] of [['application/jsonp',2,'INVALID_RESPONSE'],['application/json',67108865,'EXPORT_TOO_LARGE'],['application/json',20,'INVALID_RESPONSE']]) {
+    const h = await harness({ fetch: async () => new Response('{}', { headers: { 'content-type':type, 'content-length':String(bytes) } }) })
+    await assert.rejects(h.run(), { code })
+    assert.equal(h.clicked.length,0)
+  }
 })

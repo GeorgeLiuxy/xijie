@@ -409,3 +409,49 @@ test('support only displays purchase numbers confirmed for this session and reti
   assert.equal(reviewed.snapshot().purchaseId,undefined)
   assert.equal(h.refs.size,0)
 })
+
+test('a new purchase limit pauses only launch while store receipt recovery continues',async()=>{
+  const h=await harness(),before=Date.now()
+  h.create=()=>Response.json({error:{code:'CHECKOUT_LIMITED'}},{status:429,headers:{'Retry-After':'90'}})
+  await h.api.buy(price)
+  assert.equal(h.api.snapshot().phase,'limited')
+  assert(h.api.snapshot().retryAt>=before+90000)
+  await h.api.sync(true)
+  await h.api.buy(price)
+  assert.equal(h.api.snapshot().phase,'limited')
+  assert.deepEqual(h.requests.map(r=>r.path),['/v1/play/intents'])
+  h.owned=receipt
+  await h.api.sync()
+  assert.equal(h.api.snapshot().phase,'verifying')
+  assert.equal(h.api.snapshot().purchaseId,h.progress.purchaseId)
+  assert.equal(h.requests[1].path,'/v1/play/purchases')
+  assert(!h.native.some(c=>c.method==='buy'))
+  assert(h.requests.every(r=>r.init.referrerPolicy==='no-referrer'))
+})
+
+test('a rate limit after Play launches preserves the receipt and never offers a new charge',async()=>{
+  const h=await harness()
+  h.post=()=>Response.json({error:{code:'CHECKOUT_LIMITED'}},{status:429,headers:{'Retry-After':'120'}})
+  await h.api.buy(price)
+  assert.equal(h.api.snapshot().phase,'retry')
+  assert(h.api.snapshot().retryAt>Date.now())
+  assert.equal(h.refs.size,1)
+  await h.api.buy(price)
+  assert.equal(h.native.filter(call=>call.method==='buy').length,1)
+  h.owned=receipt
+  h.post=()=>ok(h.progress)
+  await h.api.sync()
+  assert.equal(h.api.snapshot().phase,'verifying')
+  assert.equal(h.changes,0)
+})
+
+test('a created intent carrying an existing order or purchase cannot enter an older Play bridge',async()=>{
+  for(const extra of [{purchaseId:randomUUID()},{orderId:randomUUID()}]){
+    const h=await harness()
+    h.create=()=>ok({...h.intent,...extra})
+    await h.api.buy(price)
+    assert.equal(h.api.snapshot().phase,'retry')
+    assert.equal(h.changes,0)
+    assert.deepEqual(h.native.map(c=>c.method),['owned'])
+  }
+})

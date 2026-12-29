@@ -24,13 +24,32 @@ const homePartsEn = ['Nameplate', 'Window', 'Lamp', 'Bench', 'Flower box', 'Roof
 
 function albumIssue(error: unknown, zh: boolean, fallback: string) {
   if (!(error instanceof AlbumError)) return fallback
+  if (error.status === 429) return zh ? '操作太频繁，请稍后再试。' : 'Too many requests. Please try again later.'
   if (error.status === 401) return zh ? '请返回西界登录，再打开这张邀请继续。' : 'Return to Elynear to sign in, then reopen this invitation.'
   if (['ALBUM_VIEWER_CHANGED', 'VIEWER_SCOPE_CHANGED'].includes(error.code)) return zh ? '账号已切换，请刷新邀请后再操作。' : 'Your account changed. Refresh the invitation before continuing.'
   if (error.code === 'ALBUM_CLOSED') return zh ? '这张邀请已关闭，不能再投稿或领取新的赠礼券。' : 'This invitation is closed. New contributions and vouchers are no longer available.'
   if (error.code === 'CONTRIBUTION_NOT_APPROVED') return zh ? '这份投稿尚未通过审核，暂时不能领取赠礼券。' : 'This contribution has not been approved, so its voucher cannot be collected yet.'
+  if (error.code === 'CONTRIBUTION_WITHDRAWN') return zh ? '这份投稿已撤回，不能继续领取赠礼券。' : 'This contribution was withdrawn. Its voucher can no longer be collected.'
+  if (error.code === 'ALBUM_REWARD_ALREADY_CLAIMED') return zh ? '这个账号已经申请过回礼，请查看赠礼券记录。' : 'This account has already requested a reward. Check your voucher history.'
   if (error.code === 'SELF_REWARD_NOT_ALLOWED') return zh ? '发起人不能领取自己心愿的参与回礼。' : 'You cannot collect a participation reward from your own wish.'
   if (['GIFT_STORAGE_PERMISSION_REQUIRED', 'GIFT_PERMISSION_REQUIRED', 'STORY_STORAGE_PERMISSION_REQUIRED'].includes(error.code)) return zh ? '请在「我 → 隐私与 AI 说明」核对赠礼和文字保存授权。' : 'Check gift and text storage permissions in Me → Privacy & AI.'
   return fallback
+}
+
+function useAlbumWait() {
+  const until = useRef(0)
+  const [waiting, setWaiting] = useState(false)
+  useEffect(() => {
+    if (!waiting) return
+    const timer = window.setTimeout(() => setWaiting(false), Math.max(0, until.current - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [waiting])
+  return { waiting, until, wait(error: unknown) {
+    if (error instanceof AlbumError && error.status === 429) {
+      until.current = Date.now() + 1000 * (error.retryAfter || 30)
+      setWaiting(true)
+    }
+  } }
 }
 
 function publicTitle(goal: Pick<GiftGoal, 'name' | 'kind'>, zh: boolean) {
@@ -64,6 +83,7 @@ function ScopedGoalComposer({ target, onClose, onCreated, initialKind = 'flight'
   const [message, setMessage] = useState(pending&&'message'in pending.body?String(pending.body.message):'')
   const lifetime=useRef<AbortController|undefined>(undefined)
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const { waiting, wait } = useAlbumWait()
   const request = useRef({ id: '', fingerprint: '' }), lock = useRef(false), mounted = useRef(true)
   const root = useRef<HTMLElement>(null)
   const closeRef = useRef(onClose)
@@ -85,7 +105,7 @@ function ScopedGoalComposer({ target, onClose, onCreated, initialKind = 'flight'
   }, [])
 
   async function publish() {
-    if (isPlayRelease() || lock.current || !name.trim() || !message.trim()) return
+    if (isPlayRelease() || lock.current || waiting || !name.trim() || !message.trim()) return
     const payload = { kind, world: target.world, name: name.trim(), message: message.trim() }
     const fingerprint = JSON.stringify(payload)
     if (request.current.fingerprint !== fingerprint) request.current = { id: crypto.randomUUID(), fingerprint }
@@ -96,8 +116,11 @@ function ScopedGoalComposer({ target, onClose, onCreated, initialKind = 'flight'
       })
       if (!mounted.current) return
       haptic(12); chime('connect'); onCreated(goal)
-    } catch {
-      if (mounted.current) setError(serviceContext?(zh?'暂时看不到邀请是否发布成功，内容已保留。再点「发布这张邀请」继续，不会重复发布。':'We could not check whether the invitation was published. Select Publish invitation to continue without creating a duplicate.'):(zh ? '暂未确认发布结果。保持内容重试只创建一次；修改内容会发布新邀请。' : 'Could not confirm publication. Retry unchanged to keep this invitation; edited content creates a new one.'))
+    } catch (error) {
+      if (mounted.current) {
+        wait(error)
+        setError(serviceContext ? albumIssue(error, zh, zh?'暂时看不到邀请是否发布成功，内容已保留。再点「发布这张邀请」继续，不会重复发布。':'We could not check whether the invitation was published. Select Publish invitation to continue without creating a duplicate.'):(zh ? '暂未确认发布结果。保持内容重试只创建一次；修改内容会发布新邀请。' : 'Could not confirm publication. Retry unchanged to keep this invitation; edited content creates a new one.'))
+      }
     } finally {
       lock.current = false
       if (mounted.current) setBusy(false)
@@ -136,7 +159,7 @@ function ScopedGoalComposer({ target, onClose, onCreated, initialKind = 'flight'
         </section>
         <p className="gg-caption">{serviceContext?(zh?'朋友投稿后，由你决定是否接受，再选择是否收进 TA 的记忆。通过后，参与者可为自己的账号领取一次基础赠礼券。':'You decide whether to accept each contribution and whether to save it to their memories. Approved participants can collect one basic gift voucher for their account.'):(zh ? '体验中的虚拟共寄。好友完成一次贡献，可获得一份基础回程邮资。' : 'A virtual shared gift. Each completed contribution earns one basic return postage.')}</p>
         {error && <p className="gg-error" role="alert">{error}</p>}
-        <button className="gg-primary" disabled={busy || !name.trim() || !message.trim()} type="submit">{busy ? (zh ? '正在发布…' : 'Publishing…') : (zh ? '发布这张邀请' : 'Publish invitation')}</button>
+        <button className="gg-primary" disabled={busy || waiting || !name.trim() || !message.trim()} type="submit">{busy ? (zh ? '正在发布…' : 'Publishing…') : (zh ? '发布这张邀请' : 'Publish invitation')}</button>
       </form>
     </main>
   </section>
@@ -165,9 +188,23 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const [text, setTextValue] = useState(''),[textScope,setTextScope]=useState(''), [retry, setRetry] = useState(0)
   const viewer=goal?.album?.viewerScope
-  const setText=(value:string)=>{setTextValue(value);setTextScope(viewer?.id??'')}
-  useEffect(()=>{if(service&&viewer?.id&&viewer.id!==textScope){setTextValue('');setTextScope(viewer.id)}},[viewer?.id,service,textScope])
+  const inputScope = viewer ? viewKey + ':' + viewer.id : ''
+  const setText=(value:string)=>{setTextValue(value);setTextScope(inputScope)}
+  useEffect(()=>{if(service&&inputScope&&inputScope!==textScope){setTextValue('');setTextScope(inputScope)}},[inputScope,service,textScope])
   const [rewardStored, setRewardStored] = useState(false), [manualShare, setManualShare] = useState(false)
+  const { waiting, until, wait } = useAlbumWait()
+  const [claimError,setClaimError]=useState('')
+  const reward=goal?.album?.ownContribution?.reward
+  const rewardConfirmed=service ? reward?.status==='fulfilled' : rewardStored
+  const rewardPending=service && reward?.status==='pending'
+  const helpFeedback=useRef<HTMLParagraphElement>(null),unconfirmedHelp=useRef(false)
+  const claimFeedback=useRef<HTMLParagraphElement>(null)
+  useEffect(()=>{
+    if(notice&&unconfirmedHelp.current)helpFeedback.current?.scrollIntoView({block:'center',behavior:'instant'})
+  },[notice])
+  useEffect(()=>{
+    if(claimError)claimFeedback.current?.scrollIntoView({block:'center',behavior:'instant'})
+  },[claimError])
   const lock = useRef(false), mounted = useRef(true), rewardedCallback = useRef('')
   const adoptedSignature=useRef(''),adoptionCallback=useRef(onServiceAdopted)
   adoptionCallback.current=onServiceAdopted
@@ -177,14 +214,24 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
   useEffect(() => {
     let live = true, reading = false, refreshVisibility = false
     const controller=new AbortController();lifetime.current=controller
-    mutationEpoch.current++;lock.current=false;setBusy(false);setLoading(true); setGoal(null); setText(''); setNotice(''); setRewardStored(false); setManualShare(false)
+    mutationEpoch.current++;lock.current=false;setBusy(false);setLoading(true); setGoal(null); setNotice(''); setClaimError(''); setRewardStored(false); setManualShare(false)
     async function read() {
-      if (reading||lock.current) return
+      if (reading||lock.current||until.current>Date.now()) return
       reading = true;const epoch=mutationEpoch.current
       try {
         const next = service?await readAlbum(id,serviceContext,controller.signal):await getGiftGoal(id)
-        if (live&&!lock.current&&epoch===mutationEpoch.current) { setGoal(old => !service&&old && old.current > next.current ? old : next); setFailed(false) }
-      } catch { if (live&&!lock.current&&epoch===mutationEpoch.current) {setFailed(true);if(service)setGoal(null)} }
+        if (live&&!lock.current&&epoch===mutationEpoch.current) {
+          setGoal(old => !service&&old && old.current > next.current ? old : next)
+          if(next.album?.ownContribution?.reward||!next.helped)setClaimError('')
+          if(unconfirmedHelp.current&&next.album?.ownContribution){unconfirmedHelp.current=false;setNotice('')}
+          setFailed(false)
+        }
+      } catch (error) {
+        if (live&&!lock.current&&epoch===mutationEpoch.current) {
+          wait(error);setFailed(true)
+          if(service)setGoal(old=>old?.canHelp&&!old.isOwner&&error instanceof AlbumError&&error.status===429?old:null)
+        }
+      }
       finally {
         reading = false
         if (live && refreshVisibility) { refreshVisibility = false; void read() }
@@ -226,8 +273,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
     })
     return () => { live = false }
   }, [owner, goal?.rewardToken, retry, zh])
-  useEffect(()=>{if(service)setRewardStored(goal?.album?.ownContribution?.reward?.status==='fulfilled')},[goal,service])
-  useEffect(()=>{if(service&&!serviceContext&&goal?.helped&&new URLSearchParams(location.search).get('claim')==='1'&&!autoClaimed.current){autoClaimed.current=true;void claim()}},[goal?.helped,serviceContext])
+  useEffect(()=>{if(service&&!serviceContext&&goal?.helped&&!reward&&!waiting&&new URLSearchParams(location.search).get('claim')==='1'&&!autoClaimed.current){autoClaimed.current=true;void claim()}},[goal?.helped,serviceContext,waiting,reward])
 
   useEffect(()=>{if(!service||!serviceContext||!goal)return;const signature=JSON.stringify(goal.contributions.filter(c=>c.adoption?.status==='fulfilled').map(c=>c.contributionId).sort());if(adoptedSignature.current!==signature){adoptedSignature.current=signature;adoptionCallback.current?.()}},[goal,service,serviceContext?.accountId])
 
@@ -236,13 +282,13 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
   const defaultText = zh ? '愿你沿路有光。' : 'May light follow you.'
   const pendingReviews=service&&serviceContext&&goal?.isOwner?pendingAlbumReviews(serviceContext,id):[]
   const contributionIntent=service&&viewer?albumPending(albumContributionKey(id,viewer),viewer):undefined
-  const enteredText=contributionIntent&&'text'in contributionIntent.body?String(contributionIntent.body.text):!service||textScope===viewer?.id?text:''
+  const enteredText=contributionIntent&&'text'in contributionIntent.body?String(contributionIntent.body.text):!service||textScope===inputScope?text:''
   const contributionText = enteredText.trim() || (goal?.kind === 'album' ? '' : defaultText)
   const remaining = goal ? Math.max(0, goal.target - goal.current) : 0
 
   async function help() {
-    if (reviewScope.current !== viewKey || historyOnly || lock.current || !goal?.canHelp || !contributionText) return
-    lock.current = true; mutationEpoch.current++; setBusy(true); setNotice('')
+    if (reviewScope.current !== viewKey || historyOnly || lock.current || waiting || !goal?.canHelp || !contributionText) return
+    unconfirmedHelp.current=false;lock.current = true; mutationEpoch.current++; setBusy(true); setNotice('')
     try {
       const next = service?await contributeAlbum(id,contributionText,lifetime.current?.signal,viewer):await goalRequest<GiftGoal>(encodeURIComponent(id) + '/help', { text: contributionText })
       if (!mounted.current || reviewScope.current !== viewKey) return
@@ -252,6 +298,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
       if (!service) setNotice(zh ? '你的贡献与祝愿已收好。' : 'Your contribution and wish are saved.')
     } catch (error) {
       if (!mounted.current || reviewScope.current !== viewKey) return
+      unconfirmedHelp.current=service;wait(error)
       if(error instanceof AlbumError&&['ALBUM_VIEWER_CHANGED','VIEWER_SCOPE_CHANGED'].includes(error.code)){setText('');setGoal(null);setLoading(true);setNotice(zh?'账号已切换，请刷新邀请后重新填写。':'Your account changed. Refresh the invitation before entering a new contribution.')}
       else if (error instanceof GoalError && error.goal) {
         setGoal(error.goal)
@@ -272,7 +319,29 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
   }
 
   async function claim() {
-    if(service){if(busy)return;setBusy(true);try{const result=await claimAlbum(id,lifetime.current?.signal,viewer);if(mounted.current&&result){setRewardStored(result.status==='fulfilled');setNotice(result.status==='fulfilled'?(zh?'赠礼券已到账。':'Your voucher has arrived.'):(zh?'正在存入赠礼券，请稍后回看。':'Your voucher is being delivered.'));setRetry(v=>v+1)}}catch(error){if(mounted.current){if(error instanceof AlbumError&&['ALBUM_VIEWER_CHANGED','VIEWER_SCOPE_CHANGED'].includes(error.code)){setText('');setGoal(null);setLoading(true)}setNotice(albumIssue(error,zh,zh?'暂时看不到赠礼券是否到账，请再点「领取赠礼券」。同一份心愿不会重复发券。':'We could not check whether the voucher arrived. Select Collect gift voucher again; each wish only awards it once.'))}}finally{if(mounted.current)setBusy(false)}return}
+    if(service){
+      const own=goal?.album?.ownContribution
+      if(!own||own.status!=='approved'||own.reward||!viewer||busy||waiting||lock.current||reviewScope.current!==viewKey)return
+      const epoch=++mutationEpoch.current
+      const live=()=>mounted.current&&reviewScope.current===viewKey&&epoch===mutationEpoch.current
+      lock.current=true;setBusy(true);setClaimError('');setNotice('')
+      try{
+        const result=await claimAlbum(id,lifetime.current?.signal,viewer,own.id)
+        if(live()&&result)setGoal(old=>{
+          if(!old?.album||old.album.viewerScope?.id!==viewer.id||old.album.ownContribution?.id!==own.id)return old
+          return {...old,album:{...old.album,ownContribution:{...old.album.ownContribution,reward:result}}}
+        })
+      }catch(error){
+        if(!live())return
+        wait(error)
+        if(error instanceof AlbumError&&['ALBUM_VIEWER_CHANGED','VIEWER_SCOPE_CHANGED'].includes(error.code)){
+          setText('');setGoal(null);setLoading(true)
+        }else setClaimError(albumIssue(error,zh,zh?'暂未确认领取结果。可以再点「领取赠礼券」，同一份心愿不会重复发券。':'We could not confirm the claim. You can try again without receiving a duplicate voucher.'))
+      }finally{
+        if(live()){lock.current=false;setBusy(false)}
+      }
+      return
+    }
     if (!goal?.rewardToken) return
     try { sessionStorage.setItem('elysium.giftReward', goal.rewardToken) } catch { /* The link also carries the earned token. */ }
     location.assign(import.meta.env.BASE_URL + '?giftReward=' + encodeURIComponent(goal.rewardToken))
@@ -316,7 +385,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
     : ''
   let content
   if (loading && !goal) content = <div className="gg-empty"><I.Signal /><h1>{zh ? '正在打开邀请…' : 'Opening invitation…'}</h1></div>
-  else if (!goal) content = <div className="gg-empty"><I.Mail /><h1>{zh ? '暂未找到这份邀请' : 'Invitation unavailable'}</h1><p>{zh ? '可以刷新再试，或返回西界。' : 'Refresh to try again or return to Elynear.'}</p><button className="gg-primary" onClick={() => setRetry(value => value + 1)}>{zh ? '刷新' : 'Refresh'}</button></div>
+  else if (!goal) content = <div className="gg-empty"><I.Mail /><h1>{zh ? '暂未找到这份邀请' : 'Invitation unavailable'}</h1><p>{waiting ? (zh ? '操作太频繁，请稍后再试。' : 'Too many requests. Please try again later.') : (zh ? '可以刷新再试，或返回西界。' : 'Refresh to try again or return to Elynear.')}</p><button className="gg-primary" disabled={waiting} onClick={() => setRetry(value => value + 1)}>{zh ? '刷新' : 'Refresh'}</button></div>
   else content = <>
     <section className="gg-hero gg-hero-interactive">
       <Suspense fallback={<div style={{height:220}}/>}><GiftGoalScene kind={goal.kind} current={goal.current} target={goal.target} parts={goal.parts} world={goal.world}/></Suspense>
@@ -345,12 +414,20 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
           <textarea value={enteredText} maxLength={120} onChange={event => setText(event.target.value)} placeholder={goal.kind === 'album' ? (zh ? '那时，我们一起……' : 'I remember when we…') : defaultText} disabled={busy||!!contributionIntent} />
         </label>
         <div className="gg-reward-note"><I.Mailbox /><p>{service?(zh?'审核通过后可领取一张基础赠礼券，为想念的 TA 寄一件基础礼物。':'After approval, collect one basic gift voucher to send an eligible gift to someone you miss.'):(zh ? '贡献完成后，你会得到一份基础回程邮资，可为自己的对象寄一件礼物。' : 'After contributing, receive one basic return postage for a gift of your own.')}</p></div>
-        <button className="gg-primary" type="submit" disabled={busy || !contributionText}>{busy ? (zh ? '正在提交…' : 'Submitting…') : goal.kind === 'flight' ? (service ? (zh ? '送出祝愿，等待审核' : 'Send wish for review') : (zh ? '捎一句祝愿，点亮两盏灯' : 'Send wish and light 2 lights')) : goal.kind === 'home' ? (zh ? '添上一个部件' : 'Add one part') : (zh ? '留下这段共同回忆' : 'Add this memory')}</button>
+        <button className="gg-primary" type="submit" disabled={busy || waiting || !contributionText}>{busy ? (zh ? '正在提交…' : 'Submitting…') : goal.kind === 'flight' ? (service ? (zh ? '送出祝愿，等待审核' : 'Send wish for review') : (zh ? '捎一句祝愿，点亮两盏灯' : 'Send wish and light 2 lights')) : goal.kind === 'home' ? (zh ? '添上一个部件' : 'Add one part') : (zh ? '留下这段共同回忆' : 'Add this memory')}</button>
       </form>}
       {goal.helped && <section className="gg-postage">
         <small>RETURN POSTAGE / {id.slice(0, 6).toUpperCase()}</small><h2>{zh ? '也给你的一次寄件' : 'A parcel of your own'}</h2>
-        <p>{service?(rewardStored?(zh?'基础赠礼券已到账，可以用来寄一件基础礼物。':'Your basic gift voucher has arrived. Use it to send one eligible gift.'):(zh?'这次投稿已通过审核，可以领取一张基础赠礼券。':'Your contribution has been approved. You can collect one basic gift voucher.')):rewardStored ? (zh ? '回程邮资已存入你的背包。' : 'Return postage is in your backpack.') : (zh ? '这次帮助已记入，一份基础回程邮资已为你保留。' : 'Your contribution is recorded and one basic return postage is reserved.')}</p>
-        {owner ? <button className="gg-primary" onClick={onClose}>{zh ? '回去挑一件自己的礼物' : 'Choose a gift of my own'}</button> : <button className="gg-primary" onClick={service && rewardStored ? onClose : claim}>{service ? rewardStored ? (zh ? '去挑礼物' : 'Choose a gift') : (zh ? '领取赠礼券' : 'Collect gift voucher') : (zh ? '用回程邮资挑礼物' : 'Use my return postage')}</button>}
+        <p ref={claimFeedback} role="status">{service
+          ? rewardConfirmed ? (zh?'基础赠礼券已到账，可以用来寄一件基础礼物。':'Your basic gift voucher has arrived. Use it to send one eligible gift.')
+            : rewardPending ? (zh?'领取申请已收到，赠礼券待确认。稍后回到这里查看，无需再次领取。':'Your voucher request is pending confirmation. Check back here later. You only need to request it once.')
+            : claimError || (zh?'这次投稿已通过审核，可以领取一张基础赠礼券。':'Your contribution has been approved. You can collect one basic gift voucher.')
+          :rewardStored ? (zh ? '回程邮资已存入你的背包。' : 'Return postage is in your backpack.') : (zh ? '这次帮助已记入，一份基础回程邮资已为你保留。' : 'Your contribution is recorded and one basic return postage is reserved.')}</p>
+        {owner ? <button className="gg-primary" onClick={onClose}>{zh ? '回去挑一件自己的礼物' : 'Choose a gift of my own'}</button>
+          : <button className="gg-primary" disabled={busy || rewardPending || waiting && !rewardConfirmed} onClick={service && rewardConfirmed ? onClose : claim}>{service
+            ? rewardConfirmed ? (zh ? '去挑礼物' : 'Choose a gift')
+              : rewardPending ? (zh ? '等待确认' : 'Pending confirmation') : (zh ? '领取赠礼券' : 'Collect gift voucher')
+            : (zh ? '用回程邮资挑礼物' : 'Use my return postage')}</button>}
       </section>}
       {!historyOnly && <>
       {goal.isOwner && goal.album?.status!=='closed' && <div className="gg-owner-note"><I.Keep /><p>{goal.completed ? (zh ? '共同成果与每一份贡献已保存在这张邀请里。' : 'The shared result and every contribution are saved here.') : (zh ? '你的第一份投入已记入。把邀请交给愿意一起完成它的人。' : 'Your first contribution is recorded. Invite someone to help complete it.')}</p></div>}
@@ -359,7 +436,7 @@ export function GiftGoalView({ id, owner, onClose, onReward, onAdopt, adopted = 
       </>}
       {serviceContext&&goal.album?.url&&<button disabled={busy} className="gg-secondary" onClick={closePublic}>{zh?'关闭这张公开邀请':'Close this public invitation'}</button>}
       {goal.album?.ownContribution&&goal.album.ownContribution.status!=='withdrawn'&&<button disabled={busy} className="gg-secondary" onClick={withdraw}>{zh?'撤回我的投稿及后续使用':'Withdraw my contribution and future use'}</button>}
-      <p className="gg-notice" role="status">{notice || (failed ? (zh ? '暂时连接不上，正在重新加载进度。' : 'Connection lost. Reloading the shared progress.') : reviewNote)}</p>
+      <p ref={helpFeedback} className="gg-notice" role="status">{notice || (failed ? (waiting ? (zh?'操作太频繁，请稍后再试。':'Too many requests. Please try again later.') : (zh ? '暂时连接不上，正在重新加载进度。' : 'Connection lost. Reloading the shared progress.')) : reviewNote)}</p>
       <section className="gg-contributions"><h2>{service&&!goal.isOwner?(zh?'你留下的那一份':'Your contribution'):(zh ? '每个人留下的那一份' : 'What everyone added')}</h2>{goal.contributions.map(entry => <article key={entry.contributionId??entry.seat}>
         <span>{entry.seat<0?'…':String(entry.seat + 1).padStart(2, '0')}</span><div><strong>{entry.seat<0?(zh?'投稿者':'Contributor'):entry.seat === 0 ? (zh ? '发起人' : 'Sender') : (zh ? `同行者 ${entry.seat + 1}` : `Traveller ${entry.seat + 1}`)}{entry.value>0 && <em>{entry.part ? (zh ? entry.part : homePartsEn[homeParts.indexOf(entry.part)]) : `+${entry.value} ${unit}`}</em>}</strong><p>{entry.text}</p>
           {service&&entry.status&&<small>{entry.status==='pending'?(zh?'等待审核':'Awaiting review'):entry.status==='rejected'?(zh?'本次投稿未通过审核':'This contribution was not approved'):(zh?'审核通过':'Approved')}</small>}

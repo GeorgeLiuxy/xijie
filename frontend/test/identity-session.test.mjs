@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
 
 const code = ts.transpileModule(await readFile(new URL('../src/auth/useIdentitySession.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+const privacyCode = ts.transpileModule(await readFile(new URL('../src/auth/privacySync.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
 const passwordCode = ts.transpileModule(await readFile(new URL('../src/auth/password.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
 const identifierPath = '../../../backend/services/identity/src/account-identifier.ts'
 const identifierCode = ts.transpileModule(await readFile(new URL('../../backend/services/identity/src/account-identifier.ts', import.meta.url), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
@@ -19,13 +20,16 @@ const actor = () => ({ session: { id: randomUUID(), accountId: randomUUID(), exp
 async function harness({ deletionEntry = false, native = false, nativePlatform = 'android', timers, providerRead, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
   let si = 0, ri = 0, ei = 0, ci = 0, currentActor, last
   const states = [], refs = [], effects = [], callbacks = [], queued = [], storage = new Map(), requests = [], nativeCalls = [], assigned = [], listeners = new Map()
-  const context = vm.createContext({ AbortController, AbortSignal, DOMException, TextEncoder, URLSearchParams, URL, Date, crypto: globalThis.crypto,
+  const markers = new Map(), changes = [], style = new Map()
+  const dispatch = event => { for (const fn of listeners.get(event.type) ?? []) fn(event) }
+  const context = vm.createContext({ Event, AbortController,
+    localStorage: { setItem: (key, value) => { markers.set(key, value); changes.push([key,value]) } }, AbortSignal, DOMException, TextEncoder, URLSearchParams, URL, Date, crypto: globalThis.crypto,
     sessionStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     location: { search: '', pathname: '/', assign: value => assigned.push(value) },
     navigator: { userAgent },
     history: { replaceState() {} },
-    window: { setTimeout: () => 1, clearTimeout() {},setInterval:()=>1,clearInterval(){}, addEventListener: (name, fn) => { const all = listeners.get(name) ?? new Set(); all.add(fn); listeners.set(name, all) }, removeEventListener: (name, fn) => listeners.get(name)?.delete(fn) },
-    document:{documentElement:{lang:uiLanguage},addEventListener(){},removeEventListener(){}},
+    window: { dispatchEvent: dispatch, setTimeout: () => 1, clearTimeout() {},setInterval:()=>1,clearInterval(){}, addEventListener: (name, fn) => { const all = listeners.get(name) ?? new Set(); all.add(fn); listeners.set(name, all) }, removeEventListener: (name, fn) => listeners.get(name)?.delete(fn) },
+    document:{getElementById:()=>({style:{setProperty:(k,v)=>style.set(k,v),removeProperty:k=>style.delete(k)}}),documentElement:{lang:uiLanguage},addEventListener(){},removeEventListener(){}},
     fetch: async (path, init = {}) => {
       requests.push({ path, init })
       if (path === '/v1/auth/providers') return providerRead ? providerRead() : Response.json({ data: providers, meta: { loginPolicy } })
@@ -43,8 +47,11 @@ async function harness({ deletionEntry = false, native = false, nativePlatform =
     useCallback(fn, deps) { const i = ci++, old = callbacks[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) callbacks[i] = { fn, deps }; return callbacks[i].fn },
     useEffect(fn, deps) { const i = ei++, old = effects[i]; if (!old || deps.some((v, j) => v !== old.deps[j])) queued.push(() => { old?.cleanup?.(); effects[i] = { deps, cleanup: fn() } }) },
   })
+  const privacy = new vm.SourceTextModule(privacyCode, { context })
+  await privacy.link(() => assert.fail('Unexpected privacy import'))
+  await privacy.evaluate()
   const passwordModule=new vm.SourceTextModule(passwordCode,{context});await passwordModule.link(()=>assert.fail('Unexpected password import'));await passwordModule.evaluate()
-  const imports = { react, './password':passwordModule, '../mobile/back': synthetic({ isNativeRuntime: () => native }), './nativeAuth': synthetic({ nativeAuth: async (...args) => { nativeCalls.push(args);if(nativeHandler)return nativeHandler(...args);throw Object.assign(Error('Legacy bridge method unavailable'),{code:'UNIMPLEMENTED'}) } }), '../mobile/chatCapture': synthetic({ clearKnownChatCapture: async () => {} }) }
+  const imports = { './privacySync': privacy, react, './password':passwordModule, '../mobile/back': synthetic({ isNativeRuntime: () => native }), './nativeAuth': synthetic({ nativeAuth: async (...args) => { nativeCalls.push(args);if(nativeHandler)return nativeHandler(...args);throw Object.assign(Error('Legacy bridge method unavailable'),{code:'UNIMPLEMENTED'}) } }), '../mobile/chatCapture': synthetic({ clearKnownChatCapture: async () => {} }) }
   const loginModule = new vm.SourceTextModule(loginCode, { context })
   await loginModule.link(() => assert.fail('Unexpected login import')); await loginModule.evaluate()
   imports['./loginPolicy'] = loginModule
@@ -55,7 +62,7 @@ async function harness({ deletionEntry = false, native = false, nativePlatform =
   const module = new vm.SourceTextModule(code, { context, initializeImportMeta(meta) { meta.env = { VITE_XIJIE_MARKET:webMarket } } }); await module.link(name => imports[name] ?? assert.fail('Unexpected import: ' + name)); await module.evaluate()
   const render = () => { si = ri = ei = ci = 0; last = module.namespace.useIdentitySession(false, deletionEntry); while (queued.length) queued.shift()(); return last }
   render(); await settle(); render()
-  return { render, storage, requests, nativeCalls, assigned, get current() { return last },setServerActor(next){if(next)next.account.id=next.session.accountId;currentActor=next},async focus(){for(const fn of listeners.get('focus')??[])fn();await settle();render()}, async useActor(next) { next.account.id = next.session.accountId; currentActor = next; await last.refresh(); render() }, unmount() { effects.forEach(effect => effect?.cleanup?.()) } }
+  return { render, storage, requests, nativeCalls, assigned, markers, changes, dispatch, style, listeners, get current() { return last },setServerActor(next){if(next)next.account.id=next.session.accountId;currentActor=next},async focus(){for(const fn of listeners.get('focus')??[])fn();await settle();render()}, async useActor(next) { next.account.id = next.session.accountId; currentActor = next; await last.refresh(); render() }, unmount() { effects.forEach(effect => effect?.cleanup?.()) } }
 }
 
 test('only transient startup failures may show a cached home, and a partially verified account constrains its owner', async () => {
@@ -329,6 +336,20 @@ test('a canceled SMS response cannot restore an attempt even when its transport 
   await assert.rejects(sending, error => error.name === 'AbortError'); assert.equal(h.storage.size, 0); assert.equal(h.render().pending, null); h.unmount()
 })
 
+test('a session change in another page retires a pending login before its late code arrives', async () => {
+  const gate = deferred(), h = await harness({ fetcher: () => gate.promise })
+  const old = h.current, signal = new AbortController().signal
+  const sending = old.requestCode('sign_in', '+86', '13800000000', signal)
+  h.dispatch({ type: 'storage', key:'xijie.privacy.v1.session', newValue: randomUUID() })
+  gate.resolve(data({id:randomUUID(),expiresAt:'2099-01-01T00:00:00Z',resendAt:'2098-01-01T00:00:00Z'}))
+  await assert.rejects(sending,{ name:'AbortError' })
+  assert.equal(h.render().pending,null)
+  assert.equal(h.current.loginRevision,old.loginRevision+1)
+  assert.equal(h.storage.size,0)
+  await assert.rejects(old.requestCode('sign_in','+86','13800000000',signal),{ name:'AbortError' })
+  h.unmount()
+})
+
 test('switching the verified account fences both a late SMS response and an old callable before either writes pending state', async () => {
   const gate = deferred(), h = await harness({ fetcher: () => gate.promise }), first = actor(), second = actor()
   await h.useActor(first); const old = h.current, sending = old.requestCode('switch', '+86', '13800000000', new AbortController().signal)
@@ -596,4 +617,103 @@ test('password challenge cancellation carries its required UUID operation key an
   await assert.rejects(cancel, error => error.name === 'AbortError')
   const before = h.requests.length; await assert.rejects(old.password.cancel(id, new AbortController().signal), error => error.name === 'AbortError')
   assert.equal(h.requests.length, before); assert.equal(h.current.view.account.id, second.session.accountId); h.unmount()
+})
+
+test('two session changes during an unfinished account read cannot restore the retired account', async () => {
+  const old = actor(), newer = actor(), gate = deferred()
+  old.account.id = old.session.accountId
+  newer.account.id = newer.session.accountId
+  let step = 0
+  const h = await harness({ identityRead: path => {
+    if (step === 2) return denied()
+    if (path === '/v1/sessions/current') return data((step ? newer : old).session)
+    return step ? gate.promise : data(old.account)
+  } })
+  assert.equal(h.current.view.kind, 'signed-in')
+  step = 1
+  const notify = () => h.dispatch({ type: 'storage', key: 'xijie.privacy.v1.session', newValue: randomUUID() })
+  notify()
+  await settle()
+  assert.equal(h.render().view.kind, 'unavailable')
+  assert.equal(h.current.view.restoreHome,false)
+  const inflight = h.requests.at(-1)
+  assert.equal(inflight.init.headers['X-Xijie-Expected-Session'], newer.session.id)
+  step = 2
+  notify()
+  await settle()
+  assert.equal(inflight.init.signal.aborted, true)
+  assert.equal(h.render().view.kind, 'signed-out')
+  gate.resolve(data(newer.account))
+  await settle()
+  assert.equal(h.render().view.kind, 'signed-out')
+  assert.deepEqual(h.changes, [])
+  h.unmount()
+})
+
+test('a consent indication only invalidates locally, never forwards a grant or creates a notification loop', async () => {
+  const h = await harness()
+  const owner = actor()
+  await h.useActor(owner)
+  let receipt
+  h.listeners.get('xijie:consents-changed').add(event => { receipt = event })
+  h.dispatch({ type: 'xijie:consents-changed', confirmedChange: true, featureGranted: 'private', account: owner.account.id })
+  assert.equal(h.changes.length, 1)
+  assert.equal(h.changes[0][0], 'xijie.privacy.v1.consent')
+  assert.match(h.changes[0][1], /^[a-f0-9-]{36}$/)
+  assert(!JSON.stringify(h.changes).includes(owner.session.id))
+  assert(!JSON.stringify(h.changes).includes(owner.session.accountId))
+  h.dispatch({ type: 'storage', key: 'xijie.privacy.v1.consent', newValue: randomUUID() })
+  assert.equal(receipt.type, 'xijie:consents-changed')
+  assert.equal(receipt.confirmedChange, undefined)
+  assert.equal(receipt.featureGranted, undefined)
+  assert.equal(receipt.retainChatCache, undefined)
+  assert.equal(h.changes.length, 1)
+  h.dispatch({type:'xijie:consents-changed',confirmedChange:true,stopCapture:true})
+  assert.equal(h.changes[1][0],'xijie.privacy.v1.restrict')
+  h.dispatch({type:'storage',key:h.changes[1][0],newValue:h.changes[1][1]})
+  assert.equal(receipt.stopCapture,true)
+  assert.equal(h.changes.length,2)
+  assert.equal(h.render().view.account.id, owner.account.id)
+  h.unmount()
+})
+
+test('expiry cannot retain the old page while session service hangs and same-session reconnect keeps the draft scope', async () => {
+  const user = actor(), gate = deferred()
+  user.account.id = user.session.accountId
+  let hold = false, timer
+  const h = await harness({
+    timers: { setTimeout(fn) { timer = fn; return 1 } },
+    identityRead: path => hold ? gate.promise : data(path === '/v1/sessions/current' ? user.session : user.account)
+  })
+  const scope = h.current.password.scopeKey
+  await h.focus()
+  assert.equal(h.current.password.scopeKey, scope)
+  hold = true
+  h.current.view.session.expiresAt = '2000-01-01T00:00:00Z'
+  timer()
+  assert.equal(h.render().view.kind, 'unavailable')
+  assert.equal(h.current.view.restoreHome, false)
+  gate.resolve(denied())
+  await settle()
+  assert.equal(h.render().view.kind, 'signed-out')
+  h.unmount()
+})
+
+test('password rotation immediately retires private views and keeps only the volatile receipt through a focus change', async () => {
+  const recoveryCode = '1A23-4D56-7890-ABCD-0123-4567-89AB-CDEF'
+  for (const action of ['change','email-set-password']) {
+    const h = await harness({ fetcher: () => data({ status:'reset', recoveryCode }) })
+    await h.useActor(actor())
+    const stale = h.current.password
+    await stale.account({action, body:{}}, randomUUID(), new AbortController().signal)
+    h.setServerActor(undefined)
+    assert.equal(h.render().view.kind, 'signed-out')
+    await h.focus()
+    assert.equal(h.current.resetReceipt, recoveryCode)
+    assert(!JSON.stringify([...h.storage, ...h.markers]).includes(recoveryCode))
+    await assert.rejects(stale.authentication(new AbortController().signal), { name:'AbortError' })
+    await h.current.password.changed()
+    assert.equal(h.render().resetReceipt, undefined)
+    h.unmount()
+  }
 })

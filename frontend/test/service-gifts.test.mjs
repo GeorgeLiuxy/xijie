@@ -434,3 +434,21 @@ test('opening a parcel rejects retargeting and late transit data without replaci
  assert.equal(view().state.receipts[0].reversalTransactionId,latest.reversalTransactionId)
  h.unmount()
 })
+
+test('only a definite crisis rejection releases the exact send key, without storing a false receipt',async()=>{
+ const f=fixture(),ctx=context(),calls=[],original={...input(f),note:'我现在想自杀。'}
+ const h=await harness(transport(f,{send:async(_,init)=>{
+  calls.push({body:JSON.parse(init.body),key:init.headers.get('Idempotency-Key')})
+  return deny(calls.length===1?503:422,'SELF_HARM_SUPPORT_REQUIRED')
+ }}))
+ let service=h.render(ctx,[f.person],f.personId);await service.refresh();service=h.render(ctx,[f.person],f.personId)
+ await assert.rejects(service.send(original),{status:503})
+ assert.equal(service.pending(f.personId).body.note,original.note)
+ await assert.rejects(service.send(input(f)),{status:422,code:'SELF_HARM_SUPPORT_REQUIRED'})
+ assert.deepEqual(calls[0],calls[1])
+ assert.equal(service.pending(f.personId),undefined)
+ assert.equal(h.storage.size,0)
+ assert.equal(h.render(ctx,[f.person],f.personId).state.receipts.length,0)
+ assert.equal(calls.length,2)
+ h.unmount()
+})
