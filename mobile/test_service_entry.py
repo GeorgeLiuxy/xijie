@@ -43,6 +43,14 @@ class ServiceEntry(TestCase):
             self.assertAlmostEqual(width, 172)
             self.assertIn(f"'--launch-size','{width:g}px'", host)
             self.assertAlmostEqual(2 * edge + width, size)
+        # An unclipped glow can make the resting mark look like it moved
+        # when WebView takes over, even with identical dimensions and centres.
+        self.assertEqual(len(frame), 2)
+        for wing in frame:
+            with self.subTest(wing=wing.get(android + 'name')):
+                self.assertEqual(wing.tag, 'group')
+                self.assertTrue(wing.findall('path'))
+                self.assertEqual(wing[0].tag, 'clip-path')
         # Both clip paths split the same contour at the hands. The second
         # starts a single artwork unit inside the join to prevent a seam.
         wings = [n.get(android + 'pathData').replace(',', ' ') for n in vector.iter('clip-path')]

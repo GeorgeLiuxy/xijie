@@ -166,7 +166,10 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
   }}>
     <header className="gg-header"><button ref={back} data-context-close disabled={busy} onClick={close} aria-label={zh ? '返回' : 'Back'}><I.Back /></button><span>{title}</span></header>
     <main className="gg-scroll gi-content">
-      {historyOnly && <p className="text-sm leading-relaxed text-ink-soft">{zh ? '此版本不开放新邀请。这里可查询已有邀请和奖励。' : 'New invitations are closed in this version. Check existing invitations and rewards here.'}</p>}
+      {historyOnly && <p className="text-sm leading-relaxed text-ink-soft">
+        {zh ? '此版本不开放新邀请。' : 'New invitations are closed in this version.'}
+        {status && !issue && (zh ? '这里可查询已有邀请和奖励。' : ' Check existing invitations and rewards here.')}
+      </p>}
       {service && synced && status && <p className="gg-caption">{zh ? '上次同步 ' : 'Last synced '}
         <time dateTime={new Date(synced).toISOString()}>{new Date(synced).toLocaleString(lang, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time></p>}
       {issue && <p className="my-3 rounded-xl bg-cloud p-3 text-sm leading-relaxed text-ink-soft" role="status">{

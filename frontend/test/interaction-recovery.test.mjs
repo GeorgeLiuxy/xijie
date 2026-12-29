@@ -676,11 +676,24 @@ test('notification service, Android denial and transport errors have different r
   assert.deepEqual(actions,['read','read','read','read'])
 })
 
-test('Play invitations recover history once, distinguish service and account refusals, and never create or auto-share',async t=>{
+for (const lang of ['en','zh-CN']) test('Play invitations only promise available records after a successful read · '+lang,async t=>{
+  const zh=lang==='zh-CN'
+  const historyHint=zh?/这里可查询已有邀请和奖励/:/Check existing invitations and rewards here/
+  const noInvites=zh?/此版本不开放新邀请/:/New invitations are closed in this version/
+  const loaded=zh?/上次同步/:/Last synced/
+  const empty=zh?/还没有邀请记录/:/No invitations yet/
+  const unavailable=tree=>{
+    const message=text(tree)
+    assert.match(message,noInvites)
+    assert.doesNotMatch(message,historyHint)
+    assert.doesNotMatch(message,empty)
+    assert.doesNotMatch(message,loaded)
+    assert.doesNotMatch(message,/Refresh|刷新/)
+  }
   const globals=foregroundEvents(),a=actor(),requests=[]
   let status=503
   const free={isPlayRelease:()=>true}
-  const h=await ui('gifts/InviteFriends.tsx','InviteFriends',{lang:'en',globals,
+  const h=await ui('gifts/InviteFriends.tsx','InviteFriends',{lang,globals,
     imports:{'../ui':{I:{Back:'back',Chevron:'next'},NightCtx:{value:false},useStatusTone(){}},
       '../commerce/freePlay':free,'./commerce/freePlay':free,'./goals.css':{},'./invite.css':{},
       './PublicGiftFrame':{PublicGiftFrame:'frame'},'../mobile/ContextSheet':{ContextSheet:'sheet'},
@@ -692,20 +705,22 @@ test('Play invitations recover history once, distinguish service and account ref
     }})
   t.after(()=>h.unmount())
   const props={owner:a.accountId,serviceContext:a,onClose(){},onUseReward:assert.fail}
-  h.render(props);await settle()
-  assert.match(text(h.render()),/will update when the connection returns/)
-  assert.doesNotMatch(text(h.tree),/Refresh|No invitations yet|Last synced/)
+  unavailable(h.render(props));await settle()
+  assert.match(text(h.render()),zh?/恢复后会自动更新邀请记录/:/will update when the connection returns/)
+  unavailable(h.tree)
   status=200;globals.window.dispatchEvent(new Event('online'));await settle()
-  assert.match(text(h.render()),/Last synced/)
-  assert.match(text(h.tree),/No invitations yet/)
+  assert.match(text(h.render()),loaded)
+  assert.match(text(h.tree),empty)
+  assert.match(text(h.tree),historyHint)
   status=404;globals.window.dispatchEvent(new Event('focus'));await settle()
-  assert.match(text(h.render()),/service is closed/)
-  assert.doesNotMatch(text(h.tree),/Refresh|No invitations yet|Last synced/)
+  assert.match(text(h.render()),zh?/当前无法查询记录/:/service is closed/)
+  unavailable(h.tree)
   globals.window.dispatchEvent(new Event('focus'));await settle()
   assert.equal(requests.length,3)
   status=403;const next=actor()
   h.render({...props,owner:next.accountId,serviceContext:next});await settle()
-  assert.match(text(h.render()),/account can’t access/)
+  assert.match(text(h.render()),zh?/当前账号暂时无法查看邀请记录/:/account can’t access/)
+  unavailable(h.tree)
   assert.equal(requests.length,4)
   requests.forEach(([path,method,id],i)=>assert.deepEqual([path,method,id],['/v1/referrals','GET',i===3?next.sessionId:a.sessionId]))
 })
