@@ -37,7 +37,9 @@ test('a new visit opens at 10:08 with the full time bar and all five stops', () 
   assert.match(html, /type="range".*max="1440".*value="608"/)
   assert.equal(html.match(/<b><\/b>/g)?.length, 49)
   for (const title of ['午夜', '清晨', '正午', '黄昏', '夜晚']) assert.ok(html.includes('aria-label="' + title + '"'))
-  assert.doesNotMatch(html, /aria-expanded/)
+  assert.match(html, /class="visit-season-switch" aria-expanded="false"/)
+  assert.match(html, /class="visit-clock-play" aria-pressed="false"/)
+  assert.match(html, /class="visit-now" aria-pressed="false"/)
 })
 
 test('a visit retains manual or device time across remounts while new visits stay independent', () => {

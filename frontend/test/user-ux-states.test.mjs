@@ -40,9 +40,14 @@ test('unavailable language choices cannot select an untranslated interface',asyn
  const source=await readFile(new URL('../src/i18n.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('i18n.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),definition=ast.statements.find(n=>ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>d.name.getText(ast)==='LANGS')).getText(ast).replace(/^export\s+/,'')
  const selected=[],context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props:{...props,children}})},useI18n:()=>({lang:'zh-CN',setLang:x=>selected.push(x)}),isZh:()=>true,I:{Check:'Check'}})
  vm.runInContext(compile(definition+'\n'+await functionSource('../src/shell.tsx','LanguageOptions')+'\nglobalThis.component=LanguageOptions'),context)
- const buttons=nodes(context.component({onSelect(){}})).filter(n=>n.type==='button');assert.equal(buttons.length,5)
- for(let i=0;i<buttons.length;i++){const supported=i===0||i===2;assert.equal(buttons[i].props.disabled,!supported);if(!supported){buttons[i].props.onClick();assert.equal(selected.length,0)}}
- buttons[2].props.onClick();assert.deepEqual(selected,['en'])
+ const tree=context.component({onSelect(){}})
+ const buttons=nodes(tree).filter(n=>n.type==='button')
+ assert.equal(buttons.length,2)
+ assert.equal(buttons[0].props['aria-pressed'],true)
+ assert.match(text(buttons[0]),/当前语言/)
+ assert.equal(buttons[1].props['aria-pressed'],false)
+ assert.deepEqual(nodes(tree).filter(n=>n.type==='li').map(n=>n.props.lang),['zh-TW','ja','ko'])
+ buttons[1].props.onClick();assert.deepEqual(selected,['en'])
 })
 test('language detection uses an available translation instead of claiming unsupported Japanese, Korean or Traditional Chinese',async()=>{
  const source=await readFile(new URL('../src/i18n.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('i18n.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),definition=ast.statements.find(n=>ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>d.name.getText(ast)==='LANGS')).getText(ast).replace(/^export\s+/,'')

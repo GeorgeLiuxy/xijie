@@ -119,11 +119,13 @@ def verify(browser, origin, locale, output):
         page.locator('.dates-actions button').first.tap()
         compose = page.locator('.letter-layout')
         text = compose.locator('textarea')
-        switch = compose.get_by_role('switch')
+        reply_option = compose.get_by_role('radio', name='请求 AI 回信' if zh else 'Ask for an AI reply')
+        save_option = compose.get_by_role('radio', name='仅保存原信' if zh else 'Save letter only')
         seal = compose.locator('.letter-seal')
         expect(compose).to_contain_text('私密保存在你的账号里' if zh else 'keeps letters and read status private')
-        expect(switch).to_be_enabled()
-        expect(switch).to_have_attribute('aria-checked','false')
+        expect(reply_option).to_be_enabled()
+        expect(reply_option).not_to_be_checked()
+        expect(save_option).to_be_checked()
         one = '今天是你的生日。想把这句话悄悄留下。' if zh else 'It’s your birthday. I just wanted to write that down.'
         text.fill(one)
         expect(seal).to_be_enabled()
@@ -150,15 +152,18 @@ def verify(browser, origin, locale, output):
         expect(dialog).to_have_count(0)
         assert consent.grants == ['private_letter_storage'], consent.grants
         assert len(writes)==1 and writes[0]['replyMode']=='none'
+        expect(page.locator('.dates-actions button').first).to_be_visible()
+        expect(page.locator('.chat-header')).to_have_count(0)
         cases['step']='ask'
         page.reload()
         box = inbox()
         expect(box).to_contain_text(one)
         write = box.get_by_role('button',name='写一封信' if zh else 'Write a letter',exact=True)
         write.tap()
-        expect(switch).to_be_enabled()
-        expect(switch).to_have_attribute('aria-checked','false')
-        switch.tap()
+        expect(reply_option).to_be_enabled()
+        expect(reply_option).not_to_be_checked()
+        expect(save_option).to_be_checked()
+        reply_option.check()
         two = '又坐了一次渡船。' if zh else 'I took the ferry again.'
         text.fill(two)
         expect(compose).to_contain_text('寄出前会请你确认' if zh else 'Review AI replies')
@@ -179,7 +184,7 @@ def verify(browser, origin, locale, output):
         assert consent.grants == ['private_letter_storage','person_letter_replies','production_model_execution']
         expect(compose).to_contain_text('寄出前会请你确认' if zh else 'Review AI replies')
         assert len(records)==1
-        switch.tap()
+        save_option.check()
         cases['step']='save'
         seal.tap()
         expect(box).to_contain_text(two)
@@ -194,9 +199,9 @@ def verify(browser, origin, locale, output):
         text.fill(three)
         policy.update(replyAvailable=True)
         retry.tap()
-        expect(switch).to_be_enabled()
+        expect(reply_option).to_be_enabled()
         expect(text).to_have_value(three)
-        switch.tap()
+        reply_option.check()
         cases['step']='lost'
         seal.evaluate('el=>{el.click();el.click()}')
         expect(seal).to_contain_text('按原选择重试' if zh else 'Retry this letter')
@@ -240,7 +245,10 @@ def verify(browser, origin, locale, output):
         expect(box).not_to_contain_text(three)
         box.get_by_role('button',name='写一封信' if zh else 'Write a letter',exact=True).tap()
         text = page.locator('.letter-layout textarea')
-        expect(page.locator('.letter-layout').get_by_role('switch')).to_have_attribute('aria-checked','false')
+        reply_option = page.locator('.letter-layout input[value="reply"]')
+        save_option = page.locator('.letter-layout input[value="save"]')
+        expect(save_option).to_be_checked()
+        expect(reply_option).not_to_be_checked()
         draft = '先想一想。' if zh else 'Let me think.'
         text.fill(draft)
         page.locator('.letter-seal').tap()

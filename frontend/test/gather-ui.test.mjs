@@ -9,7 +9,8 @@ const ast=ts.createSourceFile('person.tsx',source,ts.ScriptTarget.Latest,true,ts
 const declaration=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='Gathering')
 assert(declaration)
 const compile=value=>ts.transpileModule(value,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React}}).outputText
-const code=compile(declaration.getText(ast).replace(/^export /,''))
+const notice=ast.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='ChatReadNotice')
+const code=compile(notice.getText(ast)+'\n'+declaration.getText(ast).replace(/^export /,''))
 const element=(type,props,...children)=>({type,props:{...props,children:children.flat()}})
 const all=node=>node&&typeof node==='object'?[node,...(node.props?.children??[]).flatMap(all)]:[]
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r))}

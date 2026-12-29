@@ -18,8 +18,8 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
   const context = vm.createContext({ React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
     fetch, Headers, URLSearchParams, URL, DOMException, AbortController, AbortSignal, crypto: globalThis.crypto,
     sessionStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
-    document: { hidden: false, visibilityState: 'visible' },
-    window: { setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} }, ...globals })
+    document: { hidden: false, visibilityState: 'visible', addEventListener() {}, removeEventListener() {} },
+    window: { setTimeout:()=>1, clearTimeout(){}, setInterval: () => 1, clearInterval() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} }, ...globals })
   const synthetic = values => new vm.SyntheticModule(Object.keys(values), function () { for (const [k, v] of Object.entries(values)) this.setExport(k, v) }, { context })
   const react = synthetic({
     createContext: value => ({ value, Provider: 'Provider' }), useContext: value => value.value,
@@ -35,10 +35,16 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
     const module = new vm.SourceTextModule(compile(path === file ? transform(source) : source), { context }); cache.set(path, module)
     await module.link(async specifier => {
       if (specifier === 'react') return react
-      if (specifier.endsWith('/i18n')) return synthetic({ useI18n: () => ({ lang }), isZh: () => lang.startsWith('zh'), fmtTime: () => '' })
+      if (specifier.endsWith('/i18n')) return synthetic({ LangProvider: 'LangProvider', useI18n: () => ({ lang }), isZh: () => lang.startsWith('zh'), fmtTime: () => '' })
       if (imports[specifier]) return synthetic(imports[specifier])
       if (specifier === '../auth/FeatureConsent') return synthetic({ useFeatureRequest: () => async feature => feature })
       if (specifier === './encounter-review') return synthetic({ EncounterControls() {}, EncounterReview() {} })
+      if (specifier === './connectivity' || specifier.endsWith('/mobile/connectivity')) return load('mobile/connectivity.ts')
+      if (specifier === '../sessionDrafts') return synthetic({useStoryTitleDraft:()=>{
+        const [value,change]=react.namespace.useState()
+        return {value,change}
+      }})
+      if (specifier === '../serviceReferrals') return load('serviceReferrals.ts')
       if (specifier.endsWith('serviceStoryControls')) return load('serviceStoryControls.ts')
       if (specifier.endsWith('serviceReports')) return load('serviceReports.ts')
       if (specifier === './voiceCalls') return load('voiceCalls.ts')
@@ -469,4 +475,134 @@ test('declining a new storyline or life while away keeps the title and settings 
   assert.equal(nodes(h.render()).find(n=>n.type==='input').props.value,'好久不见')
   assert.equal(h.find('开启离线生活').props.disabled,false)
   h.unmount()
+})
+
+function foregroundEvents() {
+  return {
+    document:Object.assign(new EventTarget(),{visibilityState:'visible',hidden:false}),
+    window:Object.assign(new EventTarget(),{setTimeout,clearTimeout,setInterval,clearInterval}),
+  }
+}
+
+test('a storyline denial shows a scoped review with no control that can write, then restores the unsent title',async t=>{
+  const globals=foregroundEvents(),a=actor(),writes=[],asks=[]
+  let status=200,gets=0
+  const h=await ui('world/StoryControls.tsx','StoryControls',{globals,imports:{'../auth/AiTextPermission':permissions,
+    '../auth/FeatureConsent':{useFeatureRequest:()=>async(...args)=>asks.push(args)}},fetch:async(path,init)=>{
+      if((init.method??'GET')!=='GET')writes.push(path)
+      else gets++
+      if(status!==200)return Response.json({error:{code:'STORAGE_PERMISSION_REQUIRED'}},{status})
+      return response(path.endsWith('/offline-life')?offline(a,false,1):[])
+    }})
+  t.after(h.unmount)
+  h.render({context:a,name:'Kai',onOpen(){assert.fail('No navigation on reload')}});await settle()
+  nodes(h.render()).find(n=>n.type==='input').props.onChange({target:{value:'Summer'}})
+  status=403
+  globals.window.dispatchEvent(new Event('focus'));await settle()
+  const denied=h.render()
+  assert.equal(nodes(denied).some(n=>n.type==='input'),false)
+  assert.doesNotMatch(text(denied),/开启离线生活|回到主线|重新打开设置/)
+  const before=gets
+  globals.window.dispatchEvent(new Event('focus'));await settle();assert.equal(gets,before)
+  h.find('查看文字保存说明').props.onClick();await settle()
+  assert.deepEqual(asks,[['storyAccess','review']])
+  status=200;globals.window.dispatchEvent(new Event('xijie:consents-changed'));await settle()
+  assert.equal(nodes(h.render()).find(n=>n.type==='input').props.value,'Summer')
+  h.find('回到主线')
+  assert.deepEqual(writes,[])
+})
+
+test('returning online refreshes story settings without opening a branch or scheduling an encounter',async t=>{
+  const globals=foregroundEvents(),a=actor(),writes=[]
+  let connected=false
+  const h=await ui('world/StoryControls.tsx','StoryControls',{globals,imports:{'../auth/AiTextPermission':permissions},fetch:async(path,init)=>{
+    if((init.method??'GET')!=='GET')writes.push(path)
+    if(!connected)throw new TypeError('offline')
+    return response(path.endsWith('/offline-life')?offline(a,true,2):[])
+  }})
+  t.after(h.unmount)
+  h.render({context:a,name:'Kai',onOpen(){assert.fail()}});await settle()
+  assert.match(text(h.render()),/自动更新设置/)
+  connected=true;globals.window.dispatchEvent(new Event('online'));await settle()
+  h.find('暂停离线生活')
+  assert.deepEqual(writes,[])
+})
+
+test('call entries only probe capability and distinguish a closed service from a failed read',async()=>{
+  for(const [voice,message] of [['unavailable','暂未开放'],['offline','查看状态'],['ready','语音可用'],['permission','查看授权']]){
+    const calls=[],a=actor()
+    const h=await ui('CallInterestSheet.tsx','CallEntry',{imports:{'./ui':{Sheet:'Sheet'}},
+      globals:voiceGlobals(()=>assert.fail('no mic')),fetch:async(path,init)=>{
+        calls.push([path,init.method??'GET'])
+        if(voice==='offline')throw new TypeError('offline')
+        return response({...ready,voice})
+      }})
+    h.render({service:a});await settle()
+    assert.match(text(h.render()),new RegExp(message))
+    assert.deepEqual(calls,[[capabilityUrl,'GET']])
+    h.unmount()
+  }
+})
+
+test('notification service, Android denial and transport errors have different recovery paths and preserve edits',async t=>{
+  const globals=foregroundEvents(),actions=[]
+  let state='closed'
+  const push={
+    read:async()=>{
+      actions.push('read')
+      if(state==='lost')throw new TypeError('offline')
+      return {permission:state==='denied'?'denied':'granted',enabled:false,available:state!=='closed',
+        quietHours:{start:'22:00',end:'08:00'},mutedPersonIds:[]}
+    },
+    enable:async()=>assert.fail(),save:async()=>assert.fail(),disable:async()=>assert.fail(),
+  }
+  const h=await ui('mobile/ChatPushPanel.tsx','ChatPushPanel',{globals,transform:s=>s.replaceAll('useLayoutEffect','useEffect'),
+    imports:{'../ui':{Switch:'Switch',I:{}}}})
+  t.after(h.unmount)
+  h.render({push,zh:true,onBusy(){}});await settle()
+  assert.match(text(h.render()),/服务暂未开放/)
+  assert.doesNotMatch(text(h.tree),/Android|重试|开启消息通知/)
+  const input=()=>nodes(h.render()).find(n=>n.type==='input')
+  input().props.onChange({target:{value:'23:05'}})
+  for(const [next,message] of [['lost',/恢复连接/],['denied',/Android 已阻止/],['ok',/开启消息通知/]]){
+    state=next;globals.window.dispatchEvent(new Event('focus'));await settle()
+    assert.match(text(h.render()),message)
+    assert.equal(input().props.value,'23:05')
+    assert.match(text(h.render()),/仅保留在本页/)
+  }
+  assert.deepEqual(actions,['read','read','read','read'])
+})
+
+test('Play invitations recover history once, distinguish service and account refusals, and never create or auto-share',async t=>{
+  const globals=foregroundEvents(),a=actor(),requests=[]
+  let status=503
+  const free={isPlayRelease:()=>true}
+  const h=await ui('gifts/InviteFriends.tsx','InviteFriends',{lang:'en',globals,
+    imports:{'../ui':{I:{Back:'back',Chevron:'next'},NightCtx:{value:false},useStatusTone(){}},
+      '../commerce/freePlay':free,'./commerce/freePlay':free,'./goals.css':{},'./invite.css':{},
+      './PublicGiftFrame':{PublicGiftFrame:'frame'},'../mobile/ContextSheet':{ContextSheet:'sheet'},
+      '../deferredPage':{deferredPage:()=>null},'./client':{getPublicInvite:assert.fail,inviteStatus:assert.fail,inviteUrl:assert.fail,syncInviteRewards:assert.fail}},
+    fetch:async(path,init)=>{
+      requests.push([path,init.method,init.headers['X-Xijie-Expected-Session']])
+      return status===200?response({link:null,records:[],receivedRewardCount:0})
+        :Response.json({error:{code:status===404?'FEATURE_DISABLED':'UNAVAILABLE'}},{status})
+    }})
+  t.after(()=>h.unmount())
+  const props={owner:a.accountId,serviceContext:a,onClose(){},onUseReward:assert.fail}
+  h.render(props);await settle()
+  assert.match(text(h.render()),/will update when the connection returns/)
+  assert.doesNotMatch(text(h.tree),/Refresh|No invitations yet|Last synced/)
+  status=200;globals.window.dispatchEvent(new Event('online'));await settle()
+  assert.match(text(h.render()),/Last synced/)
+  assert.match(text(h.tree),/No invitations yet/)
+  status=404;globals.window.dispatchEvent(new Event('focus'));await settle()
+  assert.match(text(h.render()),/service is closed/)
+  assert.doesNotMatch(text(h.tree),/Refresh|No invitations yet|Last synced/)
+  globals.window.dispatchEvent(new Event('focus'));await settle()
+  assert.equal(requests.length,3)
+  status=403;const next=actor()
+  h.render({...props,owner:next.accountId,serviceContext:next});await settle()
+  assert.match(text(h.render()),/account can’t access/)
+  assert.equal(requests.length,4)
+  requests.forEach(([path,method,id],i)=>assert.deepEqual([path,method,id],['/v1/referrals','GET',i===3?next.sessionId:a.sessionId]))
 })

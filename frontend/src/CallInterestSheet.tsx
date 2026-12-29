@@ -34,6 +34,41 @@ async function request(context: InterestContext, signal: AbortSignal, intent?: {
   return { voice: value.voice, video: value.video, version: value.version }
 }
 
+// Checking the entry point only reads availability. Reminder preferences,
+ // media permissions and call sessions stay behind the user's next choices.
+export function CallEntry({service, compact = false}: {service?: VoiceCallContext; compact?: boolean}) {
+  const {lang}=useI18n(), zh=isZh(lang)
+  const [probe,setProbe]=useState<{owner:string; voice:VoiceCapability['voice']|'unknown'}>()
+  const owner=JSON.stringify([service?.sessionId, service?.accountId, service?.personId])
+  const active=useRef(service)
+  active.current=service
+  useEffect(()=>{
+    const api=active.current
+    if(!api)return
+    const controller=new AbortController()
+    void readVoiceCapability(api,controller.signal).then(value=>{
+      if(!controller.signal.aborted)setProbe({owner,voice:value.voice})
+    },()=>{
+      if(!controller.signal.aborted)setProbe({owner,voice:'unknown'})
+    })
+    return()=>controller.abort()
+  },[owner])
+  const state=!service?'unknown':probe?.owner===owner?probe.voice:undefined
+  const label=state==='unavailable'?zh?'暂未开放':'Not available yet'
+    :state==='unsupported'?zh?'设备不支持':'Unsupported'
+    :state==='unknown'?zh?'查看状态':'Check status'
+    :state==='permission'?zh?'查看授权':'Review access'
+    :state==='ready'?zh?'语音可用':'Voice available'
+    :zh?'正在核实…':'Checking…'
+  const alerts=state==='unavailable'||state==='unsupported'
+  return <span className="block max-w-full text-center leading-tight [overflow-wrap:anywhere]">
+    {compact?<><span className="sr-only">{zh?'语音通话':'Voice calls'} · {label} · </span>
+      <span>{alerts?zh?'语音提醒':'Voice alert':zh?'语音选项':'Voice options'}</span></>
+      :<>{zh?'通话':'Calls'}<small className="mt-1 block text-[11px] text-ink-soft">{label}</small>
+        {state!=='unavailable'&&<span className="sr-only">{zh?'实时视频暂未开放':'Live video isn’t available yet'}</span>}</>}
+  </span>
+}
+
 export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSelectKind, voiceService, onOpenVoice }: {
   onSelectKind?: (kind: Kind) => void
   voiceService?: VoiceCallContext

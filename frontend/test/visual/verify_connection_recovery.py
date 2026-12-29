@@ -44,6 +44,7 @@ def run(browser, origin, lang, fault):
     now = '2026-12-10T02:00:00Z'
     preview = 'Old preview'
     failed = True
+    disconnected = False
 
     def handle(route):
         req = route.request
@@ -57,6 +58,10 @@ def run(browser, origin, lang, fault):
         if req.method != 'GET':
             writes.append(path)
         reads.append(path)
+        # Playwright route.fulfill would otherwise fabricate a working service
+        # during a real outage, as distinct from a stale WebView offline hint.
+        if disconnected:
+            return route.abort('internetdisconnected')
         if path in ('/v1/persons', '/v1/worlds', '/v1/conversations', '/v1/accounts/me'):
             assert req.headers['x-xijie-expected-session'] == session
         if failed and path == fault:
@@ -95,8 +100,7 @@ def run(browser, origin, lang, fault):
         assert len(held) == 1
         held[0].abort()
         failed = False
-        page.locator('.meet-connection button').tap()
-        expect(row).to_contain_text(preview)
+        expect(row).to_contain_text(preview, timeout=6500)
     if fault != 'hang':
         page.context.set_offline(True)
         page.wait_for_function('!navigator.onLine')
@@ -105,6 +109,7 @@ def run(browser, origin, lang, fault):
         expect(row).to_contain_text(preview, timeout=3500)
         assert reads.count(fault) == 2, reads
     before = reads.count('/v1/conversations')
+    disconnected = True
     page.context.set_offline(True)
     expect(page.locator('.meet-connection')).to_have_count(1)
     expect(row).to_contain_text(preview)
@@ -112,6 +117,7 @@ def run(browser, origin, lang, fault):
         page.wait_for_timeout(5200)
         assert reads.count('/v1/conversations') == before
     preview = 'Fresh preview'
+    disconnected = False
     page.context.set_offline(False)
     expect(row).to_contain_text(preview, timeout=3000)
     expect(page.locator('.meet-connection')).to_have_count(0)

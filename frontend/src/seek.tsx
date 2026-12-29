@@ -14,7 +14,7 @@ import { CHAT_AVATAR_SIZE } from './mobile/layout'
 import { WORLDS, WorldScene, worldPreview } from './worlds'
 import { DeepField, Veil, Lens, ArcRing, Dust, Beacon } from './fx'
 import { I, Sheet, haptic, chime, fxPrefs, useStatusTone, NightCtx, AiBadge, type IP } from './ui'
-import { DraftFeedback, PeopleDraftSheets, personStoryLimit, usePeopleDraft, type ServiceDraft } from './auth/PeopleDraftExperience'
+import { DraftFeedback, PeopleDraftSheets, peopleFieldLimits, personStoryLimit, usePeopleDraft, type ServiceDraft } from './auth/PeopleDraftExperience'
 import { useSearchDraft } from './sessionDrafts'
 import { isNativeRuntime, useBrowserBackStep, useNativeBack } from './mobile/back'
 import {PersonVoiceInput} from './PersonVoiceInput'
@@ -205,13 +205,19 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
   const lit = ORDER.map((k) => filled[k])
   const filledCount = lit.filter(Boolean).length
   const storyExcess = useMemo(() => Math.max(0, [...d.story.trim()].length - personStoryLimit), [d.story])
+  // Match the service's trimmed Unicode code-point limits. Preserve the
+  // whole composing value, including combining marks and pasted emoji.
+  const fieldIssue: NodeKey | undefined = [...d.called.trim()].length > peopleFieldLimits.displayName ||
+    [...d.realName.trim()].length > peopleFieldLimits.realName ? 'name'
+    : [...d.place.trim()].length > peopleFieldLimits.place ? 'place'
+    : [...d.years.trim()].length > peopleFieldLimits.yearsText ? 'time' : undefined
   const canBegin = serviceDraft ? draft.canPreview : filled.name && (filled.face || filled.story)
-  const nextClue = storyExcess ? 'story' : !filled.name ? 'name' : !canBegin ? 'story' : null
-  const beginLabel = storyExcess ? (zh ? '调整回忆' : 'Edit memory')
+  const nextClue = fieldIssue ? fieldIssue : storyExcess ? 'story' : !filled.name ? 'name' : !canBegin ? 'story' : null
+  const beginLabel = fieldIssue ? (zh ? '修改超长内容' : 'Review long entries') : storyExcess ? (zh ? '调整回忆' : 'Edit memory')
     : nextClue === 'name' ? (zh ? '怎么称呼 TA？' : 'What do you call them?')
     : nextClue === 'story' ? (zh ? '写一句回忆' : 'Share a memory')
     : t(serviceDraft ? 'seek.meet' : 'seek.begin')
-  const nextHint = storyExcess ? (zh ? `请精简 ${storyExcess} 个字` : `Shorten by ${storyExcess} characters`)
+  const nextHint = fieldIssue ? t('seek.node.' + fieldIssue) : storyExcess ? (zh ? `请精简 ${storyExcess} 个字` : `Shorten by ${storyExcess} characters`)
     : nextClue === 'name' && (filled.story || !serviceDraft && filled.face) ? (zh ? '再写下称呼，就能出发了。' : 'Just add a name to begin.')
     : nextClue === 'story' && serviceDraft ? (zh ? '一个熟悉的瞬间，一句常说的话，都可以。' : 'A moment together or something they used to say.')
     : serviceDraft ? t(canBegin ? 'seek.optionalLater' : 'seek.needStory') : canBegin ? '' : t('seek.need')
@@ -238,7 +244,7 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
     if (!before) return
     const fresh = ORDER.filter((k) => !before[k] && filled[k])
     if (fresh.length) { setPulse(fresh); haptic(10); chime('tick'); after(1300, () => setPulse([])) }
-    if (serviceDraft && phase === 'reveal' && draft.dirty) {
+    if (serviceDraft && phase === 'reveal' && draft.dirty && !fieldIssue && !storyExcess) {
       servicePreviewAction.current = 'refocus'
       void draft.saveDraft('preview', world)
     }
@@ -402,6 +408,7 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
     } catch { /* 原型环境可能不支持 */ }
   }
   const like = () => {
+    if (fieldIssue) { openSheet(fieldIssue); return }
     if (storyExcess) { openSheet('story'); return }
     if (serviceDraft && draft.dirty) { servicePreviewAction.current = 'bond'; void draft.saveDraft('preview', world); return }
     setPhase('bond'); haptic(8)
@@ -424,7 +431,11 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
       place: d.place.trim() || undefined, letters: [], world, keywords, foundAt: Date.now(),
     }
   }
+  const relationLength = relKey === 'custom' ? [...(custom.trim() || d.called.trim())].length : 0
+  const calledLength = [...calledMe.trim()].length
+  const invalidBond = relationLength > peopleFieldLimits.relationship || calledLength > peopleFieldLimits.calledMe
   const connect = () => {
+    if (invalidBond) return
     if (serviceDraft) {
       draft.confirmPreview((person, selectedWorld) => animateConnection(() => {
         if (serviceDraft.onConfirmed) serviceDraft.onConfirmed(person, selectedWorld)
@@ -489,11 +500,11 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
         <div inert={phase === 'search' || !!serviceDraft && (!!sheet || draft.hasLayer)}
           className={`seek-console absolute inset-0 flex flex-col transition-opacity duration-500 ${phase === 'search' ? 'pointer-events-none' : ''}`}>
           <div className={`seek-topbar pt-2 px-5 flex items-center justify-between transition-opacity duration-500 ${phase === 'search' ? 'opacity-0' : ''}`}>
-            <button onClick={serviceDraft ? draft.close : onClose} disabled={serviceBusy} aria-label={t('common.close')} className="seek-console-control h-10 w-10 flex items-center justify-center rounded-full active:scale-95 transition-transform"><I.X className="h-5 w-5" /></button>
+            <button onClick={serviceDraft ? draft.close : onClose} disabled={serviceBusy} aria-label={t('common.close')} className="seek-console-control h-12 w-12 flex items-center justify-center rounded-full active:scale-95 transition-transform"><I.X className="h-5 w-5" /></button>
             <div className="flex items-center gap-1.5">
               {serviceDraft ? <>
                 <button type="button" onClick={() => draft.openPicker()} disabled={serviceBusy} aria-haspopup="dialog"
-                  className="seek-console-control min-h-11 rounded-full px-4 text-[13px] active:scale-95 transition-transform">{zh ? '草稿' : 'Drafts'}</button>
+                  className="seek-console-control min-h-12 rounded-full px-4 text-[13px] active:scale-95 transition-transform">{zh ? '账号草稿' : 'Account drafts'}</button>
               </> : <button ref={sampleButton} onClick={requestSample} className="seek-console-control h-9 rounded-full px-4 text-[13px] active:scale-95 transition-transform">{t('seek.sample')}</button>}
             </div>
           </div>
@@ -600,12 +611,16 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
           </div>
 
           <div className={`seek-footer px-7 pb-9 transition-opacity duration-500 ${phase === 'search' ? 'opacity-0' : ''}`}>
-            <p className="seek-console-muted text-center text-[12.5px]">
-              {t('seek.ai')} · <button onClick={() => setSheet('ai')} className="seek-console-link underline underline-offset-2">{t('common.learn')}</button>
-            </p>
+            <div className="seek-console-muted flex items-center justify-center gap-2 text-[12.5px] leading-relaxed">
+              <span>{serviceDraft && canBegin && !nextClue
+                ? zh ? '预览前先把资料保存到账号。保存不启用 AI 回复。' : 'Preview saves details to your account. AI replies stay separate.'
+                : t('seek.ai')}</span>
+              <button type="button" onClick={() => setSheet('ai')} className="seek-console-link min-h-12 min-w-12 shrink-0 underline underline-offset-2">{t('common.learn')}</button>
+            </div>
             <button ref={beginRef} onClick={begin} disabled={!!launch || serviceBusy || !!serviceDraft && draft.conflict} className="seek-console-start mt-4 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.08em] transition-[background-color,color,box-shadow,transform] active:scale-[0.98]">{draft.busy ? (zh ? '正在寻找…' : 'Searching…') : beginLabel}</button>
             <div aria-live="polite" className="seek-console-muted mt-2.5 min-h-4 text-center text-[12.5px]">
-              {serviceDraft && draft.feedback && !draft.hasLayer ? <DraftFeedback feedback={draft.feedback} /> : nextHint}
+              {serviceDraft && draft.feedback && !draft.hasLayer ? <DraftFeedback feedback={draft.feedback} />
+                : serviceDraft && draft.resumedHere && !nextClue ? (zh ? '已恢复本次暂存，尚未保存到账号。' : 'Session edits restored. Save to keep them with your account.') : nextHint}
             </div>
           </div>
         </div>
@@ -705,7 +720,7 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
           {/* 第四幕：确认关系 */}
           {(phase === 'reveal' || phase === 'bond') && (
             <button type="button" onClick={previousStep} disabled={draft.busy} aria-label={zh ? '上一步' : 'Previous step'}
-              className="seek-console-control absolute left-4 top-[calc(var(--app-status-height)+4px)] z-30 grid h-11 w-11 place-items-center rounded-full">
+              className="seek-console-control absolute left-4 top-[calc(var(--app-status-height)+4px)] z-30 grid h-12 w-12 place-items-center rounded-full">
               <I.Back className="h-5 w-5" />
             </button>
           )}
@@ -721,13 +736,16 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
                     className="seek-chip rounded-full px-3.5 py-2 text-[14.5px] transition-colors">{t(`rel.${k}`)}</button>
                 ))}
               </div>
-              {relKey === 'custom' && <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={custom} onChange={(e) => setCustom(e.target.value.slice(0, 10))} placeholder={t('bond.custom.ph')} className={`mt-3 ${field}`} />}
+              {relKey === 'custom' && <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={custom} onChange={(e) => setCustom(e.target.value)} placeholder={t('bond.custom.ph')} className={`mt-3 ${field}`} />}
               <label className="mt-5 block">
                 <span className="text-[12.5px] tracking-[0.16em] text-ink-soft">{t('bond.called')}</span>
-                <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={calledMe} onChange={(e) => { setCalledMeEdited(true); setCalledMe(e.target.value.slice(0, 12)) }} className={`mt-2.5 ${field}`} />
+                <input readOnly={serviceBusy || !!serviceDraft && draft.confirmationAttempted} value={calledMe} onChange={(e) => { setCalledMeEdited(true); setCalledMe(e.target.value) }} className={`mt-2.5 ${field}`} />
               </label>
+              {invalidBond && <p className="mt-2 text-sm text-ink-soft" role="status">
+                {zh ? '关系最多 40 个字符，称呼最多 80 个字符。请调整后再继续。' : 'Use up to 40 characters for the relationship and 80 for the name.'}
+              </p>}
               {serviceDraft && <DraftFeedback feedback={draft.feedback} />}
-              <button onClick={connect} disabled={!relKey || serviceBusy} className="seek-journey-action mt-6 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.1em] active:scale-[0.98] transition-all">{serviceDraft ? (zh ? '加入联系人并聊天' : 'Add and chat') : t('bond.add')}</button>
+              <button onClick={connect} disabled={!relKey || serviceBusy || invalidBond} className="seek-journey-action mt-6 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.1em] active:scale-[0.98] transition-all">{serviceDraft ? (zh ? '加入联系人并聊天' : 'Add and chat') : t('bond.add')}</button>
             </div>
           )}
 
@@ -778,12 +796,16 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
       )}
       {sheet === 'ai' && (
         <Sheet dark={night} onClose={() => setSheet(null)} title={t('ai.title')}>
+          {serviceDraft && <p className="mb-3 text-[15px] leading-relaxed text-ink">
+            {zh ? '预览需要先保存人物资料。现有文字保存范围还包括对话、珍藏和私人动态。保存不会开启 AI 回复或自动记忆。你可以返回继续编辑。'
+              : 'Previewing saves the profile. The current text storage choice also covers conversations, memories and private posts. It won’t turn on AI replies or automatic memories. You can return to editing.'}
+          </p>}
           <p className="text-[15px] leading-relaxed text-ink">{t('ai.body')}</p>
         </Sheet>
       )}
       {sheet && sheet !== 'ai' && sheet !== 'refine' && (
         <Sheet dark={night} onClose={closeSheet} title={t(`seek.node.${sheet}`)}
-          footer={<button onClick={()=>void completeNode()} disabled={serviceBusy || sheet === 'story' && storyExcess > 0} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-50">{t('common.done')}</button>}>
+          footer={<button onClick={()=>void completeNode()} disabled={serviceBusy || sheet === fieldIssue || sheet === 'story' && storyExcess > 0} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-50">{t('common.done')}</button>}>
           {sheet === 'voice' && localReading ? localVoiceEditor : <NodeEditor k={sheet} d={d} setD={setD} storyExcess={storyExcess} mainFace={mainFace} setMainFace={setMainFace} service={serviceDraft ? draft : undefined} voiceOwner={serviceDraft} voiceSubmit={voiceSubmit} onVoiceBusy={value=>{voiceActive.current=value;setVoiceBusy(value)}} />}
         </Sheet>
       )}
@@ -867,6 +889,13 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
 }) {
   const { t, lang } = useI18n()
   const zh = lang.startsWith('zh')
+  const counter = (value: string, limit: number, id: string) => {
+    const count = [...value.trim()].length
+    return <span id={id} className="mt-1 block text-right text-[13px] text-ink-soft" aria-live="polite">
+      {count > limit ? zh ? '请精简 ' + (count - limit) + ' 个字符 · ' : 'Shorten by ' + (count - limit) + ' · ' : ''}
+      {count} / {limit}
+    </span>
+  }
   const set = (patch: Partial<Draft>) => setD((x) => ({ ...x, ...patch }))
   const [rec, setRec] = useState(0)
   const [recording, setRecording] = useState(false)
@@ -898,9 +927,9 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
     <div className="space-y-4">
       {service && <MaterialGuidance field="story" zh={zh} />}
       <label className="block"><span className="text-[12.5px] tracking-[0.12em] text-ink-soft">{t('seek.name.called')}</span>
-        <input autoFocus value={d.called} onChange={(e) => service ? service.setField('displayName', e.target.value.slice(0, 10)) : set({ called: e.target.value.slice(0, 10) })} placeholder={t('seek.name.called.ph')} className={`mt-2 ${field}`} /></label>
+        <input autoFocus value={d.called} aria-label={t('seek.name.called')} aria-describedby="count-called" aria-invalid={[...d.called.trim()].length > peopleFieldLimits.displayName} onChange={(e) => service ? service.setField('displayName', e.target.value) : set({ called: e.target.value })} placeholder={t('seek.name.called.ph')} className={`mt-2 ${field}`} />{counter(d.called, peopleFieldLimits.displayName, "count-called")}</label>
       <label className="block"><span className="text-[12.5px] tracking-[0.12em] text-ink-soft">{t('seek.name.real')}</span>
-        <input value={d.realName} onChange={(e) => set({ realName: e.target.value.slice(0, 20) })} placeholder={t('seek.name.real.ph')} className={`mt-2 ${field}`} /></label>
+        <input value={d.realName} aria-label={t('seek.name.real')} aria-describedby="count-realName" aria-invalid={[...d.realName.trim()].length > peopleFieldLimits.realName} onChange={(e) => set({ realName: e.target.value })} placeholder={t('seek.name.real.ph')} className={`mt-2 ${field}`} />{counter(d.realName, peopleFieldLimits.realName, "count-realName")}</label>
     </div>
   )
 
@@ -1077,12 +1106,12 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
       <label className="block"><span className="text-[12.5px] tracking-[0.12em] text-ink-soft">{t('seek.time.birthday')}</span>
         <input value={d.birthday} onChange={(e) => set({ birthday: e.target.value.replace(/[^\d-]/g, '').slice(0, 5) })} placeholder={t('seek.time.birthday.ph')} inputMode="numeric" className={`mt-2 ${field}`} /></label>
       <label className="block"><span className="text-[12.5px] tracking-[0.12em] text-ink-soft">{t('seek.time.years')}</span>
-        <input value={d.years} onChange={(e) => set({ years: e.target.value.slice(0, 20) })} placeholder={t('seek.time.years.ph')} className={`mt-2 ${field}`} /></label>
+        <input value={d.years} aria-label={t('seek.time.years')} aria-describedby="count-years" aria-invalid={[...d.years.trim()].length > peopleFieldLimits.yearsText} onChange={(e) => set({ years: e.target.value })} placeholder={t('seek.time.years.ph')} className={`mt-2 ${field}`} />{counter(d.years, peopleFieldLimits.yearsText, "count-years")}</label>
     </div>
   )
 
   return (
-    <input autoFocus value={d.place} onChange={(e) => set({ place: e.target.value.slice(0, 40) })} placeholder={t('seek.place.ph')} className={field} />
+    <label className="block"><input autoFocus value={d.place} aria-label={t('seek.node.place')} aria-describedby="count-place" aria-invalid={[...d.place.trim()].length > peopleFieldLimits.place} onChange={(e) => set({ place: e.target.value })} placeholder={t('seek.place.ph')} className={field} />{counter(d.place, peopleFieldLimits.place, "count-place")}</label>
   )
 }
 

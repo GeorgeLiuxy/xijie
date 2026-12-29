@@ -1,5 +1,5 @@
 export type PushPrefs = { quietHours: { start: string; end: string } | null; mutedPersonIds: string[] }
-export type PushState = PushPrefs & { enabled: boolean; available: boolean; permission: 'granted' | 'prompt' | 'denied' }
+export type PushState = PushPrefs & { unavailableReason?: 'device' | 'service'; enabled: boolean; available: boolean; permission: 'granted' | 'prompt' | 'denied' }
 export type PushTarget = { conversationId: string; messageId: string; personId: string }
 export type ChatPushClient = {
   start: (onTarget: (target: PushTarget) => void) => () => void
@@ -32,7 +32,11 @@ function state(device: Device, settings?: Settings): PushState {
   const { mutedPersonIds, quietHours } = enabled ? settings! : defaults()
   if (!Array.isArray(mutedPersonIds) || !mutedPersonIds.every(uuid) || (quietHours !== null &&
       (!quietHours || ![quietHours.start, quietHours.end].every(time => /^([01]\d|2[0-3]):[0-5]\d$/.test(time))))) throw failure()
-  return { enabled, available: device.available && settings?.available === true, permission: device.permission,
+  if (typeof device.available !== 'boolean' || !['granted','prompt','denied'].includes(device.permission) ||
+      settings && typeof settings.available !== 'boolean') throw failure()
+  const available = device.available && settings?.available === true
+  return { enabled, available, permission: device.permission,
+    ...(!available ? { unavailableReason: device.available ? 'service' as const : 'device' as const } : {}),
     mutedPersonIds, quietHours }
 }
 
@@ -77,7 +81,7 @@ export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPu
       })
       check(signal)
       if (response.status === 401) onUnauthorized()
-      if (!response.ok) throw Object.assign(failure(), { status: response.status })
+      if (!response.ok) throw Object.assign(failure(), { status: response.status, response })
       const { data } = await response.json()
       check(signal)
       if (!data || typeof data !== 'object') throw failure()
@@ -199,7 +203,7 @@ export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPu
     disable: () => serial(async signal => {
       const device = await native<Device>(signal, 'status')
       await stop(signal, device)
-      return { ...state(device), available: device.available }
+      return state(device, { available: device.available, configured: false, ...defaults() })
     }),
     async forget() {
       lifetime.abort()

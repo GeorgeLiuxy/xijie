@@ -1,9 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { foregroundReads, readNotBefore, transientRead } from './connectivity'
 import type { Person } from '../model'
 import { I, Switch } from '../ui'
 import type { ChatPushClient, PushPrefs, PushState } from './chatPush'
 
-type Action = 'read' | 'enable' | 'save' | 'disable'
+type Action = 'enable' | 'save' | 'disable'
+type ReadStatus = 'checking' | 'ready' | 'offline' | 'restricted' | 'reauth' | 'unavailable' | 'limited'
 const defaultHours = { start: '22:00', end: '08:00' }
 
 function preferences({ quietHours, mutedPersonIds }: PushState): PushPrefs {
@@ -18,58 +20,90 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
 }) {
   const [saved, setSaved] = useState<PushState>()
   const [draft, setDraft] = useState<PushPrefs>()
-  const [pending, setPending] = useState<Action | null>('read')
+  const [pending, setPending] = useState<Action | null>(null)
+  const [status, setStatus] = useState<ReadStatus>('checking')
+  const editing = useRef(false)
+  const writing = useRef(false)
+  const reads = useRef<ReturnType<typeof foregroundReads> | undefined>(undefined)
   const [feedback, setFeedback] = useState<'error' | 'disableError' | 'saved' | 'disabled' | 'limit'>()
   const [showPeople, setShowPeople] = useState(false)
   const lastHours = useRef(defaultHours)
   const request = useRef(0)
   const panel = useRef<HTMLDivElement>(null)
 
-  async function run(action: Action, initial = false) {
-    if (!initial && pending) return
+  async function run(action: Action) {
+    if (writing.current || (action !== 'disable' && (status !== 'ready' || !saved?.available || saved.permission === 'denied' || !draft))) return
     const id = ++request.current
+    writing.current = true
     setPending(action)
     setFeedback(undefined)
-    onBusy(action !== 'read')
+    onBusy(true)
+    let refresh = action === 'disable'
     try {
-      let next: PushState
-      if (action === 'read') next = await push.read()
-      else if (action === 'disable') next = await push.disable()
-      else if (draft) next = await push[action](draft)
-      else return
+      const next = action === 'disable' ? await push.disable() : await push[action](draft!)
       if (request.current !== id) return
       setSaved(next)
-      if (action === 'read' && !initial && changed) return
-      const expectedEnabled = action !== 'disable'
-      if (action !== 'read' && next.enabled !== expectedEnabled) {
+      if (next.enabled !== (action !== 'disable')) {
         setFeedback(action === 'disable' ? 'disableError' : 'error')
+        refresh = true
         return
       }
+      editing.current = false
       lastHours.current = next.quietHours ?? defaultHours
       setDraft(preferences(next))
-      if (action === 'save') setFeedback('saved')
-      if (action === 'disable') setFeedback('disabled')
+      setFeedback(action === 'disable' ? 'disabled' : 'saved')
     } catch {
       if (request.current !== id) return
-      // Android can reject the permission request before a binding is created.
-      // Refresh only the effective state, never the user's unfinished choices.
-      if (action === 'enable' || action === 'save') {
-        try {
-          const current = await push.read()
-          if (request.current === id) setSaved(current)
-        } catch { /* keep the previous state */ }
-      }
-      if (request.current === id && action !== 'read') setFeedback(action === 'disable' ? 'disableError' : 'error')
+      refresh = true
+      setFeedback(action === 'disable' ? 'disableError' : 'error')
     } finally {
-      if (request.current === id) { setPending(null); onBusy(false) }
+      if (request.current === id) {
+        writing.current = false
+        setPending(null)
+        onBusy(false)
+        if (refresh) { setStatus('checking'); reads.current?.invalidate() }
+      }
     }
   }
 
   useLayoutEffect(() => {
     setSaved(undefined)
     setDraft(undefined)
-    void run('read', true)
-    return () => { ++request.current; onBusy(false) }
+    setStatus('checking')
+    setPending(null)
+    setFeedback(undefined)
+    setShowPeople(false)
+    lastHours.current = defaultHours
+    editing.current = false
+    writing.current = false
+    const reader = foregroundReads(async signal => {
+      if (writing.current) return 'done'
+      const id = request.current
+      const active = () => !signal.aborted && id === request.current
+      try {
+        const next = await push.read()
+        if (!active()) return 'done'
+        setSaved(next)
+        if (!editing.current) {
+          lastHours.current = next.quietHours ?? defaultHours
+          setDraft(preferences(next))
+        }
+        setStatus('ready')
+        // Service availability and Android permission are checked again on return.
+        return 'done'
+      } catch (error) {
+        if (!active()) return 'done'
+        const {status = 0, response} = error as {status?:number; response?:Response}
+        if (!transientRead(status)) {
+          setStatus(status === 401 ? 'reauth' : status === 403 ? 'restricted' : 'unavailable')
+          return 'stop'
+        }
+        setStatus(status === 429 ? 'limited' : 'offline')
+        return { retryAt: response ? readNotBefore(response) : 0 }
+      }
+    }, { offline: true })
+    reads.current = reader
+    return () => { reader.stop(); reads.current = undefined; ++request.current; onBusy(false) }
   }, [push])
 
   useLayoutEffect(() => {
@@ -81,10 +115,12 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
     }
   }, [pending, feedback])
 
-  const denied = saved?.permission === 'denied'
+  const verified = status === 'ready'
+  const available = verified && saved?.available === true
+  const denied = available && saved?.permission === 'denied'
   const needsPermission = saved?.enabled && saved.permission === 'prompt'
   const canEdit = saved?.enabled && !needsPermission
-  const retry = !saved || !saved.available || denied
+  const actionable = available && !denied
   const hours = draft?.quietHours
   const invalid = hours && (!hours.start || !hours.end || hours.start === hours.end)
   const mutedIds = new Set(draft?.mutedPersonIds)
@@ -96,6 +132,7 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
   function edit(next: PushPrefs) {
     if (next.mutedPersonIds.length > 1000) { setFeedback('limit'); return }
     if (next.quietHours) lastHours.current = next.quietHours
+    editing.current = true
     setDraft(next)
     setFeedback(undefined)
   }
@@ -104,22 +141,31 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
     <p>{zh
       ? '数字人的私聊有未读消息时才提醒你。锁屏不显示正文。开启后，Google Firebase 会收到设备推送标识和随机编号。你可以随时在这里关闭通知。'
       : 'Only unread private chats with your characters trigger alerts. Message text stays off your lock screen. If you opt in, Google Firebase receives a device push token and random IDs. Turn alerts off here anytime.'}</p>
-    {(saved?.enabled || (!saved && pending !== 'read')) && <div className="me-push-state">
-      <strong>{needsPermission || denied ? zh ? '等待系统授权' : 'Permission required'
+    {(saved?.enabled || (!saved && status === 'offline')) && <div className="me-push-state">
+      <strong>{!available ? zh ? '此设备' : 'This device' : needsPermission || denied ? zh ? '等待系统授权' : 'Permission required'
         : saved?.enabled ? zh ? '已在西界开启' : 'On in Elynear' : zh ? '此设备' : 'This device'}</strong>
       <button type="button" className="me-secondary" disabled={!!pending} onClick={() => run('disable')}>
         {pending === 'disable' ? zh ? '正在关闭…' : 'Turning off…' : zh ? '关闭通知' : 'Turn off'}
       </button>
     </div>}
     {feedback === 'disableError' && <p role="alert">{zh ? '还不能确认通知已关闭，请重试。' : 'Couldn’t confirm that alerts are off. Try again.'}</p>}
-    {pending === 'read' ? <p role="status">{zh ? '正在读取通知设置…' : 'Checking notification settings…'}</p>
-      : retry && <div className="me-push-state">
-        <p role="status">{denied
-          ? zh ? '请在 Android 设置里允许西界发送通知，再回来重试。' : 'Allow notifications for Elynear in Android settings, then try again.'
-          : zh ? '通知服务暂不可用。' : 'Notifications are temporarily unavailable.'}</p>
-        <button type="button" className="me-secondary" disabled={!!pending} onClick={() => run('read')}>{zh ? '重试' : 'Retry'}</button>
-      </div>}
+    {!actionable && <div className="me-push-state">
+      <p role="status">{status === 'checking' ? zh ? '正在读取通知设置…' : 'Checking notification settings…'
+        : status === 'offline' ? zh ? '暂时无法核实通知状态，恢复连接后会自动更新。' : 'Can’t check alerts right now. We’ll try again when connected.'
+        : status === 'limited' ? zh ? '服务繁忙，稍后会自动更新。' : 'The service is busy. We’ll check again shortly.'
+        : status === 'reauth' ? zh ? '正在核实登录状态。' : 'Checking your sign-in.'
+        : status === 'restricted' ? zh ? '当前账号无法使用消息通知。' : 'Notifications are unavailable for this account.'
+        : status === 'unavailable' ? zh ? '暂时无法读取这台设备的通知设置。' : 'We couldn’t check this device’s settings.'
+        : denied ? zh ? 'Android 已阻止通知。如想开启，请到系统设置里的「应用 → Elynear → 通知」。返回后会自动核实。' : 'Android blocks alerts. To allow them, open Settings → Apps → Elynear → Notifications. We’ll check when you return.'
+        : saved?.unavailableReason === 'device' ? zh ? '这台设备暂时无法使用 Google Play 服务。' : 'Google Play services are unavailable on this device.'
+        : zh ? '消息通知服务暂未开放。稍后回来时会重新核实。' : 'The notification service isn’t available yet. We’ll check again when you return.'}</p>
+    </div>}
     {saved && draft && <>
+      {(!actionable || !saved.enabled || needsPermission || changed) && <p className="text-sm text-ink-soft">
+        {editing.current || changed ? zh ? '以下改动仅保留在本页，尚未生效。' : 'Unsaved changes stay on this screen and aren’t active yet.'
+          : saved.enabled ? zh ? '以下为上次读取的设置。' : 'Last known settings.'
+          : zh ? '以下为建议设置，只有你开启通知后才生效。' : 'Suggested settings. They apply only if you turn on alerts.'}
+      </p>}
       <fieldset disabled={!!pending} className="me-push-fields">
         <section><div>
           <Switch label={zh ? '免打扰时段' : 'Quiet hours'} on={!!hours}
@@ -156,8 +202,8 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
         {feedback === 'error' && !denied && <p role="alert">{zh ? '没能确认更改，请重试。' : 'Couldn’t confirm your changes. Try again.'}</p>}
         {feedback === 'saved' && <p role="status">{zh ? '通知设置已保存。' : 'Notification settings saved.'}</p>}
         {feedback === 'disabled' && <p role="status">{zh ? '此设备的消息通知已关闭。' : 'Notifications are off on this device.'}</p>}
-        {(!saved.enabled || !retry || changed) && <button type="button" className="me-primary btn-dark"
-          disabled={!!pending || !!invalid || retry || (canEdit && !changed)} onClick={() => run(canEdit ? 'save' : 'enable')}>
+        {actionable && <button type="button" className="me-primary btn-dark"
+          disabled={!!pending || !!invalid || (canEdit && !changed)} onClick={() => run(canEdit ? 'save' : 'enable')}>
           {pending === 'enable' ? zh ? '正在开启…' : 'Turning on…' : pending === 'save' ? zh ? '正在保存…' : 'Saving…'
             : needsPermission ? zh ? '允许系统通知' : 'Allow notifications'
             : saved.enabled ? zh ? '保存更改' : 'Save changes' : zh ? '开启消息通知' : 'Turn on notifications'}

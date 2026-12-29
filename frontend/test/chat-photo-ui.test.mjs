@@ -6,7 +6,7 @@ import vm from 'node:vm'
 import ts from '../../node_modules/typescript/lib/typescript.js'
 const source=await readFile(new URL('../src/person.tsx',import.meta.url),'utf8')
 const ast=ts.createSourceFile('person.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX)
-const code=ts.transpileModule(['TalkTab','Bubble'].map(name=>ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React}}).outputText
+const code=ts.transpileModule(['TalkTab','Bubble','ChatReadNotice'].map(name=>ast.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name).getText(ast).replace(/^export /,'')).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.React}}).outputText
 const voiceCode=ts.transpileModule(await readFile(new URL('../src/voiceInput.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
 const voice=await import('data:text/javascript,'+encodeURIComponent(voiceCode))
 const mediaCode=ts.transpileModule(await readFile(new URL('../src/serviceMedia.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
@@ -18,19 +18,19 @@ function harness(remote,lang='zh-CN',runEffects=false){
  let si=0,ri=0,ei=0,draft='保留的文字草稿',dictated=false,writes=0,templateCalls=0;const states=[],refs=[],timers=[],effects=[],queued=[],I=new Proxy({},{get:(_,key)=>String(key)})
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return[states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){if(!runEffects)return;const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))queued.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useLayoutEffect(){},useMemo:fn=>fn()}
  const context=vm.createContext({...hooks,needsCurrentSelfHarmSupport,SafetySupport:'SafetySupport',useFeatureRequest:()=>remote.requestPermission??(async feature=>feature),React:{createElement:element},useI18n:()=>({lang,t:k=>k}),isZh:()=>lang!=='en',quickReplies:()=>['今天有点想你。'],requestAnimationFrame(fn){fn()},useNativeBack(){},useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useServiceConversation:()=>remote,useConversationDraft:()=>[draft,(v,mode=false)=>{draft=v;dictated=mode},dictated],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),nid:()=>1,fmtTime:()=>'',fmtDuration:()=>'',fxPrefs:{calm:true},haptic(){},photoReply(){templateCalls++;throw Error('No service template')},fileToDataUrl(){throw Error('No local service photo')},I,Gift:'Gift',Lens:'Lens',PrivatePhoto:'PrivatePhoto',Act:'Act',HorizonSignal:'HorizonSignal',MessageRow:'MessageRow',GiftMessageCard:'GiftMessageCard',Toast:'Toast',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){}})
- context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
+ context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.CallEntry='CallEntry';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
  context.useMemoryDraft=()=>({value:undefined,change(){},complete(){}})
  context.serviceVoiceMessagesEnabled = remote.serviceVoiceMessagesEnabled === true
  context.useServiceChatVoices = () => ({messages: []})
  context.useDirectVoice = () => ({active: false, open: () => remote.openVoice?.()})
  context.localChat = false
  context.splitModels = false
- const component=vm.runInContext(code+'\n({TalkTab,Bubble})',context)
+ const component=vm.runInContext(code+'\n({TalkTab,Bubble,ChatReadNotice})',context)
  context.EncounterChatTurn='EncounterChatTurn';context.useEncounterChat=()=>remote.encounterChat??{ask:()=> 'pass',canAsk:()=>false,close(){}}
  return {render(props){si=ri=ei=0;const tree=component.TalkTab(props);while(queued.length)queued.shift()();return tree},bubble(props){si=ri=ei=0;return component.Bubble(props)},get draft(){return draft},set draft(v){draft=v},get writes(){return writes},get templateCalls(){return templateCalls},timers}
 }
 const props=()=>({person:{id:1,serverId:'synthetic',name:'合成TA',world:'courtyard',memories:[]},neighbors:[],draftOwner:'account.synthetic',serviceAccount:true,serviceConversation:{},overlayRoot:{current:null},onUpdate(){throw Error('local person update')},onPersist(){throw Error('local transcript write')},onLetter(){},onGather(){},onGift(){},onProfile(){},onEcho(){}})
-const remoteState=()=>({conversationId:'bound-service-conversation',messages:[],loading:false,sending:false,typing:false,feedback:null,clearFeedback(){},readPhoto:async()=>{},sendPhoto:async()=>false})
+const remoteState=()=>({historyState:'ready',conversationId:'bound-service-conversation',messages:[],loading:false,sending:false,typing:false,feedback:null,clearFeedback(){},readPhoto:async()=>{},sendPhoto:async()=>false})
 
 test('original recording is separate from dictation and limited to enabled direct chats', () => {
  for (const state of ['disabled','branch','unbound','direct']) {
@@ -358,4 +358,15 @@ test('declining a new photo or the native camera keeps the text and never launch
  assert.deepEqual(asks,['chatPhoto','chatCamera'])
  assert.equal(h.draft,'保留的文字草稿')
  assert.equal(h.writes,0)
+})
+
+test('opening suggestions require a confirmed empty thread, with no read problem or earlier reply',()=>{
+ for (const state of ['checking','reconnecting','permission','restricted','reauth','unavailable','ready']) {
+   const remote={...remoteState(),historyState:state,historyPaused:['permission','restricted','reauth','unavailable'].includes(state)}
+   const h=harness(remote);h.draft=''
+   const suggested=()=>all(h.render(props())).some(n=>n.props?.children?.includes('今天有点想你。'))
+   assert.equal(suggested(),state==='ready',state)
+   remote.messages=[{id:1,kind:'him',text:'历史'}]
+   assert.equal(suggested(),false,state)
+ }
 })

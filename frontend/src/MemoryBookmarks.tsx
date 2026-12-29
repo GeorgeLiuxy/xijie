@@ -8,6 +8,7 @@ import { I } from './ui'
 type Reference = [person: string, memory: string]
 type Bookmark = { person: Person; memory?: Memory }
 type Shelf = {
+  counts: ReadonlyMap<string, number>
   unavailable: boolean
   items: Bookmark[]
   service?: MemoryService
@@ -95,7 +96,7 @@ export function MemoryBookmarks({ accountId, previewSession, service, people, re
       const owner = store.remote ? person.serverId : !person.serverId ? person.localId : undefined
       if (!owner || !uuid.test(owner)) continue
       residents.set(owner, person)
-      if (person.memoryReadState === 'error') continue
+      if (store.remote && person.memoryReadState && person.memoryReadState !== 'ready') continue
       for (const m of person.memories) {
         if (store.remote ? !m.serverId || !uuid.test(m.serverId) || m.personServerId !== owner || !m.serverVersion
           : m.serverId || m.personServerId || m.serverVersion !== undefined || !Number.isSafeInteger(m.id) || m.id <= 0) continue
@@ -111,7 +112,7 @@ export function MemoryBookmarks({ accountId, previewSession, service, people, re
       if (!person) return !complete
       // A partial refresh or a denied read cannot prove that a memory was deleted.
       if (store.remote && person.memoryReadState !== 'ready') {
-        if (person.memoryReadState !== 'error') items.push({ person })
+        if (person.memoryReadState === 'loading' || !person.memoryReadState) items.push({ person })
         return true
       }
       const memory = memories.get(owner + '.' + id)
@@ -139,7 +140,9 @@ export function MemoryBookmarks({ accountId, previewSession, service, people, re
       if (add) next.unshift(ref)
       return store.write(before, next)
     }
-    return { shelf: { items, change, marked, service, unavailable: raw === null }, stale: live.length !== refs.length ? live : undefined }
+    const counts = new Map<string, number>()
+    for (const [owner] of live) counts.set(owner, (counts.get(owner) ?? 0) + 1)
+    return { shelf: { counts, items, change, marked, service, unavailable: raw === null }, stale: live.length !== refs.length ? live : undefined }
   }, [store, ready, complete, service, people, raw])
   useEffect(() => {
     if (store && view?.stale && current.current === store) store.write(raw, view.stale)
@@ -157,7 +160,9 @@ export function useBookmarkedMemories(person: Person) {
   const memories = useMemo(() => shelf?.items.flatMap(item =>
     item.person.id === person.id && item.person.serverId === person.serverId && item.memory ? [item.memory] : []) ?? [],
   [shelf, person.id, person.serverId])
-  return { memories, unavailable: shelf?.unavailable, enabled: !!shelf }
+  const owner = person.serverId ?? person.localId
+  const savedCount = owner && shelf && !shelf.unavailable ? shelf.counts.get(owner) ?? 0 : undefined
+  return { memories, savedCount, unavailable: shelf?.unavailable, enabled: !!shelf }
 }
 
 export function MemoryBookmarkAction({ memory, service }: { memory: Memory; service?: MemoryService }) {

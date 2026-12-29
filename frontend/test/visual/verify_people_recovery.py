@@ -15,6 +15,7 @@ def verify(browser, origin):
     page = browser.new_page(locale="en-US", viewport={"width": 390, "height": 844})
     account, session = str(uuid4()), str(uuid4())
     available = False
+    inbox_ready = False
     calls, failures = [], []
     page.on("pageerror", lambda error: failures.append(str(error)))
 
@@ -30,6 +31,9 @@ def verify(browser, origin):
             data = {"id": session, "accountId": account, "expiresAt": "2099-12-10T12:00:00Z"}
         elif path == "/v1/accounts/me":
             data = {"id": account, "displayName": "Ari", "capabilities": {"privateStoryDrafts": available}}
+        elif path == '/v1/conversations' and inbox_ready:
+            assert available and req.headers['x-xijie-expected-session'] == session
+            return route.fulfill(json={'data':[], 'meta':{'nextCursor':None}})
         elif path in ("/v1/worlds", "/v1/persons"):
             assert available and req.headers["x-xijie-expected-session"] == session
             data = []
@@ -48,8 +52,13 @@ def verify(browser, origin):
     expect(page.get_by_text("This feature is unavailable right now.", exact=False)).to_be_visible()
     assert "/v1/persons" not in calls
     available = True
-    empty.get_by_text("Try again").click()
-    expect(empty).to_contain_text("No contacts yet")
+    empty.get_by_text("Refresh contacts").click()
+    # A confirmed zero-row directory is not an empty inbox until the second
+    # read has succeeded. Recovery does not need a second press.
+    expect(page.locator('.meet-connection')).to_contain_text('Retrying automatically')
+    expect(page.locator('.meet-arrival')).to_have_count(0)
+    inbox_ready = True
+    expect(empty).to_contain_text("No contacts yet", timeout=12000)
     assert calls.count("/v1/accounts/me") >= 2 and calls.count("/v1/persons") == 1
     assert not failures, failures
     page.close()
@@ -118,8 +127,8 @@ def partial_directory(browser, origin, locale):
         assert opened == [a], opened
         page.locator(".chat-topbar button").first.tap()
         recovered = True
-        warning.get_by_text("重试" if zh else "Try again", exact=True).tap()
-        expect(contacts).to_have_count(2)
+        # An incomplete directory is retried on its own. The first chat stays available.
+        expect(contacts).to_have_count(2, timeout=15000)
         for name in ("Kai", "Jo"):
             expect(contacts.filter(has_text=name)).to_have_count(1)
         expect(warning).to_have_count(0)

@@ -208,7 +208,7 @@ def verify(browser, origin, choice, shots, fault=None):
             start.tap()
             get("[role=dialog] textarea").fill("还记得窗台那盆花。")
             done.tap()
-        expect(start).to_have_text("Meet them" if english else "去见 TA")
+        expect(start).to_have_text("Save and preview" if english else "保存资料并预览")
         assert start.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
     assert not writes and not errors, (choice, writes, errors)
     assert page.evaluate("window.welcomePrompts") == 0

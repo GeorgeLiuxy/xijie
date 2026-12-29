@@ -1,3 +1,5 @@
+import { offlineHint, routeChanged, serviceReached } from './mobile/connectivity'
+
 // One connection per signed-in foreground app. Events are invalidations,
 // never message data, permissions or acknowledgments of a user action.
 export type ChatChange = 'ready' | 'disconnected' | 'messages' | 'jobs' | 'letters' | 'calls' | 'reset'
@@ -26,7 +28,7 @@ export function conversationEvents(sessionId: string) {
   function start(revoked: () => void) {
     let stopped = false, attempt = 0, timer = 0, resumeAt = 0
     let current: AbortController | undefined
-    const visible = () => document.visibilityState !== 'hidden' && navigator.onLine !== false
+    const visible = () => document.visibilityState !== 'hidden' && !offlineHint()
     function stopStream() {
       window.clearTimeout(timer)
       const previous = current
@@ -107,6 +109,8 @@ export function conversationEvents(sessionId: string) {
     const wake = () => { if (!visible()) stopStream(); else void open() }
     window.addEventListener('offline', stopStream)
     window.addEventListener('online', wake)
+    window.addEventListener(serviceReached, wake)
+    window.addEventListener(routeChanged, wake)
     window.addEventListener('pagehide', stopStream)
     window.addEventListener('pageshow', wake)
     document.addEventListener('visibilitychange', wake)
@@ -116,6 +120,8 @@ export function conversationEvents(sessionId: string) {
       stopStream()
       window.removeEventListener('offline', stopStream)
       window.removeEventListener('online', wake)
+      window.removeEventListener(serviceReached, wake)
+      window.removeEventListener(routeChanged, wake)
       window.removeEventListener('pagehide', stopStream)
       window.removeEventListener('pageshow', wake)
       document.removeEventListener('visibilitychange', wake)

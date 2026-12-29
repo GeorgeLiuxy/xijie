@@ -3,6 +3,7 @@ import { fmtTime, isZh, useI18n } from './i18n'
 import { validateGiftDelivery, validateReceivedGift, type GiftDeliveryDTO, type ReceivedGiftDTO } from './serviceGifts'
 import { nid, type Msg, type PostPhoto } from './model'
 import { evictPrivatePhoto, MediaClient, MediaError, mediaReviewMessage, validatePostPhoto } from './serviceMedia'
+import { offlineHint, routeChanged, serviceReached, transientRead } from './mobile/connectivity'
 import { conversationRetryAt, type ChatEvents } from './conversationEvents'
 import type { ThreadWriter } from './mobile/offlineThreads'
 import { ChatPhotoUpload, readChatPhotoIntent, type ChatPhotoIntent } from './serviceChatPhotos'
@@ -88,6 +89,10 @@ function photoAuthority(meta?: ReplyAvailability) {
     return grants.map(grant => grant!.authorizationVersion).join('.')
 }
 type Intent = { accountId: string; storyBranchId?:string; conversationId?: string; text: string; clientMessageId: string; key: string; target: ConversationTarget; body: { clientMessageId: string; kind: 'text'; text: string; inputMode: 'typed'|'transcribed' }; awaitingReceipt?: boolean; editable?: true; retryAt?: number }
+export type HistoryState = 'checking' | 'ready' | 'reconnecting' | 'permission' | 'restricted' | 'reauth' | 'unavailable'
+function accessPaused(state?: HistoryState) {
+  return state === 'permission' || state === 'restricted' || state === 'reauth' || state === 'unavailable'
+}
 type ReplyProgress = 'waiting' | 'running' | 'syncing' | 'offline'
 type Scope = {
   key: string; service: ServiceConversation; lifetime: AbortController; requests: Set<AbortController>
@@ -103,6 +108,7 @@ type Scope = {
   // Ephemeral presentation hint for a new, uninterrupted direct text turn.
   liveTextTurn?: { clientMessageId: string; sentAt: number }
   pollSoon?: (directTextJob?: string) => void
+  historyState?: HistoryState; serverWait?: number
   retryAt: number; jobsRetryAt?: number; jobFailures?: number
   deleteKeys: Map<string, string>; deleting: Set<string>; polling: boolean; intent?: Intent; uiMessages?: Msg[]; inaccessible?: boolean
   replyBaseline?: string; noticedReplies: Set<string>
@@ -119,7 +125,7 @@ type Scope = {
   photoUpload?: ChatPhotoUpload; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string
   checkingReview?: boolean; photoSending?: boolean; reviewDelay?: number; nextReviewAt?: number
 }
-type View = { key: string; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; replyProgress?: ReplyProgress; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'
+type View = { key: string; historyState?: HistoryState; messages: Msg[]; loading: boolean; sending: boolean; typing: boolean; replyProgress?: ReplyProgress; hasOlder: boolean; hasNewer: boolean; focusServerId?: string; canSend?: boolean; pendingText?: string; pendingInputMode?:'typed'|'transcribed'
   retryWaiting?: boolean
   pendingPhoto?: boolean; photoSending?: boolean; photoPreview?: string; photoNeedsSelection?: boolean; photoCaptureMissing?: boolean; photoReviewCode?: string
 }
@@ -166,7 +172,7 @@ export class RecentThreads {
     this.cancelOpening()
     if (target.kind !== 'direct' || !hint || !uuid.test(hint) || !uuid.test(target.personId) ||
         service.anchor || service.storyBranchId || document.visibilityState !== 'visible' ||
-        globalThis.navigator?.onLine === false || !service.expiresAt || Date.now() >= service.expiresAt ||
+        offlineHint() || !service.expiresAt || Date.now() >= service.expiresAt ||
         readIntent(service) || readChatPhotoIntent(service.accountId, target.personId) || this.get(key, service)) return
     const openKey = crypto.randomUUID(), binding = new AbortController(), preview = new AbortController()
     const timeout = AbortSignal.timeout(10_000)
@@ -182,7 +188,7 @@ export class RecentThreads {
     const pending = this.opening
     if (!pending) return
     if (pending.key !== key || pending.hint !== service.historyHint || Date.now() >= pending.deadline ||
-        document.visibilityState !== 'visible' || globalThis.navigator?.onLine === false ||
+        document.visibilityState !== 'visible' || offlineHint() ||
         service.anchor || service.storyBranchId || !service.personId ||
         readIntent(service) || readChatPhotoIntent(service.accountId, service.personId)) {
       this.cancelOpening()
@@ -196,7 +202,7 @@ export class RecentThreads {
   get(key: string, service: ServiceConversation) {
     const item = this.windows.get(key)
     if (!item || service.anchor || service.storyBranchId || gathering(service) ||
-        document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false ||
+        document.visibilityState === 'hidden' || offlineHint() ||
         service.historyHint && service.historyHint !== item.id) return
     const age = Date.now() - item.verifiedAt
     if (age < 0 || age >= reconcileMs || readIntent(service)) return
@@ -221,7 +227,7 @@ export class RecentThreads {
         scope.inaccessible || scope.sending || scope.intent || scope.deleting.size || scope.photoUpload ||
         scope.expanding ||
         [...scope.jobs.values()].some(job => !job.terminal) ||
-        document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+        document.visibilityState === 'hidden' || offlineHint()) return
     // A long scroll should not evict the latest page. Keep the signed
     // boundary it was read with, even if newer messages have since arrived.
     const { firstPage } = scope
@@ -336,9 +342,9 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
     let pending: AbortController | undefined
     const emptyKey = 'unread:' + sessionId
     let deferred: number | undefined
-    let retryAt = 0
+    let retryAt = 0, blocked = false
     const refresh = () => {
-      if (!active || pending || latest.current.scope !== scope || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+      if (blocked || !active || pending || latest.current.scope !== scope || document.visibilityState === 'hidden' || offlineHint()) return
       window.clearTimeout(deferred)
       if (retryAt > Date.now()) { deferred = window.setTimeout(refresh, retryAt - Date.now()); return }
       emptyChecks?.delete(emptyKey)
@@ -361,13 +367,15 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
           retryAt = error.retryAt
           deferred = window.setTimeout(refresh, retryAt - Date.now())
         }
+        if (error instanceof ConversationError && !transientRead(error.status)) blocked = true
         if (error instanceof ConversationError && error.status === 401) latest.current.onUnauthorized?.()
       }).finally(() => {
         window.clearTimeout(timeout)
         if (pending === request) pending = undefined
       })
     }
-    const invalidate = () => {
+    const invalidate = (event?: Event) => {
+      if (event?.type === 'xijie:consents-changed') blocked = false
       pending?.abort(); pending = undefined
       setView({ scope }); refresh()
     }
@@ -380,6 +388,7 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
     })
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
+    window.addEventListener(serviceReached, refresh)
     window.addEventListener('xijie:consents-changed', invalidate)
     document.addEventListener('visibilitychange', refresh)
     return () => {
@@ -387,6 +396,7 @@ export function useUnreadLetterReply(sessionId?: string, onUnauthorized?: () => 
       active = false; pending?.abort(); window.clearInterval(timer); window.clearTimeout(deferred)
       window.removeEventListener('focus', refresh)
       window.removeEventListener('online', refresh)
+      window.removeEventListener(serviceReached, refresh)
       window.removeEventListener('xijie:consents-changed', invalidate)
       document.removeEventListener('visibilitychange', refresh)
     }
@@ -468,7 +478,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
   recovered.current = onRecoveredText
   const [view, setView] = useState<View>(() => {
     const saved = service?.recentThreads?.get(key, service)
-    return saved ? { ...emptyView(key), messages: saved.visible, hasOlder: !!saved.older } : emptyView(key)
+    return saved ? { ...emptyView(key), historyState: 'ready', messages: saved.visible, hasOlder: !!saved.older } : emptyView(key)
   })
   const [feedback, setFeedback] = useState<{ id: number; text: string; placement: 'toast' | 'composer'; action?: 'worldAction' } | null>(null)
   const [support, setSupport] = useState<{ scopeKey: string; jobId: string } | null>(null)
@@ -535,6 +545,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     try { return await read<T>(path, scope.service.sessionId, controller.signal, init) }
     catch (error) {
       if (live(scope) && !controller.signal.aborted && error instanceof ConversationError && error.retryAt && !path.startsWith('/v1/accounts/')) {
+        scope.serverWait = Math.max(scope.serverWait ?? 0, error.retryAt)
         scope.retryAt = Math.max(scope.retryAt, error.retryAt)
       }
       throw error
@@ -629,7 +640,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     }
     const latest = scope.latestDirectJob && scope.jobs.get(scope.latestDirectJob)
     const replyProgress = latest && !latest.terminal && latest.progress
-      ? globalThis.navigator?.onLine === false ? 'offline' : latest.progress
+      ? offlineHint() ? 'offline' : latest.progress
       : undefined
     const typing = direct ? replyProgress === 'running' : [...scope.jobs.values()].some(job => !job.terminal && (job.progress === 'running' || job.progress === 'waiting'))
     const hasOlder = !!scope.older, hasNewer = !!scope.anchor && !!scope.after
@@ -641,10 +652,10 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     setView(previous => previous.key === scope.key && previous.messages === visible && previous.loading === loading
       && previous.sending === scope.sending && previous.typing === typing && previous.replyProgress === replyProgress && previous.hasOlder === hasOlder && previous.hasNewer === hasNewer && previous.focusServerId === scope.anchor
       && previous.canSend === scope.canSend && previous.pendingText === scope.intent?.text && previous.pendingInputMode===scope.intent?.body.inputMode
-      && previous.retryWaiting === retryWaiting
+      && previous.historyState === scope.historyState && previous.retryWaiting === retryWaiting
       && previous.photoSending === photoSending && previous.photoPreview === photoPreview
       && previous.pendingPhoto === pendingPhoto && previous.photoNeedsSelection === scope.photoNeedsSelection && previous.photoCaptureMissing === scope.photoCaptureMissing && previous.photoReviewCode === scope.photoReviewCode
-      ? previous : { key: scope.key, messages: visible, loading, sending: scope.sending, typing, replyProgress, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode,
+      ? previous : { key: scope.key, historyState: scope.historyState, messages: visible, loading, sending: scope.sending, typing, replyProgress, hasOlder, hasNewer, focusServerId: scope.anchor, canSend: scope.canSend, pendingText: scope.intent?.text, pendingInputMode:scope.intent?.body.inputMode,
         retryWaiting, pendingPhoto, photoSending, photoPreview, photoNeedsSelection: scope.photoNeedsSelection, photoCaptureMissing: scope.photoCaptureMissing, photoReviewCode: scope.photoReviewCode })
     if (!same) callbacks.current?.onMessages?.(visible)
     if (direct && scope.conversation && scope.service.personId && !scope.service.anchor &&
@@ -830,6 +841,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     if (!live(scope) || version !== scope.readVersion || controller.signal.aborted) return
     scope.cacheEpoch = epoch
     scope.firstPage = firstPageEdge
+    scope.historyState = 'ready'
     scope.verifiedAt = scope.syncedAt = Date.now()
     scope.messages = rows
     scope.older = cursor
@@ -904,7 +916,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const pending = [...scope.jobs].filter(([, state]) => !state.terminal && !state.checking)
     if (!pending.length) return
     for (let offset = 0; offset < pending.length; offset += 4) {
-      if (!live(scope) || authority !== scope.authorityRevision || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+      if (!live(scope) || authority !== scope.authorityRevision || document.visibilityState === 'hidden' || offlineHint()) return
       if (scope.retryAt > Date.now()) break
       await Promise.all(pending.slice(offset, offset + 4).map(async ([id, status]) => {
         if (status.terminal || status.checking || scope.jobs.get(id) !== status) return
@@ -959,7 +971,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         scope.jobFailures = Math.min((scope.jobFailures ?? 0) + 1, 6)
         scope.jobsRetryAt = Date.now() + Math.min(60000, 2000 * 2 ** (scope.jobFailures - 1)) + Math.floor(Math.random() * 500)
       } else scope.jobFailures = 0
-      if (committed && scope.retryAt <= Date.now() && document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) await newer(scope, true)
+      if (committed && scope.retryAt <= Date.now() && document.visibilityState !== 'hidden' && !offlineHint()) await newer(scope, true)
       else publish(scope)
     }
   }
@@ -1036,7 +1048,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     service.recentThreads?.drop(key)
     const scope: Scope = {
       key, service, lifetime: new AbortController(), requests: new Set(), openKey: crypto.randomUUID(),
-      messages: new Map(), ids: new Map(), removed: new Set(), pages: 1, older: null, after: null,
+      historyState: 'checking', messages: new Map(), ids: new Map(), removed: new Set(), pages: 1, older: null, after: null,
       anchor: service.anchor?.messageId, olderPages: 0, newerPages: 0, authorityRevision: 0, expanding: false,
       readVersion: 0, jobs: new Map(), sending: false, deleteKeys: new Map(), deleting: new Set(), polling: false,
       intent: readIntent(service), retryAt: 0,
@@ -1060,20 +1072,21 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       scope.older = saved.older
       scope.after = saved.after
       scope.syncedAt = saved.syncedAt
+      scope.historyState = 'ready'
       scope.verifiedAt = saved.verifiedAt
       scope.uiMessages = saved.visible
       scope.replyBaseline = saved.visible.at(-1)?.sequence ?? '0'
       for (const row of saved.messages) if (row.generationJobId)
         scope.jobs.set(row.generationJobId, { terminal: true, notify: false })
-      setView({ ...emptyView(key), messages: saved.visible, hasOlder: !!saved.older })
-    } else setView({ ...emptyView(key), loading: true, pendingText: scope.intent?.text,pendingInputMode:scope.intent?.body.inputMode, retryWaiting: !!scope.intent?.retryAt })
+      setView({ ...emptyView(key), historyState: 'ready', messages: saved.visible, hasOlder: !!saved.older })
+    } else setView({ ...emptyView(key), historyState: 'checking', loading: true, pendingText: scope.intent?.text,pendingInputMode:scope.intent?.body.inputMode, retryWaiting: !!scope.intent?.retryAt })
     let timer = 0, readFailed = false, expedite = false, failures = 0
     let recentTextJob: string | undefined, quickReads = 0
     let pushed: 'sync' | 'recheck' | undefined
-    const visible = () => document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false
+    const visible = () => document.visibilityState !== 'hidden' && !offlineHint()
     function schedule(firstDelay?: number) {
       window.clearTimeout(timer)
-      if (!live(scope) || scope.inaccessible || !visible() || scope.polling) return
+      if (!live(scope) || scope.inaccessible || accessPaused(scope.historyState) || !visible() || scope.polling) return
       const pending = [...scope.jobs].filter(([, job]) => !job.terminal)
       const otherWork = readFailed || scope.expanding || scope.intent?.awaitingReceipt || gathering(scope.service) ||
         scope.photoReviewCode === 'MEDIA_REVIEW_PENDING'
@@ -1097,7 +1110,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     }
     scope.pollSoon = id => { recentTextJob = id; quickReads = 0; expedite = true; schedule() }
     async function tick(initial = false, statusOnly = false, incremental = false) {
-      if (!live(scope) || scope.polling || scope.inaccessible) return
+      if (!live(scope) || scope.polling || scope.inaccessible || accessPaused(scope.historyState)) return
       if (scope.retryAt > Date.now()) { schedule(); return }
       if (!initial && !visible()) return
       if (scope.expanding) { schedule(); return }
@@ -1106,6 +1119,28 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       const authority = scope.authorityRevision
       const waiting = scope.intent?.retryAt && !scope.sending ? scope.intent : undefined
       try {
+        // Opening a new binding is an explicit navigation action. A lost
+        // response may only be reconciled by GETs on a background retry.
+        if (!initial && !scope.conversation && !scope.service.storyBranchId && !scope.opening) {
+          const rows = await readConversationSummaries(scope.service.sessionId,
+            AbortSignal.any([scope.lifetime.signal, AbortSignal.timeout(10000)]))
+          if (!live(scope) || authority !== scope.authorityRevision || scope.opening || scope.conversation) return
+          const target = targetOf(scope.service)
+          const row = rows.find(row => row.kind === target.kind &&
+            (target.kind === 'direct' ? row.personId === target.personId : row.worldId === target.worldId))
+          if (!row?.conversationId) {
+            if (scope.intent || scope.anchor || scope.messages.size) throw new ConversationError(503, 'HISTORY_UNCONFIRMED')
+            scope.historyState = 'ready'
+            readFailed = false; failures = 0
+            publish(scope)
+            return
+          }
+          const detail = (await api<Detail>(scope, '/v1/conversations/' + row.conversationId)).data
+          if (!live(scope) || authority !== scope.authorityRevision || scope.opening || scope.conversation) return
+          if (detail.id !== row.conversationId) throw new ConversationError(502, 'INVALID_RESPONSE')
+          acceptDetail(scope, detail)
+          scope.conversation = detail.id
+        }
         if (statusOnly && recentTextJob && scope.latestDirectJob === recentTextJob) quickReads++
         // A newer cursor covers inserts only. Re-read the window on wake,
         // moderation/consent changes, failed reads and slow reconciliation.
@@ -1131,13 +1166,30 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
         for (const job of scope.jobs.values()) if (job.progress && !job.terminal) job.progress = 'syncing'
         if (error instanceof ConversationError && (error.status === 404 || error.status === 401)) hide(scope)
         else if (error instanceof ConversationError && error.status === 403) { scope.photoUpload?.clearPreview(); scope.messages.clear(); scope.jobs.clear(); scope.older = null; scope.after = null }
-        const transient = !(error instanceof ConversationError) || error.status >= 500 || error.status === 429
-        if (error instanceof ConversationError && error.retryAt) scope.retryAt = Math.max(scope.retryAt, error.retryAt)
+        const transient = !(error instanceof ConversationError) || transientRead(error.status)
+        scope.historyState = transient ? 'reconnecting'
+          : error.status === 401 ? 'reauth' : error.status === 403
+            ? ['STORAGE_PERMISSION_REQUIRED', 'STORY_PERMISSION_REQUIRED', 'FORBIDDEN'].includes(error.code) ? 'permission' : 'restricted'
+            : 'unavailable'
+        if (error instanceof ConversationError && error.retryAt) {
+          scope.serverWait = Math.max(scope.serverWait ?? 0, error.retryAt)
+          scope.retryAt = Math.max(scope.retryAt, error.retryAt)
+        }
         if (transient && ++failures > 1) {
           const delay = Math.min(60000, 2000 * 2 ** Math.min(failures - 1, 5))
           scope.retryAt = Math.max(scope.retryAt, Date.now() + delay + Math.floor(Math.random() * 500))
         }
-        if (!transient || (!readFailed && !scope.intent?.awaitingReceipt)) fail(scope, error)
+        // Read failures have one persistent, contextual indication. They
+        // must not masquerade as a rejected send or keep flashing toasts.
+        if (error instanceof ConversationError && error.code === 'INVALID_RESPONSE' && !readFailed)
+          notify(scope, zh ? '暂时无法核实这些消息，已隐藏未核实的内容。' : 'Unverified messages are hidden while we check the history.')
+        else if (error instanceof ConversationError && (error.status === 401 || error.status === 404)) fail(scope, error)
+        else if (error instanceof ConversationError && error.status === 403) {
+          scope.service.recentThreads?.drop(scope.key)
+          if (scope.service.personId) scope.service.localThreads?.remove(scope.service.personId)
+          scope.replyCheck?.abort()
+          setReplyNotice(null)
+        }
         readFailed = transient
         publish(scope)
       } }
@@ -1157,11 +1209,12 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const focus = () => {
       window.clearTimeout(timer)
       if (!visible()) scope.liveTextTurn = undefined
-      if (globalThis.navigator?.onLine === false && scope.latestDirectJob) {
+      if (offlineHint() && scope.latestDirectJob) {
         const job = scope.jobs.get(scope.latestDirectJob)
         if (job?.progress && !job.terminal) { job.progress = 'syncing'; publish(scope) }
       }
-      if (!visible()) return
+      if (!visible() || accessPaused(scope.historyState)) return
+      if (readFailed && !scope.intent?.retryAt) scope.retryAt = scope.serverWait ?? 0
       scope.nextReviewAt = 0
       void tick()
       if (scope.repliesPaused || scope.photoRepliesPaused) void checkReplies(scope)
@@ -1185,6 +1238,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     })
     window.addEventListener('focus', focus)
     window.addEventListener('online', focus)
+    window.addEventListener(serviceReached, focus)
+    window.addEventListener(routeChanged, focus)
     window.addEventListener('offline', focus)
     const reloadVisibleMessages = () => {
       scope.liveTextTurn = undefined
@@ -1200,6 +1255,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     const changed = (event: Event & { featureGranted?: string }) => {
       // Granting playback must not unmount the message that initiated it.
       if (event?.featureGranted === 'speech') return
+      scope.historyState = 'checking'
       scope.replyCheck?.abort()
       scope.replyCheck = undefined
       void checkReplies(scope)
@@ -1219,6 +1275,8 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
       window.clearTimeout(timer)
       window.removeEventListener('focus', focus)
       window.removeEventListener('online', focus)
+      window.removeEventListener(serviceReached, focus)
+      window.removeEventListener(routeChanged, focus)
       window.removeEventListener('offline', focus)
       window.removeEventListener('xijie:consents-changed', changed)
       window.removeEventListener('xijie:reported-message-hidden', reloadVisibleMessages)
@@ -1761,7 +1819,7 @@ export function useServiceConversation(service?: ServiceConversation, onNewReply
     publish(scope)
   }
   const retryPhoto = displayed.pendingPhoto && (displayed.photoReviewCode || displayed.photoNeedsSelection || displayed.photoCaptureMissing) && current.current?.key === key ? current.current.photoUpload?.intent : undefined
-  return { ...displayed, conversationId:current.current?.key===key?current.current.conversation:undefined,feedback, clearFeedback,
+  return { ...displayed, historyPaused: accessPaused(displayed.historyState), conversationId:!accessPaused(displayed.historyState) && current.current?.key===key?current.current.conversation:undefined,feedback, clearFeedback,
     replyNotice: replyNotice && live(replyNotice.scope) && !replyNotice.scope.inaccessible ? {
       checking: replyNotice.checking, failed: replyNotice.failed,
       draftOnly: (text: string) => draftOnly(replyNotice.scope, text),

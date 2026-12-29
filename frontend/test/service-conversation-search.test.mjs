@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -17,6 +18,7 @@ async function harness(fetcher){
  const context=vm.createContext({fetch:fetcher,Response,Headers,AbortController,URLSearchParams,window:{setTimeout(fn,ms){timers.set(++tid,{fn,ms});return tid},clearTimeout(id){timers.delete(id)},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
  const synthetic=values=>new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v)},{context})
  const imports={react:synthetic({useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})}}),'./serviceConversations':synthetic({ConversationError})}
+ imports['./mobile/connectivity']=await loadConnectivity(context)
  const module=new vm.SourceTextModule(code,{context});await module.link(n=>imports[n]);await module.evaluate()
  return {api:module.namespace,render(session,q,locale='zh-CN'){si=ri=ei=0;const result=module.namespace.useConversationSearch(session,q,locale);while(pending.length)pending.shift()();return result},start(){for(const [id,t]of [...timers])if(t.ms===180){timers.delete(id);t.fn()}},dispatch(n){for(const f of listeners.get(n)??[])f()},unmount(){effects.forEach(e=>e.cleanup?.())}}
 }
@@ -113,7 +115,10 @@ for(const overlap of [false,true])test('the actual Home summary effect clears ca
  context.discardFirstInbox=()=>{context.firstInbox.current?.controller.abort();context.firstInbox.current=undefined}
  context.identity={arrival:'return'}
  context.peopleRead={current:new AbortController()}
- context.summaryClock={readAt:0,snapshot:''}
+ context.summaryClock={readAt:0,retryAt:0,notBefore:0,failures:0,blocked:false,snapshot:''}
+ const network=await loadConnectivity(context)
+ context.transientRead=network.namespace.transientRead
+ context.readDelay=network.namespace.readDelay
  context.recentThreads={clear(){},reconcile(){}}
  context.window.setTimeout=()=>1
  context.window.clearTimeout=()=>{}
@@ -130,7 +135,11 @@ for(const overlap of [false,true])test('the actual Home summary effect clears ca
  const cleanup=vm.runInContext('effect()',context);await settle();assert.equal(Object.keys(chats).length,0)
  assert.equal(calls,1);assert.equal(context.firstInbox.current,undefined)
  assert.equal(ready,false);assert.equal(clears,1)
- denied=false;listeners.get('focus')();await settle();chats={synthetic:[{kind:'me',text:'旧摘要'}]};denied=true;listeners.get('xijie:consents-changed')();await settle();assert.equal(Object.keys(chats).length,0)
+ denied=false;listeners.get('focus')();await settle()
+ assert.equal(calls,1,'foregrounding alone must not poll denied storage')
+ listeners.get('xijie:consents-changed')(new Event('xijie:consents-changed'));await settle()
+ assert.equal(calls,2,'a decision change permits one scoped read')
+ chats={synthetic:[{kind:'me',text:'旧摘要'}]};denied=true;listeners.get('xijie:consents-changed')(new Event('xijie:consents-changed'));await settle();assert.equal(Object.keys(chats).length,0)
  gate.resolve([{personId:'synthetic',lastMessage:{id:randomUUID(),preview:'迟到旧摘要',createdAt:'2026-11-13T00:00:00Z'}}]);await settle();assert.equal(Object.keys(chats).length,0);assert.equal(calls,3);assert.equal(ready,false);assert.equal(clears,2);cleanup()
 })
 

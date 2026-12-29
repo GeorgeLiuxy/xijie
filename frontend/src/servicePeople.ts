@@ -1,3 +1,4 @@
+import { readNotBefore } from './mobile/connectivity'
 import { useEffect, useRef } from 'react'
 import { WORLD_IDS, type WorldId } from './i18n'
 import type { Person } from './model'
@@ -7,7 +8,7 @@ import type { MediaClient, PreparedPhoto } from './serviceMedia'
 import type { PhotoChoice } from './servicePersonPhotos'
 
 export class PeopleReadError extends Error {
-  constructor(readonly status: number, readonly unavailable = false) { super('Unable to read confirmed people') }
+  constructor(readonly status: number, readonly unavailable = false, readonly retryAt = 0) { super('Unable to read confirmed people') }
 }
 
 export type WorldCard = { id: string; code: WorldId; enabled: boolean }
@@ -21,7 +22,7 @@ async function readWorld(id: string, sessionId: string, signal: AbortSignal): Pr
   })
   if (!response.ok) {
     const { status } = response
-    throw new PeopleReadError(status, status === 404 || status === 408 || status === 429 || status >= 500)
+    throw new PeopleReadError(status, status === 404 || status === 408 || status === 429 || status >= 500, readNotBefore(response))
   }
   const result = await response.json() as { data: WorldCard }
   if (!validWorld(result.data) || result.data.id !== id) throw new PeopleReadError(502)
@@ -39,7 +40,7 @@ async function readList<T>(route: string, sessionId: string, signal: AbortSignal
       signal, cache: 'no-store', credentials: 'same-origin',
       headers: { 'X-Xijie-Expected-Session': sessionId },
     })
-    if (!response.ok) throw new PeopleReadError(response.status)
+    if (!response.ok) throw new PeopleReadError(response.status, false, readNotBefore(response))
     const page = await response.json() as { data: T[]; meta?: { nextCursor: string | null } }
     if (!Array.isArray(page.data)) throw new Error('Invalid people service list')
     all.push(...page.data)
@@ -64,7 +65,7 @@ async function historicalWorlds(worlds: WorldCard[], ids: string[], sessionId: s
     } catch (error) {
       signal.throwIfAborted()
       if (error instanceof PeopleReadError) {
-        if (!error.unavailable) throw error
+        if (!error.unavailable || error.retryAt) throw error
       } else if (!lookup.aborted && !(error instanceof TypeError)) throw error
       return undefined
     }

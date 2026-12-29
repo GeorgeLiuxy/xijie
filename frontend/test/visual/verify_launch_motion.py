@@ -170,7 +170,7 @@ def verify(browser, root, case, platform, padded=False):
     page.route('**/*', serve)
     page.goto(origin, wait_until='domcontentloaded')
     if recovery:
-        expect(page.locator('.meet-connection [role=status]')).to_contain_text('联网后会自动更新')
+        expect(page.locator('.meet-connection [role=status]')).to_contain_text('联网后会自动同步')
         expect(page.locator('.auth-root, .meet-conversation, .session-recovery, .meet-arrival')).to_have_count(0)
         expect(page.locator('.meet-connection [role=status]')).to_be_in_viewport()
     elif case == 'cached':

@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -17,7 +18,7 @@ const deferred = () => { let resolve; const promise = new Promise(r => resolve =
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)) }
 const actor = () => ({ session: { id: randomUUID(), accountId: randomUUID(), expiresAt: '2099-01-01T00:00:00Z' }, account: { id: '', displayName: 'Synthetic' } })
 
-async function harness({ deletionEntry = false, native = false, nativePlatform = 'android', timers, providerRead, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
+async function harness({ onLine = true, deletionEntry = false, native = false, nativePlatform = 'android', timers, providerRead, userAgent = 'Mozilla/5.0', webMarket = 'global', uiLanguage = 'en', nativeHandler, loginPolicy, identityRead, providers = [{ id: 'apple', enabled: false }, { id: 'wechat', enabled: false }, { id: 'google', enabled: true }], fetcher = () => assert.fail('Unexpected request') } = {}) {
   let si = 0, ri = 0, ei = 0, ci = 0, currentActor, last
   const states = [], refs = [], effects = [], callbacks = [], queued = [], storage = new Map(), requests = [], nativeCalls = [], assigned = [], listeners = new Map()
   const markers = new Map(), changes = [], style = new Map()
@@ -26,7 +27,7 @@ async function harness({ deletionEntry = false, native = false, nativePlatform =
     localStorage: { setItem: (key, value) => { markers.set(key, value); changes.push([key,value]) } }, AbortSignal, DOMException, TextEncoder, URLSearchParams, URL, Date, crypto: globalThis.crypto,
     sessionStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
     location: { search: '', pathname: '/', assign: value => assigned.push(value) },
-    navigator: { userAgent },
+    navigator: { userAgent, onLine },
     history: { replaceState() {} },
     window: { dispatchEvent: dispatch, setTimeout: () => 1, clearTimeout() {},setInterval:()=>1,clearInterval(){}, addEventListener: (name, fn) => { const all = listeners.get(name) ?? new Set(); all.add(fn); listeners.set(name, all) }, removeEventListener: (name, fn) => listeners.get(name)?.delete(fn) },
     document:{getElementById:()=>({style:{setProperty:(k,v)=>style.set(k,v),removeProperty:k=>style.delete(k)}}),documentElement:{lang:uiLanguage},addEventListener(){},removeEventListener(){}},
@@ -52,6 +53,7 @@ async function harness({ deletionEntry = false, native = false, nativePlatform =
   await privacy.evaluate()
   const passwordModule=new vm.SourceTextModule(passwordCode,{context});await passwordModule.link(()=>assert.fail('Unexpected password import'));await passwordModule.evaluate()
   const imports = { './privacySync': privacy, react, './password':passwordModule, '../mobile/back': synthetic({ isNativeRuntime: () => native }), './nativeAuth': synthetic({ nativeAuth: async (...args) => { nativeCalls.push(args);if(nativeHandler)return nativeHandler(...args);throw Object.assign(Error('Legacy bridge method unavailable'),{code:'UNIMPLEMENTED'}) } }), '../mobile/chatCapture': synthetic({ clearKnownChatCapture: async () => {} }) }
+  imports['../mobile/connectivity'] = await loadConnectivity(context)
   const loginModule = new vm.SourceTextModule(loginCode, { context })
   await loginModule.link(() => assert.fail('Unexpected login import')); await loginModule.evaluate()
   imports['./loginPolicy'] = loginModule
@@ -716,4 +718,44 @@ test('password rotation immediately retires private views and keeps only the vol
     assert.equal(h.render().resetReceipt, undefined)
     h.unmount()
   }
+})
+
+test('a stale offline WebView flag cannot lock a native session or wait for a manual retry',async()=>{
+ const timers=new Map(),active=actor()
+ active.account.id=active.session.accountId
+ let attempts=0
+ const h=await harness({native:true,onLine:false,timers:{
+   setTimeout(fn,ms){timers.set(fn,ms);return fn},clearTimeout(fn){timers.delete(fn)}
+ },identityRead(path,init){
+   assert.equal(init.method,undefined)
+   if(path==='/v1/sessions/current') {
+     if(++attempts<=2)throw new DOMException('Stalled route','TimeoutError')
+     return data(active.session)
+   }
+   assert.equal(init.headers['X-Xijie-Expected-Session'],active.session.id)
+   return data(active.account)
+ }})
+ assert.equal(h.current.view.kind,'unavailable')
+ assert.equal(h.current.view.restoreHome,true)
+ for (let step=0;step<2;step++) {
+   const candidates=[...timers].filter(([,ms])=>ms>=1000*2**step&&ms<1000*2**step+400)
+   assert.equal(candidates.length,1,'one bounded recovery timer')
+   const [fn]=candidates[0]
+   timers.delete(fn);fn();await settle();h.render()
+ }
+ assert.equal(h.current.view.kind,'signed-in')
+ assert.equal(h.current.view.account.id,active.account.id)
+ assert.equal(attempts,3)
+ assert(!h.requests.some(({init})=>init.method==='POST'))
+ h.unmount()
+})
+
+test('cold-start 429 respects Retry-After even across focus events',async()=>{
+ let reads=0
+ const h=await harness({native:true,identityRead(){reads++;return Response.json({error:{code:'TOO_MANY_REQUESTS'}},{status:429,headers:{'Retry-After':'24'}})}})
+ assert.equal(h.current.view.kind,'unavailable')
+ assert.equal(h.current.view.retryable,true)
+ await h.focus();await h.focus()
+ assert.equal(reads,1)
+ h.unmount()
 })

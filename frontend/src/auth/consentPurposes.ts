@@ -28,6 +28,8 @@ export const permissionOptions = [...consentPurposes,
 // A feature can request only its listed dependencies. Resolving an intent
 // never opts an account into another feature, a purchase, or an OS permission.
 export const featureUses = {
+  storyAccess: ['private_story_storage'],
+  postAccess: ['private_story_storage'],
   letter: ['private_letter_storage'],
   letterAccess: ['private_letter_storage'],
   letterReply: ['private_story_storage', 'private_letter_storage', 'person_letter_replies', 'production_model_execution'],

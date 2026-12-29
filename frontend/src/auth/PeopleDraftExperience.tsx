@@ -53,7 +53,7 @@ type PickerTask = { kind: 'list'; cursor?: string } | { kind: 'open'; id: string
 const fields = ['displayName', 'relationship', 'story', 'realName', 'calledMe', 'birthMonthDay', 'yearsText', 'place'] as const
 const emptyFields: Fields = { displayName: '', relationship: '', story: '', realName: '', calledMe: '', birthMonthDay: '', yearsText: '', place: '' }
 export const personStoryLimit = 20_000
-const limits: Record<Field, number> = { displayName: 80, relationship: 40, story: personStoryLimit, realName: 80, calledMe: 80, birthMonthDay: 5, yearsText: 120, place: 200 }
+export const peopleFieldLimits: Record<Field, number> = { displayName: 80, relationship: 40, story: personStoryLimit, realName: 80, calledMe: 80, birthMonthDay: 5, yearsText: 120, place: 200 }
 
 class DraftRequestError extends Error {
   constructor(readonly status: number, readonly code?: string) {
@@ -95,6 +95,7 @@ export function usePeopleDraft(
   // An explicit seed or guest import must never be replaced by an unrelated paused search.
   const resume = service && !service.guestId && !initialName && !initialStory && shelf?.value &&
     shelf.value.sessionId === sessionId && shelf.value.accountId === service.accountId ? shelf.value : undefined
+  const [restoredSessionEdits] = useState(() => !!resume)
   const [editor, setEditorState] = useState<Editor>(() => resume?.editor ?? ({
     fields: { ...emptyFields, displayName: initialName, story: initialStory }, saved: emptyFields, photos: [], savedMediaIds: [],
   }))
@@ -500,7 +501,7 @@ export function usePeopleDraft(
     setEditor(updated)
     setPermission(null)
     setConflict(false)
-    if (mode === 'save') setFeedback({ kind: 'status', text: result.photoUpdate === 'pending' ? zh ? '草稿已保存，照片处理好后会自动显示。' : 'Draft saved. Photos will appear when ready.' : zh ? '草稿已保存。' : 'Draft saved.' })
+    if (mode === 'save') setFeedback({ kind: 'status', text: result.photoUpdate === 'pending' ? zh ? '草稿已存入当前账号，照片处理好后会自动显示。' : 'Draft saved to your account. Photos will appear when ready.' : zh ? '草稿已存入当前账号。' : 'Draft saved to your account.' })
     return updated
   }
 
@@ -554,9 +555,9 @@ export function usePeopleDraft(
 
   async function saveDraft(mode: 'save' | 'preview' = 'save', worldCode?: WorldId, recovery?: CreateCommand) {
     if (worldCode) preferredWorld.current = worldCode
-    const invalid = fields.find(field => [...editor.fields[field].trim()].length > limits[field])
+    const invalid = fields.find(field => [...editor.fields[field].trim()].length > peopleFieldLimits[field])
     if (invalid) {
-      const limit = limits[invalid]
+      const limit = peopleFieldLimits[invalid]
       setFeedback({ kind: 'error', text: zh ? labels[invalid] + '最多可填写 ' + limit + ' 个字符。' : labels[invalid] + ' can contain up to ' + limit + ' characters.' })
       return
     }
@@ -603,6 +604,11 @@ export function usePeopleDraft(
 
   function confirmPreview(onConfirmed: (person: ServicePerson, world: WorldId) => void, onInvalid: () => void, details?: { relationship: string; calledMe?: string | null }) {
     if (!journey || !editor.id) return
+    if (details && ([...details.relationship.trim()].length > peopleFieldLimits.relationship ||
+        [...(details.calledMe ?? '').trim()].length > peopleFieldLimits.calledMe)) {
+      setFeedback({kind:'error',text:zh ? '请检查关系与称呼的长度，原文已保留。' : 'Check the length of the relationship and name. Your text is still here.'})
+      return
+    }
     const { preview, selected } = journey
     const path = '/v1/person-drafts/' + editor.id + '/confirm'
     void run(async signal => {
@@ -777,7 +783,7 @@ export function usePeopleDraft(
     }, zh ? '最多选择六张 JPEG、PNG 或 WebP 照片，每张不超过 10 MiB。无法读取的照片未加入。' : 'Choose up to six JPEG, PNG or WebP photos, each up to 10 MiB. Unreadable photos were not added.'),
     removePhoto: (index: number) => { if (!busy) setEditor(previous => ({ ...previous, photos: previous.photos.filter((_, i) => i !== index) })) },
     mainPhoto: (index: number) => { if (!busy) setEditor(previous => ({ ...previous, photos: [previous.photos[index], ...previous.photos.filter((_, i) => i !== index)] })) },
-    fields: editor.fields, canPreview, dirty, busy, conflict, feedback, picker, permission, discard,
+    fields: editor.fields, resumedHere: restoredSessionEdits && dirty, canPreview, dirty, busy, conflict, feedback, picker, permission, discard,
     retryPicker, task, pauseSearch: discard && !discard.fromPicker && shelf && !shelf.value && service && !service.guestId ? pauseSearch : undefined,
     journey, confirmationAttempted, selectWorld, closePreview, confirmPreview,
     photoPermission: photoPermission && service ? service : undefined, closePhotoPermission,
@@ -812,9 +818,9 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
         <button type="button" onClick={draft.discardEdits} className={(draft.pauseSearch ? secondary : primary) + ' flex-1'}>{zh ? '放弃修改' : 'Discard changes'}</button>
       </div>}>
       <p className="text-sm leading-relaxed">{draft.pauseSearch
-        ? (zh ? '暂存后，再次打开「寻找 TA」可继续填写。退出账号或重启应用后，暂存内容会清除。' : 'Reopen Find them to continue. Restarting the app or signing out clears these entries.')
+        ? (zh ? '暂存的修改只在本次使用期间保留。退出账号或重启应用后会清除。要下次继续，请返回「账号草稿」主动保存。' : 'Keep these edits until you close the app or sign out. To continue another day, go back and save to Account drafts.')
         : (zh ? '这次输入还没有保存到草稿。' : 'These edits have not been saved to the draft.')}</p>
-      {draft.pauseSearch && <button type="button" onClick={draft.pauseSearch} className={primary + ' mt-4 w-full'}>{zh ? '暂存并退出' : 'Pause and leave'}</button>}
+      {draft.pauseSearch && <button type="button" onClick={draft.pauseSearch} className={primary + ' mt-4 w-full'}>{zh ? '本次使用期间暂存' : 'Keep for this session'}</button>}
     </Sheet>
   )
 
@@ -825,6 +831,9 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
       {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope={draft.photos.some(photo => typeof photo === 'string') ? 'personPhotos' : 'story'}
         actionLabel={mode === 'preview' ? zh ? '同意保存并预览' : 'Allow, save and preview' : zh ? '同意并保存资料' : 'Allow and save details'}
         onAgreed={draft.confirmAgreement} />}
+      <button type="button" className="min-h-12 w-full text-sm text-sky-deep" disabled={draft.busy} onClick={draft.dismissPermission}>
+        {zh ? '稍后决定，返回编辑' : 'Not now, back to editing'}
+      </button>
       <DraftFeedback feedback={draft.feedback} />
     </Sheet>
     return (
@@ -861,6 +870,7 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
         <button type="button" onClick={draft.newDraft} disabled={draft.busy} className={primary + ' flex-1'}>{zh ? '新建草稿' : 'New draft'}</button>
       </div>}>
       <div className="space-y-3">
+        <p className="text-sm leading-relaxed text-ink-soft">{zh ? '在此保存的草稿可用当前账号继续填写。尚未保存的暂存修改仅在本次使用期间保留。' : 'Saved drafts stay with this account. Unsaved edits kept for this session disappear when you restart or sign out.'}</p>
         <DraftFeedback feedback={draft.feedback} />
         {draft.busy && <p role="status" className="text-sm">{draft.task?.kind === 'save' ? (zh ? '正在保存草稿…' : 'Saving draft…')
           : draft.task?.kind === 'manage' ? (zh ? '正在读取资料授权…' : 'Loading permissions…') : (zh ? '正在读取草稿…' : 'Loading drafts…')}</p>}

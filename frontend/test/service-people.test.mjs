@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -22,8 +23,9 @@ async function harness(fetcher){
   this.setExport('useEffect',(fn,deps)=>{const index=effectIndex++,previous=effects[index];if(!previous||deps.some((value,i)=>value!==previous.deps[i]))pending.push(()=>{previous?.cleanup?.();effects[index]={deps:[...deps],cleanup:fn()}})})
  },{context})
  const i18n=new vm.SyntheticModule(['WORLD_IDS'],function(){this.setExport('WORLD_IDS',['courtyard','tide','isles'])},{context})
+ const network=await loadConnectivity(context)
  const module=new vm.SourceTextModule(code,{context})
- await module.link(spec=>spec==='react'?react:spec==='./i18n'?i18n:Promise.reject(new Error('Unexpected runtime import '+spec)));await module.evaluate()
+ await module.link(spec=>spec==='./mobile/connectivity'?network:spec==='react'?react:spec==='./i18n'?i18n:Promise.reject(new Error('Unexpected runtime import '+spec)));await module.evaluate()
  const log={saved:[],removed:[],unauthorized:0,before:0}
  const callbacks={onSaved:(p,w)=>log.saved.push({id:p.id,version:p.version,world:w}),onRemoved:id=>log.removed.push(id),onUnauthorized:()=>log.unauthorized++,beforeWrite:()=>log.before++}
  return {log,api:module.namespace,flush(){while(pending.length)pending.shift()()},render(session,p,flush=true,photos,accountId){refIndex=0;effectIndex=0;callbacks.accountId=accountId;const value=module.namespace.usePersonManagement(session,p,callbacks,photos);if(flush)this.flush();return value},unmount(){effects.forEach(value=>value?.cleanup?.())}}

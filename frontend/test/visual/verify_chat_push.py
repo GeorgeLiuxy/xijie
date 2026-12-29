@@ -210,7 +210,10 @@ def check_settings(page, writes):
     expect(panel).to_contain_text('Android')
     assert writes == []
     page.evaluate('device.deny = false; device.permission = "granted"')
-    button('重试').tap()
+    expect(panel).to_contain_text('Android 已阻止通知')
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(panel).not_to_contain_text('Android 已阻止通知')
+    assert writes == []
     expect(start).to_have_value('23:20')
     button('开启消息通知').tap()
     page.get_by_role('switch', name=re.compile('免打扰')).tap()

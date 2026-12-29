@@ -75,7 +75,7 @@
 .seek-voice-ring { border-color: var(--seek-orbit-track); }
 .seek-beacon-face { border-radius: inherit; }
 .seek-topbar, .seek-heading, .seek-footer { flex-shrink: 0; }
-.seek-topbar .seek-console-control { min-height: 44px; min-width: 44px; }
+.seek-topbar .seek-console-control { min-height: 48px; min-width: 48px; }
 .seek-orbit-node:not(:disabled):active .seek-console-control {
   box-shadow: inset 0 0 0 2px var(--seek-orbit-accent), 0 0 14px var(--seek-orbit-track);
 }
@@ -85,7 +85,7 @@
   .seek-heading h1 { font-size: 24px; line-height: 1.25; }
   .seek-heading p { margin-top: 0; }
   .seek-footer { padding: 0 16px 22px; }
-  .seek-footer .seek-console-start { height: 46px; margin-top: 8px; }
+  .seek-footer .seek-console-start { height: 48px; margin-top: 8px; }
   .seek-footer > .seek-console-muted:last-child { margin-top: 5px; }
 }
 

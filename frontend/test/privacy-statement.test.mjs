@@ -171,3 +171,22 @@ test('the same privacy statement discloses limited authorized photo review witho
  assert.equal(h.calls.filter(([kind])=>kind==='grant').length,0)
  h.unmount()
 })
+
+test('a changed notice in the chat storage review requires an explicit current acknowledgement and never sends a draft',async()=>{
+ let continued=0
+ const h=await harness({props:{scope:'storyAccess',explanation:()=>null,actionLabel:'同意保存',onAgreed(){continued++}},
+  load:()=>({...snapshot(false),noticeAcknowledged:false,signature:'current',versions:{privacy_notice:2}})})
+ await settle()
+ const box=nodes(h.render()).find(node=>node.type==='input'&&node.props.type==='checkbox')
+ assert.equal(box.props.checked,false)
+ const submit=h.find('同意保存')
+ assert.equal(submit.props.disabled,true)
+ submit.props.onClick();await settle()
+ assert.deepEqual(h.calls.map(([name])=>name),['load'])
+ box.props.onChange({currentTarget:{checked:true}})
+ assert.equal(h.find('同意保存').props.disabled,false)
+ h.find('同意保存').props.onClick();await settle()
+ assert.equal(continued,1)
+ assert.deepEqual(h.calls.map(([name])=>name),['load','grant'])
+ h.unmount()
+})

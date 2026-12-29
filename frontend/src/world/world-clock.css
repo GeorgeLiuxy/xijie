@@ -6,7 +6,7 @@
   transform:translateX(-50%);
   width:min(430px,calc(100% - 36px));
   box-sizing:border-box;
-  padding:12px 23px 11px;
+  padding:0 23px;
   border:1px solid #ffffff52;
   border-top-color:#ffffff94;
   border-radius:32px;
@@ -40,30 +40,30 @@
 .visit-clock button:focus-visible { outline:2px solid #fff;outline-offset:3px }
 .visit-clock svg { display:block;flex:none;width:17px;height:17px }
 .visit-clock-head,.visit-clock-info,.visit-times { display:flex;align-items:center }
-.visit-clock-head { height:35px;gap:12px }
+.visit-clock-head { min-height:48px;gap:10px }
 .visit-clock-info { gap:11px }
 .visit-clock time { font:500 23px/1 "Segoe UI",system-ui,sans-serif;letter-spacing:.015em;font-variant-numeric:tabular-nums }
 .visit-clock-info span,.visit-clock .visit-now { font-size:12px;font-weight:400;letter-spacing:1.4px;color:#ffffffe0 }
-.visit-clock .visit-now { border-radius:20px;min-height:33px;padding:0 10px;background:#fff1;gap:5px }
-.visit-clock .visit-now:hover { background-color:#ffffff38 }
-.visit-clock .visit-now[aria-pressed=true] { background:#ffffffed;color:#193258 }
+.visit-clock .visit-now { min-height:48px;min-width:48px;padding:0 10px;gap:5px;isolation:isolate }
+.visit-clock .visit-now::before { content:"";position:absolute;inset:7px 0;border-radius:20px;background:#fff1;z-index:-1;pointer-events:none }
+.visit-clock .visit-now:hover::before { background-color:#ffffff38 }
+.visit-clock .visit-now[aria-pressed=true] { color:#193258 }
+.visit-clock .visit-now[aria-pressed=true]::before { background:#ffffffed }
 .visit-now svg { width:14px;height:14px }
-.visit-clock .visit-clock-play { width:32px;height:32px;border-radius:50%;background:#ffffffed;color:#29374e }
+.visit-clock .visit-clock-play { width:48px;height:48px;margin-left:-8px;border-radius:50%;background:radial-gradient(circle,#ffffffed 15.5px,transparent 16.5px);color:#29374e }
 .visit-clock-head button { position:relative }
-.visit-clock-head button::before { content:"";position:absolute;inset:-6px }
 .visit-clock .visit-season-switch {
-  margin-left:auto;gap:5px;min-width:44px;min-height:33px;
+  margin-left:auto;gap:5px;min-width:48px;min-height:48px;
   font-size:12px;letter-spacing:.03em;border-radius:20px;color:#fff;
 }
 .visit-season-switch svg { width:15px;height:15px }
 .visit-season-switch:hover, .visit-seasons button:hover { background:#ffffff1a }
-.visit-clock-head .visit-season-switch::before, .visit-clock-head .visit-now::before { inset:-6px -3px }
 .visit-clock-head:lang(en) { gap:8px }
 .visit-clock-head:lang(en) .visit-clock-info { gap:7px }
 .visit-clock-head:lang(en) .visit-clock-info span, .visit-clock .visit-now:lang(en) { letter-spacing:0 }
 .visit-seasons {
   display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
-  height:61px;margin:0 -14px -8px;align-items:center;
+  height:64px;margin:0 -18px;align-items:center;
 }
 .visit-seasons button {
   border-radius:17px;flex-direction:column;gap:4px;height:51px;
@@ -77,7 +77,7 @@
 .visit-seasons button[aria-pressed=true] { color:var(--season-color,#fff);background:#fff2;box-shadow:inset 0 0 0 1px currentColor }
 .visit-seasons svg { color:var(--season-color,#fffc) }
 .visit-clock-play svg { width:15px;height:15px }
-.visit-clock .visit-track { position:relative;height:31px;margin-top:3px }
+.visit-clock .visit-track { position:relative;height:48px }
 .visit-clock-ticks,.visit-clock-spectrum,.visit-clock-thumb,.visit-track input {
   position:absolute;
   top:50%;
@@ -105,7 +105,7 @@
 .visit-track input {
   left:-10px;
   width:calc(100% + 20px);
-  height:24px;
+  height:48px;
   margin:0;
   padding:0;
   border:none;
@@ -118,17 +118,11 @@
 .visit-track input::-webkit-slider-thumb { width:20px;height:25px;-webkit-appearance:none;appearance:none }
 .visit-track input::-moz-range-thumb { width:20px;height:25px;border:none }
 .visit-track:focus-within .visit-clock-thumb { outline:2px solid #fff7;outline-offset:5px }
-/* Keep the three touch regions separate, including the transparent range input. */
-/* Add room below the sun/moon icons, never over the slider. Only borrow
-   space from the lower gutter outside the system gesture area. */
-.visit-times {
-  --clock-tail:clamp(0px,calc(var(--pano-safe,23px) - var(--pano-bottom,0px)),11px);
-  justify-content:space-between;
-  margin:-3px -22px calc(-11px - var(--clock-tail));
-}
-.visit-times button { width:44px;height:44px;padding-bottom:16px;opacity:.88;border-radius:16px }
+/* Real focus rectangles match the three non-overlapping touch rows. */
+.visit-times { justify-content:space-between; margin:0 -22px }
+.visit-times button { width:48px;height:48px;opacity:.88;border-radius:16px }
 .visit-times button:hover { background-color:#fff1 }
-.visit-times button:active { transform:scale(1.2) }
+.visit-times button:active { transform:scale(.96) }
 .visit-clock-notice {
   position:absolute;
   z-index:5;
@@ -153,11 +147,10 @@
   .visit-clock { width:min(550px,calc(100% - 36px)) }
 }
 @container (max-width:650px) {
-  .visit-clock { padding:12px 22px 10px;border-radius:30px;background-color:#0b1a33a1 }
+  .visit-clock { padding:0 22px;border-radius:30px;background-color:#0b1a33a1 }
 }
 @container (max-height:680px) {
-  .visit-clock { bottom:var(--pano-safe,max(12px,env(safe-area-inset-bottom)));padding-top:7px;padding-bottom:6px }
-  .visit-times { margin-bottom:calc(-6px - var(--clock-tail)) }
+  .visit-clock { bottom:var(--pano-safe,max(12px,env(safe-area-inset-bottom))) }
 }
 @container (orientation:landscape) and (max-height:540px) {
   .visit-clock { width:max(42%,min(260px,calc(100% - 32px)));left:auto;right:16px;transform:none;padding-inline:18px }
@@ -183,12 +176,12 @@
   .visit-seasons button:lang(en) { font-size:10.5px }
   .visit-clock .visit-season-switch:lang(en) svg { display:none }
   .visit-clock .visit-now:lang(en) { padding-inline:6px }
-  .visit-clock-head { gap:6px }
+  .visit-clock-head { gap:4px }
 }
 @supports not (container-type:size) {
   .visit-clock-head .visit-clock-info span { display:none }
   .visit-clock .visit-season-switch svg { display:none }
-  .visit-clock-head { gap:6px }
+  .visit-clock-head { gap:4px }
   .visit-clock { padding-inline:16px }
   .visit-times { margin-inline:-16px }
   .visit-clock time { font-size:19px }

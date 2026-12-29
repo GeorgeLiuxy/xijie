@@ -284,12 +284,17 @@ test('refreshing after a reminder conflict reads the latest choice without toggl
  let reads=0,writes=0;const service={setting:async()=>({personId:'one',enabled:++reads>1,version:reads}),set:async()=>{writes++;throw{code:'VERSION_CONFLICT'}}}
  const h=await reminderHarness({personId:'one',service});h.render();await settle();h.switch().props.onToggle();await settle();assert.equal(h.switch().props.on,true);h.find('刷新设置').props.onClick();await settle();assert.equal(writes,1);assert.equal(reads,3);assert.equal(h.switch().props.on,true);h.unmount()
 })
-test('language choices clearly disable unavailable translations and do not silently select English for them',async()=>{
+test('language choices name the current language and separate future translations from actionable buttons',async()=>{
  const source=await readFile(new URL('../src/i18n.tsx',import.meta.url),'utf8'),ast=ts.createSourceFile('i18n.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),definition=ast.statements.find(n=>ts.isVariableStatement(n)&&n.declarationList.declarations.some(v=>v.name.getText(ast)==='LANGS'));assert(definition)
  const selected=[];let closed=0;const context=vm.createContext({React:{createElement:(type,props,...children)=>({type,props:{...props,children}})},useI18n:()=>({lang:'zh-CN',setLang:v=>selected.push(v)}),isZh:l=>l.startsWith('zh'),I:{Check:'check'}})
  vm.runInContext(compile(definition.getText(ast).replace(/^export\s+/,'')+'\n'+await functionSource('../src/shell.tsx','LanguageOptions')+'\nglobalThis.component=LanguageOptions'),context)
- const buttons=nodes(context.component({onSelect:()=>closed++})).filter(n=>n.type==='button');assert.equal(buttons.length,5)
- for(const button of buttons){const available=['zh-CN','en'].includes(button.props.key);assert.equal(button.props.disabled,!available);if(!available){assert(text(button).includes('暂未提供'));button.props.onClick()}}
+ const panel=context.component({onSelect:()=>closed++}),buttons=nodes(panel).filter(n=>n.type==='button')
+ assert.deepEqual(buttons.map(b=>b.props.key).sort(),['en','zh-CN'])
+ for(const button of buttons)assert.equal(button.props['aria-pressed'],button.props.key==='zh-CN')
+ assert(text(panel).includes('暂未提供的语言'))
+ const listed=nodes(panel).filter(n=>n.type==='li')
+ assert.equal(listed.length,3)
+ for(const item of listed){assert(item.props.lang);assert(!item.props.onClick);assert(!['en','zh-CN'].includes(item.props.lang))}
  assert.equal(selected.length,0);buttons.find(b=>b.props.key==='en').props.onClick();assert.deepEqual(selected,['en']);assert.equal(closed,1)
 })
 
@@ -308,4 +313,74 @@ test('adding a character photo asks only on selection and declining keeps it off
   assert.deepEqual(prompts,['profilePhoto'])
   assert.deepEqual(uploads,granted?[['data:test']]:[])
  }
+})
+
+test('Find them preserves pasted and composing names at the service limit', async () => {
+  const context = vm.createContext({
+    React: { createElement: (type, props, ...children) => ({ type, props: { ...props, children } }) },
+    useI18n: () => ({ lang: 'en', t: key => key }), field: '', MaterialGuidance:'Guidance',
+    useState: value => [value, () => {}], useRef: () => ({}), useEffect() {},
+    peopleFieldLimits: { displayName: 80, realName: 80 },
+  })
+  vm.runInContext(compile(await functionSource('../src/seek.tsx','NodeEditor')+'\nglobalThis.editor=NodeEditor'),context)
+  for (const mode of ['preview','service']) {
+    let draft = { called:'', realName:'' }
+    const service = mode === 'service' ? { setField: (key, value) => {
+      assert.equal(key, 'displayName')
+      draft.called = value
+    } } : undefined
+    const inputs=()=>nodes(context.editor({ k:'name', d:draft, setD:change=>{ draft=change(draft) }, service }))
+      .filter(node=>node.type==='input').map(node=>node.props)
+    for (const value of [10,11,14,80,81].map(length=>'A'.repeat(length)).concat(['Anne-Marie Élodie','苏格兰🌿','e\u0301👩‍👧','铃'.repeat(79)+'🌿','李shang'])) {
+      for (const index of [0,1]) {
+        const edit = inputs()[index]
+        assert.equal(edit.maxLength, undefined)
+        edit.onChange({target:{value}, nativeEvent:{isComposing:value==='李shang'}})
+        assert.equal(inputs()[index].value, value)
+        assert.equal(inputs()[index]['aria-invalid'], [...value].length>80)
+      }
+    }
+  }
+})
+
+test('leaving a date by close or back only keeps explicitly paused work and never saves implicitly',async()=>{
+  let paused,closed=0,saves=0
+  let states=[],index=0
+  const context=vm.createContext({
+    crypto:{randomUUID:()=> 'new-id'},React:{createElement:(type,props,...children)=>({type,props:{...props,children}})},
+    useI18n:()=>({lang:'en',t:key=>key}),isZh, ContextSheet:'sheet', I:{Back:'Back',X:'X'},
+    validMonthDay:()=>true, padDate:x=>('0'+x).slice(-2), personKey:p=>p.serverId,
+    useDateDraft:()=>({value:paused,change:value=>{paused=value},complete:()=>{paused=undefined}}),
+    useBrowserBackStep(){},
+    useState(v){const id=index++; if(!(id in states))states[id]=typeof v==='function'?v():v
+      return [states[id],value=>{states[id]=value}]},
+  })
+  vm.runInContext(compile(await functionSource('../src/ImportantDays.tsx','DayEditor')+'\nglobalThis.editor=DayEditor'),context)
+  const props={initial:'new',owner:{accountId:'a'},people:[{serverId:'p'}],onClose:()=>closed++,update:()=>{saves++;return true}}
+  const render=()=>{index=0;return context.editor(props)}
+  const click=label=>nodes(render()).find(n=>n.type==='button'&&text(n)===label).props.onClick()
+  const input=()=>nodes(render()).find(n=>n.type==='input').props
+  input().onChange({target:{value:'Island'}})
+  render().props.onClose()
+  assert.equal(closed,0)
+  render().props.onClose()
+  assert.equal(input().value,'Island')
+  nodes(render()).find(n=>n.props?.['data-context-close']).props.onClick()
+  click('Keep for this session')
+  assert.equal(closed,1); assert.equal(saves,0)
+  states=[]
+  assert.equal(input().value,'Island')
+  render().props.onClose()
+  click('Keep editing')
+  assert.equal(input().value,'Island')
+  render().props.onClose()
+  click('Discard changes')
+  states=[]
+  assert.equal(input().value,''); assert.equal(saves,0)
+  input().onChange({target:{value:'Sunrise'}})
+  render().props.onClose()
+  click('Keep for this session')
+  states=[]
+  click('Save on this device')
+  assert.equal(saves,1);assert.equal(paused,undefined)
 })

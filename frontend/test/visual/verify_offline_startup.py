@@ -193,9 +193,8 @@ def verify(browser, origin, out):
             if stage == 'slow':
                 page.evaluate('changeNetwork(false)')
                 page.evaluate('changeNetwork(true)')
-            else:
-                page.get_by_role('button', name='重试', exact=True).tap()
-            expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
+            # No tap. A missing online event or a stalled profile must recover on its own.
+            expect(page.locator('.meet-conversation')).to_contain_text(state['preview'], timeout=18000)
             assert page.evaluate('window.cancelled && !window.sawEntry')
         for mode in ('gateway', 'offline'):
             state.update(mode=mode, snapshot=None)
@@ -207,9 +206,8 @@ def verify(browser, origin, out):
             state['mode'] = 'online'
             if mode == 'offline':
                 page.evaluate('changeNetwork(true)')
-            else:
-                page.get_by_role('button', name='重试', exact=True).tap()
-            expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
+            # No tap. A missing online event or a stalled profile must recover on its own.
+            expect(page.locator('.meet-conversation')).to_contain_text(state['preview'], timeout=18000)
             assert not page.evaluate('window.sawEntry')
         state.update(mode='anonymous', snapshot=None)
         page.goto(origin)
@@ -298,11 +296,10 @@ def verify(browser, origin, out):
         expect(page.locator('[data-offline-thread]')).to_have_count(0)
         state['mode'] = 'gateway'
         page.goto(origin)
-        expect(page.locator('.meet-connection')).to_contain_text('暂时连不上')
+        expect(page.locator('.meet-connection')).to_contain_text('正在重新连接')
         expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
         state['mode'] = 'anonymous'
-        page.get_by_role('button', name='重试', exact=True).tap()
-        expect(phone).to_be_visible()
+        expect(phone).to_be_visible(timeout=15000)
         assert not state['snapshot'] and not state['thread']
         state['local_session'] = False
         state['mode'] = 'gateway'

@@ -9,6 +9,18 @@ import { documentTitles, PrivacyStatement } from './PrivacyStatement'
 type Bilingual = [string, string]
 type Copy = { title: Bilingual; body: Bilingual; allow: Bilingual; resume: Bilingual }
 const copy: Record<FeatureUse, Copy> = {
+  storyAccess: {
+    title: ['查看人物与对话保存范围', 'Review private text storage'],
+    body: ['你的账号会私密保存人物资料、对话、珍藏和私人动态中的文字。确认后可以重新读取获准的内容，不会发送草稿，也不会开启 AI 回复或自动记忆。',
+      'Your account privately stores character details, conversations, treasures and text in private posts. Allowing this lets you read them again. It won’t send drafts or enable AI replies or automatic memories.'],
+    allow: ['同意保存并返回', 'Allow storage and return'], resume: ['返回', 'Return'],
+  },
+  postAccess: {
+    title: ['查看私人动态保存范围', 'Review private post storage'],
+    body: ['文字保存包括私人动态、人物资料、对话和珍藏。确认后可重新读取已获准的动态。草稿不会自动发表，也不会开启照片保存或 AI 处理。',
+      'Text storage includes private posts, character details, chats and treasures. You can read permitted posts again. Your draft stays unpublished. Photo storage and AI processing are separate choices.'],
+    allow: ['同意文字保存并返回', 'Allow text storage and return'], resume: ['返回', 'Return'],
+  },
   letter: {
     title: ['把信留在信匣', 'Keep this letter'],
     body: ['原信、收到的回信、时间偏好和已读记录会保存在你的账号里，仅自己可见。这封信只保存，不会请 AI 回信。',
@@ -118,7 +130,9 @@ function disclosure(feature: FeatureUse, index: 0 | 1, value?: ConsentSnapshot) 
   const needs = (purpose: string) => missing.some(item => item.purpose === purpose)
   return <>
     <p>{copy[feature].body[index]}</p>
-    {needs('private_story_storage') && <p>{index ? 'This also needs private storage of profiles, chats, treasures and post text on your account.' : '这也需要在账号里保存人物资料、对话、珍藏和私人动态的文字。'}</p>}
+    {value?.previousTextGrant && <p>{index ? 'Your earlier choice doesn’t cover the current scope. The older terms aren’t available to compare. Review the current terms below.'
+      : '之前的选择没有涵盖当前范围。这里无法逐条对照旧版，请查看下方现行说明。'}</p>}
+    {feature !== 'storyAccess' && feature !== 'postAccess' && needs('private_story_storage') && <p>{index ? 'This also needs private storage of profiles, chats, treasures and post text on your account.' : '这也需要在账号里保存人物资料、对话、珍藏和私人动态的文字。'}</p>}
     {needs('ai_text_processing') && <p>{index ? 'This goes beyond private chat. OpenAI may use profiles, chats and treasures for replies and automatic memories. New or edited treasures may generate private echoes.' : '这项授权超出文字私聊。OpenAI 可使用人物资料、聊天和珍藏生成回复、自动整理记忆。新建或修改的珍藏也可能产生私人回响。'}</p>}
     {needs('person_world_actions') && feature === 'offlineLife' && <p>{copy.worldAction.body[index]}</p>}
     {missing.length > 0 && <p className="text-ink">{index ? 'Allow ' : '这次需要开启'}{missing.map(d => documentTitles[d.purpose][index]).join(index ? ', ' : '、')}{index ? '.' : '。'}</p>}
@@ -128,7 +142,7 @@ function disclosure(feature: FeatureUse, index: 0 | 1, value?: ConsentSnapshot) 
 
 type Trigger = 'check' | 'review' | 'save'
 type Request = (feature: FeatureUse, signal: AbortSignal, mode: Trigger, onSaveUnavailable?: () => void) => Promise<FeatureUse | undefined>
-type Prompt = { feature: FeatureUse; checking: boolean; finish: (result?: FeatureUse) => void }
+type Prompt = { updated?: boolean; feature: FeatureUse; checking: boolean; finish: (result?: FeatureUse) => void }
 export const FeatureRequestContext = createContext<Request | null>(null)
 
 /** Tie each continuation to the originating screen, target and session. */
@@ -198,12 +212,19 @@ export function useFeaturePrompts(sessionId: string | undefined, onUnauthorized:
   const stop = () => prompt?.finish()
   const sheet = prompt && feature && sessionId && <div className="absolute inset-0 z-[190]">
     <Sheet title={copy[feature].title[i]} dark={night} onClose={stop}
-      footer={<button type="button" className="w-full min-h-11 text-sm" onClick={stop}>{i ? 'Not now' : '暂不开启，返回'}</button>}>
+      footer={<button type="button" className="w-full min-h-12 text-sm" onClick={stop}>{i ? 'Not now' : '暂不开启，返回'}</button>}>
       {prompt.checking ? <p role="status">{i ? 'Checking your choices…' : '正在确认你的选择…'}</p>
         : <PrivacyStatement key={feature} scope={feature} sessionId={sessionId} onUnauthorized={() => refresh.current()}
             explanation={value => disclosure(feature, i, value)}
             actionLabel={copy[feature].allow[i]} continuedLabel={copy[feature].resume[i]}
-            onAgreed={() => prompt.finish(feature)} />}
+            onChanged={() => { prompt.updated = true }}
+            onAgreed={() => {
+              // Another device may have completed this review already. The
+              // statement re-reads the active scope before continuing.
+              if ((feature === 'storyAccess' || feature === 'postAccess') && !prompt.updated)
+                window.dispatchEvent(new Event('xijie:consents-changed'))
+              prompt.finish(feature)
+            }} />}
     </Sheet>
   </div>
   return { request, sheet }

@@ -50,6 +50,7 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
   const serviceUsage = service ? giftLedgerUsage(service.ledger, state.receipts) : []
   const inventoryTitle = zh ? '背包礼物' : 'Gifts in your bag'
   const balanceReady = !service || service.status === 'ready'
+  const needsRecords = service?.status === 'error' && (service.error === 'GIFT_STORAGE_PERMISSION_REQUIRED' || service.error === 'GIFT_PERMISSION_REQUIRED')
   const usageTitle = zh ? '使用记录' : 'Usage history'
 
   return <AccountPage title={zh ? '资产与记录' : 'Assets and records'} onClose={onClose}>
@@ -58,10 +59,11 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
       <div><dt>{zh ? '基础赠礼券' : 'Gift vouchers'}</dt><dd>{service && service.status !== 'ready' ? '—' : state.entitlements['return-stamp'] ?? 0}<small>{zh ? '张' : ''}</small></dd></div>
     </dl>
     <p className="asset-help">{service
-      ? zh ? '邮资用于寄送虚拟礼物。每张基础赠礼券可寄一件不超过 8 邮资的基础礼物' + (onPurchase ? '；购买记录可在「订单记录」中查看。' : '。')
-        : 'Use postage to send virtual gifts. Each basic voucher covers one eligible gift worth up to 8 postage.' + (onPurchase ? ' See your purchases in Order history.' : '')
+      ? zh ? '邮资用于寄送虚拟礼物。每张基础赠礼券可寄一件不超过 8 邮资的适用礼物。'
+        : 'Use postage to send virtual gifts. Each basic voucher covers one eligible gift worth up to 8 postage.'
       : zh ? '本机虚拟试用。邮资和赠礼券用于寄送虚拟礼物，无需真实付款。' : 'Postage and vouchers are saved on this device for virtual gifts. No real payment is involved.'}</p>
-    {service && service.status !== 'ready' && <p className="asset-help" role="status">{service.status === 'loading' ? zh ? '正在读取资产…' : 'Loading assets…' : giftServiceMessage(service.error, zh)}{service.status === 'error' && <GiftRecordAction code={service.error} zh={zh} retry={() => void service.refresh()} />}</p>}
+    {service && !ready && !needsRecords && <p className="asset-help" role="status">{service.status === 'loading' ? zh ? '正在读取资产…' : 'Loading assets…' : giftServiceMessage(service.error, zh)}{service.status === 'error' && <GiftRecordAction code={service.error} zh={zh} retry={() => void service.refresh()} />}</p>}
+    {service && onOrders && <p className="asset-help">{zh ? '订单可单独查看，无需开启赠礼记录。查看订单不会购买邮资。' : 'View orders without enabling gift records. Opening your history won’t buy postage.'}</p>}
     {(onPurchase || onOrders) && <div className="asset-order-actions">
       {onPurchase && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service
         ? <PurchaseEntry onOpen={onPurchase}>{zh ? '购买邮资' : 'Buy postage'}</PurchaseEntry>
@@ -72,7 +74,12 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
       <button aria-pressed={tab === 'items'} onClick={() => setTab('items')}>{inventoryTitle}</button>
       <button aria-pressed={tab === 'usage'} onClick={() => setTab('usage')}>{usageTitle}</button>
     </div>
-    {tab === 'items' ? <section aria-label={inventoryTitle}>
+    {needsRecords && service && <section className="asset-help mt-3 rounded-2xl bg-cloud p-4">
+      <p role="status">{tab === 'items' ? zh ? '背包里的礼物和可用赠礼券属于个人记录。允许保存后可查看数量。' : 'Your bag and vouchers are private. Allow gift records to see your items and quantities.'
+        : zh ? '使用记录包括寄送用掉的邮资、赠礼券和退回明细。允许保存后可查看。' : 'Usage shows postage, vouchers used for gifts and any returns. Allow gift records to see these details.'}</p>
+      <GiftRecordAction code={service.error} zh={zh} retry={() => void service.refresh()} />
+    </section>}
+    {ready && (tab === 'items' ? <section aria-label={inventoryTitle}>
       {inventory.map(([id, count]) => {
         const gift = service ? service.catalog.find(item => item.id === id) : getGift(id)
         const name = gift ? (zh ? gift.name : gift.en) : (zh ? '历史物品' : 'Archived item')
@@ -106,6 +113,6 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
         </div>
       })}
       {ready && !(service ? serviceUsage.length : usage.length) && <p className="asset-empty">{zh ? '还没有使用邮资、赠礼券或背包礼物的记录。' : 'No postage, vouchers or gifts from your bag have been used yet.'}</p>}
-    </section>}
+    </section>)}
   </AccountPage>
 }

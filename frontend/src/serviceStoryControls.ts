@@ -17,7 +17,7 @@ export type EncounterOutcome='completed'|'adapted'|'deferred'|'abandoned'
 export type EncounterScene={version:1;opening:EncounterOpening;outcome:EncounterOutcome}
 export type EncounterSocial={pursuit:EncounterPursuit;initiative:'first'|'second';exchange:'joined'|'declined'|'traded'|'collaborated';step?:'variation'|'sharing';influence?:'changed_turn'|'kept_practice'}
 export type EncounterEvent={id:string;activity:EncounterActivity;world:WorldId;role:'first'|'second';occurredAt:string;repeat:boolean;previousActivity?:EncounterActivity;previousEncounterId?:string;scene?:EncounterScene;social?:EncounterSocial;resumed?:true}
-export class StoryError extends Error{constructor(readonly status:number,readonly code:string){super(code)}}
+export class StoryError extends Error{constructor(readonly status:number,readonly code:string,readonly response?:Response){super(code)}}
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const natural=(v:unknown):v is number=>Number.isSafeInteger(v)&&Number(v)>0
 const date=(v:unknown)=>typeof v==='string'&&Number.isFinite(Date.parse(v))
@@ -55,8 +55,8 @@ export function storyClient(context:StoryContext,signal:AbortSignal){
   if(signal.aborted)throw new DOMException('Canceled','AbortError')
   const headers=new Headers(init.headers);headers.set('X-Xijie-Expected-Session',context.sessionId)
   const response=await fetch(path,{...init,headers,signal:AbortSignal.any([signal,AbortSignal.timeout(15000)]),credentials:'same-origin',cache:'no-store',redirect:'error'})
-  const value=await response.json();if(signal.aborted)throw new DOMException('Canceled','AbortError')
-  if(!response.ok){if(response.status===401)context.onUnauthorized();throw new StoryError(response.status,value?.error?.code??'UNAVAILABLE')}
+  const value=await response.json().catch(()=>null);if(signal.aborted)throw new DOMException('Canceled','AbortError')
+  if(!response.ok){if(response.status===401)context.onUnauthorized();throw new StoryError(response.status,value?.error?.code??'UNAVAILABLE',response)}
   if(value?.data===undefined)throw new StoryError(502,'INVALID_RESPONSE')
   return value as {data:T;meta?:{nextCursor?:string|null}}
  }

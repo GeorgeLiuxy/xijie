@@ -125,6 +125,28 @@ test('wallet loading and failure are not presented as an empty bag or zero usage
   assert.equal(nodes(view).filter(node => node.props?.className === 'asset-empty').length, 1); assert(!text(view).includes('—'))
 })
 
+test('restricted bag, usage and order history are distinct and viewing rules requests no permission', async () => {
+  let orders=0
+  const h=hooks(), service={status:'error',error:'GIFT_STORAGE_PERMISSION_REQUIRED',ledger:[],refresh:()=>assert.fail('no refresh')}, state=empty()
+  const code=await functions('../src/gifts/AssetWallet.tsx',['AssetWallet'])
+  const render=vm.runInNewContext(code+'\nAssetWallet',{React:{createElement:element},...h,useI18n:()=>({lang:'zh-CN'}),isZh:()=>true,
+    useGiftState:()=>state,useGiftService:()=>service,giftLedgerUsage:()=>[],AccountPage:'AccountPage',GiftIcon:'GiftIcon',GiftRecordAction:'GiftRecordAction',getGift(){}})
+  function tree() {
+    h.reset()
+    const view=render({owner:'current',onClose(){},onOrders(){orders++}})
+    assert(text(view).includes('—'))
+    assert.equal(nodes(view).filter(node=>node.type==='GiftRecordAction').length,1)
+    assert.equal(nodes(view).filter(node=>node.props?.className==='asset-empty').length,0)
+    return view
+  }
+  assert.match(text(tree()),/背包里的礼物/)
+  const go=label=>nodes(tree()).find(node=>node.type==='button'&&text(node)===label).props.onClick()
+  go('使用记录')
+  assert.match(text(tree()),/使用记录包括/)
+  go('订单记录')
+  assert.equal(orders,1)
+})
+
 test('wallet usage distinguishes full, partial and unconfirmed returns in both languages', async () => {
   const code = await functions('../src/gifts/AssetWallet.tsx', ['AssetWallet'])
   for (const zh of [true, false]) {

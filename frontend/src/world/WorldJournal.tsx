@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUpRight, BookOpenText, PencilSimpleLine } from '@phosphor-icons/react'
+import { MemoryAccess } from '../MemoryAccess'
 import { Lens } from '../fx'
 import { isZh, useI18n } from '../i18n'
 import type { Memory, Person } from '../model'
@@ -77,10 +78,7 @@ export function WorldJournal({ residents, initialPerson, guest, guestReturnLabel
           <span><strong>{person.name}</strong><small>{zh ? '人物故事' : 'Profile story'}</small></span>
           <span>{zh ? '读原文' : 'Read original'}<I.Chevron className="h-4 w-4" /></span>
         </button>}
-        {(state === 'loading' || state === 'error') ? <p role="status" className="visit-sheet-empty">
-          {state === 'loading' ? (zh ? '正在读取珍藏…' : 'Loading memories…')
-            : (zh ? '珍藏暂时无法读取，稍后会自动重试。' : 'Memories could not be loaded. Retrying shortly.')}
-        </p> : (!count || onWriteMemory) && <div className={count ? 'journal-saved' : 'visit-sheet-empty'}>
+        {state && state !== 'ready' ? <MemoryAccess person={person} /> : (!count || onWriteMemory) && <div className={count ? 'journal-saved' : 'visit-sheet-empty'}>
           {!count && <p>{onWriteMemory ? (zh ? '想留住今天的一件小事吗？' : 'Anything you want to keep from today?')
             : (zh ? `在${person.name}的资料里打开「记忆」，就能写下手记。` : 'Open Memories in the profile to write a journal entry.')}</p>}
           <div className="journal-actions">

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { readDelay, readNotBefore, routeChanged, serviceReached, transientRead } from '../mobile/connectivity'
 import { isZh, useI18n } from '../i18n'
 import { featureUses, permissionIntentKey as intentKey, type ProcessingPurpose, type Purpose } from './consentPurposes'
 
@@ -15,7 +16,7 @@ type Permission = {
   hasGrant: boolean
   directChatOnly?: boolean
 }
-class PermissionError extends Error { constructor(readonly status: number) { super('Permission request failed') } }
+class PermissionError extends Error { constructor(readonly status: number, readonly retryAt = 0) { super('Permission request failed') } }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const natural = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
 
@@ -115,6 +116,11 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
   const storage = purpose === 'private_story_storage'
   const personPhoto = purpose === 'private_person_photo_storage'
   const photo = purpose === 'private_photo_storage' || personPhoto
+  const [confirmStop, setConfirmStop] = useState(false)
+  const [extend, setExtend] = useState(false)
+  const readFailures = useRef(0)
+  const notBefore = useRef(0)
+  const resumeTimer = useRef<number | undefined>(undefined)
   const [photoUnavailable, setPhotoUnavailable] = useState(false)
   const [permission, setPermission] = useState<Permission>()
   const [loading, setLoading] = useState(true)
@@ -135,7 +141,7 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
     const headers = new Headers(init?.headers)
     headers.set('X-Xijie-Expected-Session', sessionId)
     const response = await fetch(path, { ...init, headers, redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]), credentials: 'same-origin', cache: 'no-store' })
-    if (!response.ok) throw new PermissionError(response.status)
+    if (!response.ok) throw new PermissionError(response.status, readNotBefore(response))
     return response
   }
 
@@ -144,18 +150,27 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
     writing.current = false; setBusy(false); noticeRevision.current = ''
     setPermission(undefined); setLoading(true); setMessage(''); setNoticeChecked(false)
     setPending(storedIntent(sessionId, purpose))
+    notBefore.current = readFailures.current = 0
+    setConfirmStop(false); setExtend(false)
     void load(controller.signal)
     const refresh = () => { if (!writing.current && document.visibilityState !== 'hidden') void load(controller.signal, true) }
-    const interval = window.setInterval(refresh, 5000)
+    window.addEventListener('online', refresh)
+    window.addEventListener(serviceReached, refresh)
+    window.addEventListener(routeChanged, refresh)
     window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', refresh); document.addEventListener('visibilitychange', refresh)
     return () => {
       controller.abort(); reading.current++; writeRevision.current++
-      window.clearInterval(interval); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', refresh); document.removeEventListener('visibilitychange', refresh)
+      window.clearTimeout(resumeTimer.current)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener(serviceReached, refresh)
+      window.removeEventListener(routeChanged, refresh)
+      window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', refresh); document.removeEventListener('visibilitychange', refresh)
     }
   }, [sessionId, lang, purpose])
 
   async function load(signal = lifetime.current?.signal, quiet = false) {
-    if (!signal || signal.aborted) return false
+    if (!signal || signal.aborted || notBefore.current > Date.now()) return false
+    window.clearTimeout(resumeTimer.current)
     const revision = ++reading.current
     const live = () => !signal.aborted && session.current === sessionId && revision === reading.current
     if (!quiet) setLoading(true)
@@ -197,7 +212,9 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
       if (!Array.isArray(policies) || !meta?.currentAuthorizationVersions || !meta.currentDecisions
         || typeof authority?.allowed !== 'boolean' || !natural(authority.authorizationVersion)
         || authority.authorizationVersion !== meta.currentAuthorizationVersions[purpose]
-        || authority.allowed && authority.authorizationVersion === 0) throw new Error('Invalid permission state')
+        || authority.allowed && (authority.authorizationVersion === 0 || meta.currentDecisions[purpose] !== 'grant')
+        || authority.authorizationVersion === 0 && meta.currentDecisions[purpose] !== undefined
+        || authority.authorizationVersion > 0 && !['grant', 'revoke'].includes(meta.currentDecisions[purpose])) throw new Error('Invalid permission state')
       const selected = {} as Record<Purpose, Policy>, documents = {} as Record<Purpose, string>
       await Promise.all((['privacy_notice', purpose] as const).map(async purpose => {
         const matches = policies.filter(item => item.kind === purpose), policy = matches[0]
@@ -210,11 +227,14 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
         if (!documents[purpose].trim()) throw new Error('Empty permission policy')
       }))
       if (!live()) return false
-      const notice = JSON.stringify([selected.privacy_notice.id, selected.privacy_notice.version, meta.currentAuthorizationVersions.privacy_notice])
+      notBefore.current = readFailures.current = 0
+      const notice = JSON.stringify([selected.privacy_notice.id, selected.privacy_notice.version, meta.currentAuthorizationVersions.privacy_notice,
+        selected[purpose].id, selected[purpose].version, authority.authorizationVersion, authority.allowed, meta.currentDecisions[purpose]])
       if (noticeRevision.current !== notice) {
         if (noticeRevision.current) changed.current?.()
-        setNoticeChecked(false); noticeRevision.current = notice
+        setNoticeChecked(false); setConfirmStop(false); setExtend(false); noticeRevision.current = notice
       }
+      if (!pending && !writing.current) setMessage('')
       setPermission({ policies: selected, documents, versions: {
           privacy_notice: meta.currentAuthorizationVersions.privacy_notice,
           ai_text_processing: meta.currentAuthorizationVersions.ai_text_processing,
@@ -245,8 +265,17 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
     } catch (error) {
       if (!live()) return false
       setPermission(undefined)
+      setConfirmStop(false); setExtend(false); setNoticeChecked(false)
       if (error instanceof PermissionError && error.status === 401) callbacks.current()
-      setMessage(zh ? '暂时无法查看你的选择，请重试。' : 'Permission could not be loaded. Try again.')
+      const retryAt = error instanceof PermissionError ? error.retryAt : 0
+      if (retryAt) notBefore.current = retryAt
+      if (error instanceof PermissionError ? transientRead(error.status)
+        : error instanceof TypeError || error instanceof DOMException && error.name === 'TimeoutError') {
+        resumeTimer.current = window.setTimeout(() => {
+          if (live() && !writing.current && document.visibilityState !== 'hidden') void load(signal, true)
+        }, Math.max(readDelay(readFailures.current++), retryAt - Date.now()))
+      }
+      setMessage(zh ? '暂时无法核实，未更改你的选择。' : 'Status unavailable. Your choice hasn’t changed.')
       return false
     } finally { if (live()) setLoading(false) }
   }
@@ -254,6 +283,8 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
   async function submit(decision: 'grant' | 'revoke', retry?: Intent) {
     const signal = lifetime.current?.signal
     if (!permission || !signal || signal.aborted || writing.current || pending && !retry) return
+    if (decision === 'revoke' && !retry && (!confirmStop || !permission.hasGrant)) return
+    if (decision === 'grant' && permission.directChatOnly && !extend && !retry) return
     if (decision === 'grant' && !retry && !permission.noticeAcknowledged && !noticeChecked) return
     const operation = ++writeRevision.current
     reading.current++; setLoading(false)
@@ -265,7 +296,7 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
       ...(!permission.noticeAcknowledged && decision === 'grant' ? [step('privacy_notice', 'acknowledge')] : []),
       step(purpose, decision),
     ] }
-    writing.current = true; setBusy(true); setMessage(''); setPending(intent); rememberIntent(sessionId, purpose, intent)
+    writing.current = true; setConfirmStop(false); setBusy(true); setMessage(''); setPending(intent); rememberIntent(sessionId, purpose, intent)
     const live = () => !signal.aborted && session.current === sessionId && operation === writeRevision.current
     try {
       while (intent.steps.length) {
@@ -302,24 +333,48 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
 
   if (photoUnavailable) return <p role="status">{zh ? '此项暂未开放。' : 'This permission is not available yet.'}</p>
   const showExtension = permission?.directChatOnly && !pending
-  const Choices = showExtension ? 'details' : 'div'
+  const previous = permission?.hasGrant && !permission.allowed && !permission.directChatOnly
+  const effect = storage
+    ? zh ? '将停止保存和读取人物、对话、珍藏和私人动态文字。' : 'Saving and reading character details, chats, memories and private posts will stop.'
+    : production ? zh ? '依赖此授权的 AI 对话、回信、记忆整理、朗读和世界互动等功能将停止新的处理。'
+      : 'New AI processing that depends on this choice will stop, including replies, letters, memories, speech and world interactions.'
+    : letterStorage ? zh ? '将停止保存和查看信件。' : 'Saving and reading letters will stop.'
+    : letterReplies ? zh ? '未完成的 AI 回信会停止，重新允许也不会补发。' : 'Pending AI replies will stop. Turning them on later won’t resend them.'
+    : gift ? zh ? '将无法继续使用需要赠礼记录的寄送、背包与邮资功能。' : 'Gifting, inventory and postage features that need these records will pause.'
+    : purpose === 'ai_text_processing' ? zh ? '将停止依赖此授权的新文字处理，包括已允许的私聊。' : 'New text processing covered by this choice will stop, including private chats.'
+    : zh ? '依赖这项授权的功能将停止新的处理。' : 'Features that rely on this permission will stop new processing.'
+
   return <section className="me-ai-purpose" aria-label={chatCopy ? chatCopy.region : gatherReplies ? zh ? 'AI围坐回应授权' : 'AI gathering reply permission' : letterStorage ? zh ? '书信保存授权' : 'Letter storage permission' : letterReplies ? zh ? 'AI书信回信授权' : 'AI letter reply permission' : giftPhoto ? zh ? '赠礼留影保存授权' : 'Gift journey photo storage permission' : returns ? zh ? '人物 AI 回礼授权' : 'Character AI return gift permission' : gift ? zh ? '虚拟赠礼保存授权' : 'Virtual gift storage permission' : personPhoto ? zh ? '人物照片保存授权' : 'Character photo storage permission' : photo ? zh ? '照片保存授权' : 'Photo storage permission' : storage ? zh ? '文字保存授权' : 'Text storage permission' : zh ? 'AI 文字处理授权' : 'AI text permission'} aria-busy={loading || busy}>
     <h3>{chatCopy ? chatCopy.title : gatherReplies ? zh ? 'AI 围坐回应' : 'AI gathering replies' : letterStorage ? zh ? '私人书信保存' : 'Private letter storage' : letterReplies ? zh ? 'AI 书信回信' : 'AI letter replies' : giftPhoto ? zh ? '赠礼留影保存' : 'Gift journey photo storage' : returns ? zh ? '人物 AI 回礼' : 'Character AI return gifts' : gift ? zh ? '虚拟赠礼与试用资产' : 'Virtual gifts and trial assets' : personPhoto ? zh ? '人物照片保存' : 'Character photo storage' : photo ? zh ? '私人照片保存' : 'Private photo storage' : storage ? zh ? '私人文字保存' : 'Private text storage' : zh ? 'AI 文字处理' : 'AI text processing'}</h3>
     <p role="status">{loading ? zh ? '正在查看你的选择…' : 'Loading permission…'
       : permission?.directChatOnly ? zh ? '当前仅允许人物文字私聊。' : 'Only private character text chats are allowed.'
-      : permission?.allowed ? zh ? '已允许' : 'Allowed' : permission ? zh ? '尚未允许' : 'Not allowed' : ''}</p>
+      : previous ? zh ? '曾经允许过，当前范围需要重新确认。请查看现行说明。' : 'You allowed this before. Review the current scope before continuing.'
+      : permission?.allowed ? zh ? '已允许' : 'Allowed' : permission?.versions[purpose] ? zh ? '已撤回' : 'Withdrawn' : permission ? zh ? '未开启' : 'Off' : ''}</p>
     {permission && <>
-      {!pending && permission.directChatOnly && <button className="me-secondary btn-ghost" disabled={busy || loading} onClick={() => void submit('revoke')}>
-        {zh ? '撤回人物文字私聊授权' : 'Withdraw private text chat permission'}
-      </button>}
-      <Choices>
-      {showExtension && <summary>{zh ? '了解如何让 AI 整理记忆' : 'Learn about AI memory processing'}</summary>}
+      {confirmStop && !pending ? <div role="group" aria-label={zh ? '确认撤回' : 'Confirm withdrawal'}>
+        <p role="status">{effect} {zh ? '不会自动删除已有资料。' : 'This won’t automatically delete existing data.'}</p>
+        <button type="button" className="me-primary btn-dark min-h-12" disabled={loading || busy} onClick={() => void submit('revoke')}>
+          {zh ? '确认撤回' : 'Confirm withdrawal'}
+        </button>
+        <button type="button" className="me-secondary btn-ghost min-h-12" disabled={busy} onClick={() => setConfirmStop(false)}>
+          {zh ? '保留当前选择' : 'Keep current choice'}
+        </button>
+      </div> : <>
+      {showExtension && <fieldset className="my-2 space-y-1">
+        <legend className="font-medium text-ink">{zh ? '文字使用范围' : 'Text access'}</legend>
+        {[false,true].map(full => <label key={String(full)} className="flex min-h-12 items-center gap-3 rounded-xl border border-line px-3 py-2">
+          <input type="radio" className="size-5 shrink-0 accent-sky-deep" name="text-scope" checked={extend === full}
+            disabled={busy || loading} onChange={() => setExtend(full)} />
+          <span>{full ? zh ? '允许对话和记忆整理' : 'Allow chat and memory processing' : zh ? '保持仅私聊' : 'Keep private chats only'}</span>
+        </label>)}
+      </fieldset>}
+      {(!showExtension || extend) && <div>
       <p>{chatCopy ? chatCopy.description : gatherReplies ? zh ? '另行允许后，OpenAI 会使用你本次围坐发言、各自的人物资料与虚拟世界，以及该人物参与过的围坐，生成最多三位人物各一轮回应。如果你也允许了 AI 文字处理，该人物当前获准的珍藏和私聊长期记忆可能在围坐回应中提及；每位 TA 只使用自己的记忆，不读取其他人物的私聊或记忆正文。不读取完整的旧私聊、书信或照片，不自动整理围坐记忆、珍藏或执行世界操作。需要文字保存授权；撤回停止未完成回应，再次同意不会自动重做已停止的操作，已保存的围坐仍按文字保存授权读取。' : 'Separately allow OpenAI to use your current gathering message, each character’s profile and virtual world, and gatherings they participated in, for one reply each from up to three characters. If AI text processing is also allowed, that character’s currently authorized treasures and long-term private-chat memories may be mentioned. Each character accesses only their own private memories, never another character’s private chats or memory text. Raw private chats, letters and photos are excluded. Gatherings do not create memories or treasures or perform world actions. Text storage permission is required. Withdrawal stops unfinished replies; allowing again does not resume them. Saved gatherings remain readable with text storage permission.' : letterStorage ? zh ? '允许后，原信、实际回信、时间偏好与已读记录保存在当前账号，仅自己可见。本授权不会开启 AI 回信；可以只保存原信。撤回后停止查看和新的保存，已有资料仍可导出或删除。' : 'Privately store your letters, actual replies, delivery preferences and read status in this account. Storage does not enable AI replies; you can keep a letter without requesting a reply. Withdrawal stops normal reads and new saves. Export and deletion remain available.' : letterReplies ? zh ? '另行允许后，OpenAI 会使用你主动请求回信的本封原信、人物必要文字及TA 所在的虚拟世界与最近迁居信息，生成一次回信。可选择即刻或下一次早上 8:00；8:00 前预约可能在当天送达。需要书信保存和文字保存授权，不读取照片、其他原信、原始聊天、珍藏或自动记忆，不生成书信记忆，不推送或循环来信。撤回后停止未完成任务，重新允许不会自动重做已停止的操作；已提交的信仍按书信保存授权读取。' : 'Separately allow OpenAI to use this letter, necessary character text and the current virtual world and recent move to generate one requested reply. Choose now or the next 08:00, which may be today when scheduled before 08:00. Letter and text storage permissions are required. Photos, other letters, raw chats, treasures and automatic memories are excluded. Letters do not create memories, push messages or recurring replies. Withdrawal stops unfinished tasks; allowing again does not revive them. Completed letters remain readable with letter storage permission.' : giftPhoto ? zh ? '允许后，主动观看赠礼旅途生成的虚拟场景留影会保存在当前账号，仅自己可见，不交给 AI。需要虚拟赠礼保存授权，不需要 AI 授权，也不代表真实世界投递。完整重看会替换同一寄件的留影，提前结束不会保存。撤回后停止上传、保存和读取；重新允许可查看仍有效的已保存留影，之前停止的上传不会自动继续。已有资料仍可导出或删除。' : 'Privately save the virtual scene captured when you choose to watch a gift journey. Photos are never sent to AI and do not prove a real-world delivery. Virtual gift storage permission is required; AI permission is not. Watching the whole journey again replaces that delivery’s photo; finishing early saves nothing. Withdrawal stops uploads, saving and reads. Allowing again restores access to valid saved photos, without resuming old uploads under new permission. Export and deletion remain available.' : returns ? zh ? '另行允许后，OpenAI 会使用之后新寄件的礼物、数量、赠言及必要的人物资料，决定是否回礼并生成一份礼物与附言。TA 也可能不回礼；失败不会用模板代替。需要文字保存与虚拟赠礼保存授权，不使用照片、聊天或珍藏。来礼可拆开、陈列，并产生私人站内通知，不增加邮资、券或背包库存。撤回后停止旧任务，重新允许不会补扫旧寄件；已有资料仍可导出或删除。' : 'Separately allow OpenAI to use new gifts, quantities, notes and minimal character text to decide whether to return one gift and write its note. They may choose not to return a gift; failures are not replaced with templates. Text and virtual gift storage permissions are required. Photos, chats and treasures are excluded. Returned gifts can be opened and displayed with private in-app notices, without adding postage, vouchers or inventory. Withdrawal stops existing tasks; allowing again does not scan old deliveries. Export and deletion remain available.' : gift ? zh ? '允许后，赠言、寄件记录和邮资、赠礼券和背包记录保存在当前账号，供你自己回看。本授权不会开启 AI 回礼；AI 回礼需要另行允许，也不涉及真实付款。撤回后停止新的赠礼和正常读取，已有资料仍可导出或删除。' : 'Save gift notes, delivery records and trial asset history privately in this account for display and reconciliation. This permission does not enable AI return gifts; those require separate permission. No real payment is involved. Withdrawal stops new gifts and normal reads; export and deletion remain available.' : personPhoto ? zh ? '允许后，你选入寻找 TA 和人物资料的照片会保存在当前账号，仅自己可见。照片只用于资料和头像显示，不交给 AI。撤回后停止新的上传和读取，已有资料仍可导出或删除。' : 'Store photos chosen for your character drafts and profiles privately in this account. They are used only for profile and portrait display, never sent to AI. Withdrawal stops new uploads and reads; export and deletion remain available.' : photo ? zh ? '允许后，你选入空间动态的照片会保存为当前账号的私人照片，仅自己可见，不交给 AI。撤回后停止新的上传和读取，已有资料仍可导出或删除。' : 'Store your chosen space photos as private publication copies in this account, for your eyes only and without AI processing. Withdrawal stops new uploads and reads; export and deletion remain available.' : storage ? zh ? '允许后，人物资料、对话、珍藏和私人动态保存在当前账号。动态仅自己可见，文字保存不会开启 AI 处理。撤回后仍可导出或删除已有资料。' : 'Store character details, chats, treasured memories and private posts in this account. Posts are private. Storage does not enable AI processing; export and deletion remain available after withdrawal.' : permission.policies.ai_text_processing?.privateFeedProcessingEnabled === true ? zh
         ? '允许后，必要的人物资料、聊天与珍藏会交给 OpenAI，生成回复、整理记忆，并围绕你之后新珍藏或修订的记忆产生私人回响。对应人物也可以回应回响下的新评论。普通动态不会交给模型，不会重新处理之前保存的珍藏。撤回后停止新的 AI 处理。'
         : 'Allow OpenAI to use necessary character details, chats and treasured originals for replies and memory processing. New or revised treasures can produce private echoes, and their character can respond to new comments on those echoes. Ordinary posts are excluded and old treasures are not swept. Withdrawal stops new AI processing.' : zh ? '允许后，相关人物资料、对话与珍藏会交给 OpenAI 生成文字回复或整理珍藏建议。撤回后停止新的 AI 处理，已有内容仍可查看。'
         : 'If allowed, relevant character details, chats and treasured memories are sent to OpenAI for text replies or memory suggestions. Withdrawing stops new AI processing; existing content remains available.'}</p>
       <details><summary>{chatCopy ? chatCopy.detail : gatherReplies ? zh ? '查看 AI 围坐回应说明' : 'Read AI gathering reply policy' : letterStorage ? zh ? '查看书信保存说明' : 'Read letter storage policy' : letterReplies ? zh ? '查看 AI 书信回信说明' : 'Read AI letter reply policy' : giftPhoto ? zh ? '查看赠礼留影保存说明' : 'Read gift journey photo policy' : returns ? zh ? '查看人物 AI 回礼说明' : 'Read character AI return gift policy' : gift ? zh ? '查看虚拟赠礼保存说明' : 'Read virtual gift storage policy' : personPhoto ? zh ? '查看人物照片保存说明' : 'Read character photo storage policy' : photo ? zh ? '查看照片保存说明' : 'Read photo storage policy' : storage ? zh ? '查看文字保存说明' : 'Read text storage policy' : zh ? '查看 AI 文字处理说明' : 'Read AI text processing policy'}</summary><p className="whitespace-pre-line">{permission.documents[purpose]}</p></details>
-      {!permission.noticeAcknowledged && <>
+      {!permission.allowed && !permission.noticeAcknowledged && <>
         <details><summary>{zh ? '查看更新的隐私说明' : 'Read the updated privacy notice'}</summary><p className="whitespace-pre-line">{permission.documents.privacy_notice}</p></details>
         <label className="me-ai-check"><input type="checkbox" checked={noticeChecked} disabled={busy || !!pending} onChange={event => setNoticeChecked(event.currentTarget.checked)} />
           <span>{zh ? '我已阅读更新的隐私说明' : 'I have read the updated privacy notice'}</span>
@@ -328,13 +383,21 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
       {pending ? <button className="me-primary btn-dark" disabled={busy} onClick={() => void submit(pending.decision, pending)}>
         {busy ? zh ? '正在确认…' : 'Confirming…' : pending.decision === 'grant' ? zh ? '继续确认同意' : 'Retry previous permission grant' : zh ? '继续确认撤回' : 'Retry previous withdrawal'}
       </button> : <button className={permission.allowed ? 'me-secondary btn-ghost' : 'me-primary btn-dark'} disabled={busy || loading || !permission.allowed && !permission.noticeAcknowledged && !noticeChecked}
-        onClick={() => void submit(permission.allowed ? 'revoke' : 'grant')}>
+        onClick={() => permission.allowed ? setConfirmStop(true) : void submit('grant')}>
         {busy ? zh ? '正在保存…' : 'Saving…' : permission.directChatOnly ? zh ? '扩大到文字与记忆处理' : 'Allow text and memory processing' : chatCopy ? permission.allowed ? chatCopy.revoke : chatCopy.grant : gatherReplies ? permission.allowed ? zh ? '撤回AI围坐回应授权' : 'Withdraw AI gathering reply permission' : zh ? '允许AI围坐回应' : 'Allow AI gathering replies' : letterStorage ? permission.allowed ? zh ? '撤回书信保存授权' : 'Withdraw letter storage permission' : zh ? '允许保存书信' : 'Allow letter storage' : letterReplies ? permission.allowed ? zh ? '撤回AI书信回信授权' : 'Withdraw AI letter reply permission' : zh ? '允许AI书信回信' : 'Allow AI letter replies' : giftPhoto ? permission.allowed ? zh ? '撤回赠礼留影保存授权' : 'Withdraw gift journey photo storage permission' : zh ? '允许保存赠礼留影' : 'Allow gift journey photo storage' : returns ? permission.allowed ? zh ? '撤回人物 AI 回礼授权' : 'Withdraw character AI return gift permission' : zh ? '允许人物 AI 回礼' : 'Allow character AI return gifts' : gift ? permission.allowed ? zh ? '撤回虚拟赠礼授权' : 'Withdraw virtual gift permission' : zh ? '允许保存虚拟赠礼' : 'Allow virtual gift storage' : personPhoto ? permission.allowed ? zh ? '撤回人物照片保存授权' : 'Withdraw character photo storage permission' : zh ? '允许保存人物照片' : 'Allow character photo storage' : photo ? permission.allowed ? zh ? '撤回照片保存授权' : 'Withdraw photo storage permission' : zh ? '允许保存私人照片' : 'Allow private photo storage' : storage ? permission.allowed ? zh ? '收回文字保存授权' : 'Withdraw text storage permission' : zh ? '允许保存私人文字' : 'Allow private text storage' : permission.allowed ? zh ? '撤回 AI 授权' : 'Withdraw AI permission' : zh ? '允许 AI 文字处理' : 'Allow AI text processing'}
       </button>}
-      </Choices>
-      {!pending && permission.hasGrant && !permission.allowed && !permission.directChatOnly && <button className="me-secondary btn-ghost" disabled={busy || loading} onClick={() => void submit('revoke')}>
-        {chatCopy ? chatCopy.revoke : gatherReplies ? zh ? '撤回已有AI围坐回应授权' : 'Withdraw existing AI gathering reply permission' : letterStorage ? zh ? '撤回已有书信保存授权' : 'Withdraw existing letter storage permission' : letterReplies ? zh ? '撤回已有AI书信回信授权' : 'Withdraw existing AI letter reply permission' : giftPhoto ? zh ? '撤回已有赠礼留影保存授权' : 'Withdraw existing gift journey photo storage permission' : returns ? zh ? '撤回已有人物 AI 回礼授权' : 'Withdraw existing character AI return gift permission' : gift ? zh ? '撤回已有虚拟赠礼授权' : 'Withdraw existing virtual gift permission' : personPhoto ? zh ? '撤回已有人物照片保存授权' : 'Withdraw existing character photo storage permission' : photo ? zh ? '撤回已有照片保存授权' : 'Withdraw existing photo storage permission' : storage ? zh ? '收回已有文字保存授权' : 'Withdraw existing text storage permission' : zh ? '撤回已有 AI 授权' : 'Withdraw existing AI permission'}
+      </div>}
+      {!pending && permission.directChatOnly && <button className="me-secondary btn-ghost min-h-12" disabled={busy || loading} onClick={() => setConfirmStop(true)}>
+        {zh ? '撤回人物文字私聊授权' : 'Withdraw private text chat permission'}
       </button>}
+      {!pending && previous && <details className="mt-3">
+        <summary>{zh ? '之前的选择和撤回方式' : 'Previous choice and withdrawal'}</summary>
+        <p>{zh ? '现有记录显示你曾经允许过。这里无法逐条对照旧版。' : 'You previously allowed this use. A comparison with older terms is unavailable.'}</p>
+        <button className="me-secondary btn-ghost" disabled={busy || loading} onClick={() => setConfirmStop(true)}>
+        {chatCopy ? chatCopy.revoke : gatherReplies ? zh ? '撤回已有AI围坐回应授权' : 'Withdraw existing AI gathering reply permission' : letterStorage ? zh ? '撤回已有书信保存授权' : 'Withdraw existing letter storage permission' : letterReplies ? zh ? '撤回已有AI书信回信授权' : 'Withdraw existing AI letter reply permission' : giftPhoto ? zh ? '撤回已有赠礼留影保存授权' : 'Withdraw existing gift journey photo storage permission' : returns ? zh ? '撤回已有人物 AI 回礼授权' : 'Withdraw existing character AI return gift permission' : gift ? zh ? '撤回已有虚拟赠礼授权' : 'Withdraw existing virtual gift permission' : personPhoto ? zh ? '撤回已有人物照片保存授权' : 'Withdraw existing character photo storage permission' : photo ? zh ? '撤回已有照片保存授权' : 'Withdraw existing photo storage permission' : storage ? zh ? '收回已有文字保存授权' : 'Withdraw existing text storage permission' : zh ? '撤回已有 AI 授权' : 'Withdraw existing AI permission'}
+        </button>
+      </details>}
+      </>}
     </>}
     {!permission && !loading && <button className="me-secondary btn-ghost" onClick={() => void load()}>{zh ? '重新读取' : 'Reload'}</button>}
     {message && <p role="status">{message}</p>}

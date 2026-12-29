@@ -6,6 +6,7 @@ import { ContextSheet } from '../mobile/ContextSheet'
 import { deferredPage } from '../deferredPage'
 import { getPublicInvite, inviteStatus, inviteUrl, syncInviteRewards, type InviteStatus } from './client'
 import {createReferralClient,publicReferral,joinReferral,ReferralError,type ReferralContext} from '../serviceReferrals'
+import { foregroundReads, transientRead } from '../mobile/connectivity'
 import { isPlayRelease } from '../commerce/freePlay'
 import './goals.css'
 import './invite.css'
@@ -42,6 +43,8 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
   useStatusTone(useContext(NightCtx) ? 'light' : 'dark')
   const historyOnly = isPlayRelease()
   const [status, setStatus] = useState<InviteStatus | null>(null)
+  const [synced, setSynced] = useState<number>()
+  const [issue, setIssue] = useState<'closed'|'account'|'reauth'|'offline'|'unavailable'|'limited'>()
   const [retryingMemory, setRetryingMemory] = useState(false)
   const [name, setName] = useState((nickname || (zh ? '一位朋友' : 'A friend')).slice(0, 32))
   const [refresh, setRefresh] = useState(0), [busy, setBusy] = useState(false)
@@ -63,30 +66,55 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
   useEffect(()=>{service?.activate();return()=>{revision.current++;service?.dispose()}},[service])
   useEffect(() => { if (presentation === 'page') back.current?.focus({ preventScroll: true }) }, [presentation])
   useEffect(() => {
-    let live = true, reading = false
-    async function read() {
-      if (reading || document.hidden || action.current || waiting) return
-      reading = true
+    if (waiting) return
+    let current = false
+    const reader = foregroundReads(async signal => {
+      if (action.current) return 'done'
       const started = revision.current
+      const active = () => !signal.aborted && started === revision.current
       try {
-        const next = service?await service.status():await inviteStatus(owner)
-        if (!live || started !== revision.current) return
+        const next = service ? await service.status(signal) : await inviteStatus(owner)
+        if (!active()) return 'done'
         setStatus(next)
         if (!service) {
           await syncInviteRewards(owner, next)
-          if (live) onPreviewProgressSynced?.(owner)
+          if (active()) onPreviewProgressSynced?.(owner)
         }
-        if (live && started === revision.current) { setStored(true); setFailed(!!service?.pendingName && !next.inviteId) }
-      } catch (error) { if (live && started === revision.current) { wait(error); setFailed(true); setStored(false) } }
-      finally { reading = false }
-    }
-    void read()
-    const timer = historyOnly ? undefined : window.setInterval(read, 3500)
-    document.addEventListener('visibilitychange', read)
-    return () => { live = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', read) }
+        if (active()) {
+          current = true
+          setIssue(undefined)
+          setSynced(Date.now())
+          setStored(true)
+          setFailed(!historyOnly && !!service?.pendingName && !next.inviteId)
+        }
+        return 'done'
+      } catch (error) {
+        if (!active()) return 'done'
+        current = false
+        setFailed(true)
+        setStored(false)
+        if (!service) { wait(error); return 'stop' }
+        const failure = error instanceof ReferralError ? error : undefined
+        const code = failure?.status ?? 0
+        const closed = failure?.code === 'FEATURE_DISABLED' || code === 404 || code === 410 || code === 501
+        if (closed || !transientRead(code) || failure?.code === 'INVALID_RESPONSE') {
+          setStatus(null)
+          setSynced(undefined)
+          setTicketOpen(false)
+          setManual(false)
+          setIssue(closed ? 'closed' : code === 401 ? 'reauth' : code === 403 ? 'account' : 'unavailable')
+          return 'stop'
+        }
+        if (code === 429) { setIssue('limited'); wait(error); return 'stop' }
+        setIssue('offline')
+        return {retryAt: failure?.retryAfter ? Date.now() + 1000 * failure.retryAfter : 0}
+      }
+    }, {offline:true})
+    const timer = historyOnly ? undefined : window.setInterval(() => { if (current) reader.retry() }, 3500)
+    return () => { reader.stop(); window.clearInterval(timer) }
   }, [owner, refresh, service, onPreviewProgressSynced, historyOnly, waiting])
   async function create() {
-    if (historyOnly || action.current || waiting || !(service?.pendingName ?? name).trim()) return
+    if (historyOnly || issue || action.current || waiting || !(service?.pendingName ?? name).trim()) return
     const started = ++revision.current
     action.current = true; setBusy(true);setInvalidName(false);setFailed(false)
     try {
@@ -105,7 +133,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
     finally { action.current = false; setBusy(false) }
   }
   async function share(message?: string) {
-    if (historyOnly || !status?.inviteId) return
+    if (historyOnly || issue || !status?.inviteId) return
     const url = status.shareUrl??inviteUrl(status.inviteId)
     const title = zh ? status.publicName + '邀请你加入西界' : status.publicName + ' invites you to Elynear'
     const text = message === undefined ? undefined : [title, message.trim()].filter(Boolean).join('\n')
@@ -138,6 +166,17 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
   }}>
     <header className="gg-header"><button ref={back} data-context-close disabled={busy} onClick={close} aria-label={zh ? '返回' : 'Back'}><I.Back /></button><span>{title}</span></header>
     <main className="gg-scroll gi-content">
+      {historyOnly && <p className="text-sm leading-relaxed text-ink-soft">{zh ? '此版本不开放新邀请。这里可查询已有邀请和奖励。' : 'New invitations are closed in this version. Check existing invitations and rewards here.'}</p>}
+      {service && synced && status && <p className="gg-caption">{zh ? '上次同步 ' : 'Last synced '}
+        <time dateTime={new Date(synced).toISOString()}>{new Date(synced).toLocaleString(lang, {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time></p>}
+      {issue && <p className="my-3 rounded-xl bg-cloud p-3 text-sm leading-relaxed text-ink-soft" role="status">{
+        issue === 'closed' ? zh ? '邀请服务暂未开放，当前无法查询记录。' : 'Invitation history is unavailable while the service is closed.'
+        : issue === 'account' ? zh ? '当前账号暂时无法查看邀请记录。' : 'This account can’t access invitation history.'
+        : issue === 'reauth' ? zh ? '正在核实登录状态。' : 'Checking your sign-in.'
+        : issue === 'limited' ? zh ? '服务繁忙，稍后自动更新。' : 'The service is busy. We’ll check again shortly.'
+        : issue === 'unavailable' ? zh ? '暂时无法核实邀请记录。请稍后再打开。' : 'We couldn’t verify the records. Come back later.'
+        : zh ? '暂时连不上，恢复后会自动更新邀请记录。' : 'Invitation history will update when the connection returns.'
+      }</p>}
       {!historyOnly && <>
       <h1>{zh ? '邀请朋友，得赠礼券' : 'Invite a friend. Share a gift.'}</h1>
       <p className="gi-benefit"><strong>{zh ? '你和朋友各得 1 张基础赠礼券。' : 'You each receive 1 basic gift voucher.'}</strong><span>{zh ? '可寄一件不超过 8 邮资的基础礼物。' : 'Each voucher sends one basic gift worth up to 8 postage.'}</span></p>
@@ -152,7 +191,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
           finally { setRetryingMemory(false) }
         }}>{retryingMemory ? (zh ? '正在重试…' : 'Retrying…') : (zh ? '重试更新进度' : 'Retry progress update')}</button>
       </div>}
-      {status && (!historyOnly || !!status.shareUrl) && <div className="gi-share">
+      {status && !issue && (!historyOnly || !!status.shareUrl) && <div className="gi-share">
         {!historyOnly && <>
         {!status.inviteId && <label className="gg-label">{zh ? '邀请中展示的称呼' : 'Your name on the invitation'}
           <input maxLength={32} value={service?.pendingName??name} disabled={busy||!!service?.pendingName} onChange={event => {setName(event.target.value);setInvalidName(false)}} /></label>}
@@ -202,7 +241,7 @@ export function InviteFriends({ owner, retryMemoryReward, onPreviewProgressSynce
       </details> : !failed && <p role="status">{zh ? '正在读取邀请…' : 'Loading invitations…'}</p>}
       {stored && !!(status?.rewardedCount??status?.rewards.length) && <button className="gg-secondary gi-reward-action" onClick={onUseReward}>{rewardActionLabel ?? (zh ? '查看我的赠礼券' : 'View my gift vouchers')}</button>}
       {invalidName && !status?.inviteId && <div ref={feedback} className="gg-error" role="status">{zh?'请换一个能正常显示的称呼，再生成邀请。':'Please choose a name that displays clearly and try again.'}</div>}
-      {failed && !invalidName && <div ref={feedback} className="gg-error" role="status">{waiting
+      {failed && !issue && !invalidName && <div ref={feedback} className="gg-error" role="status">{waiting
         ? service?.pendingName ? (zh ? '称呼已保留，请稍后继续生成邀请。' : 'Your name is saved. Wait a moment before continuing.')
           : (zh ? '操作太频繁，请稍后再试。' : 'Too many requests. Please try again later.')
         : !historyOnly && service?.pendingName ? (zh ? '邀请链接暂时还没生成完成，称呼已保留。请点「继续生成邀请」。' : 'The invitation is not finished. Your name is kept. Select Continue creating invitation.') : (zh ? '邀请和赠礼券暂时更新不了，进度会保留。请刷新再试。' : 'Invitation and voucher updates are unavailable. Your progress is kept. Refresh to try again.')}

@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -12,6 +13,7 @@ const status=link=>({link,records:[],receivedRewardCount:0})
 async function harness(fetch,storage=new Map(),free=false){
  const context=vm.createContext({fetch,crypto:globalThis.crypto,URL,DOMException,AbortController,AbortSignal,location:{origin:'http://localhost'},sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
  const module=new vm.SourceTextModule(code,{context});await module.link(name=>{
+   if(name==='./mobile/connectivity')return loadConnectivity(context)
    assert.equal(name,'./commerce/freePlay')
    return new vm.SyntheticModule(['isPlayRelease'],function(){this.setExport('isPlayRelease',()=>free)},{context})
  });await module.evaluate();return {api:module.namespace,storage}

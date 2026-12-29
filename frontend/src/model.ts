@@ -23,7 +23,7 @@ export type Letter = { id: number; date: string; text: string; wantReply?: boole
   serverId?: string; serverVersion?: number; timeZone?: string; replyState?: 'queued' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'canceled'; replyFailure?: { code: string; retryable: boolean } }
 
 export type Person = {
-  memoryReadState?: 'loading' | 'ready' | 'error'
+  memoryReadState?: 'loading' | 'ready' | 'error' | 'permission' | 'restricted' | 'reauth' | 'missing'
   id: number
   serverId?: string
   serverVersion?: number

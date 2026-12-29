@@ -1,4 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { CallEntry } from './CallInterestSheet'
+import type { VoiceCallContext } from './voiceCalls'
 import { useI18n, fmtFullDate } from './i18n'
 import { clarity, nid, type Memory, type Person, type Post } from './model'
 import { worldPreview, WorldScene } from './worlds'
@@ -15,6 +17,7 @@ import { MemoryReader } from './MemoryReader'
 import { useBookmarkedMemories } from './MemoryBookmarks'
 import { useBrowserBackStep } from './mobile/back'
 import { AutomaticMemoryControls } from './AutomaticMemoryControls'
+import { MemoryAccess } from './MemoryAccess'
 import { useFeatureRequest } from './auth/FeatureConsent'
 import { letterMessage, unreadReplies, type LetterService, type LetterSnapshot } from './serviceLetters'
 import type {ReminderService,ReminderSetting} from './serviceReminders'
@@ -123,8 +126,8 @@ function useLetterReading(open: boolean, covered: boolean, unread: UnreadReply[]
  * 时光、所在世界与设置——都从这里进入。
  * ------------------------------------------------------------------ */
 
-export function Profile({ person, people, posts, large, readAloud, giftOwner, onGift, onBack, onChat, onCall, onSpace, onWorld, onUpdate, onDelete, onEcho, onToggleLarge, onToggleRead, serviceAccount = false, managed, memoryService, letterService, letterSnapshot, initialLetterId, initialBookmarks, initialTime, reminderService,memoryImports }: {
-  person: Person; people: Person[]; posts: Post[]; large: boolean; readAloud: boolean; serviceAccount?: boolean; managed?: PersonManagement; memoryService?: MemoryService
+export function Profile({ person, people, posts, voiceService, large, readAloud, giftOwner, onGift, onBack, onChat, onCall, onSpace, onWorld, onUpdate, onDelete, onEcho, onToggleLarge, onToggleRead, serviceAccount = false, managed, memoryService, letterService, letterSnapshot, initialLetterId, initialBookmarks, initialTime, reminderService,memoryImports }: {
+  person: Person; people: Person[]; posts: Post[]; voiceService?: VoiceCallContext; large: boolean; readAloud: boolean; serviceAccount?: boolean; managed?: PersonManagement; memoryService?: MemoryService
   giftOwner: string; onGift: (options?: GiftOpenOptions) => void
   letterService?: LetterService; letterSnapshot?: LetterSnapshot; initialLetterId?: string; initialBookmarks?: boolean; initialTime?: boolean
   reminderService?:ReminderService
@@ -152,8 +155,7 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
     // A deleted or withdrawn item must not reopen when a subsequent refresh succeeds.
     if (readingMemoryId !== null && !readingMemory) setReadingMemoryId(null)
   }, [readingMemoryId, readingMemory])
-  const memoryStatus = person.memoryReadState === 'loading' ? (lang.startsWith('zh') ? '正在读取珍藏…' : 'Loading memories…')
-    : person.memoryReadState === 'error' ? (lang.startsWith('zh') ? '暂时无法读取珍藏，稍后会自动重试。' : 'Could not load memories. Retrying shortly.') : null
+  const memoryStatus = person.memoryReadState && person.memoryReadState !== 'ready'
   const [letter, setLetter] = useState<boolean | Memory>(false)
   const writeLetter = useRef<HTMLButtonElement>(null)
   const mine = posts.filter((p) => p.author === person.id).sort((a, b) => b.at - a.at)
@@ -242,14 +244,14 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
       {/* 顶部操作 */}
       <div className="absolute inset-x-0 top-0 h-[var(--app-status-height)] pointer-events-none" style={{ background: 'var(--profile-base)' }} />
       <div className="absolute inset-x-0 top-0 pt-[calc(var(--app-status-height)+6px)] px-4 flex items-center justify-between text-ink pointer-events-none">
-        <button onClick={onBack} aria-label={t('common.back')} className="pointer-events-auto h-11 w-11 flex items-center justify-center rounded-full bg-paper ring-1 ring-line active:scale-95 transition-transform"><I.Back className="h-5 w-5" /></button>
+        <button onClick={onBack} aria-label={t('common.back')} className="pointer-events-auto h-12 w-12 flex items-center justify-center rounded-full bg-paper ring-1 ring-line active:scale-95 transition-transform"><I.Back className="h-5 w-5" /></button>
         <button onClick={() => setSheet('gear')} aria-label={t('profile.more')} className="pointer-events-auto h-11 w-11 flex items-center justify-center rounded-full bg-paper ring-1 ring-line active:scale-95 transition-transform"><I.More className="h-6 w-6" /></button>
       </div>
 
       {/* 底部：发消息 · 通话 */}
       <div className="profile-actions absolute inset-x-0 bottom-0 px-5 pt-6 flex gap-2.5" style={{ background: 'linear-gradient(to bottom, transparent, var(--profile-base) 36%)' }}>
         <button onClick={onChat} className="flex-1 h-14 rounded-full btn-dark text-[16.5px] font-semibold tracking-[0.08em] inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-transform shadow-[0_16px_36px_-18px_rgba(52,66,122,0.7)]"><I.Meet className="h-[22px] w-[22px]" weight="fill" />{t('profile.message')}</button>
-        <button onClick={() => onCall('voice')} aria-label={t(serviceAccount ? 'act.voiceReminder' : 'profile.call')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Phone className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{t('act.voiceOptionsShort')}</span>}</button>
+        <button onClick={() => onCall('voice')} aria-label={serviceAccount ? undefined : t('profile.call')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Phone className="h-6 w-6" />{serviceAccount && <span className="text-[11px]"><CallEntry service={voiceService} compact /></span>}</button>
         <button onClick={() => onCall('video')} aria-label={t(serviceAccount ? (person.avatar ? 'act.photoAndVideoReminder' : 'act.videoReminder') : 'profile.video')} className="h-14 min-w-14 px-1 rounded-full glass-light text-ink flex flex-col items-center justify-center active:scale-95 transition-transform"><I.Video className="h-6 w-6" />{serviceAccount && <span className="text-[11px]">{person.avatar ? (lang.startsWith('zh') ? '照片与提醒' : 'Photo / alert') : t('act.videoReminderShort')}</span>}</button>
       </div>
 
@@ -264,19 +266,20 @@ export function Profile({ person, people, posts, large, readAloud, giftOwner, on
               {!memoryStatus && bookmarks.enabled && !bookmarks.unavailable && <span>{bookmarks.memories.length}</span>}
             </button>
           </div>}
-          {!bookmarksOnly && <button onClick={() => setKeep(true)} className="w-full h-12 rounded-2xl border border-dashed border-line text-[14.5px] text-ink-soft inline-flex items-center justify-center gap-2 active:bg-black/[0.03]"><I.Keep className="h-[18px] w-[18px] text-sun-deep" />{t('space.keep')}</button>}
-          {!bookmarksOnly && memoryService && person.serverId && <div className="mt-3">
+          {memoryStatus && <MemoryAccess person={person} bookmarks={bookmarksOnly} count={bookmarks.savedCount} />}
+          {!bookmarksOnly && (!memoryStatus || person.memoryReadState === 'error') && <button onClick={() => setKeep(true)} className="w-full h-12 rounded-2xl border border-dashed border-line text-[14.5px] text-ink-soft inline-flex items-center justify-center gap-2 active:bg-black/[0.03]"><I.Keep className="h-[18px] w-[18px] text-sun-deep" />{t('space.keep')}</button>}
+          {!memoryStatus && !bookmarksOnly && memoryService && person.serverId && <div className="mt-3">
             <AutomaticMemoryControls personId={person.serverId} service={memoryService} />
           </div>}
           <div className="mt-3 space-y-3">
-            {bookmarksOnly ? <p role="status" className="text-[13px] leading-relaxed text-ink-soft">
-              {memoryStatus ?? (!bookmarks.enabled || bookmarks.unavailable
+            {memoryStatus ? null : bookmarksOnly ? <p role="status" className="text-[13px] leading-relaxed text-ink-soft">
+              {(!bookmarks.enabled || bookmarks.unavailable
                 ? (zh ? '暂时无法读取本机书签。' : 'Device bookmarks are unavailable.')
                 : bookmarks.memories.length
                   ? (zh ? '书签仅保存在这台设备上，最近标记的排在前面。' : 'Bookmarks stay on this device, newest first.')
                   : (zh ? '这里还没有书签。在「全部」中打开一段记忆，点「加书签」就能在这里找到它。'
                     : 'No bookmarks yet. Open a memory in All and tap Bookmark to find it here.'))}
-            </p> : person.memories.length === 0 && <p role="status" className="py-3 text-center text-[13px] text-muted">{memoryStatus ?? t('space.mem.empty')}</p>}
+            </p> : person.memories.length === 0 && <p role="status" className="py-3 text-center text-[13px] text-muted">{t('space.mem.empty')}</p>}
             {(bookmarksOnly ? bookmarks.memories : person.memories).map(m => (
               <button type="button" key={m.id} onClick={() => setReadingMemoryId(m.id)}
                 className="memory-directory-entry w-full rounded-2xl glass-light px-4 py-3.5 text-left">

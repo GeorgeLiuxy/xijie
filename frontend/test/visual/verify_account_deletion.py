@@ -20,6 +20,7 @@ def verify(browser, origin, zh, output):
     events, errors = [], []
     permission_service_ready = False
     permission_profile = 'none'
+    policies = ConsentFixture(session=None, initial=())
     page.on('pageerror', lambda e: errors.append(e.name))
     account, session, job = [str(uuid4()) for _ in range(3)]
     pending = {'id':job, 'kind':'delete_account', 'scope':'account_data',
@@ -57,6 +58,9 @@ def verify(browser, origin, zh, output):
         elif path == '/v1/accounts/me':
             assert signed
             data={'id':account,'displayName':'Ari'}
+        elif path == '/v1/policies/current':
+            assert req.method == 'GET'
+            return route.fulfill(json={'data':policies.policy_list('zh-CN' if zh else 'en')})
         elif path == '/v1/accounts/me/consents':
             assert signed and req.method == 'GET' and req.headers['x-xijie-expected-session'] == session
             if not permission_service_ready:
@@ -154,49 +158,49 @@ def verify(browser, origin, zh, output):
     expect(button('注销账号','Delete account')).to_be_visible()
     assert not events
     get('.me-panel-heading button').tap()
+    expect(button('注销账号','Delete account')).to_have_count(0)
+    get('.me-panel-heading button').tap()
     button('隐私与 AI 说明','Privacy & AI').tap()
     group = page.get_by_role('region', name='管理授权' if zh else 'Manage permissions')
-    retry = button('状态暂时无法读取，点此重试','Status unavailable. Retry')
+    retry = button('重新核实状态','Check status again')
     expect(retry).to_be_visible()
     permission_service_ready = True
     page.evaluate("window.dispatchEvent(new Event('online'))")
     expect(retry).to_have_count(0)
-    purposes = group.locator('button[aria-expanded]')
-    expect(button('已开启','Enabled')).to_have_attribute('aria-pressed','true')
-    expect(purposes).to_have_count(0)
-    expect(group).to_contain_text('目前没有开启的项目。' if zh else 'No permissions are enabled.')
+    expect(group.locator('select')).to_have_count(0)
+    expect(group.locator('[data-choice=private_letter_storage]')).to_contain_text('保存时选择' if zh else 'On save')
+    expect(group.locator('[data-choice=ai_text_processing]')).to_have_count(0)
     shot('empty-permissions')
     permission_profile = 'partial'
     page.evaluate("window.dispatchEvent(new Event('online'))")
-    expect(group).to_contain_text('部分项目需核对' if zh else 'Some permissions need review')
-    expect(purposes).to_have_count(4)
+    voice = group.locator('[data-choice=private_person_voice_storage]')
+    expect(voice).to_be_disabled()
+    expect(voice).to_contain_text('暂时无法核实' if zh else 'Status unavailable')
+    expect(group.locator('[data-choice=ai_text_processing]')).to_contain_text('仅私聊' if zh else 'Chat only')
     permission_profile = 'full'
     page.evaluate("window.dispatchEvent(new Event('online'))")
-    expect(group).to_contain_text('轻点一项' if zh else 'Choose a permission')
-    expect(group.get_by_role('heading', name='共用服务' if zh else 'Shared services')).to_be_visible()
+    expect(voice).to_have_count(0)
+    for kind in ['private_story_storage','private_letter_storage','production_model_execution']:
+        expect(group.locator('[data-choice='+kind+']')).to_contain_text('已允许' if zh else 'Allowed')
     expect(group).not_to_contain_text('未开启' if zh else 'Off')
-    expect(purposes).to_have_count(4)
-    expect(group).to_contain_text('仅私聊' if zh else 'Chat only')
     assert group.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
     shot('enabled-permissions')
-    button('按功能查看','By feature').tap()
-    expect(purposes).to_have_count(19)
-    expect(group.get_by_role('heading', name='账号内保存' if zh else 'Saved to your account')).to_be_visible()
-    expect(group).to_contain_text('保存时选择' if zh else 'On save')
-    expect(button('按功能查看','By feature')).to_have_attribute('aria-pressed','true')
-    expect(group).to_contain_text('未开启' if zh else 'Off')
-    row = purposes.nth(10)
-    row.evaluate("e => e.scrollIntoView({block: 'end'})")
+    group.locator('[data-choice=all]').tap()
+    expect(group.locator('[data-choice]:not([data-choice=back])')).to_have_count(19)
+    expect(voice).to_contain_text('未开启' if zh else 'Off')
+    row = group.locator('[data-choice=private_chat_reply_speech]')
     row.tap()
-    expect(row).to_have_attribute('aria-expanded','true')
-    expect(row).to_be_in_viewport(ratio=0.95)
-    # The separate policy service is still unavailable. Its retry must be in reach.
+    # A missing document should not masquerade as a disabled permission.
     expect(button('重新读取','Reload')).to_be_in_viewport(ratio=0.95)
+    expect(group.locator('.me-ai-purpose')).not_to_contain_text('未开启' if zh else 'Off')
     shot('permission-retry')
-    row.tap()
-    expect(row).to_have_attribute('aria-expanded','false')
+    group.locator('[data-choice=back]').tap()
+    expect(row).to_be_focused()
+    group.locator('[data-choice=back]').tap()
     get('.me-panel-heading button').tap()
     get('.me-account .me-edit').tap()
+    expect(button('注销账号','Delete account')).to_have_count(0)
+    page.get_by_role('button', name='数据管理' if zh else 'Manage data').tap()
     button('注销账号','Delete account').tap()
     verify_btn.tap()
     pw=get('#account-proof-delete')

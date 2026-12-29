@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -21,8 +22,9 @@ async function harness(fetcher){
  const states=[],refs=[],memos=[],effects=[],pending=[],timers=new Map(),storage=new Map(),notices=[]
  const later=(fn,delay)=>{const id=++timerId;timers.set(id,{fn,delay});return id}
  const cancel=id=>timers.delete(id)
+ const events=new EventTarget()
  const runtime=vm.createContext({fetch:(...args)=>fetcher(...args),crypto:globalThis.crypto,Headers,AbortController,DOMException,URLSearchParams,console,clearTimeout:cancel,
-  window:{setTimeout:later,clearTimeout:cancel},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
+  window:Object.assign(events,{setTimeout:later,clearTimeout:cancel}),sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
  const synthetic=values=>new vm.SyntheticModule(Object.keys(values),function(){for(const [name,value] of Object.entries(values))this.setExport(name,value)},{context:runtime})
  const imports={react:synthetic({
   useState(initial){const index=stateIndex++;if(!(index in states))states[index]=typeof initial==='function'?initial():initial;return [states[index],value=>{const next=typeof value==='function'?value(states[index]):value;if(!Object.is(next,states[index])&&typeof next==='string')notices.push(next);states[index]=next}]},
@@ -30,9 +32,10 @@ async function harness(fetcher){
   useMemo(fn,deps){const index=memoIndex++,old=memos[index];if(!old||deps.some((value,i)=>value!==old.deps[i]))memos[index]={deps:[...deps],value:fn()};return memos[index].value},
   useEffect(fn,deps){const index=effectIndex++,old=effects[index];if(!old||deps.some((value,i)=>value!==old.deps[i]))pending.push(()=>{old?.cleanup?.();effects[index]={deps:[...deps],cleanup:fn()}})},
  }), './i18n':synthetic({isZh:()=>true,useI18n:()=>({lang:'zh-CN'})}),'./model':synthetic({nid:()=>++uid})}
+ imports['./mobile/connectivity']=await loadConnectivity(runtime)
  const module=new vm.SourceTextModule(code,{context:runtime})
  await module.link(spec=>imports[spec]??Promise.reject(new Error('Unexpected import '+spec)));await module.evaluate()
- const h={notices,flush(){while(pending.length)pending.shift()()},render(context,flush=true){stateIndex=refIndex=memoIndex=effectIndex=0;const result=module.namespace.useServiceMemories(context);if(flush)h.flush();return result},
+ const h={notices,events,flush(){while(pending.length)pending.shift()()},render(context,flush=true){stateIndex=refIndex=memoIndex=effectIndex=0;const result=module.namespace.useServiceMemories(context);if(flush)h.flush();return result},
   dismiss(context){h.render(context);for(const [id,timer] of [...timers])if(timer.delay===3000){timers.delete(id);timer.fn()}assert.equal(h.render(context).notice,null)},
   unmount(){effects.forEach(effect=>effect?.cleanup?.())}}
  return h
@@ -370,4 +373,25 @@ test('inactive notes are separated from active notes and can only be erased', as
   await assert.rejects(service.controlAutomatic(inactive, randomUUID(), undefined, signal), { code: 'INVALID_ARGUMENT' })
   await service.controlAutomatic(inactive, randomUUID(), undefined, signal, true)
   h.unmount()
+})
+
+test('background memory reads stay quiet on a blocked profile, keep bookmark references and resume after a choice',async()=>{
+ const personId=randomUUID(),ctx=makeContext()
+ let calls=0
+ const h=await harness(()=>++calls===1?denied(403,'FORBIDDEN'):json([memory(personId)]))
+ const service=h.render(ctx).service
+ for (let i=0;i<13;i++) await service.refresh([personId],undefined,false,true)
+ assert.equal(calls,1)
+ assert.equal(h.render(ctx).status[personId],'permission')
+ assert.equal(h.render(ctx).records[personId].length,0)
+ assert.deepEqual(h.notices,[])
+ h.events.dispatchEvent(new Event('xijie:consents-changed'))
+ await service.refresh([personId],undefined,false,true)
+ assert.equal(calls,2)
+ assert.equal(h.render(ctx).status[personId],'ready')
+ const late=h.render(ctx).records[personId][0]
+ assert(late.body)
+ h.events.dispatchEvent(new Event('xijie:consents-changed'))
+ assert.equal(h.render(ctx).records[personId],undefined)
+ h.unmount()
 })

@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import {resolveObjectURL} from 'node:buffer'
 import {createHash,randomUUID} from 'node:crypto'
@@ -30,7 +31,8 @@ test('home letter polling ignores cross-session and pre-withdrawal responses',as
  h.dispatch('xijie:consents-changed');assert.equal(beforeWithdrawal.signal.aborted,true);assert.equal(h.renderUnread(b),undefined)
  beforeWithdrawal.resolve(response([item]));requests[4].resolve(new Response(JSON.stringify({error:{code:'LETTER_STORAGE_PERMISSION_REQUIRED'}}),{status:403}));await settle()
  assert.equal(h.renderUnread(b),undefined)
- h.dispatch('focus');requests[5].resolve(response([item,item]));await settle();assert.equal(h.renderUnread(b),undefined)
+ h.dispatch('focus');assert.equal(requests.length,5,'denied letters stay paused')
+ h.dispatch('xijie:consents-changed');requests[5].resolve(response([item,item]));await settle();assert.equal(h.renderUnread(b),undefined)
  h.unmount()
 })
 test('lost voice-to-text acceptance preserves the real transcript mode and exact original keys across remount',async()=>{
@@ -314,6 +316,7 @@ async function harness(fetcher,storage=new Map(),nativeBridge,network={onLine:tr
  const media=new vm.SourceTextModule(mediaCode,{context});await media.link(n=>imports[n]);await media.evaluate();imports['./serviceMedia']=media
  const photo=new vm.SourceTextModule(photoCode,{context});await photo.link(n=>imports[n]);await photo.evaluate();imports['./serviceChatPhotos']=photo
  const capture=new vm.SourceTextModule(captureCode,{context});await capture.link(n=>n==='../serviceChatPhotos'?photo:imports[n]);await capture.evaluate()
+ imports['./mobile/connectivity']=await loadConnectivity(context)
  const gifts=new vm.SourceTextModule(giftCode,{context});await gifts.link(n=>imports[n]);await gifts.evaluate();imports['./serviceGifts']=gifts
  const text=new vm.SourceTextModule(textCode,{context});await text.link(n=>imports[n]);await text.evaluate();imports['./gifts/messageText']=text
  const safety=new vm.SourceTextModule(safetyCode,{context})
@@ -325,7 +328,7 @@ async function harness(fetcher,storage=new Map(),nativeBridge,network={onLine:tr
  const recoveryCode=ts.transpileModule("import {useRef,useEffect} from 'react'; import {useServiceConversation} from './serviceConversations'; export function renderCapture(serviceConversation,{captureOperationId,captureRequestId,onCaptureConsumed}){const remote=useServiceConversation(serviceConversation);const consumedCaptures=useRef(new Set());"+captureEffect.getText(personAst)+";return remote}",{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
  const recovery=new vm.SourceTextModule(recoveryCode,{context});await recovery.link(n=>n==='react'?react:chat);await recovery.evaluate()
  const flush=()=>{while(pending.length)pending.shift()()}
- return {api:chat.namespace,media:media.namespace,capture:capture.namespace,storage,render(value){si=ri=ei=0;const result=chat.namespace.useServiceConversation(value);flush();return result},renderUnread(sessionId){si=ri=ei=0;const result=chat.namespace.useUnreadLetterReply(sessionId);flush();return result},renderCapture(value,route){si=ri=ei=0;const result=recovery.namespace.renderCapture(value,route);flush();return result},strictReplay(){effects.forEach(e=>e.cleanup?.());effects.forEach(e=>e.cleanup=e.fn())},dispatch(name){for(const fn of listeners.get(name)??[])fn()},unmount(){effects.forEach(e=>e.cleanup?.())}}
+ return {api:chat.namespace,media:media.namespace,capture:capture.namespace,storage,render(value){si=ri=ei=0;const result=chat.namespace.useServiceConversation(value);flush();return result},renderUnread(sessionId){si=ri=ei=0;const result=chat.namespace.useUnreadLetterReply(sessionId);flush();return result},renderCapture(value,route){si=ri=ei=0;const result=recovery.namespace.renderCapture(value,route);flush();return result},strictReplay(){effects.forEach(e=>e.cleanup?.());effects.forEach(e=>e.cleanup=e.fn())},dispatch(name){for(const fn of listeners.get(name)??[])fn(new Event(name))},unmount(){effects.forEach(e=>e.cleanup?.())}}
 }
 
 const photoFixture=()=>{
@@ -2062,5 +2065,32 @@ test('unread checks use a single retry timer during congestion even without furt
  const fn=[...clock.keys()][0]
  clock.delete(fn);fn();await settle()
  assert.equal(calls,2)
+ h.unmount()
+})
+
+test('storage refusal remains one stable in-place notice across idle polls, focus and a later read-only recovery',async()=>{
+ const f=fixture(),calls=[]
+ let allowed=false
+ const h=await harness(async(path,init={})=>{
+   if(path.startsWith('/v1/accounts/me/consents'))return response([])
+   calls.push([path,init.method??'GET'])
+   if(path==='/v1/conversations')return response({id:f.conversationId,kind:'direct',personId:f.personId})
+   if(path.includes('/messages?'))return allowed?page([f.text]):error(403,'STORAGE_PERMISSION_REQUIRED')
+   assert.fail(path)
+ })
+ h.render(f.context);await settle()
+ for(let i=0;i<13;i++) {
+  h.dispatch('focus');await settle()
+  const view=h.render(f.context)
+  assert.equal(view.historyState,'permission');assert.equal(view.historyPaused,true)
+  assert.equal(view.messages.length,0);assert.equal(view.feedback,null)
+ }
+ assert.equal(calls.length,2)
+ allowed=true;h.dispatch('xijie:consents-changed');await settle()
+ const view=h.render(f.context)
+ assert.equal(view.historyState,'ready')
+ assert.equal(view.messages.length,1)
+ assert.equal(calls.length,3)
+ assert.equal(calls.at(-1)[1],'GET')
  h.unmount()
 })

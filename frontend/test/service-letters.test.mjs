@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -19,6 +20,7 @@ async function load(fetcher,storage=new Map()){
  const context=vm.createContext({fetch:fetcher,Headers,Response,AbortController,DOMException,URLSearchParams,TextEncoder,Intl,Date,crypto:globalThis.crypto,setTimeout,clearTimeout,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{setInterval:()=>1,clearInterval(){},addEventListener:add,removeEventListener:remove},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
  const synthetic=values=>new vm.SyntheticModule(Object.keys(values),function(){for(const [key,value]of Object.entries(values))this.setExport(key,value)},{context})
  const imports={react:synthetic({useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){return refs[ri]??(refs[ri++]={current:v})},useMemo(fn,deps){const i=mi++,old=memos[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))memos[i]={deps,value:fn()};return memos[i].value},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,fn,cleanup:fn()}})}}),'./i18n':synthetic({fmtDate:()=> '2026年11月13日'}),'./model':synthetic({nid:()=>++uid})}
+ imports['./mobile/connectivity']=await loadConnectivity(context)
  const module=new vm.SourceTextModule(code,{context});await module.link(n=>imports[n]);await module.evaluate()
  return {api:module.namespace,storage,render(value){si=ri=ei=mi=0;const result=module.namespace.useServiceLetters(value);while(pending.length)pending.shift()();return result},dispatch(n){for(const f of listeners.get(n)??[])f()},strictReplay(){effects.forEach(e=>e.cleanup?.());effects.forEach(e=>e.cleanup=e.fn())},unmount(){effects.forEach(e=>e.cleanup?.())}}
 }
@@ -162,7 +164,7 @@ test('only a confirmed send sets the next reply choice for the same account and 
   lose = false
   await retry.send({ text: '不能覆盖原请求', wantReply: true, when: 'morning' })
   assert.deepEqual(JSON.parse(JSON.stringify(retry.draft())), { text: '', wantReply: false, when: 'morning' })
-  assert.deepEqual([...storage.entries()], [[prefix + '.wantReply', 'false']])
+  assert.deepEqual([...storage.entries()], [])
   const reopened = open({ ...owner, sessionId: randomUUID() })
   assert.equal(reopened.draft().wantReply, false)
   reopened.saveDraft({ ...reopened.draft(), wantReply: true })
@@ -175,7 +177,8 @@ test('only a confirmed send sets the next reply choice for the same account and 
   const reply = { text: '这封可以回。', wantReply: true, when: 'now' }
   reopened.saveDraft(reply)
   await reopened.send(reply)
-  assert.equal(reopened.draft().wantReply, true)
+  assert.equal(reopened.draft().wantReply, false, 'a previous letter never opts the next one into AI')
+  assert.equal(storage.has(prefix + '.wantReply'),false)
   assert.equal(reopened.draft().when, 'morning')
   retry.dispose()
   reopened.dispose()

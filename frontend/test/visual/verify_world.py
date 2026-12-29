@@ -56,17 +56,17 @@ def verify(page, origin):
     track = get(".visit-track input").bounding_box()
     for stop in get(".visit-times button").all():
         rect = stop.bounding_box()
-        assert rect["width"] >= 44 and rect["height"] >= 44 and rect["y"] >= track["y"] + track["height"]
+        assert rect["width"] >= 48 and rect["height"] >= 48 and rect["y"] >= track["y"] + track["height"]
     expect(get(".visit-near-actions")).to_have_count(0)
     # Wait for the arrival transition, then check geometry independently of the
     # image tolerances used for moving lamp light, water and text rasterization.
     page.wait_for_timeout(1250)
     for selector, expected in {
-        ".visit-header": (22, 24, 346, 44),
+        ".visit-header": (22, 24, 346, 48),
         # The two shortcuts already in 1afd3a8 reserve the strip below the pin.
-        ".visit-pin": (232.5, 517.4, 123, 44),
-        ".visit-center": (328, 636, 40, 40),
-        ".visit-clock": (18, 709, 354, 112),
+        ".visit-pin": (232.5, 468.25, 123, 48),
+        ".visit-center": (320, 598, 48, 48),
+        ".visit-clock": (18, 675, 354, 146),
     }.items():
         rect = get(selector).bounding_box()
         actual = [rect[k] for k in ("x", "y", "width", "height")]
@@ -78,17 +78,28 @@ def verify(page, origin):
     reference = Image.open(Path(__file__).with_name("cabin-v2.png")).convert("RGB")
     assert image.size == reference.size
     diff = ImageChops.difference(image, reference)
-    # Preserve the original panorama and clock checks. The older reference
-    # predates the two shortcuts. Compare the caption against an independent
-    # preview build of 1afd3a8, captured before the touch target changes.
+    # Keep the original references. Three 48px touch rows move each clock
+    # element by a different amount. Align their artwork independently. For
+    # white foregrounds, ignore the panorama now showing behind the lettering.
     with_shortcuts = Image.open(Path(__file__).with_name("cabin-shortcuts.png")).convert("RGB")
-    caption_diff = ImageChops.difference(image, with_shortcuts)
-    for label, region, box, limit in [
-        ("camera", diff, (0, 85, 390, 530), 6),
-        ("caption", caption_diff, (0, 530, 390, 709), 8),
-        ("clock", diff, (0, 709, 390, 844), 5),
+    def aligned(box, dx, dy, foreground=False):
+        x, y, right, bottom = box
+        old = with_shortcuts.crop(box)
+        new = image.crop((x + dx, y + dy, right + dx, bottom + dy))
+        if foreground:
+            def ink(tile):
+                return tile.convert("L").point(lambda p: max(0, (p - 180) * 3))
+            old, new = ink(old), ink(new)
+        return ImageChops.difference(new, old)
+    for label, region, limit in [
+        ("camera", diff.crop((0, 85, 390, 465)), 6),
+        ("caption", aligned((20, 614, 324, 688), 0, -31, True), 8),
+        ("play", aligned((40, 724, 75, 756), 0, -40, True), 5),
+        ("time", aligned((78, 720, 150, 765), 6, -39), 5),
+        ("track", aligned((41, 763, 350, 790), 0, -28), 5),
+        ("stops", aligned((24, 790, 365, 818), -2, -6, True), 5),
     ]:
-        error = max(ImageStat.Stat(region.crop(box)).mean)
+        error = max(ImageStat.Stat(region).mean)
         print(f"{label} maximum channel MAE {error:.2f} / 255")
         assert error < limit, (label, error)
     get(".visit-header .visit-icon").last.tap()
@@ -174,7 +185,7 @@ def empty_journal(browser, origin, resident, large_en=False):
         switch.tap()
         choices = get(".visit-seasons button")
         expect(choices).to_have_count(5)
-        assert choices.evaluate_all("buttons => buttons.every(b => b.offsetWidth >= 44 && b.offsetHeight >= 44)")
+        assert choices.evaluate_all("buttons => buttons.every(b => b.offsetWidth >= 48 && b.offsetHeight >= 48)")
         def daylight():
             page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
             return Image.open(io.BytesIO(page.screenshot())).convert("RGB").crop((20, 80, 300, 195))

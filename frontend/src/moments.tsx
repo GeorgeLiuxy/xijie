@@ -1,5 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { FeedReadStatus, PostRetryJournal, PostReview } from './serviceSocial'
+import { useFeatureRequest } from './auth/FeatureConsent'
+import type { FeedReadStatus, FeedReadIssue, PostRetryJournal, PostReview } from './serviceSocial'
 import type { PreviewSaveFailure } from './previewAccountStorage'
 import { MaterialGuidance } from './auth/MaterialGuidance'
 import { PrivacyStatement } from './auth/PrivacyStatement'
@@ -361,11 +362,11 @@ function echoSource(post: Post, person?: Person) {
     memory.body.startsWith(post.quote!))
 }
 
-export function Moments({ user, people, posts, postDraft, photoPermission, memoryService, readStatus = 'ready', echoStatus = readStatus, onRetryRead, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
+export function Moments({ user, people, posts, postDraft, photoPermission, memoryService, readIssue, readStatus = 'ready', echoStatus = readStatus, onRetryRead, filter, giftOwner, focusGiftId, onGift, onReceivedGift, onMySpace, onBack, onPost, onRemove, readPhoto, onLike, onComment, onProfile, onWorld }: {
   user: User; people: Person[]; posts: Post[]; filter?: number | 'me'
   memoryService?: MemoryService
   photoPermission?: { sessionId: string; onUnauthorized: () => void }
-  postDraft: ReturnType<typeof createPostDraft>; readStatus?: FeedReadStatus; echoStatus?: FeedReadStatus; onRetryRead?: () => void
+  postDraft: ReturnType<typeof createPostDraft>; readIssue?: FeedReadIssue; readStatus?: FeedReadStatus; echoStatus?: FeedReadStatus; onRetryRead?: () => void
   onBack?: () => void; onPost?: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => void | boolean | PreviewSaveFailure | Promise<boolean>; onLike: (postId: number) => void | boolean | Promise<boolean>
   onRemove?: (postId: number, expectedVersion?: number) => Promise<boolean>; readPhoto?: ReadPrivatePhoto
   onComment: (postId: number, text: string, to?: Author, replyToCommentId?: string) => void | boolean | Promise<boolean>; onProfile: (id: number) => void; onWorld: (w: WorldId) => void
@@ -412,8 +413,29 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
   const isFeed = filter == null
   const self = filter === 'me'
   const zh = isZh(lang)
+  const reviewAccess = useFeatureRequest(photoPermission?.sessionId)
+  const blocked = !!readIssue || echoStatus !== 'ready' && postDraft.serviceAccount
+  const subject = isFeed ? zh ? '动态' : 'Moments' : self ? zh ? '我的空间' : 'My space' : zh ? 'TA 的空间' : 'Their space'
+  const reason = readIssue === 'permission' ? zh ? '查看和发表私人动态前，需要确认文字保存范围。' : 'Review text storage to read or share private posts.'
+    : readIssue === 'reauth' ? zh ? '正在核实登录状态。' : 'Checking your sign-in.'
+    : readIssue === 'restricted' ? zh ? '当前账号暂时无法访问动态。' : 'Posts aren’t available for this account.'
+    : readIssue === 'limited' ? zh ? '服务繁忙，稍后自动更新。' : 'The service is busy. We’ll check again shortly.'
+    : readIssue === 'unavailable' ? zh ? '暂时无法读取完整动态。' : 'The full timeline is unavailable.'
+    : readIssue === 'network' ? zh ? '暂时连不上，连接恢复后将自动更新。' : 'Posts will update when the connection returns.'
+    : readStatus === 'loading' ? zh ? '正在读取动态…' : 'Loading posts…'
+    : echoStatus === 'ready' ? zh ? '部分回响暂时无法读取。' : 'Some echoes could not be loaded.'
+    : zh ? '暂时无法读取动态。' : 'Posts are unavailable.'
+  const status = <div className="break-words text-sm leading-relaxed text-ink-soft">
+    <p role="status">{subject} · {reason}</p>
+    {blocked && typeof filter !== 'number' && <p>{zh ? '可先写草稿。恢复后由你点发表。' : 'You can draft here. Choose Publish yourself when ready.'}</p>}
+    {readIssue === 'permission' ? <button type="button" className="min-h-12 px-2 font-medium text-sky-deep"
+      onClick={() => void reviewAccess('postAccess', 'review')}>{zh ? '查看文字保存说明' : 'Review text storage'}</button>
+      : !readIssue && readStatus === 'error' && onRetryRead && <button type="button" className="min-h-12 px-2 text-sky-deep" onClick={onRetryRead}>
+        {zh ? '重新读取' : 'Try again'}</button>}
+  </div>
   const resumeLabel = posting && postState.review ? (zh ? '查看进度' : 'View progress')
-    : composeText.trim() || composeImgs.length || missingPhotos.length || readingPhotos ? (zh ? '继续编辑动态' : 'Resume draft') : undefined
+    : composeText.trim() || composeImgs.length || missingPhotos.length || readingPhotos ? (zh ? '继续编辑动态' : 'Resume draft')
+    : blocked ? (zh ? '写草稿' : 'Draft') : undefined
   const byPerson = useMemo(() => new Map(people.map(person => [person.id, person])), [people])
   const owner = typeof filter === 'number' ? byPerson.get(filter) : undefined
   const list = useMemo(() => posts.filter(p => {
@@ -490,6 +512,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
       rejectedPhoto: rejected === undefined || rejected === index ? undefined : rejected > index ? rejected - 1 : rejected })
   }
   const publishPost = async () => {
+    if (blocked) return
     const before = postDraft.read()
     const text = before.text.trim()
     if (operation.current || before.reading || before.posting || before.rejectedPhoto !== undefined || before.missingPhotos.length || ['working', 'loading', 'uncertain', 'conflict', 'cleanup'].includes(before.device) || [...text].length > maxPostLength || (!text && !before.images.length)) return
@@ -613,6 +636,8 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
         </>}
 
         <div className={isFeed ? 'pb-[140px]' : 'mt-2 pb-[140px]'}>
+          {postDraft.serviceAccount && typeof filter !== 'number' && !compose &&
+            <div className="px-5"><MaterialGuidance field="post" zh={zh} id="timeline-material-scope" /></div>}
           {showStatus && <div className="mx-5 my-2 rounded-2xl bg-sky-tint px-4 py-2 text-sm text-ink">
             <div className="flex items-center gap-3">
               <div className="min-w-0 flex-1">
@@ -644,8 +669,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
               : people.length ? (zh ? '空间还很安静。写下今天想记住的事吧。' : 'It’s quiet here. What would you like to remember about today?')
               : t('moments.empty')}
           </p> : <div className="px-10 py-12 text-center text-[14px] text-ink-soft">
-            <p role="status">{readStatus === 'loading' ? (zh ? '正在读取动态…' : 'Loading posts…') : (zh ? '暂时无法读取动态。' : 'Your posts could not be loaded.')}</p>
-            {readStatus === 'error' && onRetryRead && <button className="mt-2 min-h-11 rounded-full px-4 text-sky-deep" onClick={onRetryRead}>{zh ? '重新读取' : 'Try again'}</button>}
+            {status}
           </div>)}
           {list.map((p) => (
             <PostItem key={p.id} p={p} person={typeof p.author === 'number' ? byPerson.get(p.author) : undefined} user={user} nameOf={nameOf} ago={ago} zh={zh} menuOpen={menu === p.id}
@@ -659,11 +683,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
               onMenu={openMenu} onLike={() => onLike(p.id)} onComment={(to, replyToCommentId, toName, localReplyId) => setCommenting({ postId: p.id, serverId: p.serverId, to, replyToCommentId, localReplyId, toName: toName ?? (to != null ? nameOf(to) : undefined) })}
               onProfile={onProfile} onWorld={onWorld} />
           ))}
-          {list.length > 0 && readStatus === 'error' && echoStatus === 'ready' &&
-            <div className="flex flex-wrap items-center justify-center gap-x-2 px-5 py-3 text-[14px] text-ink-soft">
-              <p role="status">{zh ? '部分回响暂时无法读取。' : 'Some echoes could not be loaded.'}</p>
-              {onRetryRead && <button className="min-h-11 px-2 text-sky-deep" onClick={onRetryRead}>{zh ? '重新读取' : 'Try again'}</button>}
-            </div>}
+          {list.length > 0 && readStatus === 'error' && <div className="px-5 py-3">{status}</div>}
         </div>
       </div>
 
@@ -672,7 +692,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
       {!isFeed && <div inert={modal} className={`absolute inset-x-0 top-0 z-20 pt-[var(--app-status-height)] pb-2 px-4 flex items-center justify-between transition-colors duration-300 ${scrolled ? 'bg-canvas' : ''}`}>
         <div className="absolute inset-x-0 top-0 h-[var(--app-status-height)] bg-canvas pointer-events-none" aria-hidden />
         {onBack
-          ? <button autoFocus={self} onClick={onBack} aria-label={t('common.back')} className="h-11 w-11 shrink-0 flex items-center justify-center rounded-full bg-paper text-ink active:bg-cloud"><I.Back className="h-5 w-5" /></button>
+          ? <button autoFocus={self} onClick={onBack} aria-label={t('common.back')} className="h-12 w-12 shrink-0 flex items-center justify-center rounded-full bg-paper text-ink active:bg-cloud"><I.Back className="h-5 w-5" /></button>
           : <span className="w-11 shrink-0" />}
         <span className={`min-w-0 truncate px-2 font-serif text-[18px] text-ink transition-opacity duration-300 ${scrolled ? 'opacity-100' : 'opacity-0'}`} aria-hidden={!scrolled}>{owner ? t('moments.of', { name: owner.name }) : self ? (zh ? '我的空间' : 'My space') : t('nav.space')}</span>
         {!owner
@@ -689,7 +709,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
               if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.stopPropagation(); if (!operation.current) setCommenting(null) }
             }}>
             <div className="flex items-center gap-2">
-              <button disabled={!!pending} onClick={() => setCommenting(null)} aria-label={t('common.close')} className="h-11 w-11 shrink-0 grid place-items-center rounded-full bg-cloud text-ink active:bg-sky-tint"><I.X className="h-4 w-4" /></button>
+              <button disabled={!!pending} onClick={() => setCommenting(null)} aria-label={t('common.close')} className="h-12 w-12 shrink-0 grid place-items-center rounded-full bg-cloud text-ink active:bg-sky-tint"><I.X className="h-4 w-4" /></button>
               <input autoFocus disabled={!!pending} value={draft} onChange={(e) => {
                 const value = e.target.value.slice(0, 200)
                 if (draftKey) commentDraft.change(value ? { text: value } : undefined)
@@ -708,7 +728,7 @@ export function Moments({ user, people, posts, postDraft, photoPermission, memor
         <PrivacyStatement key={photoPermission.sessionId} scope="postPhotos" {...photoPermission} onAgreed={() => resumePost(false)}
           onTextOnly={composeText.trim() ? () => resumePost(true) : undefined} />
         <button type="button" className="mt-1 min-h-11 w-full text-sm text-sky-deep" onClick={() => setPhotoRequest(undefined)}>{zh ? '返回编辑' : 'Back to editing'}</button>
-      </Sheet> : compose && <Composer text={composeText} imgs={composeImgs} pending={posting} readingPhotos={readingPhotos} postDraft={postDraft} postState={postState}
+      </Sheet> : compose && <Composer blockedNotice={blocked ? status : undefined} text={composeText} imgs={composeImgs} pending={posting} readingPhotos={readingPhotos} postDraft={postDraft} postState={postState}
         onText={text => { if (!postDraft.read().posting) postDraft.update({ text }) }}
         onRemovePhoto={removePhoto}
         onAddPhotos={addPhotos} onClose={closeComposer} onCloseWithoutSaving={() => setCompose(false)} onPost={() => { void publishPost() }} />}
@@ -852,7 +872,8 @@ function LocalPostPreview({ text, images, zh }: { text: string; images: string[]
   )
 }
 
-function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, onText, onRemovePhoto, onAddPhotos, onClose, onCloseWithoutSaving, onPost }: {
+function Composer({ blockedNotice, text, imgs, pending, readingPhotos, postDraft, postState, onText, onRemovePhoto, onAddPhotos, onClose, onCloseWithoutSaving, onPost }: {
+  blockedNotice?: React.ReactNode
   text: string; imgs: string[]; pending: boolean; readingPhotos: boolean
   postDraft: ReturnType<typeof createPostDraft>; postState: PostDraft
   onText: (text: string) => void; onRemovePhoto: (index: number) => void; onAddPhotos: (files: FileList | null, replaceSlot?: number) => Promise<void>
@@ -909,7 +930,8 @@ function Composer({ text, imgs, pending, readingPhotos, postDraft, postState, on
             : zh ? `第 ${transfer.index + 1} 张照片暂未处理完成，文字和照片已保留。` : `Photo ${transfer.index + 1} could not be confirmed. Your draft is here.`}</span>
           {transfer.state === 'processing' && <button type="button" className="min-h-11 min-w-11 shrink-0 text-sky-deep" onClick={() => postDraft.cancelReview()}>{zh ? '暂停' : 'Pause'}</button>}
         </div>}
-        <button onClick={onPost} disabled={busy || needsReview || postState.rejectedPhoto !== undefined || postState.missingPhotos.length > 0 || excess > 0 || (!text.trim() && !imgs.length)} aria-busy={pending} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-60">{action}</button></>}>
+        <button onClick={onPost} disabled={!!blockedNotice || busy || needsReview || postState.rejectedPhoto !== undefined || postState.missingPhotos.length > 0 || excess > 0 || (!text.trim() && !imgs.length)} aria-busy={pending} className="w-full h-13 py-3.5 rounded-full btn-dark text-[16px] font-semibold active:scale-[0.98] transition-transform disabled:opacity-60">{action}</button></>}>
+      {blockedNotice}
       {postDraft.serviceAccount && <MaterialGuidance field="post" zh={zh} id="post-material-scope" />}
       <textarea autoFocus disabled={pending} value={text} onChange={(e) => onText(e.target.value)} rows={5} placeholder={t('moments.post.ph')} aria-label={t('moments.post.ph')} aria-invalid={excess > 0} aria-describedby={[postDraft.serviceAccount && 'post-material-scope', excess > 0 && 'post-length-feedback'].filter(Boolean).join(' ') || undefined} className="w-full resize-none bg-transparent outline-none text-[17px] leading-relaxed text-ink placeholder:text-muted" />
       {excess > 0 && <p id="post-length-feedback" role="status" className="text-[13px] text-coral">{zh ? `请再精简 ${excess} 个字，就可以发表。` : `Shorten your post by ${excess} more character${excess === 1 ? '' : 's'}.`}</p>}

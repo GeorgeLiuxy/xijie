@@ -1,3 +1,4 @@
+import { readNotBefore } from './mobile/connectivity'
 import type {InviteStatus} from './gifts/client'
 import { isPlayRelease } from './commerce/freePlay'
 
@@ -10,8 +11,11 @@ const time=(v:unknown):v is string=>typeof v==='string'&&Number.isFinite(Date.pa
 export class ReferralError extends Error{constructor(readonly status:number,readonly code:string,readonly retryAfter=0){super(code)}}
 const deadline = (signal?:AbortSignal) => signal ? AbortSignal.any([signal,AbortSignal.timeout(15000)]) : AbortSignal.timeout(15000)
 function rejected(response:Response,code?:string) {
- const seconds=Number(response.headers.get('Retry-After'))
- if(response.status===429)return new ReferralError(429,'RATE_LIMITED',Number.isSafeInteger(seconds)&&seconds>0?Math.min(seconds,86400):30)
+ if(response.status===429 || response.status===503) {
+  const seconds=Math.max(0,Math.ceil((readNotBefore(response)-Date.now())/1000))
+  if(response.status===429)return new ReferralError(429,'RATE_LIMITED',response.headers.has('Retry-After')?seconds:30)
+  return new ReferralError(response.status,code??'UNAVAILABLE',seconds)
+ }
  return new ReferralError(response.status,code??'UNAVAILABLE')
 }
 function validLink(link:Link,allowRevoked=false){
@@ -35,12 +39,12 @@ export function createReferralClient(context:ReferralContext){
  const requests=new Set<AbortController>(),storageKey='xijie.referral.create.'+context.accountId
  try{const saved=JSON.parse(sessionStorage.getItem(storageKey)??'null');if(saved&&uuid.test(saved.key)&&typeof saved.publicName==='string'&&saved.publicName.trim()&&[...saved.publicName].length<=32)pending=saved}catch{/* Private browser recovery is optional. */}
  const remember=()=>{try{if(pending)sessionStorage.setItem(storageKey,JSON.stringify(pending));else sessionStorage.removeItem(storageKey)}catch{if(pending)throw new ReferralError(503,'RECOVERY_STORAGE_UNAVAILABLE')}}
- async function request(path:string,body?:unknown,key?:string,version?:number){
+ async function request(path:string,body?:unknown,key?:string,version?:number,signal?:AbortSignal){
   const captured=epoch,controller=new AbortController();requests.add(controller)
-  const check=()=>{if(!active||captured!==epoch)throw new DOMException('Canceled','AbortError')}
+  const check=()=>{if(!active||captured!==epoch||signal?.aborted)throw new DOMException('Canceled','AbortError')}
   check()
   try{
-   const response=await fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:deadline(controller.signal),
+   const response=await fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:deadline(signal?AbortSignal.any([controller.signal,signal]):controller.signal),
     headers:{'X-Xijie-Expected-Session':context.sessionId,...(body===undefined?{}:{'Content-Type':'application/json','Idempotency-Key':key!}),...(version?{'If-Match':'"v'+version+'"'}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})})
    check();const value=await response.json().catch(()=>null);check()
    if(!response.ok){if(response.status===401)context.onUnauthorized();throw rejected(response,value?.error?.code)}
@@ -51,8 +55,8 @@ export function createReferralClient(context:ReferralContext){
  return {
   activate(){active=true},dispose(){active=false;epoch++;requests.forEach(c=>c.abort());requests.clear()},
   get pendingName(){return pending?.publicName},
-  async status(){
-   const next=referralStatus(await request('/v1/referrals'))
+  async status(signal?:AbortSignal){
+   const next=referralStatus(await request('/v1/referrals',undefined,undefined,undefined,signal))
    if(!busy&&next.inviteId&&pending?.publicName===next.publicName){pending=undefined;remember()}
    return next
   },

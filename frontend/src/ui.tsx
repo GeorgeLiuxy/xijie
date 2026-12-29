@@ -129,7 +129,7 @@ export function Sheet({ onClose, children, title, dark, tall, footer }: {
         <div className="flex items-center gap-3 px-6 pt-1 pb-2 shrink-0">
           <div id={titleId} className="min-w-0 flex-1 font-serif text-[22px] leading-tight [overflow-wrap:anywhere]">{title}</div>
           <button ref={closeButton} onClick={onClose} aria-label={t('common.close')}
-            className={`h-11 w-11 shrink-0 rounded-full grid place-items-center focus-visible:outline-2 focus-visible:outline-offset-2 ${dark ? 'bg-white/10 focus-visible:outline-sun' : 'bg-cloud focus-visible:outline-sky-deep'}`}><I.X className="h-4 w-4" /></button>
+            className={`h-12 w-12 shrink-0 rounded-full grid place-items-center focus-visible:outline-2 focus-visible:outline-offset-2 ${dark ? 'bg-white/10 focus-visible:outline-sun' : 'bg-cloud focus-visible:outline-sky-deep'}`}><I.X className="h-4 w-4" /></button>
         </div>
         <div className="sheet-scroll-area flex-1 min-h-0 overflow-y-auto scroll-quiet px-6 pb-6">{children}</div>
         {footer && <div className={`shrink-0 px-6 pt-3 pb-8 ${dark ? '' : 'border-t border-line'}`}>{footer}</div>}

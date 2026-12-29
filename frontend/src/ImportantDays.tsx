@@ -2,6 +2,7 @@ import { useContext, useState } from 'react'
 import { useI18n, isZh } from './i18n'
 import type { Person } from './model'
 import { I, NightCtx, Switch, useStatusTone } from './ui'
+import { useDateDraft } from './sessionDrafts'
 import { ContextSheet } from './mobile/ContextSheet'
 import { KeepsakeSheet } from './KeepsakeSheet'
 import { useBrowserBackStep } from './mobile/back'
@@ -52,6 +53,7 @@ export function ImportantDays({ owner, sessionId, people, state, status, onBack,
   function update(value: CustomDay, remove: boolean) {
     if (!ready || !settings || !candidates.some(p => personKey(p, owner) === value.person)) return false
     const current = settings.custom.find(item => item.id === value.id)
+    if (editing === 'new' && current) return false
     if (editing !== 'new' && (!current || current.person !== editing?.person || current.label !== editing.label || current.monthDay !== editing.monthDay)) return false
     const others = settings.custom.filter(item => item.id !== value.id)
     if (!save({ ...settings, custom: remove ? others : [...others, value] })) return false
@@ -120,7 +122,7 @@ export function ImportantDays({ owner, sessionId, people, state, status, onBack,
     </div>
     {canSync && sync && owner.accountId && sessionId && <KeepsakeSheet key={sessionId} accountId={owner.accountId}
       sessionId={sessionId} active={new Set(candidates.map(p => p.serverId!))} onClose={() => setSync(false)} />}
-    {editing && <DayEditor owner={owner} people={candidates} initial={editing} onClose={() => setEditing(undefined)} update={update} />}
+    {editing && <DayEditor key={JSON.stringify([owner.accountId, owner.previewSession, sessionId, editing === 'new' ? editing : editing.id])} owner={owner} people={candidates} initial={editing} onClose={() => setEditing(undefined)} update={update} />}
   </section>
 }
 
@@ -130,27 +132,51 @@ function DayEditor({ owner, people, initial, update, onClose }: {
 }) {
   const { lang, t } = useI18n()
   const zh = isZh(lang)
-  const today = new Date()
-  const [item, setItem] = useState<CustomDay>(() => initial === 'new' ? {
-    id: crypto.randomUUID(), person: people.length === 1 ? personKey(people[0], owner)! : '',
-    label: '', monthDay: padDate(today.getMonth() + 1) + '-' + padDate(today.getDate())
-  } : initial)
+  const paused = useDateDraft(initial === 'new' ? initial : initial.id)
+  const [base] = useState<CustomDay>(() => {
+    if (paused.value) return paused.value.base
+    if (initial !== 'new') return initial
+    const today = new Date()
+    return { id: crypto.randomUUID(), person: people.length === 1 ? personKey(people[0], owner)! : '',
+      label: '', monthDay: padDate(today.getMonth() + 1) + '-' + padDate(today.getDate()) }
+  })
+  const [item, setItem] = useState<CustomDay>(paused.value?.item ?? base)
   const [month, date] = item.monthDay.split('-')
   const [confirm, setConfirm] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const [error, setError] = useState(false)
+  const changed = (value: CustomDay) => base.person !== value.person || base.label !== value.label || base.monthDay !== value.monthDay
+  const conflict = initial !== 'new' && changed(initial)
+  const close = () => {
+    if (confirm) setConfirm(false)
+    else if (leaving) setLeaving(false)
+    else if (changed(item)) setLeaving(true)
+    else { paused.complete(); onClose() }
+  }
   const title = initial === 'new' ? (zh ? '添加日子' : 'Add a date') : (zh ? '编辑日子' : 'Edit date')
   const valid = validMonthDay(item.monthDay)
-  const ok = valid && item.label.trim() && people.some(p => personKey(p, owner) === item.person)
-  const save = (remove = false) => { if (!update(remove && initial !== 'new' ? initial : { ...item, label: item.label.trim() }, remove)) setError(true) }
+  const ok = !conflict && valid && item.label.trim() && people.some(p => personKey(p, owner) === item.person)
+  const save = (remove = false) => {
+    if (conflict || !update(remove && initial !== 'new' ? initial : { ...item, label: item.label.trim() }, remove)) setError(true)
+    else paused.complete()
+  }
   useBrowserBackStep(true)
-  return <ContextSheet label={title} className="day-editor" onClose={onClose}>
-    <header className="dates-header"><h2>{title}</h2><button type="button" data-context-close onClick={onClose} aria-label={t('common.close')}><I.X /></button></header>
+  return <ContextSheet label={title} className="day-editor" onClose={close}>
+    <header className="dates-header"><h2>{title}</h2><button type="button" data-context-close onClick={close}
+      aria-label={t(confirm || leaving ? 'common.back' : 'common.close')}>{confirm || leaving ? <I.Back /> : <I.X />}</button></header>
     <div className="day-fields">
-      {confirm && initial !== 'new' ? <>
+      {leaving ? <>
+        <p role="status">{zh ? '改动还没保存。暂存后再打开这里可以继续，退出账号或重启应用后清除。' : 'Unsaved changes. Keep them here until you sign out or restart the app.'}</p>
+        <button type="button" autoFocus className="btn-dark rounded-full" onClick={() => setLeaving(false)}>{zh ? '继续编辑' : 'Keep editing'}</button>
+        <button type="button" onClick={() => { paused.change({ base, item }); onClose() }}>{zh ? '仅本次暂存' : 'Keep for this session'}</button>
+        <button type="button" className="text-coral" onClick={() => { paused.complete(); onClose() }}>{zh ? '放弃改动' : 'Discard changes'}</button>
+      </> : confirm && initial !== 'new' ? <>
         <p>{zh ? '从这台设备移除「' + initial.label + '」？' : 'Remove “' + initial.label + '” from this device?'}</p>
         <button type="button" onClick={() => save(true)} className="text-coral">{zh ? '确认移除' : 'Remove date'}</button>
         <button type="button" onClick={() => setConfirm(false)}>{zh ? '取消' : 'Cancel'}</button>
       </> : <>
+        {conflict ? <p role="alert">{zh ? '原来的日子已更新。请先核对，放弃本次改动后重新打开可查看新内容。' : 'This date has changed. Discard these edits and reopen to see the updated date.'}</p>
+          : paused.value && <p role="status">{zh ? '已恢复本次暂存的内容，尚未保存。' : 'Session draft restored. Not saved yet.'}</p>}
         <label>{zh ? '和谁' : 'Person'}<select value={item.person} onChange={e => setItem({ ...item, person: e.target.value })}>
           <option value="" disabled>{zh ? '选择一个人' : 'Choose someone'}</option>
           {people.map(person => <option key={person.id} value={personKey(person, owner)}>{person.name} · {person.relation}</option>)}
@@ -168,7 +194,7 @@ function DayEditor({ owner, people, initial, update, onClose }: {
         {!valid && <p role="alert">{zh ? '这个月没有这一天，请重新选择。' : 'Select a valid day for this month.'}</p>}
         <p>{zh ? '每年显示，只保存在这台设备。删除人物时一并移除。' : 'Repeats annually on this device. Removed when you delete this person.'}</p>
         <button type="button" className="btn-dark rounded-full disabled:opacity-50" disabled={!ok} onClick={() => save()}>{zh ? '保存到本机' : 'Save on this device'}</button>
-        {initial !== 'new' && <button type="button" className="text-coral" onClick={() => setConfirm(true)}>{zh ? '移除这个日子' : 'Remove this date'}</button>}
+        {initial !== 'new' && !conflict && <button type="button" className="text-coral" onClick={() => setConfirm(true)}>{zh ? '移除这个日子' : 'Remove this date'}</button>}
       </>}
       {error && <p role="alert">{zh ? '改动未保存。请检查存储设置或重新打开。' : 'Changes were not saved. Check storage or reopen the date.'}</p>}
     </div>

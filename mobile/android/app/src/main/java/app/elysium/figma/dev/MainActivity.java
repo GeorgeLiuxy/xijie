@@ -3,6 +3,9 @@ package app.elysium.figma.dev;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -93,6 +96,61 @@ public class MainActivity extends BridgeActivity {
             screen.getView().animate().alpha(0f).setDuration(160)
                 .withEndAction(screen::remove).start();
         }
+    }
+
+    // Wake a foreground GET even when Chromium misses the route change.
+    // Never expose network identifiers, transport type or IP details to JS.
+    private ConnectivityManager.NetworkCallback routeObserver;
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        if (bridge == null || bridge.getWebView() == null || routeObserver != null) return;
+        ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+        if (manager == null) return;
+        WebView web = bridge.getWebView();
+        routeObserver = new ConnectivityManager.NetworkCallback() {
+            private Network route;
+            private Boolean validated;
+            private void wake() {
+                web.post(() -> {
+                    if (routeObserver == this && web.isAttachedToWindow())
+                        web.evaluateJavascript("window.dispatchEvent(new Event('xijie:network-change'))", null);
+                });
+            }
+            @Override public void onAvailable(Network network) {
+                route = network;
+                validated = null;
+                wake();
+            }
+            @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+                boolean next = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+                if (network.equals(route) && (validated == null || validated != next)) {
+                    validated = next;
+                    wake();
+                }
+            }
+            @Override public void onLost(Network network) {
+                if (!network.equals(route)) return;
+                route = null;
+                validated = null;
+                wake();
+            }
+        };
+        try { manager.registerDefaultNetworkCallback(routeObserver); }
+        catch (RuntimeException unavailable) { routeObserver = null; }
+    }
+
+    @Override
+    public void onStop() {
+        ConnectivityManager.NetworkCallback observer = routeObserver;
+        routeObserver = null;
+        if (observer != null) {
+            ConnectivityManager manager = getSystemService(ConnectivityManager.class);
+            try { if (manager != null) manager.unregisterNetworkCallback(observer); }
+            catch (RuntimeException ignored) { /* The observer no longer targets this surface. */ }
+        }
+        super.onStop();
     }
 
     @Override

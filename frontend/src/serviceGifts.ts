@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { offlineHint, readNotBefore, serviceReached } from './mobile/connectivity'
 import { WORLD_IDS, type WorldId } from './i18n'
 import { nid, type Person } from './model'
 import type { GiftDefinition, GiftReceipt, GiftSendInput, GiftState, ReceivedGift } from './gifts/types'
@@ -184,6 +185,7 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
   const [view, setView] = useState<{ key: string; snapshot: Snapshot }>({ key: '', snapshot: emptySnapshot() })
   const owner = useMemo(() => {
     if (!context) return undefined
+    let notBefore = 0
     const scope = { context, alive: true, requests: new Set<AbortController>(), pending: new Map<string, GiftIntent>(), sending: new Set<string>(), reading: 0, permissionRevision: 0,
       catalog: [] as CatalogItem[], wallet: null as Wallet | null, deliveries: [] as GiftDeliveryDTO[], received: [] as ReceivedGiftDTO[], mutations: new Map<string, GiftMutationIntent>(), mutating: new Set<string>(), worlds: new Map<string, WorldId>(), ids: new Map<string, number>(), snapshot: emptySnapshot() }
     const live = () => scope.alive && latest.current?.accountId === context.accountId && latest.current?.sessionId === context.sessionId
@@ -198,6 +200,7 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         const response = await fetch(path, { ...init, headers, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }); check()
         const value = await response.json().catch(() => null); check()
         if (!response.ok) {
+          if (!init?.method || init.method === 'GET') notBefore = Math.max(notBefore,readNotBefore(response))
           if ([401, 403, 404].includes(response.status)) recentActivity = undefined
           if (response.status === 401) latest.current?.onUnauthorized()
           throw new GiftServiceError(response.status, value?.error?.code ?? 'GIFT_REQUEST_FAILED')
@@ -206,13 +209,16 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         return value
       } finally { clearTimeout(timer); scope.requests.delete(controller) }
     }
+    // This view has no personal stock, price, account or recipient fields.
+    // Reject a misrouted full catalogue even if a particular item is free.
+    const previewFields = new Set(['id','version','name','en','category','icon','cost','effect','outcome','outcomeEn','audience','stackable','available','render'])
     async function previewFree() {
       const result = await request<GiftDefinition[]>('/v1/gift-catalog?view=free')
       if (result.meta?.view !== 'free' || result.meta.nextCursor !== null || !Array.isArray(result.data)
         || result.data.length > 100 || new Set(result.data.map(item => item?.id)).size !== result.data.length
         || result.data.some(item => !validGiftDefinition(item) || !item.available || item.cost !== 0
           || !item.audience.includes('person') || !['keepsake','prop'].includes(item.effect)
-          || 'availableSources' in item || 'acceptsVoucher' in item)) throw invalid()
+          || Object.keys(item).some(field => !previewFields.has(field)))) throw invalid()
       return result.data
     }
     async function list<T>(route: string) {
@@ -366,7 +372,9 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
       scope.wallet = null; scope.catalog = []; scope.deliveries = []; scope.received = []
     }
     function poll(revisit = false) {
-      if (!live() || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+      if (!live() || document.visibilityState === 'hidden' || offlineHint() || Date.now() < notBefore) return
+      const denied = (code?: string) => code === 'GIFT_STORAGE_PERMISSION_REQUIRED' || code === 'GIFT_PERMISSION_REQUIRED'
+      if (denied(scope.snapshot.error) || !records.current && denied(scope.snapshot.notificationsError)) return
       // A slow read can cover several timer, focus or tab events. A picker
       // opened for another person needs its own catalogue immediately.
       if (inFlight?.revision === scope.reading && (!records.current || inFlight.withRecords)
@@ -548,10 +556,12 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
     }
     const permissionChanged = () => { owner.scope.reading++; owner.scope.permissionRevision++; owner.clearPrivateData(); owner.scope.snapshot = emptySnapshot(); setView({ key, snapshot: owner.scope.snapshot }); owner.poll() }
     const offline = () => { owner.scope.reading++ }
+    window.addEventListener(serviceReached, owner.poll)
     window.addEventListener('focus', refresh); window.addEventListener('online', owner.poll); window.addEventListener('offline', offline)
     window.addEventListener('xijie:consents-changed', permissionChanged); document.addEventListener('visibilitychange', visibilityChanged)
     return () => {
       owner.scope.alive = false; owner.scope.reading++; owner.scope.requests.forEach(controller => controller.abort())
+      window.removeEventListener(serviceReached, owner.poll)
       window.clearInterval(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', owner.poll); window.removeEventListener('offline', offline)
       window.removeEventListener('xijie:consents-changed', permissionChanged); document.removeEventListener('visibilitychange', visibilityChanged)
     }

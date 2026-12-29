@@ -59,11 +59,11 @@
 }
 .world-place[data-panorama-frame] .visit-header button > svg { pointer-events:none }
 .world-place[data-panorama-frame] :where(.visit-header .visit-icon,.visit-center) {
-  width:46px; height:46px; min-height:0; border-radius:50%;
+  width:48px; height:48px; min-height:48px; border-radius:50%;
   transition:scale .12s var(--pano-ease),opacity .2s,translate .24s var(--pano-ease),background-color .15s;
 }
 .world-place[data-panorama=true] .visit-heading {
-  min-width:0; min-height:44px; flex:0 1 auto; margin-right:auto; text-shadow:0 1px 10px #0b264977;
+  min-width:0; min-height:48px; flex:0 1 auto; margin-right:auto; text-shadow:0 1px 10px #0b264977;
 }
 .world-place[data-panorama=true] .visit-heading h1 {
   font:500 19px/1.4 -apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
@@ -89,9 +89,9 @@
 .visit-kicker { display:flex; align-items:center; gap:5px; }
 .visit-kicker .visit-brand { letter-spacing:1.3px; gap:6px; white-space:nowrap }
 .visit-kicker .visit-brand::before { width:12px }
-.visit-shortcuts { display:flex; margin:-22px 0 -4px; pointer-events:auto }
+.visit-shortcuts { display:flex; margin:-18px 0 0; pointer-events:auto }
 .visit-shortcuts button {
-  width:40px; height:40px; display:grid; place-items:center; border-radius:50%;
+  width:48px; height:48px; display:grid; place-items:center; border-radius:50%;
   color:white; touch-action:manipulation; filter:drop-shadow(0 1px 4px #0e183a88);
 }
 .visit-shortcuts button:active { background:#ffffff40; }
@@ -100,7 +100,7 @@
   letter-spacing:.1em; margin:9px 0;
 }
 .visit-arrival h2 button {
-  display:block; width:100%; text-overflow:ellipsis; overflow:hidden; white-space:nowrap;
+  display:block; width:100%; min-height:48px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap;
   text-align:left; pointer-events:auto; font:inherit; letter-spacing:inherit; text-shadow:inherit;
 }
 .world-place[data-panorama=true] .visit-arrival-line {
@@ -108,7 +108,7 @@
   text-shadow:0 1px 7px #07142a99; white-space:normal; margin:0; text-wrap:pretty;
 }
 .world-place[data-panorama=true] .visit-pin {
-  position:absolute; left:0; top:0; height:44px; padding:0 13px 0 15px; gap:8px;
+  position:absolute; left:0; top:0; height:48px; padding:0 13px 0 15px; gap:8px;
   white-space:nowrap; font-size:13px; letter-spacing:.06em; background-color:#15263d61;
   box-shadow:0 6px 20px #11203329; backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
   will-change:transform; transition:opacity .35s; opacity:0; pointer-events:none;
@@ -130,15 +130,15 @@
   75% { transform:scale(1.6); opacity:0 }
 }
 .visit-near-actions,.visit-scene-links { display:flex; align-items:center; gap:14px; pointer-events:auto }
-.world-place[data-panorama=true] .visit-near-actions button { min-height:40px; font-size:13px; white-space:nowrap; text-shadow:0 1px 7px #07142abf }
-.world-place[data-panorama=true] .visit-near-actions button:last-child { min-width:38px }
+.world-place[data-panorama=true] .visit-near-actions button { min-height:48px; font-size:13px; white-space:nowrap; text-shadow:0 1px 7px #07142abf }
+.world-place[data-panorama=true] .visit-near-actions button:last-child { min-width:48px }
 .world-place:lang(en) .visit-arrival h2 { font-size:clamp(20px,6.5cqw,30px); letter-spacing:.015em }
 .world-place:lang(en) .visit-arrival-line { letter-spacing:.015em }
 .world-place:lang(en) .visit-heading h1 { letter-spacing:.02em }
 .world-place[data-panorama=true] .visit-near-actions button:first-child { min-width:0; flex:0 1 auto; justify-content:flex-start }
 .visit-near-actions button:first-child span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .visit-scene-links { flex-wrap:wrap; margin-top:14px; gap:6px 22px }
-.visit-scene-links button { min-height:44px; font-size:14px }
+.visit-scene-links button { min-height:48px; font-size:14px }
 .world-place[data-panorama=true] .visit-footer { pointer-events:auto; bottom:calc(var(--pano-safe) + 3px) }
 .world-place[data-panorama=true] .visit-company { padding-inline:12px 4px; gap:2px }
 .world-place[data-panorama=true] .visit-media-note { top:calc(var(--pano-head) + 52px); bottom:auto; text-align:center; text-shadow:0 1px 5px #091d39 }
@@ -149,36 +149,34 @@
 .world-place[data-panorama=true][data-quiet=true] :is(.visit-clock,.visit-arrival,.visit-center) { translate:0 19px }
 /* WebView 103 ignores container queries. Reserve the clock's space on phones. */
 @supports not (container-type:size) {
-  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 137px) }
-  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 145px); width:40px; height:40px }
+  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 167px) }
+  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 175px); width:48px; height:48px }
   .world-place[data-panorama=true] .visit-arrival-line { font-size:13px }
   .world-place[data-panorama=true] .visit-shade { background:linear-gradient(#0619377a,transparent 24%,transparent 48%,#04163480 70%,#0416387a) }
   .world-place[data-panorama=true] .visit-heading h1 { font-size:17px }
-  .world-place[data-panorama-frame] .visit-header .visit-icon { width:42px; height:42px }
+  .world-place[data-panorama-frame] .visit-header .visit-icon { width:48px; height:48px }
   .world-place .visit-arrival h2 { font-size:32px; margin:5px 0 }
   @media (max-height:680px) {
     .world-place .visit-arrival h2 { font-size:26px; margin:0 }
     .visit-arrival .visit-brand { display:none }
-    .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 122px) }
-    .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 125px) }
-    .world-place[data-panorama=true] .visit-clock { padding-block:7px 6px }
+    .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 154px) }
+    .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 155px) }
   }
 }
 @container (max-width:1100px) {
-  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 147px) }
-  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 149px) }
+  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 177px) }
+  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 179px) }
 }
 @container (max-width:650px) {
   .world-place[data-panorama=true] .visit-shade { background:linear-gradient(#0619377a,transparent 24%,transparent 48%,#04163480 70%,#0416387a) }
   .world-place[data-panorama=true] .visit-header { gap:10px }
-  .world-place[data-panorama-frame] .visit-header .visit-icon { width:42px; height:42px }
+  .world-place[data-panorama-frame] .visit-header .visit-icon { width:48px; height:48px }
   .world-place[data-panorama=true] .visit-heading { gap:3px }
   .world-place[data-panorama=true] .visit-heading h1 { font-size:17px }
-  .world-place[data-panorama=true] .visit-header .visit-sound + .visit-icon { margin-left:-3px }
-  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 137px); left:25px }
+  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 167px); left:25px }
   .visit-arrival h2 { font-size:33px; margin:5px 0 }
   .world-place[data-panorama=true] .visit-arrival-line { font-size:13px }
-  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 145px); width:40px; height:40px }
+  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 175px); width:48px; height:48px }
   .world-place[data-panorama=true] .visit-pin { padding:0 11px 0 14px }
 }
 @container (max-height:680px) {
@@ -186,8 +184,8 @@
   .visit-arrival h2 { font-size:27px; margin:0 }
   .visit-arrival .visit-brand { display:none }
   .visit-shortcuts { margin:-12px 0 0; }
-  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 120px) }
-  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 121px) }
+  .world-place[data-panorama=true] .visit-arrival { bottom:calc(var(--pano-safe) + 154px) }
+  .world-place[data-panorama=true] .visit-center { bottom:calc(var(--pano-safe) + 154px) }
   .world-place[data-panorama=true] .visit-heading h1 { letter-spacing:.05em }
 }
 @container (max-width:355px) {
@@ -208,7 +206,7 @@
   .visit-guide { display:none }
   .world-place[data-panorama=true] .visit-arrival { bottom:max(22px,var(--pano-safe)); max-width:calc(100% - max(42%,260px) - 66px) }
   .world-place[data-panorama=true] .visit-arrival-line { font-size:11px }
-  .world-place[data-panorama=true] .visit-center { right:16px; bottom:calc(var(--pano-safe) + 120px) }
+  .world-place[data-panorama=true] .visit-center { right:16px; bottom:calc(var(--pano-safe) + 154px) }
   .world-place:lang(en) .visit-arrival h2 { font-size:clamp(18px,3.5cqw,26px) }
   .visit-near-actions { gap:5px }
 }
@@ -218,7 +216,7 @@
   .app-shell[data-world-view] .app-device-frame { max-width:none; height:100%; max-height:none; border-radius:0 }
 }
 @container (orientation:landscape) and (max-height:540px) and (max-width:520px) {
-  .world-place[data-panorama=true] .visit-arrival { left:14px; max-width:calc(100% - 84px); bottom:calc(var(--pano-safe) + 111px) }
+  .world-place[data-panorama=true] .visit-arrival { left:14px; max-width:calc(100% - 84px); bottom:calc(var(--pano-safe) + 154px) }
   .world-place[data-panorama=true] .visit-arrival h2 { font-size:20px }
   .world-place[data-panorama=true] .visit-clock { left:50%; right:auto; transform:translateX(-50%); width:calc(100% - 28px) }
 }

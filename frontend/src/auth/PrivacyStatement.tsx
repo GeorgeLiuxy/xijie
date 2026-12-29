@@ -49,6 +49,13 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
   const [readFailed, setReadFailed] = useState(false), [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
   const [settingsNeeded, setSettingsNeeded] = useState(false)
+  const [acceptedNotice, setAcceptedNotice] = useState<string>()
+  // A previously accepted notice can change. Tie the new acknowledgement
+  // to the displayed notice and the account version, never to a generic flag.
+  const reviewNotice = snapshot && !pending && !readFailed && scope !== 'all' && snapshot.noticeAcknowledged === false &&
+    (scope === 'storyAccess' || scope === 'postAccess' || (snapshot.versions?.privacy_notice ?? 0) > 0)
+    ? JSON.stringify([sessionId, locale, scope, snapshot.signature, snapshot.versions?.privacy_notice]) : undefined
+  const requiresNotice = !!reviewNotice && acceptedNotice !== reviewNotice
   const callbacks = useRef({ onUnauthorized, onChanged, onAgreed }); callbacks.current = { onUnauthorized, onChanged, onAgreed }
   const lifetime = useRef<Lifetime | undefined>(undefined)
   const current = (life: Lifetime) => lifetime.current === life && !life.controller.signal.aborted
@@ -91,7 +98,7 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
     const client = consentBundle({ sessionId, onUnauthorized: () => callbacks.current.onUnauthorized(), onChanged: () => callbacks.current.onChanged?.() }, controller.signal, locale, scope)
     const life: Lifetime = { controller, client, read: 0, writing: false, refreshQueued: false }
     lifetime.current = life
-    setSnapshot(undefined); setLoading(true); setBusy(false); setReadFailed(false); setSettingsNeeded(false)
+    setAcceptedNotice(undefined); setSnapshot(undefined); setLoading(true); setBusy(false); setReadFailed(false); setSettingsNeeded(false)
     setPending(client.hasPending); setMessage('')
     void read(life)
     const refresh = () => { if (document.visibilityState !== 'hidden') void read(life, true) }
@@ -109,7 +116,7 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
 
   async function agree(storageOnly = false) {
     const life = lifetime.current
-    if (scope === 'all' || !life || !current(life) || life.writing || loading) return
+    if (requiresNotice || scope === 'all' || !life || !current(life) || life.writing || loading) return
     if (readFailed && (!life.client.hasPending || !snapshot)) { await read(life); return }
     if (!life.client.hasPending && (!snapshot || snapshot.complete && !callbacks.current.onAgreed)) return
     life.writing = true; life.read++; setBusy(true); setMessage('')
@@ -230,19 +237,24 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
       <h4>{zh ? '八、你可以调整、取回和删除' : '8. Changing your choices, keeping a copy and deleting'}</h4>
       <p>{zh ? '你可在「管理授权」里调整或撤回某项同意，停止相应的新处理。撤回某些保存同意后，对应内容也会暂停显示；这不等于删除，仍可导出资料或注销账号。已经下载到设备或显示给他人的副本无法远程收回。重新同意不会自动重做之前已停止的操作。' : 'You can change or withdraw a choice in Manage permissions to stop new processing for that use. Withdrawing some storage choices also pauses the display of that content. This is not deletion: you can still export your information or delete the account. Copies already downloaded to a device or shown to others cannot be recalled remotely. Agreeing again does not automatically restart operations that were stopped earlier.'}</p>
       </>}
-      {snapshot && scope !== 'all' && !snapshot.noticeAcknowledged && <p>
+      {snapshot && scope !== 'all' && !snapshot.noticeAcknowledged && !reviewNotice && <p>
         {zh ? '同意时也会确认下方的《隐私说明》。' : 'By agreeing, you also acknowledge the Privacy notice below.'}
       </p>}
       {snapshot ? <details className="me-privacy-detailed-terms">
-        <summary className="min-h-11 py-3 cursor-pointer text-sky-deep underline underline-offset-4">{zh ? '查看详细条款' : 'Read the detailed terms'}</summary>
+        <summary className="min-h-12 py-3 cursor-pointer text-sky-deep underline underline-offset-4">{zh ? '查看详细条款' : 'Read the detailed terms'}</summary>
         {snapshot.documents.map((item, index) => <section className="me-privacy-document-part" key={item.purpose}>
           <h4>{index + 1}. {(welcome || scope === 'directChat') && item.purpose === 'ai_text_processing' ? (zh ? 'AI 文字使用（仅私聊）' : 'AI text use (private chat only)') : documentTitles[item.purpose]?.[zh ? 0 : 1] ?? (zh ? '服务使用说明' : 'Service use statement')}</h4>
           <p>{item.text}</p>
         </section>)}
       </details> : <p className="me-privacy-loading">{loading ? zh ? '正在打开当前说明…' : 'Opening the current terms…' : zh ? '详细条款暂时打不开，请重试。' : 'The detailed terms are unavailable. Please retry.'}</p>}
+      {reviewNotice && <label className="me-ai-check min-h-12">
+        <input type="checkbox" checked={!requiresNotice} disabled={busy || loading}
+          onChange={event => setAcceptedNotice(event.currentTarget.checked ? reviewNotice : undefined)} />
+        <span>{zh ? '我已阅读当前隐私说明' : 'I’ve read the current privacy notice'}</span>
+      </label>}
     </article>
     {scope === 'all' ? readFailed && <button type="button" className="min-h-11 text-sky-deep" onClick={() => { if (lifetime.current) void read(lifetime.current) }}>{zh ? '重新读取条款' : 'Reload terms'}</button> : <div className="me-privacy-action">
-      <button type="button" className={`me-primary ${complete && !onAgreed ? 'me-privacy-agreed' : 'btn-dark'}`} disabled={busy || loading || complete && !onAgreed || !snapshot && !readFailed && !pending} onClick={() => void agree()}>
+      <button type="button" className={`me-primary ${complete && !onAgreed ? 'me-privacy-agreed' : 'btn-dark'}`} disabled={busy || loading || requiresNotice || complete && !onAgreed || !snapshot && !readFailed && !pending} onClick={() => void agree()}>
         {busy ? zh ? '正在确认…' : 'Confirming…' : loading ? zh ? '正在打开…' : 'Loading…' : readFailed && !snapshot ? zh ? '重新检查' : 'Check again'
           : pending ? actionLabel ?? (zh ? '继续确认' : 'Continue confirmation') : readFailed ? zh ? '重试' : 'Reload'
           : actionLabel ? complete ? continuedLabel ?? (zh ? '继续' : 'Continue') : actionLabel
@@ -253,7 +265,7 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
       {scope === 'postPhotos' && onTextOnly && <button type="button" className="me-secondary btn-ghost" disabled={busy} onClick={onTextOnly}>
         {zh ? '移除配图，只发文字' : 'Remove photos and post text only'}
       </button>}
-      {offerChat && !pending && !readFailed && !complete && <button type="button" className="me-secondary btn-ghost" disabled={busy || loading} onClick={() => void agree(true)}>
+      {offerChat && !pending && !readFailed && !complete && <button type="button" className="me-secondary btn-ghost" disabled={busy || loading || requiresNotice} onClick={() => void agree(true)}>
         {zh ? '仅保存文字' : 'Save text only'}
       </button>}
       {message && <p className="me-privacy-feedback" role="status">{message}</p>}

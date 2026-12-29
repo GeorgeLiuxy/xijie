@@ -589,6 +589,8 @@ test('post photos never renew a changed privacy notice or override a pending wit
 
 const story = 'private_story_storage', text = 'ai_text_processing', production = 'production_model_execution'
 const featureCases = {
+  storyAccess: ['private_story_storage'],
+  postAccess: ['private_story_storage'],
   letter: ['private_letter_storage'], letterAccess: ['private_letter_storage'],
   letterReply: [story, 'private_letter_storage', 'person_letter_replies', production],
   gift: ['virtual_gift_storage'], giftPhoto: ['virtual_gift_storage', 'gift_delivery_photo_storage'],
@@ -602,6 +604,27 @@ const featureCases = {
   storyBranch: [story, text, 'person_story_branches', production],
   offlineLife: [story, text, 'person_world_actions', 'person_offline_life', production],
 }
+
+test('chat can keep a valid legacy grant while private posts require an explicit current text decision', async () => {
+  const h = await harness(undefined,true)
+  h.seed('privacy_notice');h.seed('private_story_storage')
+  h.metaTransform = meta => {
+    if (meta.storyStorage.authorizationVersion === 1) delete meta.storyStorage.privateFeedAllowed
+    return meta
+  }
+  const chat = h.client(undefined,undefined,'storyAccess').api
+  const posts = h.client(undefined,undefined,'postAccess').api
+  assert.equal(await chat.alreadyAllowed(),true)
+  assert.equal((await chat.load()).complete,true)
+  assert.equal(await posts.alreadyAllowed(),false)
+  const review = await posts.load()
+  assert.equal(review.previousTextGrant,true)
+  assert.equal(review.complete,false)
+  assert.equal(h.writes.length,0)
+  assert.equal((await posts.grant(review)).complete,true)
+  assert.equal(await posts.alreadyAllowed(),true)
+  assert.deepEqual(h.writes.map(x=>x.body.purpose),['private_story_storage'])
+})
 
 test('every task requests only its own policies and gets explicit per-purpose receipts once', async t => {
   const expected = Object.keys(featureCases).sort()

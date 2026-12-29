@@ -157,12 +157,12 @@ export function WorldClock({ clock, zh }: { clock: ReturnType<typeof useWorldClo
       }
     }}>
     <div className="visit-clock-head">
-      <button className="visit-clock-play" aria-label={playLabel} title={playLabel} onClick={toggle}>
+      <button type="button" className="visit-clock-play" aria-pressed={playing} aria-label={playLabel} title={playLabel} onClick={toggle}>
         <svg {...svg}>{playing ? <path d="M8 5v14M16 5v14" strokeWidth="4"/> :
           <path d="M6 4q0-2 2-1l13 8q1.5 1 0 2L8 21q-2 1-2-1z" fill="currentColor" stroke="none"/>}</svg>
       </button>
       <div className="visit-clock-info"><time>{text}</time><span>{period}</span></div>
-      <button ref={seasonButton} className="visit-season-switch" aria-label={seasonLabel} title={seasonLabel}
+      <button type="button" ref={seasonButton} className="visit-season-switch" aria-expanded={picking} aria-label={seasonLabel} title={seasonLabel}
         onClick={() => setPicking(value => !value)}>
         <svg {...svg}><path d={picking ? 'M10 6l-6 6 6 6M4 12h16'
           : season === 'original' ? 'M5 18C1 5 16 8 20 3c1 12-3 17-13 15M3 22l11-11' : selected[3]} /></svg>

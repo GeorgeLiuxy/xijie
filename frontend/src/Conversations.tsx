@@ -8,6 +8,7 @@ import { useUnreadLetterReply, type ConversationSummary } from './serviceConvers
 import { readConversationWorlds, type WorldCard } from './servicePeople'
 import { useHomeGiftActivity } from './gifts/GiftActivity'
 import { Lens } from './fx'
+import { useFeatureRequest } from './auth/FeatureConsent'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import type { Chats, Person } from './model'
 import { I, NightCtx, haptic, useStatusTone } from './ui'
@@ -53,7 +54,7 @@ type HomeProps = {
   peopleLoad?: 'loading' | 'ready' | 'error'
   peopleIncomplete?: boolean
   onRetryPeople?: () => void
-  connection?: 'offline' | 'stale' | 'retrying' | 'connecting'
+  connection?: 'offline' | 'stale' | 'retrying' | 'connecting' | 'permission' | 'restricted' | 'reauth' | 'limited' | 'unavailable'
   onRetrySummaries?: () => void
   canSeek?: boolean
   giftOwner: string
@@ -159,7 +160,9 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
   const searchOpener = useRef<HTMLButtonElement>(null)
   const choiceFrame = useRef(0)
   const choosing = useRef(false)
-  const search = useConversationSearch(searchSession, query, zh ? 'zh-CN' : 'en')
+  const requestFeature = useFeatureRequest(searchSession?.sessionId)
+  const canReadHistory = !['offline', 'permission', 'restricted', 'reauth', 'limited', 'unavailable'].includes(connection ?? '')
+  const search = useConversationSearch(canReadHistory ? searchSession : undefined, query, zh ? 'zh-CN' : 'en')
   const [searchWorlds, setSearchWorlds] = useState<{ key: string; worlds: WorldCard[]; failed?: boolean }>({ key: '', worlds: [] })
   const [worldRetry, setWorldRetry] = useState(0)
   const worldKey = JSON.stringify([searchSession?.accountId, searchSession?.sessionId, query, search.hits.filter(hit => hit.conversationKind === 'gather').map(hit => hit.worldId)])
@@ -194,9 +197,11 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
     }
     return ids
   }, [people, giftOwner, serviceAccount, hidePreviews, searchOpen])
-  const unreadLetter = useUnreadLetterReply(serviceAccount && onReadLetterReply && peopleLoad === 'ready' && people.length ? searchSession?.sessionId : undefined, searchSession?.onUnauthorized, searchSession?.emptyChecks, searchSession?.updates)
+  const unreadLetter = useUnreadLetterReply(canReadHistory && serviceAccount && onReadLetterReply && peopleLoad === 'ready' && people.length ? searchSession?.sessionId : undefined, searchSession?.onUnauthorized, searchSession?.emptyChecks, searchSession?.updates)
   const letterWriter = unreadLetter ? people.find(person => person.serverId === unreadLetter.personId) : undefined
-  const searchReady = !!cached || !serviceAccount || !searching || search.status === 'ready' && worldsReady
+  const searchReady = !serviceAccount || !searching || canReadHistory && search.status === 'ready' && worldsReady
+  const needsStorage = connection === 'permission' || ['STORAGE_PERMISSION_REQUIRED', 'FORBIDDEN', 'STORY_PERMISSION_REQUIRED'].includes(search.error ?? '')
+  const reviewStorage = () => { void requestFeature('storyAccess', 'review') }
   const titleFor = (row: HomeRow) => row.group ? t('gather.title', { world: t('world.' + row.world) }) : row.name
   const previewFor = (row: HomeRow) => row.preview
     ? (row.self ? (zh ? '我：' : 'You: ') : '') + row.preview : t('world.' + row.world)
@@ -371,22 +376,33 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
         </div>
       </div>}
     </header>
-    {connection && connection !== 'connecting' && <div className="meet-connection mx-5 mb-2 flex items-center gap-2 rounded-2xl bg-paper/75 px-3 text-[13px] leading-5 text-ink-soft">
-      {connection === 'offline' && <WifiSlash size={18} className="shrink-0" aria-hidden />}
-      <p role="status" className="flex-1 py-2">{cached && connection === 'offline'
-        ? (zh ? '网络不可用，显示本机内容。联网后自动更新。' : 'Offline. Showing saved content until you reconnect.')
-        : cached && connection === 'stale'
-        ? (zh ? '暂时连不上，正在显示本机内容。' : 'Unable to connect. Showing saved content.')
-        : local && connection === 'stale'
-        ? (zh ? '暂时连不上，稍后会自动重试。' : 'Unable to connect. We’ll try again shortly.')
-        : connection === 'offline'
-        ? (zh ? '网络已断开，联网后会自动更新。' : 'Offline. Updates will resume when connected.')
-        : connection === 'retrying' ? (zh ? '正在更新对话…' : 'Refreshing conversations…')
-        : (zh ? '对话暂时未能更新。' : 'Could not refresh conversations.')}</p>
-      {connection === 'stale' && <button type="button" className="min-h-11 min-w-11 font-medium text-sky-deep" onClick={onRetrySummaries}>
-        {zh ? '重试' : 'Try again'}
-      </button>}
-    </div>}
+    {(connection || needsStorage) && !(searching && canReadHistory && !needsStorage) && !(local && connection === 'connecting' && !cached?.rows.length) &&
+      <div className="meet-connection mx-5 mb-2 flex flex-wrap items-center gap-x-3 rounded-2xl bg-paper/75 px-3 text-[13px] leading-5 text-ink-soft">
+        {connection === 'offline' && <WifiSlash size={18} className="shrink-0" aria-hidden />}
+        <p role="status" className="min-w-[10rem] flex-1 py-2">
+          {needsStorage
+            ? searching ? (zh ? '正在匹配人物。查看历史消息前，请确认文字保存范围。' : 'Searching names. Review text storage to search messages.')
+              : (zh ? '确认文字保存范围后，才能读取对话。' : 'Review private text storage to read conversations.')
+            : connection === 'restricted' ? (zh ? '此账号目前无法读取对话。' : 'This account can’t access conversations right now.')
+            : connection === 'reauth' ? (zh ? '需要重新核实登录状态。' : 'We need to check your sign-in again.')
+            : connection === 'limited' ? (zh ? '服务繁忙，稍后会自动更新。' : 'The service is busy. Chats will refresh automatically.')
+            : connection === 'unavailable' ? (zh ? '对话服务暂不可用。' : 'Conversation history is unavailable.')
+            : connection === 'offline' ? searching
+              ? (zh ? '离线时仅匹配本机可用的内容。' : 'Offline. Searching only what’s available here.')
+              : cached?.rows.length ? (zh ? '离线浏览本机内容，联网后自动更新。' : 'Offline. Saved content will update when you reconnect.')
+              : (zh ? '离线中，联网后会自动同步。' : 'Offline. Chats will sync when you reconnect.')
+            : connection === 'retrying' || connection === 'connecting' ? (zh ? '正在同步对话…' : 'Syncing conversations…')
+            : cached?.rows.length ? (zh ? '正在重新连接，暂时显示本机内容。' : 'Reconnecting. Showing saved content.')
+            : (zh ? '暂时连不上，正在自动重试。' : 'Can’t connect yet. Retrying automatically.')}
+        </p>
+        {needsStorage && <button type="button" className="min-h-12 font-medium text-sky-deep" onClick={reviewStorage}>
+          {zh ? '查看说明' : 'Review storage'}
+        </button>}
+        {!needsStorage && !searching && (connection === 'stale' || connection === 'reauth') && onRetrySummaries &&
+          <button type="button" className="min-h-12 font-medium text-sky-deep" onClick={onRetrySummaries}>
+            {connection === 'reauth' ? (zh ? '核实账号' : 'Check sign-in') : (zh ? '立即同步' : 'Sync now')}
+          </button>}
+      </div>}
     <div ref={homeList} className="meet-list meet-home-list scroll-quiet">
       {local && !cached?.rows.length && connection === 'connecting' && !searching && <div className="meet-empty">
         {local.slow && <button type="button" className="min-h-11 px-3 text-sm text-sky-deep" onClick={onRetrySummaries}>
@@ -448,13 +464,14 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
         <span className="meet-circle"><I.Keep aria-hidden /></span>
         <span className="meet-copy"><b>{zh ? `用「${query.trim()}」搜珍藏` : `Search memories for “${query.trim()}”`}</b></span><I.Chevron className="meet-chevron" />
       </button>}
-      {serviceAccount && connection !== 'offline' && searching && !searchReady && peopleLoad === 'ready' && <div className="meet-empty">
+      {serviceAccount && canReadHistory && !needsStorage && searching && !searchReady && peopleLoad === 'ready' && <div className="meet-empty">
         <p role="status">{search.status === 'error' || worldError
           ? search.error === 'INVALID_QUERY' ? (zh ? '搜索词最多 160 个字，请检查后重试。' : 'Use a search phrase of up to 160 characters.')
             : search.error === 'HISTORY_TOO_LARGE' ? (zh ? '历史记录较多，暂时无法完成搜索。' : 'This history is too large to search right now.')
-              : (zh ? '暂时无法搜索对话，请稍后重试。' : 'Conversations could not be searched. Try again shortly.')
+              : search.blocked ? (zh ? '正在匹配人物，暂时无法搜索历史消息。' : 'Searching names. Message history is unavailable.')
+              : (zh ? '已匹配人物，正在重试消息搜索。' : 'Names checked. Retrying message search.')
           : (zh ? '正在搜索对话…' : 'Searching conversations…')}</p>
-        {(search.status === 'error' || worldError) && <button className="meet-empty-link" onClick={() => { if (worldError) { setSearchWorlds({ key: '', worlds: [] }); setWorldRetry(value => value + 1) }; search.retry() }}>{zh ? '重试' : 'Try again'}</button>}
+        {((search.status === 'error' && !search.blocked) || worldError) && <button className="meet-empty-link" onClick={() => { if (worldError) { setSearchWorlds({ key: '', worlds: [] }); setWorldRetry(value => value + 1) }; search.retry() }}>{zh ? '重新搜索消息' : 'Search messages again'}</button>}
       </div>}
       {serviceAccount && connection !== 'offline' && peopleLoad === 'loading' && !people.length && <div className="meet-empty">
         <p role="status">{zh ? '正在加载联系人…' : 'Loading contacts…'}</p>
@@ -463,14 +480,14 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
         <p role="status">{peopleIncomplete && peopleLoad === 'ready'
           ? (zh ? '有些联系人暂时无法显示。' : 'Some contacts are temporarily unavailable.')
           : (zh ? '暂时无法加载联系人。' : 'Contacts could not be loaded.')}</p>
-        {onRetryPeople && <button className="meet-empty-link" onClick={onRetryPeople}>{zh ? '重试' : 'Try again'}</button>}
+        {onRetryPeople && <button className="meet-empty-link" onClick={onRetryPeople}>{zh ? '刷新人物' : 'Refresh contacts'}</button>}
       </div>}
       {searchReady && peopleLoad === 'ready' && !peopleIncomplete && searching && rowCount === 0 && <div className="meet-empty">
         <h2>{zh ? '没有找到匹配的会话' : 'No matching conversations'}</h2>
         <p>{zh ? '试试另一个名字或消息关键词。' : 'Try a different name or word from a message.'}</p>
         <button className="meet-empty-link" onClick={() => onQuery('')}>{clear}</button>
       </div>}
-      {!local && !cached && peopleLoad === 'ready' && !peopleIncomplete && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
+      {!local && !cached && !connection && peopleLoad === 'ready' && !peopleIncomplete && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
         <span className="sr-only">{zh ? '还没有联系人' : 'No contacts yet'}</span>
         {firstWorld && onVisit && <button className="meet-horizon" onClick={() => onVisit(firstWorld)} aria-label={t(`world.${firstWorld}`)}>
           <img src={atlasPlanets[night ? 'night' : 'day'][firstWorld]} alt="" data-world={firstWorld} draggable={false} />
@@ -511,7 +528,7 @@ export function ProductUpdates({ onClose, onRecommendation }: { onClose: () => v
   return <ContextSheet label={title} onClose={onClose} className="meet-updates-sheet">
     <header className="flex min-h-12 shrink-0 items-center justify-between gap-3 px-5">
       <h2 className="font-serif text-[21px]">{title}</h2>
-      <button data-context-close onClick={onClose} aria-label={t('common.close')} className="flex h-11 w-11 items-center justify-center rounded-full text-ink-soft"><I.X className="h-5 w-5" /></button>
+      <button data-context-close onClick={onClose} aria-label={t('common.close')} className="flex h-12 w-12 items-center justify-center rounded-full text-ink-soft"><I.X className="h-5 w-5" /></button>
     </header>
     <div className="px-5 pb-4">
       {(['atlas', 'invite'] as const).map(kind => {

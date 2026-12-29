@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { readDelay, readNotBefore, transientRead } from './mobile/connectivity'
 import { isZh, useI18n } from './i18n'
 import { nid, type Memory } from './model'
 
@@ -49,12 +50,13 @@ export type MemoryService = {
   update: (personId: string, memory: Memory, draft: Memory) => Promise<Memory | undefined>
   remove: (personId: string, memory: Memory) => Promise<boolean>
   search: (query: string, locale: string, signal: AbortSignal) => Promise<MemorySearchHit[]>
-  refresh: (personIds: string[], signal?: AbortSignal, reuseRecent?: boolean) => Promise<void>
+  refresh: (personIds: string[], signal?: AbortSignal, reuseRecent?: boolean, background?: boolean) => Promise<void>
   report: (message: string) => void
   listAutomatic: (personId: string, cursor: string | null, signal: AbortSignal, stopped?: boolean) => Promise<AutomaticMemoryPage>
   controlAutomatic: (memory: AutomaticMemory, key: string, correction: AutomaticMemoryCorrection | undefined, signal: AbortSignal, erase?: boolean) => Promise<void>
 }
 type Context = { sessionId: string; accountId: string; onUnauthorized: () => void }
+type ReadStatus = 'ready' | 'error' | 'permission' | 'restricted' | 'reauth' | 'missing'
 type Scope = {
   key: string; context: Context; stopped: boolean; requests: Set<AbortController>
   cache: Map<string, Memory[]>; ids: Map<string, number>; reading: Map<string, number>; keys: Map<string, string>
@@ -62,12 +64,13 @@ type Scope = {
   candidateJobs: Map<string, string>
   refreshFailures: Map<string, string>
   syncedAt: Map<string, number>
-  status: Map<string, 'ready' | 'error'>
+  status: Map<string, ReadStatus>
+  retry: Map<string, { count: number; at: number; server: number }>
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const emptyRecords: Record<string, Memory[]> = {}
-const emptyStatus: Record<string, 'ready' | 'error'> = {}
-export class MemoryError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
+const emptyStatus: Record<string, ReadStatus> = {}
+export class MemoryError extends Error { constructor(readonly status: number, readonly code: string, readonly retryAt = 0) { super(code) } }
 type PageMeta = { nextCursor?: string | null }
 type Envelope<T, Meta = PageMeta> = { data: T; meta?: Meta }
 const same = (a: Memory[], b: Memory[]) => a.length === b.length && a.every((item, index) =>
@@ -84,13 +87,23 @@ export function useServiceMemories(context?: Context) {
   const noticeOperation = useRef<string | undefined>(undefined)
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 3000); return () => clearTimeout(timer) }, [notice])
   const scope = useMemo<Scope | undefined>(() => context ? {
-    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(), status: new Map(), syncedAt: new Map(),
+    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(), retry: new Map(), status: new Map(), syncedAt: new Map(),
   } : undefined, [key]) // The callbacks are deliberately read through the current render.
   useEffect(() => {
     if (!scope) return
     scope.stopped = false
     const expire = () => scope.syncedAt.clear()
-    window.addEventListener?.('xijie:consents-changed', expire)
+    const invalidate = () => {
+      if (scope.stopped || rendered.current !== scope.key) return
+      expire()
+      for (const [owner, version] of scope.reading) scope.reading.set(owner, version + 1)
+      scope.cache.clear()
+      scope.status.clear()
+      scope.refreshFailures.clear()
+      for (const retry of scope.retry.values()) retry.at = retry.server
+      setState({ key: scope.key, records: emptyRecords, status: emptyStatus })
+    }
+    window.addEventListener?.('xijie:consents-changed', invalidate)
     window.addEventListener?.('xijie:reported-message-hidden', expire)
     window.addEventListener?.('offline', expire)
     globalThis.document?.addEventListener('visibilitychange', expire)
@@ -98,7 +111,7 @@ export function useServiceMemories(context?: Context) {
       scope.stopped = true
       for (const request of scope.requests) request.abort()
       scope.requests.clear()
-      window.removeEventListener?.('xijie:consents-changed', expire)
+      window.removeEventListener?.('xijie:consents-changed', invalidate)
       window.removeEventListener?.('xijie:reported-message-hidden', expire)
       window.removeEventListener?.('offline', expire)
       globalThis.document?.removeEventListener('visibilitychange', expire)
@@ -154,7 +167,7 @@ export function useServiceMemories(context?: Context) {
           const body = await response.json().catch(() => null)
           if (response.status === 401 && live()) callbacks.current?.onUnauthorized()
           if (response.status === 403 && live() && body?.error?.code === 'ACCOUNT_SUSPENDED') window.dispatchEvent(new CustomEvent('xijie:governance-change', {detail:scope!.context.sessionId}))
-          throw new MemoryError(response.status, body?.error?.code ?? 'REQUEST_FAILED')
+          throw new MemoryError(response.status, body?.error?.code ?? 'REQUEST_FAILED', readNotBefore(response))
         }
         const result = await response.json() as Envelope<T, Meta>
         if (!live()) throw new DOMException('Canceled', 'AbortError')
@@ -310,10 +323,14 @@ export function useServiceMemories(context?: Context) {
       const body = { clientMemoryId: id, ...values, ...source }
       return convert((await request<RemoteMemory>(pathFor(personId), { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': id }, body: JSON.stringify(body) })).data, personId)
     }
-    async function refresh(personIds: string[], signal?: AbortSignal, reuseRecent = false) {
+    async function refresh(personIds: string[], signal?: AbortSignal, reuseRecent = false, background = false) {
       // Reserve versions before queueing so newer single-person reads and edits win.
       if (!live() || signal?.aborted) return
       const queue = [...new Set(personIds)].filter(personId => {
+        const state = scope!.status.get(personId)
+        if (background && state && !['ready', 'error'].includes(state)) return false
+        const retry = scope!.retry.get(personId)
+        if (retry && (background ? retry.at : retry.server) > Date.now()) return false
         const at = scope!.syncedAt.get(personId)
         const age = at === undefined ? Infinity : Date.now() - at
         return !reuseRecent || age < 0 || age >= 5000 || scope!.status.get(personId) !== 'ready'
@@ -337,6 +354,7 @@ export function useServiceMemories(context?: Context) {
             if (cursor && seen.has(cursor)) throw new MemoryError(502, 'INVALID_RESPONSE'); if (cursor) seen.add(cursor)
           } while (cursor)
           if (!current()) return
+          scope!.retry.delete(personId)
           scope!.refreshFailures.delete(personId)
           scope!.syncedAt.set(personId, Date.now())
           const firstSuccess = scope!.status.get(personId) !== 'ready'
@@ -348,15 +366,23 @@ export function useServiceMemories(context?: Context) {
           }
         } catch (error) {
           if (!current()) return
-          const firstFailure = scope!.status.get(personId) !== 'error'
-          scope!.status.set(personId, 'error')
-          if (error instanceof MemoryError && [401, 403, 404].includes(error.status)) {
+          const status: ReadStatus = !(error instanceof MemoryError) || transientRead(error.status) ? 'error'
+            : error.status === 401 ? 'reauth' : error.status === 404 ? 'missing'
+            : error.status === 403 && ['STORAGE_PERMISSION_REQUIRED', 'FORBIDDEN'].includes(error.code) ? 'permission' : 'restricted'
+          const firstFailure = scope!.status.get(personId) !== status
+          scope!.status.set(personId, status)
+          if (error instanceof MemoryError && status !== 'error') {
             if (firstFailure || scope!.cache.get(personId)?.length) { scope!.cache.set(personId, []); publish() }
-            if (error.status !== 404) fail(error)
+            if (!background && error.status !== 404) fail(error)
             return
           }
-          // One notice per continuing background failure; keep retrying and retain cached memories.
+          const server = error instanceof MemoryError ? error.retryAt : 0
+          const count = scope!.retry.get(personId)?.count ?? 0
+          scope!.retry.set(personId, { count: count + 1, at: Math.max(server, Date.now() + readDelay(count)), server })
           if (firstFailure) publish()
+          // A background read may feed several pages. Only the visible
+          // memory surface explains its status. Never interrupt a chat or tour.
+          if (background) return
           const failure = error instanceof MemoryError ? JSON.stringify([error.status, error.code]) : 'REQUEST_FAILED'
           if (scope!.refreshFailures.get(personId) !== failure) {
             scope!.refreshFailures.set(personId, failure); fail(error)

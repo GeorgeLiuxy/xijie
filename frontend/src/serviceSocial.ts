@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { readNotBefore, transientRead } from './mobile/connectivity'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import { nid, type Person, type Post, type PostComment, type PostPhoto } from './model'
 import { MediaClient, MediaError, evictPrivatePhoto, mediaReviewMessage, preparePhotos, validatePostPhoto, type PostPhotoReview, type PostMediaJournal, type MediaUploadKeys } from './serviceMedia'
@@ -33,10 +34,18 @@ type Context = { accountId: string; sessionId: string; onUnauthorized: () => voi
 type GenerationStatus = { pending: number; failed: number; retryableJobIds: string[] }
 type GenerationJob = { id: string; kind: 'memory_echo' | 'feed_reaction'; state: 'queued' | 'running' | 'succeeded' | 'failed' | 'blocked' | 'canceled'; version: number; resultId?: string; failure?: { code: string; retryable: boolean }; updatedAt: string }
 type Envelope<T> = { data: T; meta?: { nextCursor?: string | null; generationStatus?: GenerationStatus } }
+export type FeedReadIssue = 'permission' | 'restricted' | 'reauth' | 'network' | 'limited' | 'unavailable'
+function feedIssue(error: unknown): FeedReadIssue {
+  if (!(error instanceof SocialError || error instanceof MediaError)) return 'network'
+  if (error.status === 401) return 'reauth'
+  if (error.status === 403) return error.code === 'STORAGE_PERMISSION_REQUIRED' ? 'permission' : 'restricted'
+  if (error.status === 429) return 'limited'
+  return transientRead(error.status) && error.code !== 'INVALID_RESPONSE' ? 'network' : 'unavailable'
+}
 export type FeedReadStatus = 'loading' | 'ready' | 'error'
 export type SocialService = {
   invalidateVisibility: () => void
-  refresh: (announceFailures?: boolean, reuseRecent?: boolean) => Promise<void>
+  refresh: (announceFailures?: boolean, reuseRecent?: boolean, background?: boolean) => Promise<void>
   retryFailed: () => Promise<void>
   post: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => Promise<boolean>
   remove: (postId: number, expectedVersion?: number) => Promise<boolean>
@@ -45,6 +54,7 @@ export type SocialService = {
   comment: (postId: number, text: string, replyToCommentId?: string) => Promise<boolean>
 }
 type Scope = {
+  issue?: FeedReadIssue; retryAt?: number
   readStatus: FeedReadStatus
   key: string; context: Context; stopped: boolean; requests: Set<AbortController>; ids: Map<string, number>
   cache: Map<string, CompletePost>; intents: Map<string, Promise<Intent>>; busy: Set<string>; revision: number; refreshId: number; lastReadFailure: string
@@ -120,7 +130,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
   const key = context ? JSON.stringify([context.accountId, context.sessionId, feed]) : ''
   const rendered = useRef(key); rendered.current = key
   const callbacks = useRef({ context, people }); callbacks.current = { context, people }
-  const [state, setState] = useState<{ key: string; posts: Post[]; readStatus: FeedReadStatus; echoOwners: string[] }>({ key: '', posts: [], readStatus: 'loading', echoOwners: [] })
+  const [state, setState] = useState<{ key: string; posts: Post[]; readStatus: FeedReadStatus; issue?: FeedReadIssue; echoOwners: string[] }>({ key: '', posts: [], readStatus: 'loading', echoOwners: [] })
   const noticeSequence = useRef(0)
   const [noticeState, setNotice] = useState<{ key: string; id: number; text: string; generation?: boolean } | null>(null)
   const [retryState, setRetryState] = useState<{ key: string; available: boolean; busy: boolean }>({ key: '', available: false, busy: false })
@@ -191,7 +201,8 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       posts.sort((a, b) => b.at - a.at || (b.serverId ?? '').localeCompare(a.serverId ?? ''))
       const echoOwners = [...owners].sort()
       const readStatus = scope!.readStatus
-      setState(previous => ({ key: scope!.key, posts, readStatus,
+      const issue = readStatus === 'error' ? scope!.issue : undefined
+      setState(previous => ({ key: scope!.key, posts, readStatus, issue,
         echoOwners: previous.key === scope!.key && previous.echoOwners.length === echoOwners.length &&
           echoOwners.every((id, index) => previous.echoOwners[index] === id) ? previous.echoOwners : echoOwners }))
     }
@@ -260,6 +271,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         const response = await fetch(path, { ...init, headers, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
         if (!live()) throw new DOMException('Canceled', 'AbortError')
         if (!response.ok) {
+          if (!init?.method || init.method === 'GET') scope!.retryAt = Math.max(scope!.retryAt ?? 0, readNotBefore(response))
           const body = await response.json().catch(() => null)
           if (response.status === 401 && live()) callbacks.current.context?.onUnauthorized()
           if (response.status === 403 && live() && ['PUBLISHING_RESTRICTED', 'ACCOUNT_SUSPENDED'].includes(body?.error?.code)) window.dispatchEvent(new CustomEvent('xijie:governance-change', {detail:scope!.context.sessionId}))
@@ -302,18 +314,19 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
     }
     // Only navigation opts in. Reuse the current scoped read (including its
     // comment pages), never photo bytes. Revisits don't extend its lifetime.
-    function refresh(announceFailures = false, reuseRecent = false) {
-      if (!live()) return Promise.resolve()
+    function refresh(announceFailures = false, reuseRecent = false, background = false) {
+      if (!live() || (scope!.retryAt ?? 0) > Date.now()) return Promise.resolve()
+      if (background && scope!.issue && !['network','limited'].includes(scope!.issue)) return Promise.resolve()
       const previous = scope!.recent, started = Date.now()
       if (reuseRecent && previous && previous.revision === scope!.revision && previous.zh === zh &&
         !scope!.busy.size && started >= previous.started && started - previous.started < REVISIT_MS) return previous.task
-      const task = readFeed(announceFailures)
+      const task = readFeed(announceFailures, background)
       scope!.recent = scope!.busy.size ? undefined : { revision: scope!.revision, started, zh, task }
       return task
     }
-    async function readFeed(announceFailures: boolean) {
+    async function readFeed(announceFailures: boolean, background: boolean) {
       const turn = ++scope!.refreshId, revision = scope!.revision
-      if (announceFailures && scope!.readStatus === 'error') {
+      if (announceFailures && !background && scope!.readStatus === 'error') {
         scope!.readStatus = 'loading'
         publish()
       }
@@ -329,9 +342,17 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         if (Date.now() >= budget.expiresAt) throw new SocialError(413, 'READ_LIMIT_EXCEEDED')
         const next = new Map(completeItems.map(item => [item.post.id, item]))
         for (const [id, previous] of scope!.cache) forgetRemoved(previous, next.get(id))
-        scope!.cache = next; scope!.lastReadFailure = ''; scope!.readStatus = 'ready'; publish(); showGeneration(generation, announceFailures)
+        scope!.cache = next; scope!.issue = undefined; scope!.lastReadFailure = ''; scope!.readStatus = 'ready'; publish(); showGeneration(generation, announceFailures)
       } catch (error) {
-        if (live() && turn === scope!.refreshId && revision === scope!.revision) { scope!.cache.clear(); scope!.readStatus = 'error'; publish(); clearGeneration(); fail(error) }
+        if (live() && turn === scope!.refreshId && revision === scope!.revision) {
+          scope!.cache.clear()
+          scope!.issue = feedIssue(error)
+          scope!.readStatus = 'error'
+          publish()
+          clearGeneration()
+          // The active timeline owns its inline notice. Never toast on other pages.
+          if (feed === 'own-text' || !background && error instanceof SocialError && error.code === 'READ_LIMIT_EXCEEDED') fail(error)
+        }
       }
     }
     async function intent(fingerprint: string, knownHash?: string, previousUpload?: PostPhotoUpload): Promise<Intent> {
@@ -388,7 +409,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       scope!.recent = undefined
       scope!.busy.add(lock)
       try { await execute(); return live() } catch (error) {
-        if (live() && (error instanceof SocialError || error instanceof MediaError) && [401, 403, 404].includes(error.status) && error.code !== 'PHOTO_STORAGE_PERMISSION_REQUIRED') { scope!.cache.clear(); scope!.revision++; scope!.readStatus = 'error'; publish(); clearGeneration() }
+        if (live() && (error instanceof SocialError || error instanceof MediaError) && [401, 403, 404].includes(error.status) && error.code !== 'PHOTO_STORAGE_PERMISSION_REQUIRED') { scope!.cache.clear(); scope!.revision++; scope!.issue = feedIssue(error); scope!.readStatus = 'error'; publish(); clearGeneration() }
         if (review && (review.signal.aborted || !review.current() || error instanceof MediaError && error.code === 'CONTENT_REJECTED')) return false
         if (review?.permissionRequired && error instanceof MediaError && error.status === 403 && error.code === 'PHOTO_STORAGE_PERMISSION_REQUIRED') {
           review.permissionRequired()
@@ -408,6 +429,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         scope!.revision++
         for (const previous of scope!.cache.values()) forgetRemoved(previous)
         scope!.cache.clear()
+        scope!.issue = undefined
         scope!.readStatus = 'loading'
         publish()
         void refresh()
@@ -553,6 +575,20 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
     }
     return { service, publish, clearGeneration }
   }, [scope, zh])
+  useEffect(() => {
+    if (!implementation || !scope) return
+    const changed = () => {
+      scope.revision++
+      scope.recent = undefined
+      scope.cache.clear()
+      scope.issue = undefined
+      scope.readStatus = 'loading'
+      implementation.clearGeneration()
+      implementation.publish()
+    }
+    window.addEventListener('xijie:consents-changed', changed)
+    return () => window.removeEventListener('xijie:consents-changed', changed)
+  }, [implementation, scope])
   const previousPeople = useRef(people)
   useEffect(() => {
     // Loading a new person's memories can reveal an echo, but must not dismiss an
@@ -576,5 +612,5 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
   const noticeAction = noticeState?.key === key && noticeState.generation && retryState.key === key && retryState.available
     ? { label: zh ? '重试' : 'Retry', onClick: () => { void implementation?.service.retryFailed() }, disabled: retryState.busy } : undefined
   const readStatus: FeedReadStatus = state.key === key ? state.readStatus : 'loading'
-  return { service: implementation?.service, posts: state.key === key ? state.posts : [], echoOwners: state.key === key ? state.echoOwners : undefined, readStatus, notice, noticeId: noticeState?.key === key ? noticeState.id : undefined, noticeAction }
+  return { service: implementation?.service, posts: state.key === key ? state.posts : [], echoOwners: state.key === key ? state.echoOwners : undefined, readStatus, readIssue: state.key === key ? state.issue : undefined, notice, noticeId: noticeState?.key === key ? noticeState.id : undefined, noticeAction }
 }

@@ -1,4 +1,5 @@
 import {useEffect,useMemo,useRef,useSyncExternalStore} from 'react'
+import {offlineHint,serviceReached} from './mobile/connectivity'
 export type ReminderSetting={personId:string;enabled:boolean;timeZone:string|null;version:number}
 export type ReminderNotice={id:string;personId:string;personName:string;kind:'birthday'|'meeting_anniversary';localDate:string;createdAt:string;readAt:string|null;version:number}
 type Context={accountId:string;sessionId:string;onUnauthorized:()=>void}
@@ -38,7 +39,7 @@ export function useServiceReminders(context:Context|undefined){
   client.activate()
   let lastRead = 0
   const refresh = () => {
-   if (document.visibilityState === 'hidden' || navigator.onLine === false) { lastRead = 0; return }
+   if (document.visibilityState === 'hidden' || offlineHint()) { lastRead = 0; return }
    if (Date.now() - lastRead < 800) return
    lastRead = Date.now()
    void client.refresh()
@@ -47,12 +48,14 @@ export function useServiceReminders(context:Context|undefined){
   const timer=window.setInterval(refresh,60_000)
   window.addEventListener('focus',refresh)
   window.addEventListener('online',refresh)
+  window.addEventListener(serviceReached,refresh)
   window.addEventListener('offline',refresh)
   document.addEventListener('visibilitychange',refresh)
   return()=>{
    window.clearInterval(timer)
    window.removeEventListener('focus',refresh)
    window.removeEventListener('online',refresh)
+   window.removeEventListener(serviceReached,refresh)
    window.removeEventListener('offline',refresh)
    document.removeEventListener('visibilitychange',refresh)
    client.dispose()

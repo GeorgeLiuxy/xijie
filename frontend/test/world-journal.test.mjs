@@ -9,6 +9,9 @@ const source = await readFile(new URL('../src/world/WorldJournal.tsx', import.me
 const { outputText } = ts.transpileModule(source, { fileName: 'WorldJournal.tsx', compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
 } })
+const access = ts.transpileModule(await readFile(new URL('../src/MemoryAccess.tsx',import.meta.url),'utf8'), {
+  fileName:'MemoryAccess.tsx', compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}
+}).outputText
 const require = createRequire(import.meta.url)
 const settle = () => new Promise(resolve => setImmediate(resolve))
 const person = { id: 1, serverId: 'A', serverVersion: 1, name: '阿舟', world: 'tide', sourceStory: 'cached', memories: [] }
@@ -42,6 +45,8 @@ function journal(overrides = {}) {
     '../ui': { Sheet: 'index', I: { Chevron: 'svg', Back: 'svg', X: 'svg' } },
     '../fx': { Lens: 'img' }, '@phosphor-icons/react': { ArrowUpRight: 'svg', BookOpenText: 'svg', PencilSimpleLine: 'svg' },
   }
+  modules['../MemoryAccess'] = {}
+  runInNewContext(access, { exports: modules['../MemoryAccess'], require: id => id === './i18n' ? modules['../i18n'] : id === './auth/FeatureConsent' ? {useFeatureRequest: () => props.review} : modules[id] })
   runInNewContext(outputText, { exports: api, require: id => modules[id], document, window: { setTimeout }, clearTimeout, AbortController })
   function show(change) {
     hooks = directory; index = 0
@@ -54,6 +59,7 @@ function journal(overrides = {}) {
     function visit(node) {
       if (Array.isArray(node)) return node.map(visit).join('')
       if (!node?.props) return typeof node === 'string' ? node : ''
+      if (node.type === modules['../MemoryAccess'].MemoryAccess) return visit(node.type(node.props))
       const body = visit(node.props.children)
       if (node.type === 'button') actions[body] = node.props.onClick
       return body
@@ -147,4 +153,15 @@ test('retry is explicit and version, identity or authorization changes remove th
     assert.equal(h.requests[1].signal.aborted, true)
     h.close()
   }
+})
+
+test('the journal offers storage details only on a restricted read with no diary write or AI continuation',()=>{
+ const requests=[]
+ const h=journal({residents:[{...person,memoryReadState:'permission'}],review:(...args)=>requests.push(args)})
+ const page=h.show()
+ assert.doesNotMatch(page.text,/重试|手记目录为空|写一段手记/)
+ assert.equal(requests.length,0)
+ page.actions['查看保存说明']()
+ assert.deepEqual(requests,[['storyAccess','review']])
+ h.close()
 })

@@ -9,6 +9,7 @@ export type ConsentSnapshot = {
   policies: Record<Purpose, Policy>; versions: Record<Purpose, number>
   directChatModelAvailable?: boolean
   fullTextAllowed?: boolean
+  previousTextGrant?: boolean
 }
 export class ConsentError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
 type Context = { sessionId: string; onUnauthorized: () => void; onChanged?: () => void }
@@ -106,6 +107,7 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
     if (availability && meta[availability] !== undefined && meta[availability] !== true) return false
     return requestedFor(meta.requiresProductionModelConsent === true).every(({ purpose, authority }) => {
       const state = meta[authority], version = meta.currentAuthorizationVersions[purpose]
+      if (scope === 'postAccess' && purpose === 'private_story_storage' && state?.privateFeedAllowed !== true) return false
       return natural(version) && version > 0 && meta.currentDecisions[purpose] === 'grant' && state?.allowed === true
         && state.authorizationVersion === version && !sessionStorage.getItem(permissionIntentKey(context.sessionId, purpose))
     })
@@ -150,7 +152,7 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
         if (typeof authority?.allowed !== 'boolean' || !natural(authority.authorizationVersion) || authority.authorizationVersion !== counter
           || authority.allowed && (counter === 0 || meta.currentDecisions[purpose] !== 'grant')) throw new ConsentError(502, 'INVALID_RESPONSE')
         allowed[purpose] = authority.allowed
-          && (!!feature || purpose !== 'private_story_storage' || authority.privateFeedAllowed === true)
+          && (purpose !== 'private_story_storage' || (!!feature && scope !== 'postAccess') || authority.privateFeedAllowed === true)
           && (directChat || purpose !== 'ai_text_processing' || policy.privateFeedProcessingEnabled !== true || authority.privateFeedProcessingAllowed === true)
       }
     }
@@ -165,6 +167,8 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
     const noticeAcknowledged = meta.currentDecisions.privacy_notice === 'acknowledge' && versions.privacy_notice > 0
     const signature = policySignature(purposes, selected)
     const snapshot: ConsentSnapshot = { documents, allowed, noticeAcknowledged, complete: noticeAcknowledged && requested.every(item => allowed[item.purpose]), signature, policies: selected, versions,
+      ...((scope === 'storyAccess' || scope === 'postAccess') && !allowed.private_story_storage
+        && versions.private_story_storage > 0 && meta.currentDecisions.private_story_storage === 'grant' ? { previousTextGrant:true } : {}),
       ...(directChat ? { directChatModelAvailable: onboarding ? offerChat : meta.directChatModelAvailable, fullTextAllowed: meta.aiTextProcessing?.allowed === true } : {}) }
     // An unresolved earlier withdrawal can still change a currently allowed purpose.
     if (legacyIntents(snapshot).some(item => item.steps.some(step => step.body.expectedAuthorizationVersion === versions[step.body.purpose]

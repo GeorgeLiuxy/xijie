@@ -1105,12 +1105,18 @@ function LanguageOptions({ dark, onSelect }: { dark?: boolean; onSelect: () => v
   const zh = isZh(lang)
   return (
     <div className={`divide-y ${dark ? 'divide-white/10' : 'divide-line'}`}>
-      {LANGS.map((l) => (
-        <button key={l.code} disabled={l.code !== 'zh-CN' && l.code !== 'en'} onClick={() => { if (l.code === 'zh-CN' || l.code === 'en') { setLang(l.code); onSelect() } }} aria-pressed={lang === l.code} className="w-full flex items-center gap-3 py-3.5 text-left disabled:opacity-50">
-          <span className="flex-1"><span className="block text-[16px]">{l.native}</span><span className={`block text-[12px] ${dark ? 'text-pearl/75' : 'text-muted'}`}>{l.code === 'zh-CN' || l.code === 'en' ? l.sub : zh ? '暂未提供，现可选择简体中文或 English' : 'Not available yet. Choose Simplified Chinese or English.'}</span></span>
+      {LANGS.filter(item => item.code === 'zh-CN' || item.code === 'en').map((l) => (
+        <button type="button" key={l.code} onClick={() => { setLang(l.code); onSelect() }} aria-pressed={lang === l.code} className="flex min-h-12 w-full items-center gap-3 py-3.5 text-left">
+          <span className="flex-1"><span lang={l.code} className="block text-[16px]">{l.native}</span><span className={`block text-[12px] ${dark ? 'text-pearl/75' : 'text-muted'}`}>{l.code === lang ? zh ? '当前语言' : 'Current language' : l.code === 'en' ? '英语' : l.sub}</span></span>
           {lang === l.code && <I.Check className={`h-5 w-5 ${dark ? 'text-sun' : 'text-sky-deep'}`} />}
         </button>
       ))}
+      <div className="pt-4 text-sm leading-relaxed opacity-80">
+        <p>{zh ? '暂未提供的语言' : 'Not available yet'}</p>
+        <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+          {LANGS.filter(item=>item.code !== 'zh-CN' && item.code !== 'en').map(item=><li key={item.code} lang={item.code}>{item.native}</li>)}
+        </ul>
+      </div>
     </div>
   )
 }
@@ -1145,7 +1151,7 @@ export function BottomNav({ active, onGo, dark }: { active: NavKey; onGo: (s: Na
 }
 
 /* ================================ 我 ================================ */
-type MePanel = 'account' | 'appearance' | 'language' | 'preferences' | 'push' | 'privacy' | 'logout' | 'delete' | 'export' | 'password' | 'devices' | 'bindEmail'
+type MePanel = 'account' | 'data' | 'appearance' | 'language' | 'preferences' | 'push' | 'privacy' | 'logout' | 'delete' | 'export' | 'password' | 'devices' | 'bindEmail'
 
 function ManagePasswordEntry({ service, disabled, zh, open, bind, google }: { service: PasswordService; disabled: boolean; zh: boolean; open: (identifier?:string,firstPassword?:boolean) => void; bind: (identifier:string)=>void; google?:AccountAuthenticationControls['googleLink'] }) {
   const [state, setState] = useState<'loading' | 'available' | 'hidden' | 'failed'>('loading')
@@ -1217,7 +1223,9 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
   const [deletionVerified, setDeletionVerified] = useState(false)
   const deletionBusy = useRef(false)
   const [exportOpen,setExportOpen]=useState(false)
-  const exportSource = useRef<'account' | 'delete' | null>(null)
+  const exportSource = useRef<'data' | 'delete' | null>(null)
+  const dataButton = useRef<HTMLButtonElement>(null)
+  const pushFromPrivacy = useRef(false)
   const exportDetails=useRef<HTMLDetailsElement>(null),returningToExport=useRef(false)
   const passwordBusy=useRef(false)
   const [accountIdentifier,setAccountIdentifier]=useState<string>()
@@ -1237,6 +1245,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
   const settingsTitle = zh ? '设置' : 'Settings'
   const titles: Record<MePanel, string> = {
     account: t('me.account.manage'),
+    data: zh ? '数据管理' : 'Manage data',
     password: zh ? '登录密码' : 'Sign-in password',
     devices: zh ? '登录设备' : 'Signed-in devices',
     bindEmail: zh ? '绑定邮箱' : 'Link email',
@@ -1269,7 +1278,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
     unavailableTimer.current = window.setTimeout(() => setUnavailableText(''), 2500)
   }
 
-  function openExport(source: 'account' | 'delete') {
+  function openExport(source: 'data' | 'delete') {
     if (accountBusy || nickBusy || deletionBusy.current) return
     exportSource.current = source
     setDeletionVerified(false)
@@ -1278,8 +1287,19 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
   }
   function closePanel() {
     if(nickBusy || (panel === 'push' && pushBusy))return
+    if (panel === 'push' && pushFromPrivacy.current) {
+      pushFromPrivacy.current = false
+      setPanel('privacy')
+      panelBack.current?.focus({preventScroll:true})
+      return
+    }
+    if (panel === 'data') {
+      setPanel('account')
+      requestAnimationFrame(()=>dataButton.current?.focus())
+      return
+    }
     if (panel === 'export') {
-      setPanel(exportSource.current ?? 'account')
+      setPanel(exportSource.current ?? 'data')
       exportSource.current = null
       panelBack.current?.focus({ preventScroll: true })
       return
@@ -1292,8 +1312,9 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
         onLeaveDeletion?.()
       }
       if((panel==='password'||panel==='bindEmail')&&passwordBusy.current)return
-      setPanel('account')
-      requestAnimationFrame(() => signOut.current?.focus({ preventScroll: true }))
+      setPanel(panel === 'delete' ? 'data' : 'account')
+      if (panel === 'logout') requestAnimationFrame(() => signOut.current?.focus())
+      else panelBack.current?.focus({ preventScroll: true })
     } else setPanel(null)
   }
 
@@ -1335,7 +1356,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
           <div className="me-setting-list">
             <MeSettingRow label={titles.appearance} value={t('me.theme.' + theme)} icon={<MoonStars />} onClick={() => setPanel('appearance')} />
             <MeSettingRow label={titles.language} value={native} icon={<I.Globe />} onClick={() => setPanel('language')} />
-            {push && <MeSettingRow label={titles.push} icon={<BellSimple />} onClick={() => setPanel('push')} />}
+            {push && <MeSettingRow label={titles.push} icon={<BellSimple />} onClick={() => { pushFromPrivacy.current=false; setPanel('push') }} />}
             <MeSettingRow label={titles.preferences} icon={<I.Gear />} onClick={() => setPanel('preferences')} />
             <MeSettingRow label={titles.privacy} icon={<ShieldCheck />} onClick={() => setPanel('privacy')} />
             {reports && <MeSettingRow label={zh ? '举报记录' : 'Your reports'} icon={<I.Comment />} onClick={reports.history} />}
@@ -1348,12 +1369,13 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
       {panel && <ContextSheet className="me-settings-sheet" label={titles[panel]} onClose={closePanel}>
         <header className="me-panel-heading">
           <h2>{titles[panel]}</h2>
-          <button ref={panelBack} data-context-close disabled={panel === 'push' && pushBusy} onClick={closePanel} aria-label={t(panel === 'logout' || panel === 'delete' || panel === 'export' ? 'common.back' : 'common.close')}>
-            {panel === 'logout' || panel === 'delete' || panel === 'export' ? <I.Back /> : <I.X />}
+          <button ref={panelBack} data-context-close disabled={panel === 'push' && pushBusy} onClick={closePanel} aria-label={t((panel === 'push' && pushFromPrivacy.current) || ['data','logout','delete','export','password','devices','bindEmail'].includes(panel) ? 'common.back' : 'common.close')}>
+            {(panel === 'push' && pushFromPrivacy.current) || ['data','logout','delete','export','password','devices','bindEmail'].includes(panel) ? <I.Back /> : <I.X />}
           </button>
         </header>
         <div className="me-panel-content">
           {panel === 'account' && <>
+            <h3 className="mb-3 text-sm font-semibold">{zh ? '个人资料' : 'Profile'}</h3>
             <form className="me-account-form" onSubmit={async event => {
               event.preventDefault()
               if (accountBusy||nickBusy) return
@@ -1369,9 +1391,9 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
               {nickError&&<p role="alert" className="me-reading">{nickError}</p>}
             </form>
             <div className="me-account-actions">
+              <h3 className="mt-4 text-sm font-semibold">{zh ? '登录与安全' : 'Sign-in and security'}</h3>
               {authentication && <ManagePasswordEntry key={authentication.service.scopeKey} service={authentication.service} google={authentication.googleLink} disabled={accountBusy || nickBusy} zh={zh} open={(value,first) => { setAccountIdentifier(value);setFirstPassword(!!first);setPanel('password') }} bind={value=>{ setAccountIdentifier(value);setPanel('bindEmail') }} />}
               {authentication && dataRights && <MeSettingRow label={titles.devices} icon={<ShieldCheck/>} onClick={()=>{if(!accountBusy&&!nickBusy)setPanel('devices')}}/>}
-              {dataRights && <MeSettingRow label={titles.export} icon={<ShieldCheck />} onClick={() => openExport('account')} />}
               <button className="me-setting-row" disabled={accountBusy||nickBusy} onClick={() => {
                 setPanel(null)
                 onSwitchAccount(manageAccount.current)
@@ -1388,11 +1410,27 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
                 <span className="me-setting-name">{t('me.logout')}</span>
                 <I.Chevron className="me-setting-chevron" aria-hidden />
               </button>
-              {dataRights && <button className="me-setting-row" disabled={accountBusy||nickBusy} onClick={() => { setPanel('delete'); panelBack.current?.focus({ preventScroll: true }) }}>
-                <span className="me-setting-icon" aria-hidden><ShieldCheck /></span><span className="me-setting-name">{zh ? '注销账号' : 'Delete account'}</span><I.Chevron className="me-setting-chevron" aria-hidden />
-              </button>}
             </div>
+            {dataRights && <section className="me-account-actions">
+              <button ref={dataButton} type="button" className="me-setting-row" disabled={accountBusy||nickBusy}
+                onClick={() => { setPanel('data'); panelBack.current?.focus({preventScroll:true}) }}>
+                <span className="me-setting-icon" aria-hidden><ShieldCheck /></span>
+                <span className="me-setting-name">{titles.data}
+                  <small className="mt-1 block text-xs font-normal text-ink-soft">{zh ? '导出数据或注销账号' : 'Export data or delete account'}</small>
+                </span>
+                <I.Chevron className="me-setting-chevron" aria-hidden />
+              </button>
+            </section>}
           </>}
+          {panel === 'data' && dataRights && <div>
+            <MeSettingRow label={titles.export} icon={<ShieldCheck />} onClick={() => openExport('data')} />
+            <section className="me-account-actions pt-4">
+              <p className="text-sm leading-relaxed text-ink-soft">{zh ? '注销会影响整个账号和保存的数据。如果只想离开这台设备，请返回选择退出登录。' : 'Deletion affects your entire account and saved data. To leave just this device, go back and choose Sign out.'}</p>
+              <button type="button" className="me-setting-row text-coral" disabled={accountBusy||nickBusy} onClick={() => { setPanel('delete'); panelBack.current?.focus({ preventScroll: true }) }}>
+                <span className="me-setting-icon" aria-hidden><ShieldCheck /></span><span className="me-setting-name text-coral">{zh ? '注销账号' : 'Delete account'}</span><I.Chevron className="me-setting-chevron" aria-hidden />
+              </button>
+            </section>
+          </div>}
           {panel === 'devices' && dataRights && authentication && <DataRights key={dataRights.sessionId} mode="devices" context={dataRights} authentication={authentication}/>}
           {panel === 'bindEmail' && dataRights && authentication && accountIdentifier && <BindEmail key={dataRights.sessionId} identifier={accountIdentifier} zh={zh} service={authentication.service} onDone={()=>setPanel('account')} onBusy={value=>{passwordBusy.current=value}}/>}
           {panel === 'password' && authentication && (firstPassword && accountIdentifier
@@ -1441,11 +1479,8 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
             {!serviceAccount && splitModels && <OfflinePackDetails zh={zh} />}
           </div>}
           {panel === 'privacy' && <div className="me-reading">
-            <TermsDisclosure key={aiPermission?.sessionId ?? 'local'} sessionId={serviceAccount ? aiPermission?.sessionId : undefined} />
-            {import.meta.env.VITE_XIJIE_OPERATIONS_STATS === '1' && (!serviceAccount || dataRights) &&
-              <ActivitySetting zh={zh} dark={night} accountId={dataRights?.accountId} />}
             {serviceAccount && aiPermission ? <>
-              <PermissionSettings key={aiPermission.sessionId} {...aiPermission} />
+              <PermissionSettings key={aiPermission.sessionId} {...aiPermission} onNotifications={push ? () => { pushFromPrivacy.current=true; setPanel('push') } : undefined} />
               <ReportHistoryButton />
             </> : <>
             <h3>{t('me.group.privacy')}</h3>
@@ -1470,6 +1505,9 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
             {aiPermission && <AiTextPermission key={aiPermission.sessionId} {...aiPermission} />}
             {aiPermission && <WorldActionPermission key={aiPermission.sessionId + ':world-actions'} {...aiPermission} />}
             </>}
+            <TermsDisclosure key={aiPermission?.sessionId ?? 'local'} sessionId={serviceAccount ? aiPermission?.sessionId : undefined} />
+            {import.meta.env.VITE_XIJIE_OPERATIONS_STATS === '1' && (!serviceAccount || dataRights) &&
+              <ActivitySetting zh={zh} dark={night} accountId={dataRights?.accountId} />}
             {dataRights && <details ref={exportDetails} open={exportOpen} onToggle={event=>setExportOpen(event.currentTarget.open)} className="me-rights-disclosure"><summary>{zh ? '下载我的资料' : 'Download my data'}</summary><DataRights key={dataRights.sessionId + ':export'} context={dataRights} mode="export" authentication={authentication} /></details>}
             <small>{serviceAccount ? '西界 · Elynear' : t('me.footer')}</small>
           </div>}

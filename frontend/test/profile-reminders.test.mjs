@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {randomUUID} from 'node:crypto'
@@ -10,7 +11,7 @@ async function load(file,fetcher,store=storage()){
  const code=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText
  const events=[],revoked=[],listeners=new Map(),browserWindow={localStorage:store,sessionStorage:store,addEventListener(type,fn){if(!listeners.has(type))listeners.set(type,new Set());listeners.get(type).add(fn)},dispatchEvent(event){events.push(event);for(const fn of listeners.get(event.type)??[])fn(event);return true}}
  const context=vm.createContext({fetch:fetcher,localStorage:store,sessionStorage:store,window:browserWindow,CustomEvent:class{constructor(type,init){this.type=type;this.detail=init.detail}},URL:{revokeObjectURL:value=>revoked.push(value)},AbortController,DOMException,crypto:globalThis.crypto,Intl,URLSearchParams,console})
- const m=new vm.SourceTextModule(code,{context});await m.link(spec=>{assert.equal(spec,'react');return new vm.SyntheticModule(['useEffect','useMemo','useRef','useSyncExternalStore'],function(){this.setExport('useEffect',()=>{});this.setExport('useMemo',fn=>fn());this.setExport('useRef',v=>({current:v}));this.setExport('useSyncExternalStore',(_,get)=>get())},{context})});await m.evaluate();return {api:m.namespace,store,events,revoked,browserWindow}
+ const m=new vm.SourceTextModule(code,{context});await m.link(spec=>{if(spec==='./mobile/connectivity')return loadConnectivity(context);assert.equal(spec,'react');return new vm.SyntheticModule(['useEffect','useMemo','useRef','useSyncExternalStore'],function(){this.setExport('useEffect',()=>{});this.setExport('useMemo',fn=>fn());this.setExport('useRef',v=>({current:v}));this.setExport('useSyncExternalStore',(_,get)=>get())},{context})});await m.evaluate();return {api:m.namespace,store,events,revoked,browserWindow}
 }
 test('nickname uses a current version, frozen command and authoritative identity through lost replies and remounts',async()=>{
  const account=randomUUID(),session=randomUUID(),calls=[],store=storage();let lost=true,version=1,name='原昵称'

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SmsChallenge } from './preview'
+import { foregroundReads, offlineHint, readDelay, readNotBefore, recordReachability, routeChanged, transientRead, watchNetworkHints } from '../mobile/connectivity'
 import {isNativeRuntime} from '../mobile/back'
 import {nativeAuth,type NativePending,type NativeCapabilities,type SocialProvider} from './nativeAuth'
 import { validPasswordPolicy, validAuthentication, validChallenge, validProgress, authUuid, type AuthPurpose, type PasswordService } from './password'
@@ -47,7 +48,7 @@ const identityScope = (view: View) => view.kind === 'signed-in' ? JSON.stringify
 const cancelled = () => new DOMException('Authentication scope changed', 'AbortError')
 
 export class IdentityRequestError extends Error {
-  constructor(readonly status: number, readonly code?: string, readonly retryAfter?: number) {
+  constructor(readonly status: number, readonly code?: string, readonly retryAfter?: number, readonly retryAt = 0) {
     super('Identity service request failed')
   }
 }
@@ -83,14 +84,15 @@ async function readNativeCapabilities(signal: AbortSignal) {
 
 async function request(path: string, signal: AbortSignal, options: RequestInit = {}) {
   if(signal.aborted)throw cancelled()
-  const combined=AbortSignal.any([signal,AbortSignal.timeout(20000)])
+  const checking = !options.method && (path === '/v1/sessions/current' || path === '/v1/accounts/me')
+  const combined=AbortSignal.any([signal,AbortSignal.timeout(checking ? 8500 : 20000)])
   const client = (path.startsWith('/v1/auth/') || path === '/v1/accounts/me/authentication') ? platform() : null
   const response = await fetch(path, { ...options, ...(client ? { headers: { ...options.headers, 'X-Xijie-Platform': client } } : {}),
     signal:combined, credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
   if (combined.aborted) throw combined.reason
   if (!response.ok) {
     const error = await response.json().catch(() => null) as { error?: { code?: string; details?: { retryAfter?: number } } } | null
-    throw new IdentityRequestError(response.status, error?.error?.code, error?.error?.details?.retryAfter)
+    throw new IdentityRequestError(response.status, error?.error?.code, error?.error?.details?.retryAfter, readNotBefore(response))
   }
   return response
 }
@@ -156,6 +158,8 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   const [googleLinkRevision, setGoogleLinkRevision] = useState(0)
   const activeRead = useRef<AbortController | null>(null)
   const reconnectRead = useRef(false)
+  const reconnect = useRef({ failures: 0, notBefore: 0 })
+  useEffect(watchNetworkHints, [])
   const activeAction = useRef<AbortController | null>(null)
   const smsRequest = useRef<{ phone: string; purpose: string; key: string; scope: object } | null>(null)
   const providerRequest = useRef<{provider:SocialProvider;purpose:AuthPurpose;acceptedTerms?:string;key:string;scope:object}|null>(null)
@@ -306,7 +310,6 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
     const opening = verifiedView.current
     let observed: Session | undefined
     try {
-      if (isNativeRuntime() && navigator.onLine === false) throw new TypeError('Offline')
       const session = await readData<Session>('/v1/sessions/current', signal)
       if (!session.id || !session.accountId || !(Date.parse(session.expiresAt) > Date.now())) throw new Error('Invalid session')
       observed = session
@@ -322,6 +325,8 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
         throw new Error('Account and session do not match')
       }
       if (!signal.aborted) {
+        reconnect.current = { failures: 0, notBefore: 0 }
+        recordReachability()
         const previous = entry.current
         entry.current = null
         let nextArrival: Arrival | null = null
@@ -345,7 +350,12 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
     } catch (error) {
       if (!signal.aborted) {
         reconnectRead.current = error instanceof TypeError || error instanceof DOMException && error.name === 'TimeoutError'
-          || error instanceof IdentityRequestError && (error.status === 408 || error.status >= 500)
+          || error instanceof IdentityRequestError && transientRead(error.status)
+        if (reconnectRead.current) {
+          reconnect.current.failures++
+          reconnect.current.notBefore = error instanceof IdentityRequestError
+            ? Math.max(error.retryAt, Date.now() + Math.min(86400, Number(error.retryAfter) || 0) * 1000) : 0
+        } else reconnect.current = { failures: 0, notBefore: 0 }
         // After a history restore, a network failure cannot authorize the
         // old screen. Keep its drafts mounted but hidden until verified.
         if (reconnectRead.current && frozen.current === opening && opening.kind === 'signed-in' &&
@@ -426,29 +436,49 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   }, [view, historyCheck])
 
   useEffect(() => {
-    const resume = (event?: Event) => {
-      if (document.visibilityState === 'hidden' || navigator.onLine === false || activeAction.current) return
-      // A request started on the previous network may still be hanging. Only
-      // replace the startup GET, never replay a sign-in or a write.
+    let timer: number | undefined
+    let stopped = false
+    const schedule = () => {
+      window.clearTimeout(timer)
+      if (stopped || !reconnectRead.current || document.visibilityState === 'hidden') return
+      timer = window.setTimeout(resume, Math.max(readDelay(Math.max(0, reconnect.current.failures - 1)),
+        reconnect.current.notBefore - Date.now()))
+    }
+    function resume(event?: Event) {
+      window.clearTimeout(timer)
+      if (stopped || document.visibilityState === 'hidden') return
+      if (activeAction.current || reconnect.current.notBefore > Date.now()) { schedule(); return }
+      const current = verifiedView.current
+      // Only the initial GET can be superseded by a fresh route. Never replay
+      // credentials, a native callback or an interrupted write.
       if (isNativeRuntime() && event?.type === 'online' && activeRead.current &&
-        (verifiedView.current.kind === 'checking' || verifiedView.current.kind === 'unavailable' && verifiedView.current.restoreHome)) {
-        void refresh(true)
+          (current.kind === 'checking' || current.kind === 'unavailable' && current.restoreHome)) {
+        void refresh(true).finally(schedule)
         return
       }
-      if (activeRead.current) return
-      if (reconnectRead.current && (verifiedView.current.kind === 'unavailable' || frozen.current)) void refresh(true)
+      if (activeRead.current) { schedule(); return }
+      if (reconnectRead.current && (current.kind === 'unavailable' || frozen.current))
+        void refresh(true).finally(schedule)
+    }
+    const changed = () => {
+      if (!reconnectRead.current) return
+      window.clearTimeout(timer)
+      timer = window.setTimeout(resume, 180)
     }
     window.addEventListener('online', resume)
+    window.addEventListener('focus', resume)
+    window.addEventListener(routeChanged, changed)
     document.addEventListener('visibilitychange', resume)
-    // Switching between two connected networks need not emit an online event.
-    const timer = isNativeRuntime() && view.kind === 'unavailable' && view.retryable
-      ? window.setInterval(resume, 15000) : undefined
+    schedule()
     return () => {
-      if (timer !== undefined) window.clearInterval(timer)
+      stopped = true
+      window.clearTimeout(timer)
       window.removeEventListener('online', resume)
+      window.removeEventListener('focus', resume)
+      window.removeEventListener(routeChanged, changed)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [refresh, view.kind, view.kind === 'unavailable' && view.retryable])
+  }, [refresh, view.kind, view.kind === 'unavailable' && view.retryable, historyCheck])
 
   useEffect(()=>{
     if(!isNativeRuntime()||!nativeEnabled||deletionEntry && view.kind!=='signed-in')return
@@ -543,7 +573,6 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
   useEffect(() => {
     if (!session) return
     let timer: number
-    let probe: AbortController | undefined
     function current() {
       const active = verifiedView.current
       return active.kind === 'signed-in' && active.session === session
@@ -554,33 +583,34 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
       if (left <= 0) recheckOwner()
       else timer = window.setTimeout(deadline, Math.min(left, 2_147_483_647))
     }
-    const check = async () => {
-      if (!current() || document.visibilityState === 'hidden') return
-      if (Date.parse(session.expiresAt) <= Date.now()) { recheckOwner(); return }
-      if (phoneOnly || probe || nativeReading.current || activeRead.current || activeAction.current || frozen.current || navigator.onLine === false) return
-      probe = new AbortController()
-      try {
-        const live = await readData<Session>('/v1/sessions/current', probe.signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
-        if (current() && (live.id !== session.id || live.accountId !== session.accountId || !(Date.parse(live.expiresAt) > Date.now())))
-          recheckOwner()
-      } catch (error) {
-        // Keep the current form through weak connectivity. A confirmed
-        // revocation or account change retires it even if the next read stalls.
-        if (!probe.signal.aborted && current() && error instanceof IdentityRequestError && [401, 403].includes(error.status))
-          recheckOwner()
-      } finally { probe = undefined }
-    }
     deadline()
-    window.addEventListener('focus', check)
-    window.addEventListener('online', check)
-    document.addEventListener('visibilitychange', check)
-    return () => {
-      window.clearTimeout(timer)
-      probe?.abort()
-      window.removeEventListener('focus', check)
-      window.removeEventListener('online', check)
-      document.removeEventListener('visibilitychange', check)
-    }
+    const probe = foregroundReads(async signal => {
+      if (!current()) return 'stop'
+      if (Date.parse(session.expiresAt) <= Date.now()) { recheckOwner(); return 'stop' }
+      if (phoneOnly || frozen.current) return 'done'
+      if (nativeReading.current || activeRead.current || activeAction.current) return offlineHint() ? {} : 'done'
+      try {
+        const live = await readData<Session>('/v1/sessions/current', signal, { headers: { [EXPECTED_SESSION_HEADER]: session.id } })
+        if (signal.aborted || !current()) return 'stop'
+        if (live.id !== session.id || live.accountId !== session.accountId || !(Date.parse(live.expiresAt) > Date.now())) {
+          recheckOwner()
+          return 'stop'
+        }
+        recordReachability()
+        return 'done'
+      } catch (error) {
+        if (signal.aborted || !current()) return 'stop'
+        if (error instanceof IdentityRequestError) {
+          if (error.status === 401 || error.status === 403) { recheckOwner(); return 'stop' }
+          if (!transientRead(error.status)) return 'done'
+          return { retryAt: error.retryAt }
+        }
+        // Retain the live form on a broken route. The clock above still
+        // expires this exact owner even when every recovery GET fails.
+        return error instanceof TypeError || error instanceof DOMException && error.name === 'TimeoutError' ? {} : 'done'
+      }
+    }, { initial: offlineHint(), offline: true })
+    return () => { window.clearTimeout(timer); probe.stop() }
   }, [session, recheckOwner, phoneOnly])
 
   async function startProvider(provider:SocialProvider,purpose:AuthPurpose,signal:AbortSignal,acceptedTerms?:string,useBrowser=false){

@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import type { CustomDay } from './importantDates'
 import type { Memory } from './model'
 import type { PausedSearch } from './auth/PeopleDraftExperience'
 
@@ -23,7 +24,7 @@ function drafts<T>() {
 }
 
 function createSession() {
-  return { memory: drafts<Memory>(), comment: drafts<{ text: string }>(), search: drafts<PausedSearch>() }
+  return { storyTitles: drafts<string>(), dates: drafts<{ base: CustomDay; item: CustomDay }>(), memory: drafts<Memory>(), comment: drafts<{ text: string }>(), search: drafts<PausedSearch>() }
 }
 const Drafts = createContext<ReturnType<typeof createSession> | null>(null)
 
@@ -32,6 +33,8 @@ export function SessionDrafts({ owner, session, children }: { owner: string; ses
   useEffect(() => {
     const erase = (event: Event) => {
       if ('account.' + (event as CustomEvent).detail?.accountId !== owner) return
+      store.storyTitles.clear()
+      store.dates.clear()
       store.memory.clear()
       store.comment.clear()
       store.search.clear()
@@ -52,6 +55,14 @@ function useDraft<T>(store: ReturnType<typeof drafts<T>> | undefined, key: strin
     // A late receipt must not clear edits made after leaving and reopening the form.
     complete: () => { if (source.read(key) === value) source.write(key) },
   }
+}
+
+export function useStoryTitleDraft(person: string) {
+  return useDraft(useContext(Drafts)?.storyTitles, person)
+}
+
+export function useDateDraft(key: string) {
+  return useDraft(useContext(Drafts)?.dates, key)
 }
 
 export function useMemoryDraft(person: string | number, branch?: string) {

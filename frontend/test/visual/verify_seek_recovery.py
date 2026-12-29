@@ -83,20 +83,20 @@ def verify(browser, origin, zh):
     expect(story).to_have_value('The blue umbrella')
     button('完成', 'Done').tap()
     button('关闭', 'Close').tap()
-    button('暂存并退出', 'Pause and leave').tap()
+    button('本次使用期间暂存', 'Keep for this session').tap()
     enter()
     button('故事', 'Stories').tap()
     expect(story).to_have_value('The blue umbrella')
     button('完成', 'Done').tap()
     assert not writes
-    button('草稿', 'Drafts').tap()
+    button('账号草稿', 'Account drafts').tap()
     button('保存草稿', 'Save draft').tap()
     retry = button('重试', 'Retry')
     expect(retry).to_be_visible()
     page.evaluate("window.dispatchEvent(new Event('online'))")
     assert len(writes) == 1
     retry.tap()
-    expect(page.get_by_text('草稿已保存。' if zh else 'Draft saved.', exact=True)).to_be_visible()
+    expect(page.get_by_text('草稿已存入当前账号。' if zh else 'Draft saved to your account.', exact=True)).to_be_visible()
     assert len(writes) == 2 and writes[0] == writes[1]
     assert writes[0][1] == {'displayName': 'Kai', 'story': 'The blue umbrella'}
     assert not errors, errors

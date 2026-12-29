@@ -62,6 +62,16 @@ test('cabin opens on the room, with the journal label aligned to the V2 projecti
   assert.deepEqual(entryView('cabin', 390, 844, true, journal), { yaw: 8, pitch: -41, fov: 111 * .67 })
 })
 
+test('short portrait screens still frame the cabin journal above the large text and time controls', () => {
+  const target = [8, -41]
+  for (const height of [568, 600, 640, 684]) {
+    const point = projectPoint(entryView('cabin', 320, height, false, target), target, 320, height)
+    const pin = placeHotspot(point, { width:320, height, buttonWidth:196, buttonHeight:55, headerBottom:68,
+      obstacles: [{left:18,right:244,top:height-350}, {left:20,right:300,top:height-181}] })
+    assert.ok(pin && pin.y >= 76 && pin.y + 55 <= height-358, String(height))
+  }
+})
+
 test('the pin stays clear of the bar and overlapping controls, disappearing if too far from its object', () => {
   const layout = { width: 844, height: 390, buttonWidth: 123, buttonHeight: 44, headerBottom: 60,
     obstacles: [{ left: 12, right: 212, top: 265 }, { left: 459, right: 828, top: 221 }] }

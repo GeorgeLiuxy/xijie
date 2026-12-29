@@ -1,21 +1,90 @@
 import {useEffect,useRef,useState} from 'react'
+import {foregroundReads,readNotBefore,transientRead} from '../mobile/connectivity'
+import {useStoryTitleDraft} from '../sessionDrafts'
 import {EncounterControls,EncounterReview} from './encounter-review'
 import {isZh,useI18n} from '../i18n'
 import {AiTextPermission,TextStoragePermission,WorldActionPermission,StoryBranchesPermission,OfflineLifePermission} from '../auth/AiTextPermission'
 import {useFeatureRequest} from '../auth/FeatureConsent'
 import {storyClient,StoryError,type StoryBranch,type StoryContext,type OfflineLife,type StoryEvent} from '../serviceStoryControls'
 
+type StoryStatus = 'loading' | 'ready' | 'permission' | 'restricted' | 'disabled' | 'unavailable' | 'limited' | 'network' | 'reauth'
+
+function storyStatus(error:unknown): StoryStatus {
+  if (!(error instanceof StoryError)) return 'network'
+  if (error.status === 401) return 'reauth'
+  if (error.status === 403) return error.code === 'STORAGE_PERMISSION_REQUIRED' ? 'permission' : 'restricted'
+  if (error.status === 429) return 'limited'
+  if (error.status === 404 || error.status === 501 || error.code === 'MODEL_EXECUTION_UNAVAILABLE') return 'disabled'
+  return transientRead(error.status) && error.code !== 'INVALID_RESPONSE' ? 'network' : 'unavailable'
+}
+
 export function StoryControls({context,name,onOpen}:{context:StoryContext;name:string;onOpen:(branch?:StoryBranch)=>void}){
- const {lang}=useI18n(),zh=isZh(lang),[branches,setBranches]=useState<StoryBranch[]>([]),[offline,setOffline]=useState<OfflineLife>(),[title,setTitle]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[revision,setRevision]=useState(0),[readFailed,setReadFailed]=useState(false),[permissionsOpen,setPermissionsOpen]=useState(false)
+ const {lang}=useI18n(),zh=isZh(lang)
+ const [branches,setBranches]=useState<StoryBranch[]>([])
+ const [offline,setOffline]=useState<OfflineLife>()
+ const [busy,setBusy]=useState(false)
+ const writing=useRef(false)
+ const [notice,setNotice]=useState('')
+ const [revision,setRevision]=useState(0)
+ const [status,setStatus]=useState<StoryStatus>('loading')
+ const [permissionsOpen,setPermissionsOpen]=useState(false)
+ const draft=useStoryTitleDraft(context.personId)
+ const title=draft.value??''
+ const setTitle=(value:string)=>draft.change(value||undefined)
  const client=useRef<ReturnType<typeof storyClient>|undefined>(undefined),life=useRef<AbortController|undefined>(undefined)
- useEffect(()=>{const controller=new AbortController();life.current=controller;const api=storyClient(context,controller.signal);client.current=api;setBusy(false);setBranches([]);setOffline(undefined)
-  void Promise.all([api.branches(),api.offline()]).then(([items,settings])=>{if(!controller.signal.aborted){setBranches(items);setOffline(settings);setReadFailed(false);if(api.pending?.body.name)setTitle(String(api.pending.body.name))}}).catch(()=>{if(!controller.signal.aborted)setReadFailed(true)})
-  return()=>controller.abort()
+ const version=useRef(0)
+ useEffect(()=>{
+  const controller=new AbortController()
+  life.current=controller
+  const api=storyClient(context,controller.signal)
+  client.current=api
+  writing.current=false
+  setBusy(false)
+  setStatus('loading')
+  setBranches([])
+  setOffline(undefined)
+  if(typeof api.pending?.body.name==='string')setTitle(api.pending.body.name)
+  const reads=foregroundReads(async signal=>{
+   if(writing.current)return 'done'
+   const turn=++version.current
+   const current=()=>!signal.aborted&&!controller.signal.aborted&&turn===version.current
+   const reader=storyClient(context,signal)
+   try {
+    const [items,settings]=await Promise.all([reader.branches(), reader.offline()])
+    if(!current())return 'stop'
+    setBranches(items)
+    setOffline(settings)
+    setStatus('ready')
+    return 'done'
+   } catch(error) {
+    if(!current())return 'done'
+    const issue=storyStatus(error)
+    setBranches([])
+    setOffline(undefined)
+    setStatus(issue)
+    if(issue!=='network'&&issue!=='limited')return 'stop'
+    return {retryAt:error instanceof StoryError && error.response ? readNotBefore(error.response) : 0}
+   }
+  },{offline:true})
+  const changed=()=>{
+   ++version.current
+   if(writing.current)return
+   setStatus('loading')
+   reads.invalidate()
+  }
+  window.addEventListener('xijie:consents-changed',changed)
+  return()=>{
+   window.removeEventListener('xijie:consents-changed',changed)
+   reads.stop()
+   controller.abort()
+  }
  },[context.accountId,context.sessionId,context.personId,revision])
- useEffect(()=>{setNotice('');setTitle('');setPermissionsOpen(false)},[context.accountId,context.sessionId,context.personId])
+ useEffect(()=>{setNotice('');setPermissionsOpen(false)},[context.accountId,context.sessionId,context.personId])
  const requestFeature=useFeatureRequest(context.personId)
  async function act(run:(api:ReturnType<typeof storyClient>)=>Promise<void>,branch=false){
-  if(busy||!client.current)return
+  if(busy||writing.current||status!=='ready'||!client.current)return
+  writing.current=true
+  ++version.current
   const current=life.current;setBusy(true);setNotice('')
   const api=client.current
   try{
@@ -33,21 +102,34 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
    else if(error instanceof StoryError&&error.code==='MODEL_EXECUTION_UNAVAILABLE')setNotice(zh?'独立生活暂时无法开启，原来的设置没有改变。请稍后再试。':'Daily life is unavailable right now. Your settings are unchanged. Please try again later.')
    else if(error instanceof StoryError&&error.status===400)setNotice(zh?'请检查故事线名称和所选设置，再试一次。':'Check the storyline name and selected settings, then try again.')
    else setNotice(zh?'这次操作还没收到结果，填写内容已保留。请再试一次。':'The result has not arrived yet. Your entries are kept; try again.')
-  }finally{if(!current?.signal.aborted)setBusy(false)}
+  }finally{if(!current?.signal.aborted){writing.current=false;setBusy(false)}}
  }
  const pending=client.current?.pending,pendingBranch=typeof pending?.body.name==='string'
  const openBranch=(api:ReturnType<typeof storyClient>,value:string)=>{const current=life.current;return api.create(value).then(branch=>{if(current?.signal.aborted||life.current!==current)return;setBranches(previous=>[...previous.filter(v=>v.id!==branch.id),branch]);setTitle('');onOpen(branch)})}
  const saveOffline=async(api:ReturnType<typeof storyClient>,enabled:boolean)=>{if(!offline)return;const current=life.current,value=await api.setOffline(enabled,offline.version,offline.timeZone??Intl.DateTimeFormat().resolvedOptions().timeZone);if(!current?.signal.aborted&&life.current===current)setOffline(value)}
  const continuePending=()=>void act(async api=>{const old=api.pending;if(!old)return;if(typeof old.body.name==='string')await openBranch(api,old.body.name);else await saveOffline(api,old.body.enabled===true)},pendingBranch)
- const primary='gg-primary min-h-11 w-full rounded-full btn-dark px-4 py-2 text-sm disabled:opacity-50',secondary='gg-secondary min-h-11 w-full rounded-full px-4 py-2 text-sm ring-1 ring-line disabled:opacity-50'
+ const issue=status==='permission'?zh?'查看故事线和离线生活前，需要确认人物和对话的文字保存范围。':'Review text storage for characters and conversations to see storylines and life while you’re away.'
+  :status==='restricted'?zh?'这个账号暂时无法访问故事设置。':'Story settings are unavailable for this account.'
+  :status==='disabled'?zh?'故事设置暂未开放。':'Story settings aren’t available yet.'
+  :status==='reauth'?zh?'正在核实登录状态。':'Checking your sign-in.'
+  :status==='limited'?zh?'服务繁忙，稍后自动更新。':'The service is busy. We’ll check again shortly.'
+  :status==='network'?zh?'暂时连不上。恢复后将自动更新设置。':'Settings will update when the connection returns.'
+  :status==='loading'?zh?'正在读取故事线和离线生活设置…':'Checking your storylines and life while away…'
+  :zh?'暂时无法核实你的设置。':'We couldn’t verify your settings.'
+ const primary='gg-primary min-h-12 w-full rounded-full btn-dark px-4 py-2 text-sm disabled:opacity-50',secondary='gg-secondary min-h-12 w-full rounded-full px-4 py-2 text-sm ring-1 ring-line disabled:opacity-50'
  const permission={sessionId:context.sessionId,onUnauthorized:context.onUnauthorized,onChanged:()=>setRevision(v=>v+1)}
  return <div className="space-y-5">
-  {readFailed&&<p role="status" className="text-sm text-coral">{zh?'故事设置暂时没能打开，请再试一次。':'Story settings could not be opened. Please try again.'}<button className={secondary+' mt-2'} disabled={busy} onClick={()=>setRevision(v=>v+1)}>{zh?'重新打开设置':'Reload settings'}</button></p>}
+  {status!=='ready'?<div className="rounded-2xl bg-cloud p-4 text-sm leading-relaxed">
+    <p role="status">{issue}</p>
+    {title&&<p>{zh?'已保留本次编辑的名称。':'Your title is kept for this session.'}</p>}
+    {status==='permission'&&<button type="button" className={primary+' mt-3'} onClick={()=>void requestFeature('storyAccess','review')}>{zh?'查看文字保存说明':'Review text storage'}</button>}
+    {status==='unavailable'&&<button type="button" className={secondary+' mt-3'} onClick={()=>setRevision(v=>v+1)}>{zh?'重新读取':'Check again'}</button>}
+  </div>:<>
   {pending&&<div className="space-y-2 rounded-xl bg-cloud p-3 text-sm"><p>{zh?'上次操作的结果还没确认，可以继续查看。不会重复创建或更改。':'The previous result is not yet confirmed. Continue checking it without creating or changing it twice.'}</p><button className={primary} disabled={busy||!pendingBranch&&!offline} onClick={continuePending}>{pendingBranch?(zh?'继续创建这条故事线':'Continue creating this storyline'):pending.body.enabled?(zh?'继续开启离线生活':'Continue enabling life while away'):(zh?'继续暂停离线生活':'Continue pausing life while away')}</button></div>}
   <section className="space-y-3"><h3 className="font-serif text-xl">{name}{zh?'的故事线':"’s storylines"}</h3><p className="text-sm opacity-70">{zh?'从此刻另开一条线，保留之前共同的经历和此刻的场景。往后各自继续，结局不会合并。':'Start a separate line from now, keeping the shared past and this scene. Later experiences and endings stay separate.'}</p>
    <button className={secondary} disabled={busy} onClick={()=>onOpen()}>{zh?'回到主线':'Return to main story'}</button>
    {branches.map(branch=><button className={secondary} key={branch.id} disabled={busy} onClick={()=>onOpen(branch)}>{branch.name}<small className="block opacity-65">{branch.scene.world.displayName}</small></button>)}
-   <label className="gg-label block space-y-2 text-sm"><span>{zh?'新故事线名称':'New storyline name'}</span><input className="min-h-11 w-full rounded-xl bg-cloud px-3 py-2 text-ink" value={title} placeholder={zh?'给另一种可能起个名字':'Name another possibility'} maxLength={40} disabled={busy||!!pending} onChange={e=>setTitle(e.target.value)}/></label>
+   <label className="gg-label block space-y-2 text-sm"><span>{zh?'新故事线名称':'New storyline name'}</span><input className="min-h-12 w-full rounded-xl bg-cloud px-3 py-2 text-ink" value={title} placeholder={zh?'给另一种可能起个名字':'Name another possibility'} maxLength={40} disabled={busy||!!pending} onChange={e=>setTitle(e.target.value)}/></label>
    <button className={primary} disabled={busy||!title.trim()||!!pending} onClick={()=>void act(api=>openBranch(api,title.trim()),true)}>{zh?'另开一条故事线':'Start another storyline'}</button>
   </section>
   <section className="space-y-3"><h3 className="font-serif text-xl">{zh?'不在时的生活':'Life while you are away'}</h3><p className="text-sm opacity-70">{zh?'默认关闭。开启后，TA 在主线中每天最多留下一段虚拟经历。不会花费资产、替你发消息或公开发布，回来可在聊天回顾。':'Off by default. When enabled, they may have one virtual experience per day in the main story. No spending, messages as you or public posts. Revisit it in chat.'}</p>
@@ -55,8 +137,9 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
    {offline?.enabled&&<p className="text-xs opacity-60">{zh?'已开启，按开启时的当地时间安排，可随时暂停。':'Enabled, using the local time zone from when you turned it on. Pause at any time.'}</p>}
   </section>
   <EncounterControls key={context.accountId+context.sessionId+context.personId} context={context}/>
+  </>}
   {notice&&<p role="status" className="gg-error text-sm">{notice}</p>}
-  <details open={permissionsOpen} onToggle={event=>setPermissionsOpen(event.currentTarget.open)}><summary className="min-h-11 cursor-pointer py-2 text-sm">{zh?'查看或调整使用设置':'Review usage settings'}</summary>{permissionsOpen&&<div className="space-y-4 pt-4"><TextStoragePermission {...permission}/><AiTextPermission {...permission}/><StoryBranchesPermission {...permission}/><WorldActionPermission {...permission}/><OfflineLifePermission {...permission}/></div>}</details>
+  {status==='ready'&&<details open={permissionsOpen} onToggle={event=>setPermissionsOpen(event.currentTarget.open)}><summary className="min-h-12 cursor-pointer py-2 text-sm">{zh?'查看或调整使用设置':'Review usage settings'}</summary>{permissionsOpen&&<div className="space-y-4 pt-4"><TextStoragePermission {...permission}/><AiTextPermission {...permission}/><StoryBranchesPermission {...permission}/><WorldActionPermission {...permission}/><OfflineLifePermission {...permission}/></div>}</details>}
  </div>
 }
 

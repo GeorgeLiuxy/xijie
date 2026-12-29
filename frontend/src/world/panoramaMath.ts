@@ -19,7 +19,11 @@ export function entryView(scene: PanoramaKey, width: number, height: number, nea
   if (near) return { yaw: hotspot[0], pitch: hotspot[1], fov: fov * .67 }
   if (scene.startsWith('w-')) return { yaw: hotspot[0], pitch: hotspot[1], fov }
   if (scene === 'cabin') {
-    const pitch = height < 555 && aspect > 1 ? -36 : height < 700 ? -23 : aspect >= 1 ? -29 : -16
+    // On short phones the journal is behind the caption and the three rows
+    // of touch targets. Frame it higher instead of hiding or detaching its pin.
+    const pitch = aspect > 1 && height < 555 ? -36
+      : height < 700 ? -23 - (aspect < 1 ? clamp((700 - height) / 7, 0, 23) : 0)
+      : aspect >= 1 ? -29 : -16
     return { yaw: -5, pitch, fov }
   }
   if (scene === 'tide') return { yaw: aspect < .8 ? -14 : -3, pitch: -4, fov }

@@ -65,7 +65,8 @@ import { recordPreviewLogin, recordPreviewMemory, syncInviteRewards } from './gi
 import type { GiftOpenOptions, GiftReceipt } from './gifts/types'
 import { GiftWishGlow } from './gifts/GiftWishGlow'
 import { WingMark } from './brand/WingMark'
-import { isNativeRuntime, useNativeBack } from './mobile/back'
+import { offlineHint, readDelay, routeChanged, serviceReached, transientRead } from './mobile/connectivity'
+import { isNativeRuntime, useBrowserBackStep, useNativeBack } from './mobile/back'
 import { canResumeHome, nativeSessionStep, retainsChatCache, sameHome, useOfflineHome, type HomeSnapshot, type HomeRow } from './mobile/offlineHome'
 import { threadWriter } from './mobile/offlineThreads'
 import { conversationEvents } from './conversationEvents'
@@ -87,6 +88,7 @@ const playRelease = isPlayRelease()
 const freePlay = isFreePlayRelease()
 
 const loadPersonPage = () => import('./person')
+const LetterComposer = deferredPage(() => loadPersonPage().then(module => module.LetterComposer))
 const PersonSpace = deferredPage(() => loadPersonPage().then(module => module.PersonSpace))
 const Gathering = deferredPage(() => loadPersonPage().then(module => module.Gathering))
 const Profile = deferredPage(() => import('./profile').then(module => module.Profile))
@@ -127,7 +129,7 @@ const initialRecommendation: HomeRecommendation | null = discoveryPreview?.get('
 type Route =
   | { s: 'home'; query?: string } | { s: 'space' } | { s: 'atlas'; view?: AtlasView; fromHomeQuery?: string } | { s: 'me' }
   | { s: 'seek'; clue?: string; name?: string; guestId?: string; from?: Route }
-  | { s: 'person'; id: number; captureOperationId?: string; captureRequestId?: string; branch?:StoryBranch; origin?: Rect; landed?: boolean | 'connected'; focusMessageId?: number; anchor?: ConversationAnchor; memoryId?: number; backdrop?: string; letter?: boolean; call?: 'voice' | 'video'; from?: Route }
+  | { s: 'person'; id: number; captureOperationId?: string; captureRequestId?: string; branch?:StoryBranch; origin?: Rect; landed?: boolean | 'connected'; focusMessageId?: number; anchor?: ConversationAnchor; memoryId?: number; backdrop?: string; call?: 'voice' | 'video'; from?: Route }
   | { s: 'profile'; id: number; letterId?: string; bookmarks?: boolean; time?: boolean; from?: Route }
   | { s: 'days'; from: Route }
   | { s: 'moments'; author: number; focusGiftId?: string; returnToGift?: { personId: number; options: GiftOpenOptions }; from?: Route }
@@ -210,21 +212,28 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const native = isNativeRuntime()
   const { lang, t } = useI18n()
   const serviceMode = import.meta.env.VITE_XIJIE_AUTH_MODE === 'service' || identity !== undefined
-  const [offline, setOffline] = useState(() => serviceMode && navigator.onLine === false)
+  const [offline, setOffline] = useState(() => serviceMode && offlineHint())
+  const [routeRevision, setRouteRevision] = useState(0)
   useEffect(() => {
     if (!serviceMode) return
-    const update = () => {
-      if (navigator.onLine === false || document.visibilityState !== 'hidden') setOffline(navigator.onLine === false)
+    let timer: number | undefined
+    const update = () => setOffline(offlineHint())
+    const changed = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        update()
+        if (document.visibilityState !== 'hidden') setRouteRevision(value => value + 1)
+      }, 300)
     }
-    window.addEventListener('online', update)
-    window.addEventListener('offline', update)
-    window.addEventListener('pageshow', update)
+    const events = ['online', 'offline', 'pageshow', serviceReached]
+    for (const event of events) window.addEventListener(event, update)
+    window.addEventListener(routeChanged, changed)
     document.addEventListener('visibilitychange', update)
     update()
     return () => {
-      window.removeEventListener('online', update)
-      window.removeEventListener('offline', update)
-      window.removeEventListener('pageshow', update)
+      window.clearTimeout(timer)
+      for (const event of events) window.removeEventListener(event, update)
+      window.removeEventListener(routeChanged, changed)
       document.removeEventListener('visibilitychange', update)
     }
   }, [serviceMode])
@@ -289,8 +298,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     }
     return displayConfirmedPerson(person, world, id)
   }, [])
+  const directoryRetry = useRef({ failures: 0, notBefore: 0, paused: false })
   const loadPeople = useCallback(async () => {
-    if (!serviceSessionId) return
+    if (!serviceSessionId || directoryRetry.current.notBefore > Date.now()) return
+    directoryRetry.current.paused = false
     peopleRead.current?.abort()
     const controller = new AbortController()
     peopleRead.current = controller
@@ -300,6 +311,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       const { records, worlds, incomplete } = await readConfirmedPeople(serviceSessionId, signal)
       signal.throwIfAborted()
       if (!controller.signal.aborted) {
+        directoryRetry.current = { failures: incomplete ? directoryRetry.current.failures + 1 : 0, notBefore: 0, paused: false }
         setPeople(records.map(({ person, world }) => personView(person, world)))
         setPeopleIncomplete(incomplete)
         setConversationWorlds(worlds)
@@ -309,6 +321,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     } catch (error) {
       if (!controller.signal.aborted) {
         controller.abort()
+        directoryRetry.current.failures++
+        directoryRetry.current.paused = error instanceof PeopleReadError && !transientRead(error.status)
+        directoryRetry.current.notBefore = error instanceof PeopleReadError ? error.retryAt : 0
         setPeopleLoad('error')
         if (error instanceof PeopleReadError && [401, 403].includes(error.status)) {
           setAccessDenied(true)
@@ -343,25 +358,36 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     return () => peopleRead.current?.abort()
   }, [loadPeople])
   useEffect(() => {
-    if (offline && peopleRead.current) {
-      peopleRead.current.abort()
-      peopleRead.current = null
-      setPeopleLoad('error')
-    }
-    if (!serviceSessionId || (peopleReadState !== 'error' && !peopleIncomplete)) return
-    if (peopleIncomplete && route.s !== 'home') return
+    if (!serviceSessionId || offline || accessDenied || directoryRetry.current.paused ||
+        (peopleReadState !== 'error' && !peopleIncomplete) || peopleReadState === 'loading' ||
+        (peopleIncomplete && route.s !== 'home')) return
+    let timer: number | undefined
     const resume = () => {
-      if (navigator.onLine !== false && document.visibilityState !== 'hidden' && !peopleRead.current) void loadPeople()
+      window.clearTimeout(timer)
+      if (offlineHint() || document.visibilityState === 'hidden' || peopleRead.current) return
+      const delay = directoryRetry.current.notBefore - Date.now()
+      if (delay > 0) timer = window.setTimeout(resume, delay)
+      else void loadPeople()
     }
-    window.addEventListener('online', resume)
+    if (document.visibilityState !== 'hidden') timer = window.setTimeout(resume,
+      Math.max(readDelay(Math.max(0, directoryRetry.current.failures - 1)), directoryRetry.current.notBefore - Date.now()))
+    const events = ['online', 'focus', routeChanged, serviceReached]
+    for (const event of events) window.addEventListener(event, resume)
     document.addEventListener('visibilitychange', resume)
-    const timer = native && !offline && !accessDenied ? window.setInterval(resume, 15000) : undefined
     return () => {
-      if (timer !== undefined) window.clearInterval(timer)
-      window.removeEventListener('online', resume)
+      window.clearTimeout(timer)
+      for (const event of events) window.removeEventListener(event, resume)
       document.removeEventListener('visibilitychange', resume)
     }
-  }, [loadPeople, serviceSessionId, peopleReadState, peopleIncomplete, route.s, offline, native, accessDenied])
+  }, [loadPeople, serviceSessionId, peopleReadState, peopleIncomplete, route.s, offline, accessDenied])
+  const previousRoute = useRef({ offline, routeRevision })
+  useEffect(() => {
+    const before = previousRoute.current
+    previousRoute.current = { offline, routeRevision }
+    if ((!before.offline && before.routeRevision === routeRevision) || offline || accessDenied ||
+        directoryRetry.current.paused || document.visibilityState === 'hidden') return
+    if (peopleReadState === 'error' || peopleIncomplete) void loadPeople()
+  }, [offline, routeRevision, accessDenied, peopleReadState, peopleIncomplete, loadPeople])
   function retryPeople() {
     if (verified && !canSeek) void refreshIdentity?.()
     else void loadPeople()
@@ -369,8 +395,14 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const [chats, setChats] = useState<Chats>(() => withoutGiftMessages(boot?.chats))
   const [conversationSummaries, setConversationSummaries] = useState<ConversationSummary[]>([])
   const [summariesReady, setSummariesReady] = useState<boolean | 'contacts'>(false)
-  const [summaryStatus, setSummaryStatus] = useState<'ready' | 'stale' | 'retrying'>('ready')
-  const home = useOfflineHome(identity?.view, canSeek && !accessDenied, peopleLoad === 'ready' && !peopleIncomplete && summariesReady,
+  const [summaryStatus, setSummaryStatus] = useState<'ready' | 'stale' | 'retrying' | 'permission' | 'restricted' | 'reauth' | 'limited' | 'unavailable'>('ready')
+  const directoryReady = peopleLoad === 'ready' && !peopleIncomplete
+  // Never carry previews across a refusal. An independently verified address
+  // book can still be cached with no message, call, timestamp or thread link.
+  const cacheState = directoryReady && (summariesReady === true ? true
+    : summaryStatus === 'permission' ? 'directory'
+    : summaryStatus === 'restricted' || summaryStatus === 'reauth' ? false : 'contacts')
+  const home = useOfflineHome(identity?.view, canSeek && !accessDenied, cacheState,
     peopleRecords, conversationSummaries, conversationWorlds, resume?.snapshot)
   const ordinaryEntry = native && !onLeaveDeletion && !deletionOverlay && !identity?.pending
   const cachedHome = ordinaryEntry && home.snapshot && (!verified || peopleLoad !== 'ready' && !peopleRecords.length)
@@ -378,7 +410,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   // The directory can arrive before the inbox. A confirmed contact isn't
   // evidence that their conversation is empty. Keep the signed-in UI live.
   const pendingPreviews = ordinaryEntry && serviceSessionId && !accessDenied && peopleLoad === 'ready'
-    && summariesReady !== true && !conversationSummaries.length ? home.snapshot?.rows ?? [] : undefined
+    && !['permission', 'restricted', 'reauth'].includes(summaryStatus) && summariesReady !== true && !conversationSummaries.length ? home.snapshot?.rows ?? [] : undefined
   const localHome = !!cachedHome || ordinaryEntry && canResumeHome(identity?.view, home)
   useLayoutEffect(() => {
     if (!homeHandoff) return
@@ -408,7 +440,12 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     void refreshIdentity?.()
   }), [updates, refreshIdentity])
   const recentThreads = useMemo(() => new RecentThreads(updates), [updates, storyScope, peopleLoad, lang, offline])
-  const summaryClock = useMemo(() => ({ readAt: 0, retryAt: 0, failures: 0, snapshot: '' }), [recentThreads, summaryAttempt])
+  const summaryClock = useMemo(() => ({ readAt: 0, retryAt: 0, notBefore: 0, failures: 0, snapshot: '', blocked: false }), [serviceSessionId])
+  useEffect(() => {
+    summaryClock.snapshot = ''
+    summaryClock.readAt = 0
+    summaryClock.retryAt = summaryClock.notBefore
+  }, [recentThreads, routeRevision, summaryAttempt, summaryClock])
   useEffect(() => {
     const expire = () => {
       discardFirstInbox()
@@ -421,6 +458,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       if (retainsChatCache(event)) return
       expire()
       if (!serviceSessionId) return
+      if (event.type === 'xijie:consents-changed') {
+        summaryClock.blocked = false
+        setSummaryStatus('retrying')
+      }
       summariesRead.current?.abort()
       setChats({}); setConversationSummaries([]); setSummariesReady(false); home.clear()
     }
@@ -470,7 +511,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setConversationSummaries(rows => rows.map(row => row.lastMessage?.id === messageId ? { ...row, lastMessage: null } : row))
   }
   const [posts, setPosts] = useState<Post[]>(boot?.posts ?? [])
-  const socialStore = useServiceSocial(verified && identity ? {
+  const socialStore = useServiceSocial(verified && identity && !accessDenied ? {
     sessionId: verified.session.id, accountId: verified.account.id, onUnauthorized: identity.refresh,
   } : undefined, people)
   const visiblePosts = serviceMode ? socialStore.posts : posts
@@ -577,7 +618,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       // A returning user's session and account have already been checked.
       // Overlap just the inbox read with the directory. Nothing below can
       // publish, cache or attach rows before the directory is confirmed.
-      if (identity?.arrival !== 'return' || offline || document.visibilityState !== 'visible' ||
+      if (summaryClock.blocked || summaryClock.notBefore > Date.now() || identity?.arrival !== 'return' || offline || document.visibilityState !== 'visible' ||
           !peopleRead.current || peopleRead.current.signal.aborted || firstInbox.current) return
       const controller = new AbortController()
       const signal = AbortSignal.any([controller.signal, peopleRead.current.signal, AbortSignal.timeout(12000)])
@@ -599,14 +640,14 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     let timer: number | undefined
     const schedule = () => {
       window.clearTimeout(timer)
-      if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
+      if (summaryClock.blocked || offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
       const age = Date.now() - summaryClock.readAt
       const delay = recentThreads.updates?.connected && summaryClock.readAt ? 90000 : interval
-      const normal = queued ? 75 : age >= 0 && age < delay ? delay - age : delay
+      const normal = summaryClock.failures ? 0 : queued ? 75 : age >= 0 && age < delay ? delay - age : delay
       timer = window.setTimeout(refresh, Math.max(normal, summaryClock.retryAt - Date.now()))
     }
     const refresh = () => {
-      if (offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
+      if (summaryClock.blocked || offline || reading || controller.signal.aborted || document.visibilityState === 'hidden') return
       if (summaryClock.retryAt > Date.now()) { schedule(); return }
       reading = true
       queued = false
@@ -627,7 +668,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
         // text of an existing message without changing its id.
         const snapshot = JSON.stringify([records, worlds])
         summaryClock.readAt = Date.now()
-        summaryClock.retryAt = 0
+        summaryClock.notBefore = summaryClock.retryAt = 0
         summaryClock.failures = 0
         recentThreads.reconcile(records)
         if (snapshot === summaryClock.snapshot) return
@@ -649,23 +690,33 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       }).catch(error => {
         if (request.signal.aborted || request !== controller) return
         summaryClock.readAt = 0
-        if (!(error instanceof ConversationError) || error.status === 429 || error.status >= 500) {
-          const delay = Math.min(60000, interval * 2 ** Math.min(summaryClock.failures++, 4))
-          summaryClock.retryAt = Math.max(error instanceof ConversationError ? error.retryAt : 0, Date.now() + delay + Math.floor(Math.random() * 500))
-        }
-        if ((error instanceof ConversationError || error instanceof PeopleReadError) && error.status === 401) void refreshIdentity?.()
-        else setSummaryStatus('stale')
-        if ((error instanceof ConversationError || error instanceof PeopleReadError) && [401, 403].includes(error.status)) {
+        const known = error instanceof ConversationError || error instanceof PeopleReadError
+        const status = known ? error.status : 0
+        const retry = transientRead(status)
+        summaryClock.blocked = !retry
+        if (retry) {
+          summaryClock.notBefore = known ? error.retryAt : 0
+          summaryClock.retryAt = Math.max(summaryClock.notBefore, Date.now() + readDelay(summaryClock.failures++))
+          setSummaryStatus(status === 429 ? 'limited' : 'stale')
+          setSummariesReady(previous => previous || 'contacts')
+        } else if (status === 401 || status === 403) {
+          const permission = status === 403 && error instanceof ConversationError && ['STORAGE_PERMISSION_REQUIRED', 'FORBIDDEN', 'STORY_PERMISSION_REQUIRED'].includes(error.code)
+          setSummaryStatus(status === 401 ? 'reauth' : permission ? 'permission' : 'restricted')
           summaryClock.snapshot = ''; recentThreads.clear()
           setChats({}); setConversationSummaries([]); setSummariesReady(false); home.clear()
-        } else setSummariesReady(previous => previous || 'contacts')
+          if (status === 401) void refreshIdentity?.()
+        } else {
+          setSummaryStatus('unavailable')
+          setSummariesReady(previous => previous || 'contacts')
+        }
       }).finally(() => {
         if (request === controller) { reading = false; schedule() }
       })
     }
-    const wake = () => {
+    const wake = (event?: Event) => {
       window.clearTimeout(timer)
       if (document.visibilityState === 'hidden') return
+      if (event && summaryClock.failures) summaryClock.retryAt = summaryClock.notBefore
       const age = Date.now() - summaryClock.readAt
       if (age < 0 || age >= interval || !summaryClock.readAt) refresh()
       else schedule()
@@ -677,7 +728,11 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       if (!reading) schedule()
     })
     window.addEventListener('focus', wake)
-    const changed = () => {
+    const changed = (event: Event) => {
+      if (event.type === 'xijie:consents-changed') {
+        summaryClock.blocked = false
+        summaryClock.retryAt = summaryClock.notBefore
+      }
       initial = undefined
       controller.abort(); controller = new AbortController(); summariesRead.current = controller
       reading = false; refresh()
@@ -695,7 +750,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       document.removeEventListener('visibilitychange', wake)
     }
   }, [serviceSessionId, peopleLoad, route.s, lang, refreshIdentity, offline, summaryClock, recentThreads, home.clear,
-    accessDenied, discardFirstInbox, identity?.arrival])
+    accessDenied, discardFirstInbox, identity?.arrival, summaryAttempt, routeRevision])
   function unavailable(feature?: string): false {
     window.clearTimeout(serviceNoticeTimer.current)
     setServiceNotice(isZh(lang) ? `${feature ?? '这项功能'}暂时无法使用，请稍后再试。` : 'This feature is unavailable right now. Please try again later.')
@@ -721,22 +776,33 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       person.id === gift?.personId || (memoryWorld !== undefined && person.world === memoryWorld))
     const ids = [...feedMemoryIds, ...selected.flatMap(person => person.serverId ? [person.serverId] : [])]
     if (!ids.length) return
-    const controller = new AbortController()
+    let controller = new AbortController()
     let reading = false
-    const refresh = () => {
+    const refresh = (reuse = false) => {
       if (reading || document.visibilityState === 'hidden') return
       reading = true
-      void memoryService.refresh(ids, controller.signal).finally(() => { reading = false })
+      const active = controller
+      void memoryService.refresh(ids, active.signal, reuse, true).finally(() => {
+        if (active === controller) reading = false
+      })
     }
-    if (document.visibilityState !== 'hidden') {
-      reading = true
-      void memoryService.refresh(ids, controller.signal, true).finally(() => { reading = false })
+    const wake = () => refresh()
+    const changed = () => {
+      controller.abort()
+      controller = new AbortController()
+      reading = false
+      refresh()
     }
-    const timer = window.setInterval(refresh, 5000)
-    window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', refresh)
+    refresh(true)
+    const timer = window.setInterval(wake, 5000)
+    window.addEventListener('focus', wake)
+    window.addEventListener('xijie:consents-changed', changed)
+    document.addEventListener('visibilitychange', wake)
     return () => {
       controller.abort(); clearInterval(timer)
-      window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('focus', wake)
+      window.removeEventListener('xijie:consents-changed', changed)
+      document.removeEventListener('visibilitychange', wake)
     }
   }, [memoryService, peopleRecords, memoryPerson, memoryWorld, feedMemoryIds, gift?.personId, offline])
   useEffect(() => {
@@ -744,13 +810,15 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     let reading = false, stopped = false
     const refresh = (announceFailures = false, reuseRecent = false) => {
       if (stopped || reading || document.visibilityState === 'hidden') return
-      reading = true; void socialService.refresh(announceFailures, reuseRecent).finally(() => { reading = false })
+      reading = true; void socialService.refresh(announceFailures, reuseRecent, true).finally(() => { reading = false })
     }
     const wake = () => refresh(true)
+    const changed = () => { reading = false; refresh() }
+    window.addEventListener('xijie:consents-changed', changed)
     refresh(true, true)
     const timer = window.setInterval(() => refresh(), 10000)
     window.addEventListener('focus', wake); document.addEventListener('visibilitychange', wake)
-    return () => { stopped = true; clearInterval(timer); window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake) }
+    return () => { stopped = true; clearInterval(timer); window.removeEventListener('xijie:consents-changed', changed); window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake) }
   }, [socialService, peopleLoad, peopleRecords, route.s, mySpaceOpen, offline])
   const [mySpaceReturnGiftId, setMySpaceReturnGiftId] = useState<string | null>(null)
   const [deliveryError, setDeliveryError] = useState(false)
@@ -801,9 +869,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     : feedMemoryIds.some(id => !memoryStore.status[id]) ? 'loading' as const : socialStore.readStatus
   const spaceProps = {
     postDraft, memoryService,
+    readIssue: serviceMode ? accessDenied ? 'restricted' as const : socialStore.readIssue ?? (offline ? 'network' as const : undefined) : undefined,
     echoStatus: serviceMode ? (offline ? 'error' as const : peopleLoad === 'ready' ? socialStore.readStatus : peopleLoad) : undefined,
     photoPermission: verified && identity ? { sessionId: verified.session.id, onUnauthorized: identity.refresh } : undefined,
-    readStatus: serviceMode ? (peopleLoad === 'ready' ? feedStatus : peopleLoad) : undefined,
+    readStatus: serviceMode ? accessDenied ? 'error' as const : (peopleLoad === 'ready' ? feedStatus : peopleLoad) : undefined,
     onRetryRead: () => {
       if (peopleLoad === 'error') return retryPeople()
       if (!mySpaceOpen) void memoryService?.refresh(feedMemoryIds.filter(id => memoryStore.status[id] === 'error'))
@@ -1343,7 +1412,26 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   }
   const openProfile = (id: number) => setRoute({ s: 'profile', id, from: route })
   const openDays = () => setRoute({ s: 'days', from: route })
-  const openLetter = (id: number) => setRoute({ s: 'person', id, letter: true, from: route })
+  // A composer belongs to the page that opened it. Never replay it from a saved route.
+  const [letterEntry, setLetterEntry] = useState<{ source: Route; owner: string; session?: string; id: number; trigger: HTMLElement | null }>()
+  const openLetter = (id: number) => setLetterEntry({
+    source: route, owner: draftOwner, session: serviceSessionId, id,
+    trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  })
+  const letterPerson = letterEntry && letterEntry.source === route && letterEntry.owner === draftOwner &&
+    letterEntry.session === serviceSessionId && !switchingAccount && !accessDenied && user
+    ? people.find(person => person.id === letterEntry.id) : undefined
+  const closeLetter = () => {
+    setLetterEntry(undefined)
+    const trigger = letterEntry?.trigger
+    if (trigger) requestAnimationFrame(() => {
+      if (trigger.isConnected && !trigger.closest('[inert], [hidden]')) trigger.focus({ preventScroll: true })
+    })
+  }
+  useBrowserBackStep(!!letterPerson)
+  useEffect(() => {
+    if (letterEntry && !letterPerson) setLetterEntry(undefined)
+  }, [letterEntry, letterPerson])
   const backFrom = (r: Route) => {
     const target: Route = ('from' in r && r.from) ? r.from : { s: 'home' }
     if (r.s === 'world' && target.s === 'atlas') {
@@ -1453,9 +1541,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const current = route.s === 'person' || route.s === 'profile' ? people.find((p) => p.id === route.id) : undefined
   const writer = route.s === 'world' && route.writingFor !== undefined
     ? people.find(p => p.id === route.writingFor && p.world === route.world) : undefined
-  const letterStore = useServiceLetters(verified && identity && current?.serverId ? {
+  const letterOwner = letterPerson ?? current
+  const letterStore = useServiceLetters(verified && identity && letterOwner?.serverId ? {
     updates,
-    accountId: verified.account.id, sessionId: verified.session.id, personId: current.serverId, onUnauthorized: identity.refresh,
+    accountId: verified.account.id, sessionId: verified.session.id, personId: letterOwner.serverId, onUnauthorized: identity.refresh,
   } : undefined)
   const currentWithLetters = current && serviceMode ? { ...current, letters: letterStore.letters(lang) } : current
   const managedPerson = usePersonManagement(serviceSessionId, current, {
@@ -1474,7 +1563,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   // Reading and browsing never request account-wide permissions. Only the
   // screen handling a concrete action can initiate a scoped request.
   const permissions = useFeaturePrompts(verified?.session.id, () => { void refreshIdentity?.() }, night)
-  const overlayOpen = !!checkout || giftHub || systemInbox || invites || !!gift || !!incomingGiftId || mySpaceOpen || updatesOpen || guestJourney || guestWorlds || guestTransfer || guestOffer || !!permissions.sheet
+  const overlayOpen = !!letterPerson || !!checkout || giftHub || systemInbox || invites || !!gift || !!incomingGiftId || mySpaceOpen || updatesOpen || guestJourney || guestWorlds || guestTransfer || guestOffer || !!permissions.sheet
   useEffect(() => {
     if (!pushTarget || !pushClient || offline || iris || overlayOpen || switchingAccount ||
         peopleLoad !== 'ready' || onLeaveDeletion) return
@@ -1486,7 +1575,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
         document.querySelector('[role="dialog"][aria-modal="true"]')) return
     const anchor = { conversationId: pushTarget.conversationId, messageId: pushTarget.messageId }
     if (route.s === 'person') {
-      if (route.branch || route.letter || route.call || route.captureOperationId || !current?.serverId ||
+      if (route.branch || route.call || route.captureOperationId || !current?.serverId ||
           hasConversationDraft(draftOwner, current.serverId, true)) return
       if (route.id === person.id) {
         setRoute({ s: 'person', id: person.id, anchor, from: route.from })
@@ -1542,6 +1631,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     if (gift) { closeGift(); return true }
     if (giftHub) { closeWallet(); return true }
     if (systemInbox) { setSystemInbox(false); return true }
+    if (letterPerson) { closeLetter(); return true }
     if (!user || route.s === 'home') return false
     if (route.s === 'moments') backFromPersonalSpace()
     else backFrom(route)
@@ -1604,8 +1694,13 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 peopleLoad={peopleLoad} peopleIncomplete={peopleIncomplete} onRetryPeople={retryPeople}
                 pendingPreviews={pendingPreviews}
                 connection={offline ? 'offline' : peopleLoad === 'ready' && summaryStatus !== 'ready' ? summaryStatus
-                  : pendingPreviews?.length ? 'connecting' : undefined}
-                onRetrySummaries={() => { setSummaryStatus('retrying'); setSummaryAttempt(n => n + 1) }}
+                  : !summariesReady && serviceSessionId && peopleLoad === 'ready' ? 'connecting' : undefined}
+                onRetrySummaries={() => {
+                  if (summaryClock.notBefore > Date.now()) { setSummaryStatus('limited'); return }
+                  if (summaryStatus === 'reauth') { void refreshIdentity?.(); return }
+                  summaryClock.blocked = false
+                  setSummaryStatus('retrying'); setSummaryAttempt(n => n + 1)
+                }}
                 giftOwner={draftOwner} onGifts={openGiftHub} onInvite={playRelease ? undefined : openInvites}
                 onSystem={openSystemInbox} systemCount={giftService ? giftService.totalCount+personReminders.snapshot.notices.length : giftLedger.usedRewards.length}
                 systemPreview={giftService ? personReminders.snapshot.notices[0]&&(!giftService.notifications[0]||Date.parse(personReminders.snapshot.notices[0].createdAt)>Date.parse(giftService.notifications[0].createdAt))?reminderText(personReminders.snapshot.notices[0],isZh(lang)):giftService.notifications[0] ? giftNoticeText(giftService.notifications[0].type, isZh(lang)) : isZh(lang) ? '查看通知' : 'View notices' : undefined}
@@ -1703,7 +1798,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 } : undefined}
                 onGift={(options) => openGift(current.id, options)} onReceivedGift={showReceivedGift}
                 captureOperationId={route.captureOperationId} captureRequestId={route.captureRequestId} onCaptureConsumed={requestId => setRoute(previous => previous.s === 'person' && previous.captureRequestId === requestId ? { ...previous, captureOperationId: undefined, captureRequestId: undefined } : previous)}
-                focusMessageId={route.focusMessageId} origin={route.origin} landed={route.landed} startLetter={route.letter} startCall={route.call} readAloud={readAloud}
+                focusMessageId={route.focusMessageId} origin={route.origin} landed={route.landed} startCall={route.call} readAloud={readAloud}
                 memoryContext={current.memories.find(memory => memory.id === route.memoryId)}
                 backdrop={route.from?.s === 'world' && route.from.world === current.world ? route.backdrop : undefined}
                 onDismissMemoryContext={() => setRoute({ ...route, memoryId: undefined })}
@@ -1715,6 +1810,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {user && route.s === 'profile' && current && (
               <Profile key={current.id} person={currentWithLetters!} people={people} posts={visiblePosts} large={large} readAloud={readAloud} serviceAccount={serviceMode}
                 initialBookmarks={route.bookmarks} initialTime={route.time}
+                voiceService={verified && identity && current.serverId && !accessDenied ? {
+                  accountId:verified.account.id, sessionId:verified.session.id, personId:current.serverId, onUnauthorized:identity.refresh
+                } : undefined}
                 reminderService={personReminders.client}
                 memoryImports={memoryImports}
                 letterService={letterStore.service} letterSnapshot={letterStore.snapshot} initialLetterId={route.letterId}
@@ -1772,6 +1870,11 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {(user || localHome) && navKey && !iris && <BottomNav active={navKey} dark={navKey === 'atlas' && night}
               onGo={(s) => { if (localHome && s !== 'home') needsConnection(); else setRoute({ s }) }} />}
             </div>
+            {letterPerson && <div inert={!!permissions.sheet} className="absolute inset-0 z-[90]">
+              <LetterComposer key={draftOwner + '.' + letterPerson.id} person={letterPerson} draftOwner={draftOwner}
+                serviceAccount={serviceMode} service={letterStore.service} onClose={closeLetter}
+                onSent={letter => updatePerson(letterPerson.id, { letters: [letter, ...(letterPerson.letters ?? [])] })} />
+            </div>}
             {user && switchingAccount && (embedded
               ? <AuthFlow intro={false} embedded={embedded!} method={authEntry?.method} onMethodChange={method=>{authEntry?.setMethod(method);authEntry?.setMessage('')}} message={authEntry?.message} onCancel={() => { void cancelHostedSwitch() }} />
               : <AuthFlow intro={false} onDone={finishLogin} onCancel={cancelAccountSwitch} />)}
@@ -1783,7 +1886,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 {user && giftHub && <AssetWallet owner={draftOwner} onClose={closeWallet} onPurchase={freePlay ? undefined : () => openCheckout('purchase')} onOrders={() => openCheckout('orders')} />}
               </div>
               {user && systemInbox && <SystemInbox owner={draftOwner} onClose={() => setSystemInbox(false)} onAssets={() => { openGiftHub(); setWalletReturnSystem(true) }} onNavigate={giftService ? navigateGiftNotification : undefined} reminders={personReminders} onReminder={notice=>{const person=people.find(p=>p.serverId===notice.personId);if(person){setSystemInbox(false);openProfile(person.id)}}}/>}
-              {user && invites && <Suspense fallback={<ContextLoading label={playRelease ? isZh(lang) ? '邀请与奖励' : 'Invitations & rewards' : isZh(lang) ? '邀请朋友' : 'Invite friends'} onClose={closeInvites} />}><InviteFriends owner={draftOwner} onPreviewProgressSynced={clearSyncedMemoryReward} retryMemoryReward={!serviceMode && pendingMemoryRewardOwner === draftOwner ? registerMemoryReward : undefined} nickname={user.nick} onClose={closeInvites} presentation="sheet" serviceContext={giftContext}
+              {user && invites && <Suspense fallback={<ContextLoading label={playRelease ? isZh(lang) ? '邀请与奖励' : 'Invitations & rewards' : isZh(lang) ? '邀请朋友' : 'Invite friends'} onClose={closeInvites} />}><InviteFriends key={JSON.stringify([draftOwner,serviceSessionId])} owner={draftOwner} onPreviewProgressSynced={clearSyncedMemoryReward} retryMemoryReward={!serviceMode && pendingMemoryRewardOwner === draftOwner ? registerMemoryReward : undefined} nickname={user.nick} onClose={closeInvites} presentation="sheet" serviceContext={giftContext}
                 onUseReward={gift ? closeInvites : openGiftHub}
                 rewardActionLabel={gift ? (isZh(lang) ? '返回继续赠礼' : 'Continue choosing a gift') : undefined} /></Suspense>}
               <div hidden={mySpaceOpen || invites || !!incomingGiftId} inert={!!incomingGiftId || invites || !!checkout}>

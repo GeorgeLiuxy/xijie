@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -51,7 +52,8 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  })
  const jsx=(type,props,key)=>({type,props:props??{},key})
  const i18n=synthetic(['WORLD_IDS','isZh','useI18n'],{WORLD_IDS:['courtyard','tide','isles'],isZh:()=>true,useI18n:()=>({lang:'zh-CN',t:key=>key})})
- const modules={react,'./i18n':i18n,'react/jsx-runtime':synthetic(['jsx','jsxs','Fragment'],{jsx,jsxs:jsx,Fragment:'Fragment'}),
+ const modules={'./mobile/connectivity':await loadConnectivity(runtime),
+  './auth/FeatureConsent':synthetic(['useFeatureRequest'],{useFeatureRequest:()=>options.review??(()=>{})}),react,'./i18n':i18n,'react/jsx-runtime':synthetic(['jsx','jsxs','Fragment'],{jsx,jsxs:jsx,Fragment:'Fragment'}),
   './model':synthetic(['nid','fileToDataUrl','accountOwner','loadUser','USER_STORE'],{nid:()=>++uid,fileToDataUrl:async()=> 'data:synthetic',accountOwner:u=>'account.'+u.id,loadUser:()=>undefined,USER_STORE:'elysium.user.v1'}),
   './worlds':synthetic(['worldPreview','WORLDS','WorldScene'],{worldPreview:(world,night)=>(night?'night-':'day-')+world,WORLDS:Object.fromEntries(['courtyard','tide','isles'].map((code,index)=>[code,{code:'ELY-'+index,img:'stock-'+code,glow:'',thumb:''}])) ,WorldScene:'WorldScene'}),
   './fx':synthetic(['DeepField','Lens'],{DeepField:'DeepField',Lens:'Lens'}),
@@ -100,7 +102,10 @@ test('private session drafts protect new edits from late receipts, logout and ac
  const h=await harness('sessionDrafts.tsx',undefined,undefined,options)
  const login=(owner,session)=>{options.drafts=h.renderType(h.api.SessionDrafts,{owner,session}).props.value}
  const read=()=>h.renderType(h.api.useMemoryDraft,'same-person')
+ const date=()=>h.renderType(h.api.useDateDraft,'new')
  login('account.a','session1')
+ date().change({item:{label:'private day'}})
+ assert.equal(date().value.item.label,'private day')
  read().change({title:'original',body:'first'})
  const sent=read()
  read().change({title:'new',body:'next'})
@@ -110,8 +115,11 @@ test('private session drafts protect new edits from late receipts, logout and ac
  assert.equal(read().value.body,'next')
  h.dispatch('xijie:private-drafts-erased',{accountId:'a'})
  assert.equal(read().value,undefined)
+ assert.equal(date().value,undefined)
+ date().change({item:{label:'old'}})
  read().change({body:'old'})
  login('account.a','session2')
+ assert.equal(date().value,undefined)
  assert.equal(read().value,undefined)
  read().change({body:'private'})
  login('account.b','session3')
@@ -306,7 +314,7 @@ test('account changes and unmount fence late acknowledgements and late unauthori
 test('denied storage and unavailable source reads remove the old private view instead of treating stale cache as current',async()=>{
  let status=200;const item=makePost(),h=await harness('serviceSocial.ts',async()=>status===200?json([item]):denied(status,status===403?'STORAGE_PERMISSION_REQUIRED':'DEPENDENCY_UNAVAILABLE')),ctx=makeContext()
  let state=h.render(ctx,[]);assert.equal(state.readStatus,'loading');await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,1)
- status=403;await state.service.refresh();state=h.render(ctx,[]);assert.equal(state.posts.length,0);assert.match(state.notice,/隐私与 AI 说明/)
+ status=403;await state.service.refresh();state=h.render(ctx,[]);assert.equal(state.posts.length,0);assert.equal(state.notice,null);assert.equal(state.readIssue,'permission')
  assert.equal(state.readStatus,'error')
  status=200;await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,1);assert.equal(h.render(ctx,[]).readStatus,'ready')
  status=503;await state.service.refresh();assert.equal(h.render(ctx,[]).posts.length,0);assert.equal(h.render(ctx,[]).readStatus,'error');h.unmount()
@@ -1403,5 +1411,56 @@ test('a denied post upload requests in-editor photo permission without publishin
  assert.equal(requested,1)
  assert.deepEqual(calls,['/v1/media'])
  assert(!h.render(ctx,[]).notice)
+ h.unmount()
+})
+
+test('timeline polls pause on a storage denial and only read again after an actual change',async()=>{
+ let status=403
+ const requests=[],ctx=makeContext(),h=await harness('serviceSocial.ts',async(path,init)=>{
+   requests.push([path,init.method??'GET'])
+   return status===200?json([]):denied(status,status===403?'STORAGE_PERMISSION_REQUIRED':'TEMPORARY')
+ })
+ const service=h.render(ctx,[]).service
+ await service.refresh(true,true,true)
+ for(let i=0;i<8;i++)await service.refresh(false,false,true)
+ assert.equal(requests.length,1)
+ assert.equal(h.render(ctx,[]).readIssue,'permission')
+ assert.equal(h.render(ctx,[]).notice,null)
+ h.dispatch('xijie:consents-changed')
+ status=503
+ await service.refresh(false,false,true)
+ assert.equal(h.render(ctx,[]).readIssue,'network')
+ status=200
+ await service.refresh(false,false,true)
+ assert.equal(h.render(ctx,[]).readStatus,'ready')
+ assert.equal(h.render(ctx,[]).readIssue,undefined)
+ assert.deepEqual(requests.map(r=>r[1]),['GET','GET','GET'])
+ h.unmount()
+})
+
+test('their space, my space and timeline identify their own scope and never auto-publish a blocked draft',async()=>{
+ const review=[],writes=[]
+ const h=await harness('moments.tsx',undefined,new Map(),{review:(...args)=>review.push(args),photoReader:async()=> 'synthetic-photo'})
+ const blocked={...props,people:[{id:12,name:'Kai',world:'courtyard',memories:[]}],readIssue:'permission',readStatus:'error',onPost:()=>writes.push('post')}
+ for(const [filter,title] of [[12,'TA 的空间'],['me','我的空间'],[undefined,'动态']]){
+   const tree=h.render({...blocked,filter})
+   const notice=find(tree,n=>n.props.role==='status'&&n.props.children?.includes(title))
+   assert.ok(notice.props.children.join('').includes('文字保存范围'))
+   assert.equal(nodes(tree).filter(n=>n.type==='button'&&n.props.children==='重新读取').length,0)
+ }
+ const tree=h.render(blocked)
+ find(tree,n=>n.type==='button'&&n.props.children==='查看文字保存说明').props.onClick()
+ assert.deepEqual(review,[['postAccess','review']])
+ find(tree,n=>n.type==='button'&&n.props['aria-label']==='写草稿').props.onClick()
+ composer(h.render(blocked)).props.onText('keep this')
+ await composer(h.render(blocked)).props.onAddPhotos([{name:'first'}])
+ const draft=composer(h.render(blocked))
+ assert.ok(draft.props.blockedNotice)
+ draft.props.onPost();await settle()
+ const recovered=composer(h.render({...blocked,readStatus:'ready',readIssue:undefined}))
+ assert.equal(recovered.props.blockedNotice,undefined)
+ assert.equal(recovered.props.text,'keep this')
+ assert.deepEqual([...recovered.props.imgs],['synthetic-photo'])
+ assert.equal(writes.length,0)
  h.unmount()
 })

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { offlineHint, serviceReached } from './mobile/connectivity'
 import { fmtDate, type Lang } from './i18n'
 import { nid, type Letter } from './model'
 
@@ -75,7 +76,6 @@ const code = (error: unknown) => error instanceof LetterError ? error.code : 'LE
 export function createLetterService(context: LetterContext, onSnapshot: (value: LetterSnapshot) => void, isCurrent: () => boolean = () => true): LetterService {
   let active = true, authority = 0, reading = 0, readRunning: Promise<void> | undefined, sending: LetterDelivery | undefined, acknowledging = false
   let snapshot: LetterSnapshot = { status: 'loading', records: [] }, intent: LetterIntent | undefined, draft: LetterDraft | undefined
-  let lastSentWantsReply = false
   let readIntent: { key: string; throughReplyId: string } | undefined
   const requests = new Set<AbortController>(), root = '/v1/persons/' + context.personId + '/letters'
   const prefix = 'xijie.letter.' + context.accountId + '.' + context.personId
@@ -83,7 +83,6 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
   const check = (revision = authority) => { if (!live() || revision !== authority) throw new DOMException('Letter scope changed', 'AbortError') }
   const remember = (suffix: string, value?: unknown) => { try { if (value === undefined) sessionStorage.removeItem(prefix + suffix); else sessionStorage.setItem(prefix + suffix, JSON.stringify(value)) } catch { /* This live scope still retains its original operation. */ } }
   try {
-    lastSentWantsReply = sessionStorage.getItem(prefix + '.wantReply') === 'true'
     const stored = JSON.parse(sessionStorage.getItem(prefix + '.draft') ?? 'null') as LetterDraft
     if (validDraft(stored)) draft = stored
     const pending = JSON.parse(sessionStorage.getItem(prefix + '.intent') ?? 'null') as LetterIntent
@@ -161,7 +160,6 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
       try {
         const { records, replyAvailable, replyPermissionRequired } = await completeList(revision, controller); check(revision)
         if (version === reading) {
-          if (records[0]) lastSentWantsReply = records[0].replyMode !== 'none'
           emit({ status: 'ready', records, ...(replyAvailable === undefined ? {} : { replyAvailable }),
             ...(replyPermissionRequired ? { replyPermissionRequired } : {}) })
         }
@@ -193,7 +191,7 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
         return !unused
       } catch { return true }
     },
-    draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(snapshot.error !== 'LETTER_STORAGE_PERMISSION_REQUIRED' && snapshot.replyAvailable !== false && lastSentWantsReply),
+    draft: () => intent ? fromIntent(intent) : draft ?? defaultDraft(false),
     saveDraft(value) {
       check()
       if (intent || sending || !validDraft(value)) return
@@ -221,8 +219,6 @@ export function createLetterService(context: LetterContext, onSnapshot: (value: 
         const saved = validateLetter((await request<LetterDTO>(root, revision, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submitted.key }, body: JSON.stringify(submitted.body) })).data, context.personId)
         check(revision)
         if (saved.clientLetterId !== submitted.body.clientLetterId || saved.body !== submitted.body.body || saved.replyMode !== submitted.body.replyMode || !sameRef(saved.sourceMemory, submitted.body.sourceMemory) || canonicalZone(saved.timeZone) !== canonicalZone(submitted.body.timeZone)) throw invalid()
-        lastSentWantsReply = saved.replyMode !== 'none'
-        remember('.wantReply', lastSentWantsReply)
         intent = undefined; remember('.intent')
         if (draft && sameDraft(draft, submitted.body)) { draft = undefined; remember('.draft') }
         void refresh(true)
@@ -312,7 +308,9 @@ export function useServiceLetters(context?: LetterContext) {
   useEffect(() => {
     if (!service) return
     service.activate()
-    const refresh = () => { if (document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) void service.refresh() }
+    const readable = () => document.visibilityState !== 'hidden' && !offlineHint()
+      && service.snapshot.error !== 'LETTER_STORAGE_PERMISSION_REQUIRED'
+    const refresh = () => { if (readable()) void service.refresh() }
     const changed = () => service.invalidate()
     let trailing = 0
     const stop = context?.updates?.listen(type => {
@@ -320,13 +318,14 @@ export function useServiceLetters(context?: LetterContext) {
       // A stream hint supersedes an old list read, never an in-flight send or receipt.
       window.clearTimeout(trailing)
       trailing = window.setTimeout(() => {
-        if (document.visibilityState !== 'hidden' && globalThis.navigator?.onLine !== false) void service.refresh(true)
+        if (readable()) void service.refresh(true)
       }, 75)
     })
-    refresh(); const timer = window.setInterval(() => { if (!context?.updates?.connected && service.snapshot.error !== 'LETTER_STORAGE_PERMISSION_REQUIRED') refresh() }, 5000)
+    refresh(); const timer = window.setInterval(() => { if (!context?.updates?.connected) refresh() }, 5000)
+    window.addEventListener(serviceReached, refresh)
     window.addEventListener('online', refresh); window.addEventListener('focus', refresh); window.addEventListener('xijie:consents-changed', changed); document.addEventListener('visibilitychange', refresh)
     window.addEventListener('xijie:reported-message-hidden', changed)
-    return () => { stop?.(); if (trailing) window.clearTimeout(trailing); service.dispose(); window.clearInterval(timer); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); window.removeEventListener('xijie:reported-message-hidden', changed); document.removeEventListener('visibilitychange', refresh) }
+    return () => { stop?.(); if (trailing) window.clearTimeout(trailing); service.dispose(); window.clearInterval(timer); window.removeEventListener(serviceReached, refresh); window.removeEventListener('online', refresh); window.removeEventListener('focus', refresh); window.removeEventListener('xijie:consents-changed', changed); window.removeEventListener('xijie:reported-message-hidden', changed); document.removeEventListener('visibilitychange', refresh) }
   }, [service, context?.updates])
   const snapshot = view.key === key ? view.snapshot : { status: 'loading' as const, records: [] }
   return { service, snapshot, letters: (lang: Lang) => snapshot.records.map(value => {

@@ -145,7 +145,7 @@ export function retainsChatCache(event: Event & { retainChatCache?: boolean }) {
   return event.type === 'xijie:consents-changed' && event.retainChatCache === true
 }
 
-export function useOfflineHome(view: IdentitySession['view'] | undefined, enabled: boolean, ready: boolean | 'contacts',
+export function useOfflineHome(view: IdentitySession['view'] | undefined, enabled: boolean, ready: boolean | 'contacts' | 'directory',
   people: Person[], summaries: ConversationSummary[], worlds: WorldCard[], firstFrame?: HomeSnapshot) {
   const active = !!view && isNativeRuntime() && location.pathname === '/'
   // The app resets its writable state on verification. Retain the first
@@ -269,7 +269,7 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     empty.current = false
     const cap = (window as Window & { Capacitor?: { getPlatform?: () => string; isPluginAvailable?: (name: string) => boolean } }).Capacitor
     const link = cap?.getPlatform?.() === 'android' && cap?.isPluginAvailable?.('OfflineCache') !== false
-    current.current.save(ready ? projectHome(people, ready === true ? summaries : [], worlds, link) : [])
+    current.current.save(ready ? projectHome(people, ready === true ? summaries : [], worlds, link && ready !== 'directory') : [])
   }, [allowed, view, saved, ready, people, summaries, worlds])
 
   const snapshot = allowed && saved && saved.expiresAt > Date.now() && (!session || sameHome(saved, session)) ? saved : null

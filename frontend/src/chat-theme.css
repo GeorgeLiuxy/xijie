@@ -79,7 +79,7 @@
 @media (prefers-reduced-motion: reduce) {
   :is(.person-space, .gathering) [data-message-id]:last-child > :is(.msg-in, .animate-rise) { animation: none; }
 }
-:is(.person-space, .gathering) .chat-avatar { display: grid; place-items: center; min-width: 44px; min-height: 44px; }
+:is(.person-space, .gathering) .chat-avatar { display: grid; place-items: center; min-width: 48px; min-height: 48px; }
 :is(.person-space, .gathering) .chat-message-actions button {
   min-height: 44px;
   background: var(--color-paper);
@@ -130,7 +130,7 @@
 }
 @media (max-width: 360px) {
   .person-space .chat-profile-link { padding-inline-end: 1px; gap: 2px; }
-  .person-space .chat-header-action:not(.w-11) { max-width: 72px; padding-inline: 3px; font-size: 12px; line-height: 1.2; }
+  .person-space .chat-header-action:not(.w-11):not(.w-12) { max-width: 72px; padding-inline: 3px; font-size: 12px; line-height: 1.2; }
 }
 .person-space .chat-action-grid > button > :first-child {
   background: var(--color-paper);
@@ -223,7 +223,7 @@
   box-shadow: var(--ely-shadow);
   font-size: 13px;
 }
-.chat-save-feedback button { min-width: 44px; min-height: 44px; border-radius: 12px; }
+.chat-save-feedback button { min-width: 48px; min-height: 48px; border-radius: 12px; }
 .chat-save-feedback button:focus-visible { outline: 2px solid var(--color-sky-deep); outline-offset: -3px; }
 .chat-save-view { padding-inline: 6px; color: var(--color-sky-deep); font-weight: 600; }
 .chat-save-dismiss { display: grid; place-items: center; color: var(--color-ink-soft); }
@@ -241,7 +241,7 @@
 .person-profile .profile-actions > button { min-height: 52px; height: auto; }
 .person-profile .profile-actions > button:first-child { border-radius: 18px; letter-spacing: .015em; }
 .person-settings-group > header { gap: 10px; }
-.person-settings-group > header > button { min-height: 44px; min-width: 44px; flex-shrink: 0; }
+.person-settings-group > header > button { min-height: 48px; min-width: 48px; flex-shrink: 0; }
 @media (max-width: 350px) {
   .person-profile .profile-actions { padding-inline: 12px; gap: 6px; }
   .person-profile .profile-actions > button:first-child { gap: 4px; font-size: 14px; }

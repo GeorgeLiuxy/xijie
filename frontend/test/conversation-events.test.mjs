@@ -6,6 +6,8 @@ import vm from 'node:vm'
 import ts from 'typescript'
 
 const source = await readFile(new URL('../src/conversationEvents.ts', import.meta.url), 'utf8')
+const network = new vm.Script(ts.transpileModule(await readFile(new URL('../src/mobile/connectivity.ts', import.meta.url), 'utf8'),
+  {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText)
 const script = new vm.Script(ts.transpileModule(source, {compilerOptions: {
   target:ts.ScriptTarget.ES2022, module:ts.ModuleKind.CommonJS,
 }}).outputText)
@@ -61,7 +63,9 @@ function harness(visibilityState = 'visible') {
   const exports = {}, sessionId = randomUUID()
   const math = Object.create(Math)
   math.random = () => 0
-  script.runInNewContext({exports,fetch,window,document,navigator,AbortController,TextDecoder,Math:math,Date:class extends Date { static now(){return now} }})
+  const connection = {}
+  network.runInNewContext({exports:connection,window,document,navigator})
+  script.runInNewContext({require(name){assert.equal(name,'./mobile/connectivity');return connection},exports,fetch,window,document,navigator,AbortController,TextDecoder,Math:math,Date:class extends Date { static now(){return now} }})
   const stream = exports.conversationEvents(sessionId)
   const unsubscribe = stream.listen(value => events.push(value))
   const stop = stream.start(() => { denied++ })

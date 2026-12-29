@@ -1,3 +1,4 @@
+import { offlineHint, readDelay, readNotBefore, serviceReached, transientRead } from './mobile/connectivity'
 import { useEffect, useRef, useState } from 'react'
 import { ConversationError } from './serviceConversations'
 
@@ -8,7 +9,7 @@ export type ConversationHit = ConversationAnchor & {
   createdAt: string; lastActivityAt: string
 }
 export type SearchSession = { accountId: string; sessionId: string; onUnauthorized: () => void }
-type SearchView = { key: string; status: 'idle' | 'loading' | 'ready' | 'error'; hits: ConversationHit[]; error?: string }
+type SearchView = { key: string; status: 'idle' | 'loading' | 'ready' | 'error'; hits: ConversationHit[]; error?: string; blocked?: boolean }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const validCursor = (value: unknown) => value === null || typeof value === 'string' && value.length > 0
 
@@ -25,7 +26,7 @@ export async function readConversationSearch(sessionId: string, q: string, local
         if (cursor) query.set('cursor', cursor)
         const response = await fetch('/v1/search?' + query, { signal, credentials: 'same-origin', cache: 'no-store', headers: { 'X-Xijie-Expected-Session': sessionId } })
         const body = await response.json()
-        if (!response.ok) throw new ConversationError(response.status, body?.error?.code ?? 'REQUEST_FAILED')
+        if (!response.ok) throw new ConversationError(response.status, body?.error?.code ?? 'REQUEST_FAILED', readNotBefore(response))
         if (!Array.isArray(body.data) || !validCursor(body.meta?.nextCursor)) throw new ConversationError(502, 'INVALID_RESPONSE')
         for (const hit of body.data as ConversationHit[]) {
           if (!hit || hit.kind !== 'message' || !uuid.test(hit.id) || hit.id !== hit.messageId || !uuid.test(hit.conversationId)
@@ -57,29 +58,36 @@ export function useConversationSearch(session: SearchSession | undefined, query:
   const [retry, setRetry] = useState(0)
   useEffect(() => {
     if (!key || !session) { setView({ key, status: 'idle', hits: [] }); return }
+    let pendingRetry: number | undefined, failures = 0, blocked = false, retryAt = 0
     let controller: AbortController | undefined, revision = 0, stopped = false, reading = false
     const refresh = () => {
-      if (stopped || reading || document.visibilityState === 'hidden' || globalThis.navigator?.onLine === false) return
+      window.clearTimeout(pendingRetry)
+      if (stopped || blocked || reading || document.visibilityState === 'hidden' || offlineHint()) return
+      if (retryAt > Date.now()) { pendingRetry = window.setTimeout(refresh, retryAt - Date.now()); return }
       reading = true
       const version = ++revision, request = new AbortController(); controller = request
       const live = () => !stopped && !request.signal.aborted && version === revision && latest.current.key === key
-      setView({ key, status: 'loading', hits: [] })
+      if (!failures) setView({ key, status: 'loading', hits: [] })
       const timeout = window.setTimeout(() => request.abort(), 15000)
       void readConversationSearch(session.sessionId, q, locale, request.signal).then(hits => {
-        if (live()) setView({ key, status: 'ready', hits })
+        if (live()) { failures = 0; setView({ key, status: 'ready', hits }) }
       }).catch(error => {
         if (stopped || version !== revision || latest.current.key !== key) return
         if (error instanceof ConversationError && error.status === 401) latest.current.session?.onUnauthorized()
-        setView({ key, status: 'error', hits: [], error: error instanceof ConversationError ? error.code : 'REQUEST_FAILED' })
+        blocked = error instanceof ConversationError && !transientRead(error.status)
+        retryAt = error instanceof ConversationError ? error.retryAt || 0 : 0
+        if (!blocked) pendingRetry = window.setTimeout(refresh, Math.max(readDelay(failures++), retryAt - Date.now()))
+        setView({ key, status: 'error', hits: [], blocked: blocked || retryAt > Date.now(), error: error instanceof ConversationError ? error.code : 'REQUEST_FAILED' })
       }).finally(() => { window.clearTimeout(timeout); if (version === revision) reading = false })
     }
-    const changed = () => { revision++; controller?.abort(); reading = false; setView({ key, status: 'loading', hits: [] }); refresh() }
+    const changed = () => { blocked = false; revision++; controller?.abort(); reading = false; setView({ key, status: 'loading', hits: [] }); refresh() }
     const timer = window.setTimeout(refresh, 180)
     window.addEventListener('focus', refresh)
     window.addEventListener('online', refresh)
+    window.addEventListener(serviceReached, refresh)
     window.addEventListener('xijie:consents-changed', changed)
     document.addEventListener('visibilitychange', refresh)
-    return () => { stopped = true; revision++; controller?.abort(); window.clearTimeout(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
+    return () => { stopped = true; window.clearTimeout(pendingRetry); window.removeEventListener(serviceReached, refresh); revision++; controller?.abort(); window.clearTimeout(timer); window.removeEventListener('focus', refresh); window.removeEventListener('online', refresh); window.removeEventListener('xijie:consents-changed', changed); document.removeEventListener('visibilitychange', refresh) }
   }, [key, retry])
   return { ...(view.key === key ? view : { key, status: key ? 'loading' as const : 'idle' as const, hits: [] }), retry: () => setRetry(value => value + 1) }
 }

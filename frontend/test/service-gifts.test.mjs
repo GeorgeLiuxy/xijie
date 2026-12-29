@@ -1,3 +1,4 @@
+import {loadConnectivity} from './load-connectivity.mjs'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFile} from 'node:fs/promises'
@@ -29,7 +30,7 @@ async function harness(fetcher,storage=new Map(),now=Date.now){
   useMemo(fn,deps){const i=mi++,old=memos[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))memos[i]={deps:[...deps],value:fn()};return memos[i].value},
   useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps:[...deps],cleanup:fn()}})},
  })
- const modules={react,'./i18n':synthetic(['WORLD_IDS'],{WORLD_IDS:['courtyard','tide','isles']}),'./model':synthetic(['nid'],{nid:()=>++uid})}
+ const modules={react,'./mobile/connectivity':await loadConnectivity(runtime),'./i18n':synthetic(['WORLD_IDS'],{WORLD_IDS:['courtyard','tide','isles']}),'./model':synthetic(['nid'],{nid:()=>++uid})}
  const module=new vm.SourceTextModule(code,{context:runtime});await module.link(name=>modules[name]??Promise.reject(Error('Unexpected import '+name)));await module.evaluate()
  const flush=()=>{while(pending.length)pending.shift()()}
  return {api:module.namespace,storage,document:runtime.document,render(ctx,people=[],target,run=true,watchAssets=true,watchRecords=true){si=ri=mi=ei=0;const v=module.namespace.useServiceGifts(ctx,people,target,watchAssets,watchRecords);if(run)flush();return v},flush,dispatch(name){for(const fn of [...(listeners.get(name)??[])])fn()},get afterUnmount(){return afterUnmount},unmount(){unmounted=true;effects.forEach(e=>e?.cleanup?.())}}
@@ -450,5 +451,34 @@ test('only a definite crisis rejection releases the exact send key, without stor
  assert.equal(h.storage.size,0)
  assert.equal(h.render(ctx,[f.person],f.personId).state.receipts.length,0)
  assert.equal(calls.length,2)
+ h.unmount()
+})
+
+test('a gift-record denial stops repeated reads and a free preview cannot expose private inventory',async()=>{
+ const {acceptsVoucher,unitPostage,...item}=definition
+ const sample={...item,cost:0}
+ let next=sample
+ const calls=[]
+ const h=await harness(async(path,init)=>{
+  calls.push([path,init.method??'GET'])
+  if(path==='/v1/gift-catalog?view=free')return Response.json({data:[next],meta:{view:'free',nextCursor:null}})
+  return deny(403,'GIFT_STORAGE_PERMISSION_REQUIRED')
+ })
+ const ctx=context()
+ h.render(ctx);await settle()
+ const view=h.render(ctx)
+ assert.equal(view.error,'GIFT_STORAGE_PERMISSION_REQUIRED')
+ const total=calls.length
+ for(const event of ['tick','focus','online','tick'])h.dispatch(event)
+ await settle()
+ assert.equal(calls.length,total)
+ const examples=await view.previewFree()
+ assert.equal(examples.length,1);assert.equal(examples[0].id,sample.id)
+ for(const rejected of [{cost:1},{availableSources:[]},{acceptsVoucher:false},{unitPostage:0},{balance:12},{inventory:[]},{personId:randomUUID()}]){
+  next={...sample,...rejected}
+  await assert.rejects(view.previewFree())
+ }
+ assert.ok(calls.every(([,method])=>method==='GET'))
+ assert.equal(h.render(ctx).error,'GIFT_STORAGE_PERMISSION_REQUIRED')
  h.unmount()
 })

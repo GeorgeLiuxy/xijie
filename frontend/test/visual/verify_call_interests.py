@@ -98,7 +98,11 @@ def verify(browser, origin, locale, output):
     try:
         actions = open_profile()
         snap('profile-calls')
-        actions.get_by_role('button',name='语音选项' if zh else 'Voice call options').tap()
+        voice = actions.get_by_role('button', name='语音提醒' if zh else 'Voice alert')
+        expect(voice).to_have_count(1)
+        expect(voice).to_contain_text('暂未开放' if zh else 'Not available yet')
+        assert sent == [] and page.evaluate('window.captureAttempts===0')
+        voice.tap()
         dialog = page.get_by_role('dialog')
         button = lambda name: dialog.get_by_role('button',name=name,exact=True)
         register = button('登记开通提醒' if zh else 'Request a reminder')
@@ -139,6 +143,8 @@ def verify(browser, origin, locale, output):
         assert page.evaluate('window.captureAttempts===0')
         state['voice']='ready'
         actions=open_profile()
+        expect(actions.get_by_role('button',name='语音选项' if zh else 'Voice options')).to_contain_text(
+            '语音可用' if zh else 'Voice available')
         actions.get_by_role('button',name='视频提醒' if zh else 'Video alert').tap()
         expect(dialog).to_contain_text('实时视频暂未开放' if zh else 'Live video is not available')
         expect(register).to_be_enabled()
