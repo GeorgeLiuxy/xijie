@@ -75,7 +75,7 @@ type Context = { accountId: string; sessionId: string; onUnauthorized: () => voi
 type Envelope<T> = { data: T; meta?: { view?: string; nextCursor?: string | null; totalCount?: number; unreadCount?: number } }
 export type GiftService = {
   photos?: GiftPhotoService
-  previewFree: () => Promise<GiftDefinition[]>
+  previewFree: (signal?: AbortSignal) => Promise<GiftDefinition[]>
   state: GiftState; catalog: CatalogItem[]; ledger: GiftLedgerTransaction[]; status: 'loading' | 'ready' | 'error'; error?: string
   refresh: () => Promise<void>; send: (input: GiftSendInput) => Promise<GiftReceipt>; pending: (personId?: string) => GiftIntent | undefined
   receivedStatus: 'loading' | 'ready' | 'error'; receivedError?: string
@@ -85,7 +85,7 @@ export type GiftService = {
   retryReceived: (id: string) => Promise<ReceivedGift>; pendingReceived: (id: string) => GiftMutationIntent | undefined
   readNotification: (id: string) => Promise<void>
 }
-export class GiftServiceError extends Error { constructor(readonly status: number, readonly code: string) { super(code) } }
+export class GiftServiceError extends Error { constructor(readonly status: number, readonly code: string, readonly retryAt = 0) { super(code) } }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0
 const instant = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value))
@@ -192,7 +192,10 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
     const check = () => { if (!live()) throw new DOMException('Canceled', 'AbortError') }
     const emit = (snapshot: Snapshot) => { if (live()) { scope.snapshot = snapshot; setView({ key, snapshot }) } }
     async function request<T>(path: string, init?: RequestInit): Promise<Envelope<T>> {
-      check(); const controller = new AbortController(); scope.requests.add(controller)
+      check(); init?.signal?.throwIfAborted()
+      const controller = new AbortController(); scope.requests.add(controller)
+      const cancel = () => controller.abort()
+      init?.signal?.addEventListener('abort', cancel, { once: true })
       if (init?.method && init.method !== 'GET') recentActivity = undefined
       const timer = setTimeout(() => controller.abort(), 15000)
       try {
@@ -200,20 +203,24 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         const response = await fetch(path, { ...init, headers, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }); check()
         const value = await response.json().catch(() => null); check()
         if (!response.ok) {
-          if (!init?.method || init.method === 'GET') notBefore = Math.max(notBefore,readNotBefore(response))
+          const retryAt = !init?.method || init.method === 'GET' ? readNotBefore(response) : 0
+          notBefore = Math.max(notBefore, retryAt)
           if ([401, 403, 404].includes(response.status)) recentActivity = undefined
           if (response.status === 401) latest.current?.onUnauthorized()
-          throw new GiftServiceError(response.status, value?.error?.code ?? 'GIFT_REQUEST_FAILED')
+          throw new GiftServiceError(response.status, value?.error?.code ?? 'GIFT_REQUEST_FAILED', retryAt)
         }
         if (value?.data == null) throw invalid()
         return value
-      } finally { clearTimeout(timer); scope.requests.delete(controller) }
+      } finally {
+        init?.signal?.removeEventListener('abort', cancel)
+        clearTimeout(timer); scope.requests.delete(controller)
+      }
     }
     // This view has no personal stock, price, account or recipient fields.
     // Reject a misrouted full catalogue even if a particular item is free.
     const previewFields = new Set(['id','version','name','en','category','icon','cost','effect','outcome','outcomeEn','audience','stackable','available','render'])
-    async function previewFree() {
-      const result = await request<GiftDefinition[]>('/v1/gift-catalog?view=free')
+    async function previewFree(signal?: AbortSignal) {
+      const result = await request<GiftDefinition[]>('/v1/gift-catalog?view=free', { signal })
       if (result.meta?.view !== 'free' || result.meta.nextCursor !== null || !Array.isArray(result.data)
         || result.data.length > 100 || new Set(result.data.map(item => item?.id)).size !== result.data.length
         || result.data.some(item => !validGiftDefinition(item) || !item.available || item.cost !== 0
@@ -361,7 +368,14 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         const denied = error instanceof GiftServiceError && [401,403,404].includes(error.status)
         const hadAssets = !!scope.wallet || scope.catalog.length > 0 || scope.snapshot.ledger.length > 0
         if (denied) clearPrivateData()
-        const next: Snapshot = { ...(denied ? emptySnapshot() : scope.snapshot), status: 'error', error: errorCode(error) }
+        // The main request can fail before either dependent list settles. Never leave a
+        // spinner behind. Preserve independently loaded data only on a transient failure.
+        const previous = denied ? emptySnapshot() : scope.snapshot
+        const code = errorCode(error)
+        const next: Snapshot = { ...previous, status: 'error', error: code,
+          ...(previous.receivedStatus === 'loading' ? { receivedStatus: 'error', receivedError: code } as const : {}),
+          ...(previous.notificationsStatus === 'loading' ? { notificationsStatus: 'error', notificationsError: code } as const : {}),
+        }
         if (!sameActivity(scope.snapshot, next) || (denied && hadAssets)) emit(next)
       } finally {
         if (inFlight?.revision === revision) inFlight = undefined

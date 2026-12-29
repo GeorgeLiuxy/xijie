@@ -337,6 +337,45 @@ test('accepted send with a failed receipt dependency retains its key until the s
  await assert.rejects(()=>service.send(input(f)));assert(service.pending(f.personId));blocked=false;await service.send({...input(f,'trial'),note:'cannot change'});assert.deepEqual(calls[0],calls[1]);h.unmount()
 })
 
+test('an initial failed gift read settles every pending view without inventing records or rechecking a refusal',async()=>{
+ for (const [status,code] of [[403,'GIFT_STORAGE_PERMISSION_REQUIRED'],[403,'GIFT_PERMISSION_REQUIRED'],[503,'UNAVAILABLE']]){
+  const f=fixture(),ctx=context(),normal=transport(f)
+  let blocked=true,reads=0
+  const h=await harness(async(path,init)=>{
+   if(path.startsWith('/v1/gift-catalog?')&&blocked){reads++;return deny(status,code)}
+   return normal(path,init)
+  })
+  const render=()=>h.render(ctx,[f.person])
+  await render().refresh()
+  const failed=render()
+  assert.equal(failed.status,'error')
+  assert.equal(failed.error,code)
+  assert.equal(failed.receivedStatus,'error')
+  assert.equal(failed.receivedError,code)
+  assert.equal(failed.notificationsStatus,'error')
+  assert.equal(failed.notificationsError,code)
+  assert.equal(failed.notifications.length,0)
+  assert.equal(failed.unreadCount,0)
+  assert.equal(failed.state.received?.length??0,0)
+  if(status===403){
+   const count=reads
+   h.dispatch('tick');h.dispatch('online');await settle()
+   assert.equal(reads,count)
+  }
+  blocked=false
+  h.dispatch('xijie:consents-changed')
+  await settle()
+  await render().refresh()
+  const back=render()
+  assert.equal(back.status,'ready')
+  assert.equal(back.receivedStatus,'ready')
+  assert.equal(back.notificationsStatus,'ready')
+  assert.equal(back.receivedError,undefined)
+  assert.equal(back.notificationsError,undefined)
+  h.unmount()
+ }
+})
+
 test('missing return permission isolates the received area without blocking outgoing gifts or assets',async()=>{
  const f=fixture(),ctx=context(),h=await harness(transport(f,{receivedResponse:()=>deny(403,'GIFT_RETURN_PERMISSION_REQUIRED')}));let service=h.render(ctx,[f.person]);await service.refresh();service=h.render(ctx,[f.person])
  assert.equal(service.status,'ready');assert.equal(service.receivedStatus,'error');assert.equal(service.receivedError,'GIFT_RETURN_PERMISSION_REQUIRED');assert.equal(service.state.received.length,0);assert.equal(service.state.entitlements['return-stamp'],1);h.unmount()

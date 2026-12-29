@@ -39,6 +39,14 @@ type Consent = {
   storyStorage: { allowed: boolean; authorizationVersion: number; privateFeedAllowed?: boolean }
   personPhotoStorage?: { allowed: boolean; authorizationVersion: number }
 }
+function storageAllowed(consent: Consent) {
+  return consent.currentDecisions.privacy_notice === 'acknowledge'
+    && consent.currentAuthorizationVersions.privacy_notice > 0
+    && consent.currentDecisions.private_story_storage === 'grant'
+    && consent.currentAuthorizationVersions.private_story_storage > 0
+    && consent.storyStorage.allowed === true && consent.storyStorage.privateFeedAllowed === true
+}
+
 type Permission = { mode: 'save' | 'preview' | 'manage'; policies: Policy[]; consent: Consent }
 type Envelope<T, M> = { data: T; meta?: M }
 type Feedback = { kind: 'error' | 'status'; text: string; retry?: PickerTask; recover?: { label: string; run: () => Promise<void> } }
@@ -246,14 +254,6 @@ export function usePeopleDraft(
       throw new Error('Missing consent state.')
     }
     return meta
-  }
-
-  function storageAllowed(consent: Consent) {
-    return consent.currentDecisions.privacy_notice === 'acknowledge'
-      && consent.currentAuthorizationVersions.privacy_notice > 0
-      && consent.currentDecisions.private_story_storage === 'grant'
-      && consent.currentAuthorizationVersions.private_story_storage > 0
-      && consent.storyStorage.allowed === true && consent.storyStorage.privateFeedAllowed === true
   }
 
   async function readPermission(mode: Permission['mode'], signal: AbortSignal, known?: Consent): Promise<Permission> {
@@ -808,8 +808,8 @@ export function DraftFeedback({ feedback }: { feedback: Feedback | null }) {
 export function PeopleDraftSheets({ draft, night }: { draft: DraftController; night: boolean }) {
   const { lang } = useI18n()
   const zh = isZh(lang)
-  const secondary = 'seek-panel-control min-h-11 rounded-full px-4 py-2.5 text-[14px] disabled:opacity-50'
-  const primary = 'btn-dark min-h-11 rounded-full px-4 py-2.5 text-[14px] font-semibold disabled:opacity-50'
+  const secondary = 'seek-panel-control min-h-12 rounded-full px-4 py-2.5 text-[14px] disabled:opacity-50'
+  const primary = 'btn-dark min-h-12 rounded-full px-4 py-2.5 text-[14px] font-semibold disabled:opacity-50'
   if (draft.photoPermission && draft.agreementContext) return <Sheet dark={night} onClose={draft.closePhotoPermission} title={zh ? '保存人物照片' : 'Save character photos'}><PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="personPhotos" onAgreed={draft.confirmPhotoAgreement} /><DraftFeedback feedback={draft.feedback} /></Sheet>
   if (draft.discard) return (
     <Sheet key="discard" dark={night} onClose={draft.keepEditing} title={draft.pauseSearch ? (zh ? '稍后继续填写？' : 'Continue later?') : (zh ? '放弃未保存的修改？' : 'Discard unsaved changes?')}
@@ -845,11 +845,14 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
           <p tabIndex={-1} ref={draft.permissionHeading}>
             {askStorage
                 ? (zh ? '当前未授权保存文字草稿。' : 'Permission to save text drafts is off.')
-                : (zh ? '当前已授权保存文字草稿。收回后仍可查看已有草稿。' : 'Permission to save is on. Previously saved drafts remain available after withdrawal.')}
+                : !storageAllowed(consent)
+                  ? (zh ? '原有选择尚未覆盖本次保存范围。保存或预览时可以核对说明，已有草稿仍可查看。'
+                    : 'Your previous choice doesn’t cover the current scope. You can review it when saving or previewing. Existing drafts are still available.')
+                  : (zh ? '当前已授权保存文字草稿。收回后仍可查看已有草稿。' : 'Permission to save is on. Previously saved drafts remain available after withdrawal.')}
           </p>
           <ul className="flex flex-wrap gap-4">
             {policies.map(policy => <li key={policy.id}>
-              <a href={policyLink(policy.documentUrl)} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+              <a href={policyLink(policy.documentUrl)} target="_blank" rel="noreferrer" className="inline-flex min-h-12 items-center underline underline-offset-2">
                 {policy.kind === 'privacy_notice' ? (zh ? '资料使用说明' : 'Data notice') : (zh ? '文字资料保存说明' : 'Text draft storage purpose')}
               </a>
             </li>)}

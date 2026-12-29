@@ -1,11 +1,12 @@
 import {useEffect,useRef,useState} from 'react'
 import {fmtTime,isZh,useI18n} from './i18n'
 import {nid,type Msg} from './model'
+import {offlineHint,readDelay,readNotBefore,routeChanged,serviceReached,transientRead} from './mobile/connectivity'
 
 export type VoiceCallContext={accountId:string;sessionId:string;personId:string;conversationId?:string;onUnauthorized:()=>void;emptyChecks?:Map<string,number>;updates?:import('./conversationEvents').ChatEvents}
 export type VoiceCall={id:string;conversationId:string;personId:string;mode:'voice';state:'created'|'connecting'|'connected'|'ending'|'ended'|'failed'|'expired';version:number;createdAt:string;expiresAt:string;startedAt:string|null;endedAt:string|null;durationSeconds:number|null;endsBy?:string;maxSeconds:number;model:string;voice:'marin'|'coral'|'cedar';failure?:{code:string}}
 type Intent={accountId:string;sessionId:string;personId:string;ensureKey:string;createKey:string;grantKey:string;endKey:string;callId?:string;conversationId?:string}
-class VoiceRequestError extends Error{constructor(readonly status:number,readonly code:string){super(code)}}
+class VoiceRequestError extends Error{constructor(readonly status:number,readonly code:string,readonly retryAt=0){super(code)}}
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i
 const terminal=(call:VoiceCall)=>['ended','failed','expired'].includes(call.state)
 const storageKey=(c:VoiceCallContext)=>'xijie.voice-call.intent.v1.'+c.accountId+'.'+c.sessionId+'.'+c.personId
@@ -17,7 +18,7 @@ async function request<T>(c:VoiceCallContext,path:string,signal:AbortSignal,init
  const headers=new Headers(init.headers);headers.set('X-Xijie-Expected-Session',c.sessionId)
  const response=await fetch(path,{...init,headers,signal:AbortSignal.any([signal,AbortSignal.timeout(10000)]),credentials:'same-origin',cache:'no-store',redirect:'error'}),body=await response.json().catch(()=>null)
  signal.throwIfAborted()
- if(!response.ok){if(response.status===401)c.onUnauthorized();throw new VoiceRequestError(response.status,body?.error?.code??'VOICE_UNAVAILABLE')}
+ if(!response.ok){if(response.status===401)c.onUnauthorized();throw new VoiceRequestError(response.status,body?.error?.code??'VOICE_UNAVAILABLE',readNotBefore(response))}
  if(body?.data===undefined)throw new VoiceRequestError(502,'INVALID_RESPONSE');return(envelope?body:body.data) as T
 }
 export type VoiceCapability = {voice:'ready';maxSeconds:number} | {voice:'permission'|'unavailable'|'unsupported'}
@@ -222,45 +223,61 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
 export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversationId:string|undefined){
  const{lang}=useI18n(),[view,setView]=useState<{key:string;messages:Msg[];hasOlder:boolean;loading:boolean;error:string}>({key:'',messages:[],hasOlder:false,loading:false,error:''}),loader=useRef<{key:string;read:(older:boolean)=>Promise<void>}|undefined>(undefined),key=service&&conversationId?service.accountId+':'+service.sessionId+':'+conversationId:''
  useEffect(()=>{
-  if(!service||!conversationId)return
+  if (!service || !conversationId) {
+    if (view.key) setView({ key: '', messages: [], hasOlder: false, loading: false, error: '' })
+    return
+  }
   const controller=new AbortController(),ids=new Map<string,number>(),records=new Map<string,VoiceCall>();let busy=false,cursor:string|null=null,loadedOlder=false
-  let timer = 0, activeCall = false, retry = false, queued = false
+  let timer = 0, activeCall = false, blocked = false, queued = false
+  let attempts = 0, notBefore = 0, authority = 0
   const emptyKey = 'calls:' + key
-  const visible = () => document.visibilityState !== 'hidden' && navigator.onLine !== false
-  function schedule() {
+  const visible = () => document.visibilityState !== 'hidden' && !offlineHint()
+  function schedule(deadlineOnly = false) {
     window.clearTimeout(timer)
-    if (controller.signal.aborted || busy || !visible()) return
-    timer = window.setTimeout(() => void read(), activeCall || retry ? 3000 : service?.updates?.connected ? 90000 : 30000)
+    if (controller.signal.aborted || busy || blocked || !visible()) return
+    const delay = deadlineOnly ? 0 : attempts ? readDelay(attempts - 1)
+      : activeCall ? 3000 : service?.updates?.connected ? 90000 : 30000
+    timer = window.setTimeout(() => void read(), Math.max(delay, notBefore - Date.now()))
   }
   const read=async(older=false)=>{
-   if(busy||controller.signal.aborted||older&&!cursor||!visible())return
+   if(busy||blocked||controller.signal.aborted||older&&!cursor||!visible())return
+   if(Date.now()<notBefore){schedule(true);return}
+   const revision=authority
    busy=true
    window.clearTimeout(timer)
    if(older)setView(prior=>prior.key===key?{...prior,loading:true}:prior)
    else service.emptyChecks?.delete(emptyKey)
    try{
     const page=await request<{data:VoiceCall[];meta:{nextCursor:string|null}}>(service,'/v1/conversations/'+conversationId+'/call-sessions'+(older?'?after='+encodeURIComponent(cursor!):''),controller.signal,{},true)
-    if(!Array.isArray(page.data)||page.data.length>100||page.data.some(c=>!validCall(c)||c.conversationId!==conversationId||c.personId!==service.personId)||!page.meta||!(page.meta.nextCursor===null||typeof page.meta.nextCursor==='string')||older&&page.meta.nextCursor===cursor)throw new Error('Invalid call records')
-    if(controller.signal.aborted)return
+    if(!Array.isArray(page.data)||page.data.length>100||page.data.some(c=>!validCall(c)||c.conversationId!==conversationId||c.personId!==service.personId)||!page.meta||!(page.meta.nextCursor===null||typeof page.meta.nextCursor==='string')||older&&page.meta.nextCursor===cursor)throw new VoiceRequestError(502,'INVALID_RESPONSE')
+    if(controller.signal.aborted||revision!==authority)return
+    attempts=0
+    notBefore=0
     if (!older) {
       activeCall = page.data.some(call => !terminal(call))
       if (!page.data.length && !page.meta.nextCursor && !queued && !records.size && service.emptyChecks) {
         if (service.emptyChecks.size >= 24) service.emptyChecks.delete(service.emptyChecks.keys().next().value!)
         service.emptyChecks.set(emptyKey, Date.now())
       }
-      retry = false
-    }
+      }
     if(older)loadedOlder=true
     if(older||!loadedOlder)cursor=page.meta.nextCursor
     for(const item of page.data)records.set(item.id,item)
     const messages:Msg[]=[...records.values()].filter(c=>c.startedAt&&c.endedAt&&c.durationSeconds!==null).map(c=>{if(!ids.has(c.id))ids.set(c.id,nid());return{id:ids.get(c.id)!,serverId:c.id,serverVersion:c.version,at:Date.parse(c.endedAt!),kind:'call',time:fmtTime(lang,new Date(c.endedAt!)),mode:'voice',secs:c.durationSeconds!,canSuggestMemory:false}})
     setView(prior=>prior.key===key&&prior.hasOlder===!!cursor&&!prior.loading&&!prior.error&&JSON.stringify(prior.messages)===JSON.stringify(messages)?prior:{key,messages,hasOlder:!!cursor,loading:false,error:''})
    } catch (e) {
-     if (controller.signal.aborted) return
-     const denied = e instanceof VoiceRequestError && [401,403,404].includes(e.status)
+     if (controller.signal.aborted || revision !== authority) return
+     const failure = e instanceof VoiceRequestError ? e : undefined
+     const denied = !!failure && [401,403,404].includes(failure.status)
      if (denied) { records.clear(); ids.clear(); cursor=null; loadedOlder=false; activeCall=false }
-     retry = !denied
-     setView(prior=>({key,messages:prior.key===key&&!denied?prior.messages:[],hasOlder:!!cursor,loading:false,error:isZh(lang)?'暂时无法读取通话记录，请稍后重试。':'Call records could not be loaded. Please try again.'}))
+     blocked = !!failure && (failure.code === 'INVALID_RESPONSE' || !transientRead(failure.status))
+     notBefore = failure?.retryAt ?? 0
+     if (blocked) queued = false
+     else attempts++
+     const error = blocked
+       ? isZh(lang) ? '当前无法查看通话记录。' : 'Call history isn’t available for this chat.'
+       : isZh(lang) ? '通话记录稍后会自动更新。' : 'Call history will refresh automatically.'
+     setView(prior=>({key,messages:prior.key===key&&!denied?prior.messages:[],hasOlder:!!cursor,loading:false,error}))
    } finally {
      busy = false
      if (queued) { queued = false; void read() }
@@ -276,11 +293,24 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
     const target = (event as CustomEvent<{ conversationId?: string }>).detail?.conversationId
     if (!target || target === conversationId) refresh()
   }
+  const accessChanged = () => {
+    // A new scope must not inherit a cursor, old records or a late response.
+    authority++
+    blocked=false
+    attempts=0
+    records.clear(); ids.clear(); cursor=null; loadedOlder=false; activeCall=false
+    service.emptyChecks?.delete(emptyKey)
+    setView({key,messages:[],hasOlder:false,loading:false,error:''})
+    refresh()
+  }
   loader.current={key,read}
   const age = Date.now() - (service.emptyChecks?.get(emptyKey) ?? -Infinity)
   if (visible() && age >= 0 && age < 10000) timer = window.setTimeout(() => void read(), 10000 - age)
   else void read()
   window.addEventListener('xijie:call-records-changed',changed)
+  window.addEventListener('xijie:consents-changed', accessChanged)
+  window.addEventListener(routeChanged, refresh)
+  window.addEventListener(serviceReached, refresh)
   const stop = service.updates?.listen(type => {
     if (type === 'ready' || type === 'disconnected') refresh()
   })
@@ -292,6 +322,9 @@ export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversat
     window.clearTimeout(timer)
     stop?.()
     window.removeEventListener('xijie:call-records-changed',changed)
+    window.removeEventListener('xijie:consents-changed', accessChanged)
+    window.removeEventListener(routeChanged, refresh)
+    window.removeEventListener(serviceReached, refresh)
     window.removeEventListener('online', refresh)
     window.removeEventListener('offline', refresh)
     document.removeEventListener('visibilitychange', refresh)

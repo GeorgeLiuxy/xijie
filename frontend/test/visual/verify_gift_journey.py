@@ -78,12 +78,18 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
     page = browser.new_page(locale=locale, is_mobile=True, has_touch=True, reduced_motion='no-preference' if motion else 'reduce',
                             viewport={'width': width, 'height': 568 if width == 320 else 844}, timezone_id='Asia/Singapore')
     page.set_default_timeout(6000)
-    page.clock.set_fixed_time('2026-12-20T21:10:00+08:00' if night else '2026-12-20T10:10:00+08:00')
+    clock = '2026-12-20T21:10:00+08:00' if night else '2026-12-20T10:10:00+08:00'
+    if records_only == 'recover':
+        # A frozen Date.now() would keep Retry-After forever in the future.
+        page.clock.install(time=clock)
+    else:
+        page.clock.set_fixed_time(clock)
     account, session, world, person, chat = [str(uuid4()) for _ in range(5)]
     now = '2026-12-19T02:00:00.000Z'
     consent = ConsentFixture(session) if records_only else None
     disconnected = False
     record_writes = []
+    free_reads = []
     name = '小岚' if zh else 'Kai'
     if placement and not zh:
         name = 'Kai Clementine Everly'
@@ -150,6 +156,9 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
                 record_writes.append(path)
             if path == '/v1/gift-catalog' and urlsplit(req.url).query == 'view=free':
                 assert req.method == 'GET' and req.headers.get('x-xijie-expected-session') == session
+                free_reads.append(req.method)
+                if records_only == 'recover' and len(free_reads) == 1:
+                    return route.fulfill(status=503, headers={'Retry-After': '2'}, json={'error':{'code':'UNAVAILABLE'}})
                 if records_only == 'legacy':
                     return route.fulfill(status=422, json={'error':{'code':'VALIDATION_FAILED'}})
                 preview = [items[g] for g in PAPER]
@@ -222,7 +231,38 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         page.locator('.chat-gift').tap()
         if consent:
             tiles = page.locator('.gs-item')
-            control = page.get_by_role('button', name='保存记录并继续' if zh else 'Save records and continue', exact=True).first
+            def button(cn, en):
+                return page.get_by_role('button', name=cn if zh else en, exact=True)
+
+            review = button('查看记录保存说明', 'Review record storage')
+            if records_only == 'private':
+                page.locator('.gs-compact-more').tap()
+                for cn, en, heading, english in [('收到的','Received','收到的礼物','Received gifts'),
+                                               ('背包','My bag','我的礼物背包','My gift collection'),
+                                               ('已寄出的','Sent','寄出的礼物','Sent gifts')]:
+                    page.locator('.gs-bottom-nav').get_by_role('button', name=cn if zh else en).tap()
+                    expect(page.locator('.gs-main h2')).to_have_text(heading if zh else english)
+                    expect(review).to_have_count(1)
+                    expect(page.locator('.gs-main [role="status"]')).to_have_count(1)
+                    expect(page.locator('.gs-main')).not_to_contain_text('正在读取来礼' if zh else 'Loading received gifts')
+                    expect(page.locator('.gs-main .gs-empty, .gs-main .gs-local-note, .gs-main .gs-receipt-list')).to_have_count(0)
+                    review.tap()
+                    expect(button('允许保存赠礼记录','Allow gift records')).to_be_visible()
+                    button('暂不开启，返回','Not now').tap()
+                    expect(page.locator('.gs-main h2')).to_have_text(heading if zh else english)
+                assert not consent.grants and not record_writes and not writes and not accepted and not errors
+                print('PASS',locale,'private gift tabs, no stale loading or fake empty states')
+                return
+            if records_only == 'recover':
+                expect(page.locator('.gs-main')).to_contain_text('连接恢复后会自动更新' if zh else 'will refresh when the connection returns')
+                page.evaluate("window.dispatchEvent(new Event('online'))")
+                page.wait_for_timeout(350)
+                assert free_reads == ['GET']
+                expect(tiles).to_have_count(3)
+                assert free_reads == ['GET','GET'] and not record_writes and not consent.grants and not errors
+                print('PASS', locale, 'read-only free list recovered, server retry deadline respected')
+                return
+            control = button('查看赠礼保存说明', 'Review gift storage') if records_only == 'free' else review
             if records_only == 'free':
                 expect(tiles).to_have_count(3)
                 expect(control).to_have_count(0)
@@ -238,17 +278,31 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
             expect(control).to_be_visible()
             control.scroll_into_view_if_needed()
             expect(control).to_be_in_viewport(ratio=0.95)
-            expect(page.locator('.gs-main')).to_contain_text('不会付款或寄送' if zh else 'Nothing will be charged or sent')
+            if records_only == 'free':
+                expect(page.locator('.gs-main')).to_contain_text('不会付款或寄送' if zh else 'Nothing will be charged or sent')
+            else:
+                expect(page.locator('.gs-main')).to_contain_text('目前只能浏览图例' if zh else 'Only illustrations are available')
+                page.evaluate("window.dispatchEvent(new Event('online'))")
+                page.wait_for_timeout(350)
+                assert free_reads == ['GET']
             assert page.locator('.gs-main').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
             assert not consent.grants and not record_writes
             snapshot('record-access-'+records_only)
             disconnected = True
             control.tap()
-            retry = page.get_by_role('button', name='暂时无法连接，点此重试' if zh else 'Connection failed. Retry', exact=True).first
+            retry = button('重新检查', 'Check again')
             expect(retry).to_be_visible()
             assert not record_writes and not consent.grants
             disconnected = False
             retry.tap()
+            allow = button('允许保存赠礼记录', 'Allow gift records')
+            expect(allow).to_be_enabled()
+            button('暂不开启，返回','Not now').tap()
+            if records_only == 'free':
+                expect(page.locator('.gs-note-field textarea')).to_have_value(note)
+            assert not consent.grants and not record_writes
+            control.tap()
+            allow.tap()
             if records_only == 'free':
                 expect(page.locator('.gs-send-row .gs-primary')).to_be_enabled()
                 expect(page.locator('.gs-note-field textarea')).to_have_value(note)
@@ -624,7 +678,7 @@ if __name__ == '__main__':
         try:
             if args.records_only:
                 for locale,width in [('zh-CN',390),('en-US',320)]:
-                    for mode in ('free','legacy','malformed'):
+                    for mode in ('private','recover','free','legacy','malformed'):
                         run(browser,origin,locale,width,locale=='en-US',records_only=mode)
                 raise SystemExit(0)
             if args.placements_only:

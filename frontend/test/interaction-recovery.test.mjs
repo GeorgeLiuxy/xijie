@@ -187,9 +187,57 @@ test('call history idles, wakes when a call ends, and never revives records afte
   navigator.onLine = false; window.dispatchEvent(new Event('offline'))
   assert.equal(timers.size, 0)
   rows = []; denied = false; navigator.onLine = true; window.dispatchEvent(new Event('online')); await settle()
-  assert.equal(h.render().messages.length, 0); assert.equal(reads, 5)
+  assert.equal(h.render().messages.length, 0); assert.equal(reads, 4)
+  assert.equal(timers.size, 0)
+  assert.doesNotMatch(h.render().error, /请稍后重试/)
+  window.dispatchEvent(new Event('xijie:consents-changed')); await settle()
+  assert.equal(reads, 5)
+  assert.equal(h.render().error, '')
   h.unmount(); window.dispatchEvent(new Event('online'))
   assert.equal(reads, 5); assert.equal(timers.size, 0)
+})
+
+test('call history drops its old view before the same chat regains access',async t=>{
+  const context={...actor(),conversationId:randomUUID()},args=[context.conversationId],globals=foregroundEvents()
+  const item={id:randomUUID(),personId:context.personId,conversationId:context.conversationId,mode:'voice',
+    state:'ended',version:2,createdAt:'2026-12-10T12:00:00Z',expiresAt:'2026-12-10T12:00:10Z',
+    startedAt:'2026-12-10T12:00:00Z',endedAt:'2026-12-10T12:00:10Z',durationSeconds:10,voice:'marin'}
+  let count=0
+  const h=await ui('voiceCalls.ts','useVoiceCallRecords',{args,globals,fetch:async()=>response(++count===1?[item]:[],{nextCursor:null})})
+  t.after(h.unmount)
+  h.render(context);await settle()
+  assert.equal(h.render().messages.length,1)
+  args[0]=undefined
+  assert.equal(h.render().messages.length,0)
+  args[0]=context.conversationId
+  assert.equal(h.render().messages.length,0)
+  await settle()
+  assert.equal(h.render().messages.length,0)
+  assert.equal(count,2)
+})
+
+test('recovering call history respects a service deadline and never retries a rejected session', async t=>{
+  const user={...actor(),conversationId:randomUUID()},globals=foregroundEvents(),timers=new Map()
+  globals.navigator={onLine:true}
+  globals.window.setTimeout=(fn,ms)=>{timers.set(fn,ms);return fn}
+  globals.window.clearTimeout=fn=>timers.delete(fn)
+  let reads=0,now=1000
+  globals.Date=class extends Date {static now(){return now}}
+  const h=await ui('voiceCalls.ts','useVoiceCallRecords',{globals,lang:'en-US',args:[user.conversationId],fetch:async(_,init)=>{
+    reads++;assert.equal(init.method??'GET','GET')
+    return new Response('{}',{status:reads===1?503:403,headers:{'Retry-After':'9'}})
+  }})
+  t.after(h.unmount)
+  h.render(user);await settle()
+  assert.deepEqual([...timers.values()],[9000])
+  assert.match(h.render().error,/automatically/)
+  now+=3000;globals.window.dispatchEvent(new Event('online'));await settle()
+  assert.equal(reads,1);assert.deepEqual([...timers.values()],[6000])
+  now+=6000;globals.window.dispatchEvent(new Event('online'));await settle()
+  assert.equal(reads,2);assert.equal(timers.size,0)
+  assert.doesNotMatch(h.render().error,/automatically|try again/i)
+  globals.window.dispatchEvent(new Event('online'));await settle()
+  assert.equal(reads,2)
 })
 
 const ready = { voice: 'ready', video: 'unavailable', maxSeconds: 60 }
@@ -483,6 +531,61 @@ function foregroundEvents() {
     window:Object.assign(new EventTarget(),{setTimeout,clearTimeout,setInterval,clearInterval}),
   }
 }
+
+test('chat story review waits for history access and never polls a storage refusal', async t => {
+  const globals=foregroundEvents(), context=actor(), requests=[], asks=[]
+  let status=403
+  const h=await ui('world/StoryControls.tsx','StoryReview',{globals,lang:'en-US',imports:{
+    '../auth/AiTextPermission':permissions, '../auth/FeatureConsent':{useFeatureRequest:()=>async(...args)=>asks.push(args)}
+  },fetch:async(path,init)=>{
+    assert.equal(init.method??'GET','GET')
+    assert.equal(init.headers.get('X-Xijie-Expected-Session'),context.sessionId)
+    requests.push(path)
+    if(status!==200)return Response.json({error:{code:'STORAGE_PERMISSION_REQUIRED'}},{status})
+    return response([{id:randomUUID(),version:1,memory:'',summary:'A quiet walk',worldVersion:1,occurredAt:'2026-11-01T10:00:00Z'}])
+  }})
+  t.after(h.unmount)
+  h.render({context,historyState:'checking'});await settle()
+  const restricted=h.render({context,historyState:'permission'});await settle()
+  assert.match(text(restricted),/Review storage in this chat/)
+  assert.doesNotMatch(text(restricted),/Try again|A quiet walk/)
+  globals.window.dispatchEvent(new Event('focus'));await settle()
+  assert.equal(requests.length,0)
+  h.render({context,historyState:'ready'});await settle()
+  assert.equal(requests.length,1)
+  globals.window.dispatchEvent(new Event('online'));await settle()
+  assert.equal(requests.length,1)
+  h.find('Review text storage').props.onClick();await settle()
+  assert.deepEqual(asks,[['storyAccess','review']])
+  status=200;globals.window.dispatchEvent(new Event('xijie:consents-changed'));await settle()
+  assert.match(text(h.render()),/A quiet walk/)
+  assert.equal(requests.length,2)
+  for(const historyState of ['permission','restricted','reauth','unavailable']){
+    assert.doesNotMatch(text(h.render({context,historyState})),/A quiet walk|Try again/)
+    globals.window.dispatchEvent(new Event('focus'));await settle()
+  }
+  assert.equal(requests.length,2)
+})
+
+test('story review reconnects automatically and ignores a read finishing after permission loss', async t => {
+  const globals=foregroundEvents(),context=actor()
+  let reads=0,complete
+  const h=await ui('world/StoryControls.tsx','StoryReview',{globals,imports:{'../auth/AiTextPermission':permissions},fetch:async(path,init)=>{
+    reads++;assert.equal(init.method??'GET','GET')
+    if(reads===1)throw new TypeError('network')
+    return new Promise(resolve=>{complete=resolve})
+  }})
+  t.after(h.unmount)
+  h.render({context,historyState:'ready'});await settle()
+  assert.match(text(h.render()),/自动更新/)
+  globals.window.dispatchEvent(new Event('online'));await settle()
+  assert.equal(reads,2)
+  h.render({context,historyState:'permission'})
+  complete(response([{id:randomUUID(),version:1,memory:'',summary:'Stale',worldVersion:1,occurredAt:'2026-11-01T10:00:00Z'}]))
+  await settle()
+  assert.doesNotMatch(text(h.render()),/Stale|重试/)
+  assert.equal(reads,2)
+})
 
 test('a storyline denial shows a scoped review with no control that can write, then restores the unsent title',async t=>{
   const globals=foregroundEvents(),a=actor(),writes=[],asks=[]

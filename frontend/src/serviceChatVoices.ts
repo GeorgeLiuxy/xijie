@@ -54,7 +54,11 @@ export function useServiceChatVoices(context: VoiceContext | undefined, lang: La
   } | null>(null)
 
   useEffect(() => {
-    if (!context) return
+    if (!context) {
+      // Losing access can be followed by a new check for the same conversation id.
+      if (view.key) setView({ key: '', messages: [], hasOlder: false, loading: false, loadError: '' })
+      return
+    }
     const controller = new AbortController(), signal = controller.signal
     const records = new Map<string, VoiceRecord>(), ids = new Map<string, number>()
     let cursor: string | null = null, paging = false, version = 0, loadedOlder = false

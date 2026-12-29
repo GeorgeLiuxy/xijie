@@ -206,9 +206,13 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     void remote.resumeCapture(captureOperationId)
   }, [captureOperationId, captureRequestId, serviceConversation?.accountId, serviceConversation?.sessionId, serviceConversation?.personId, remote.conversationId, remote.loading, remote.sending])
   const voiceService=useMemo<VoiceCallContext|undefined>(()=>serviceConversation&&!serviceConversation.storyBranchId&&person.serverId?{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,conversationId:remote.conversationId,onUnauthorized:serviceConversation.onUnauthorized,updates:serviceConversation.updates,emptyChecks:serviceConversation.recentThreads?.emptyChecks}:undefined,[serviceConversation?.accountId,serviceConversation?.sessionId,serviceConversation?.storyBranchId,serviceConversation?.recentThreads,serviceConversation?.updates,person.serverId,remote.conversationId])
-  const callHistory=useVoiceCallRecords(voiceService,remote.conversationId),callRecords=callHistory.messages
+  // A conversation id may come from an earlier visit. Let the current history
+  // check finish before asking for secondary records or presenting their errors.
+  const readHistory = remote.historyState === 'ready' || remote.historyState === 'reconnecting'
+  const callHistory = useVoiceCallRecords(voiceService, readHistory ? remote.conversationId : undefined)
+  const callRecords = callHistory.messages
   const voiceContext = serviceVoiceMessagesEnabled && voiceService && remote.conversationId ? { ...voiceService, conversationId: remote.conversationId } : undefined
-  const voiceHistory = useServiceChatVoices(voiceContext, lang), voiceRecords = voiceHistory.messages
+  const voiceHistory = useServiceChatVoices(readHistory ? voiceContext : undefined, lang), voiceRecords = voiceHistory.messages
   const [note] = useState<Msg>(() => ({ id: nid(), kind: 'note', text: t('talk.note') }))
   const remoteEnabled = !!serviceConversation
   const thread = useMemo(() => remoteEnabled ? [note, ...[...remote.messages,...callRecords,...voiceRecords].sort((a,b)=>(a.at??0)-(b.at??0))] : demoThread, [remoteEnabled, note, remote.messages,callRecords, voiceRecords, demoThread])
@@ -301,7 +305,6 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const composerStatus = remote.retryText ? retryNotice(isZh(lang), remote.retryWaiting) : branchPaused
     ? isZh(lang) ? '这条故事线暂时不能发送。可以回看对话，继续写草稿。' : 'Sending is paused on this storyline. You can read it and keep writing a draft.'
     : composerFeedback
-  useEffect(()=>{if(callHistory.error)setToast(callHistory.error)},[callHistory.error])
   const [streaks, setStreaks] = useState<Fx[]>([])
   const [arrivals, setArrivals] = useState<Fx[]>([])
   const timers = useRef<number[]>([])
@@ -759,7 +762,8 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   </>
   return (
     <div ref={nativeBackRoot} inert={!!(savedMemoryOverlay || memoryConfirmation) && !!overlayTarget} className="absolute inset-0 flex flex-col">
-      {serviceConversation&&person.serverId&&<StoryReview context={{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,onUnauthorized:serviceConversation.onUnauthorized}} branchId={serviceConversation.storyBranchId} branchName={serviceConversation.storyBranchName}/>}
+      {serviceConversation&&person.serverId&&<StoryReview key={JSON.stringify([serviceConversation.accountId,serviceConversation.sessionId,person.serverId,serviceConversation.storyBranchId])}
+        historyState={remote.historyState ?? 'checking'} context={{accountId:serviceConversation.accountId,sessionId:serviceConversation.sessionId,personId:person.serverId,onUnauthorized:serviceConversation.onUnauthorized}} branchId={serviceConversation.storyBranchId} branchName={serviceConversation.storyBranchName}/>}
       {memoryContext && <aside className="chat-memory-reference">
         <button className="chat-memory-open" onClick={() => setReadingContext(true)}>
           <I.Keep className="h-4 w-4" /><span><small>{canQuote ? (isZh(lang) ? '读原文 · 可引用到草稿' : 'Read or quote in a draft') : (isZh(lang) ? '查看这页回忆' : 'Read this memory')}</small><strong>{memoryContext.title}</strong></span><I.Chevron className="h-4 w-4" />
@@ -773,6 +777,8 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
         </div>
         <div ref={scroller} aria-busy={!!serviceConversation && remote.loading} onClick={() => { setSelected(null); setSavedMemoryId(null) }} className="chat-history absolute inset-0 overflow-y-auto scroll-quiet px-4 pt-14 pb-4 space-y-3"
           style={{ maskImage: historyMask, WebkitMaskImage: historyMask }}>
+          {remote.historyState === 'ready' && callHistory.error &&
+            <p className="py-2 text-center text-[13px] text-ink-soft" role="status">{callHistory.error}</p>}
           {serviceConversation?.localThreads && serviceConversation.expiresAt && serviceConversation.historyHint &&
             !serviceConversation.storyBranchId && !serviceConversation.anchor && remote.loading &&
             !remote.messages.length && !callRecords.length && !voiceRecords.length

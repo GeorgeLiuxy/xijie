@@ -86,7 +86,7 @@ def verify(browser, origin):
     row = dict(orderId=order, version=1, createdAt="2026-01-01T00:00:00Z", updatedAt="2026-01-01T00:00:00Z",
                productSnapshot=item, pricingSource="server_quote", price=price, paidAmount=price, channel="google-play",
                status="fulfilled", paymentState="paid", fulfillmentStatus="fulfilled", attemptSummary=None,
-               refundStatus="none", refund=None)
+               refundStatus="none", refund=None, playStatus="ready")
 
     offline = False
     contacts, attempts = [], []

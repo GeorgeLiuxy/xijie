@@ -74,6 +74,8 @@ def verify(browser, root, scenario):
                 return route.fulfill(status=404)
             return route.fulfill(path=asset)
         calls[path] += 1
+        if scenario == 'chat' and mode == 'denied' and path.endswith(('/offline-life/events','/call-sessions','/voice-messages')):
+            return route.fulfill(status=403,json={'error':{'code':'STORAGE_PERMISSION_REQUIRED'}})
         if scenario == 'chat' and req.method == 'POST':
             if path == '/v1/conversations':
                 assert req.post_data_json['personId'] == person
@@ -150,6 +152,13 @@ def verify(browser, root, scenario):
                 one = page.locator('#chat-read-availability')
                 expect(one).to_have_count(1)
                 expect(one).not_to_contain_text('draft')
+                away = page.locator('details').filter(has=page.get_by_text('While you were away', exact=True))
+                away.locator('summary').tap()
+                expect(away).to_contain_text('Review storage in this chat')
+                expect(away.get_by_role('button')).to_have_count(0)
+                expect(page.get_by_text('Call records could not be loaded.', exact=False)).to_have_count(0)
+                assert not any(p.endswith(('/offline-life/events','/call-sessions','/voice-messages')) for p in calls)
+                away.locator('summary').tap()
                 draft.fill('Unsent note 🌿')
                 expect(one).to_contain_text('Your draft is still here')
                 page.locator('.chat-more').tap()
@@ -173,7 +182,7 @@ def verify(browser, root, scenario):
                 page.evaluate('guard.disconnect()')
                 assert not page.evaluate('!!window.lostNotice')
                 for path, count in calls.items():
-                    if path in ['/v1/conversations','/v1/conversations/'+chat+'/messages'] or '/memories' in path:
+                    if path in ['/v1/conversations','/v1/conversations/'+chat+'/messages'] or '/memories' in path or path.endswith(('/offline-life/events','/voice-messages','/call-sessions')):
                         assert count == before[path], (path,count,before[path])
                 assert not fixture.grants and not writes and len(opened) == 1
                 print('chat and menu stable for 60s with no repeated history reads',flush=True)
@@ -195,6 +204,8 @@ def verify(browser, root, scenario):
                 expect(one).to_have_count(0)
                 expect(page.locator('.chat-history')).to_contain_text(new)
                 expect(draft).to_have_value('Unsent note 🌿')
+                expect(away).to_have_count(0)
+                assert any(p.endswith('/offline-life/events') for p in calls)
                 assert fixture.grants == ['private_story_storage'] and not writes and len(opened)==1
                 assert not errors
                 print('PASS chat local review, cancel, grant for storage only, automatic read, no message sent',flush=True)

@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {foregroundReads,readNotBefore,transientRead} from '../mobile/connectivity'
+import type {HistoryState} from '../serviceConversations'
 import {useStoryTitleDraft} from '../sessionDrafts'
 import {EncounterControls,EncounterReview} from './encounter-review'
 import {isZh,useI18n} from '../i18n'
@@ -143,23 +144,102 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
  </div>
 }
 
-export function StoryReview({context,branchId,branchName}:{context:StoryContext;branchId?:string;branchName?:string}){
- const {lang}=useI18n(),zh=isZh(lang),[items,setItems]=useState<StoryEvent[]>([]),[failed,setFailed]=useState(false),[open,setOpen]=useState(false),[revision,setRevision]=useState(0),[next,setNext]=useState<string|null>(null)
- const client=useRef<ReturnType<typeof storyClient>|undefined>(undefined),life=useRef<AbortController|undefined>(undefined),pageCount=useRef(1)
- useEffect(()=>{pageCount.current=1},[context.accountId,context.sessionId,context.personId,branchId])
- useEffect(()=>{const controller=new AbortController();life.current=controller;client.current=storyClient(context,controller.signal);let reading=false
-  const load=async()=>{if(reading||document.hidden)return;reading=true;try{const items:StoryEvent[]=[];let cursor:string|undefined;for(let i=0;i<pageCount.current;i++){const page=await client.current!.events(branchId,cursor);items.push(...page.items);cursor=page.next??undefined;if(!cursor)break};if(!controller.signal.aborted){setItems(items);setNext(cursor??null);setFailed(false)}}catch{if(!controller.signal.aborted){setItems([]);setNext(null);setFailed(true)}}finally{reading=false}}
-  void load();const timer=window.setInterval(load,10000);return()=>{controller.abort();window.clearInterval(timer)}
- },[context.accountId,context.sessionId,context.personId,branchId,revision])
+type ReviewPage = { status: StoryStatus; items: StoryEvent[]; next?: string | null }
+
+export function StoryReview({context,branchId,branchName,historyState}:{
+ context:StoryContext;branchId?:string;branchName?:string;historyState:HistoryState
+}){
+ const {lang}=useI18n(),zh=isZh(lang)
+ const [page,setPage]=useState<ReviewPage>({status:'loading',items:[]})
+ const [open,setOpen]=useState(false)
+ const request=useFeatureRequest(context.personId)
+ const reader=useRef<ReturnType<typeof foregroundReads>|undefined>(undefined)
+ const pageCount=useRef(1)
+ const accessible=historyState==='ready'
+
+ useEffect(()=>{
+  if(!accessible){
+   // A parent refusal takes effect immediately, including during an earlier page read.
+   if(historyState!=='reconnecting'){
+    pageCount.current=1
+    setPage({status:'loading',items:[]})
+   }
+   return
+  }
+  let poll:number|undefined
+  const reads=foregroundReads(async signal=>{
+   window.clearTimeout(poll)
+   const api=storyClient(context,signal)
+   try{
+    const items:StoryEvent[]=[]
+    let cursor:string|undefined
+    for(let i=0;i<pageCount.current;i++){
+     const slice=await api.events(branchId,cursor)
+     if(signal.aborted)return 'stop'
+     items.push(...slice.items)
+     cursor=slice.next??undefined
+     if(!cursor)break
+    }
+    setPage({status:'ready',items,next:cursor})
+    // Keep live updates on successful reads only. A refusal stops even on focus.
+    poll=window.setTimeout(()=>reads.retry(),10000)
+    return 'done'
+   }catch(error){
+    if(signal.aborted)return 'stop'
+    const status=storyStatus(error)
+    if(status==='network'||status==='limited'){
+     setPage(previous=>({...previous,status}))
+     return {retryAt:error instanceof StoryError&&error.response?readNotBefore(error.response):0}
+    }
+    pageCount.current=1
+    setPage({status,items:[]})
+    return 'stop'
+   }
+  },{offline:true})
+  reader.current=reads
+  const changed=()=>{
+   window.clearTimeout(poll)
+   pageCount.current=1
+   setPage({status:'loading',items:[]})
+   reads.invalidate()
+  }
+  window.addEventListener('xijie:consents-changed',changed)
+  return ()=>{
+   reader.current=undefined
+   window.clearTimeout(poll)
+   window.removeEventListener('xijie:consents-changed',changed)
+   reads.stop()
+  }
+ },[context.accountId,context.sessionId,context.personId,branchId,historyState,accessible])
+
  const encounterReview=!branchId&&<div className="mx-4"><EncounterReview key={context.accountId+context.sessionId+context.personId} context={context}/></div>
- if(!branchId&&!items.length&&!failed)return encounterReview
+ const status:StoryStatus=historyState==='ready'?page.status:historyState==='checking'?'loading'
+  :historyState==='reconnecting'?'network':historyState
+ const items=accessible||historyState==='reconnecting'?page.items:[]
+ if(!branchId&&!items.length&&(status==='loading'||status==='ready'))return encounterReview
+ const issue=status==='permission'?(accessible
+   ?zh?'查看文字保存范围后可读近况。':'Check private text storage to read these updates.'
+   :zh?'在对话里点「查看说明」，即可核对读取近况所需的文字保存范围。':'Choose Review storage in this chat to check access to updates.')
+  :status==='restricted'?zh?'当前账号无法查看这段近况。':'These updates aren’t available for this account.'
+  :status==='disabled'?zh?'近况暂未开放。':'Updates aren’t available yet.'
+  :status==='reauth'?zh?'正在核实登录状态。':'Checking your sign-in.'
+  :status==='network'?zh?'连接恢复后会自动更新近况。':'Updates will refresh when the connection returns.'
+  :status==='limited'?zh?'稍后会自动更新近况。':'We’ll check for updates again shortly.'
+  :status==='loading'?zh?'正在读取近况…':'Loading updates…'
+  :status==='unavailable'?zh?'暂时无法核实近况。':'We couldn’t verify these updates.':null
  return <>{encounterReview}<details open={open} onToggle={event=>setOpen(event.currentTarget.open)} className="mx-4 rounded-xl bg-paper/80 px-4 py-2 text-ink text-sm">
-  <summary>{branchId?(branchName|| (zh?'平行故事线':'Parallel storyline')):(zh?'TA 不在时的近况':'While you were away')}</summary>
+  <summary>{branchId?(branchName||(zh?'平行故事线':'Parallel storyline')):(zh?'TA 不在时的近况':'While you were away')}</summary>
   <div className="max-h-60 overflow-auto py-2 space-y-3">{branchId&&<p className="text-xs opacity-65">{zh?'这条线保留分开前的共同经历，后来的故事不会与主线合并。':'This line retains the shared past. Later stories do not merge into the main story.'}</p>}
    {items.map(item=><article key={item.id}><small className="opacity-60">{item.origin==='inherited_main'?(zh?'分开前的共同经历':'Before the fork'):new Date(item.occurredAt).toLocaleString(lang)}</small><p>{item.summary}</p></article>)}
-   {!items.length&&!failed&&<p>{zh?'这里还没有已发生的经历。':'No experiences recorded here yet.'}</p>}
-   {failed&&<button onClick={()=>setRevision(v=>v+1)}>{zh?'暂时无法读取，点此重试':'Unable to load. Try again.'}</button>}
-   {next&&<button onClick={()=>{pageCount.current++;setRevision(v=>v+1)}}>{zh?'更早的经历':'Earlier experiences'}</button>}
+   {issue&&<p role="status">{issue}</p>}
+   {!items.length&&status==='ready'&&<p>{zh?'这里还没有已发生的经历。':'No experiences recorded here yet.'}</p>}
+   {accessible&&status==='permission'&&<button type="button" className="min-h-12 text-sky-deep" onClick={()=>void request('storyAccess','review')}>{zh?'查看文字保存说明':'Review text storage'}</button>}
+   {accessible&&status==='unavailable'&&<button type="button" className="min-h-12" onClick={()=>reader.current?.retry()}>{zh?'重新读取':'Check again'}</button>}
+   {status==='ready'&&page.next&&<button type="button" className="min-h-12" onClick={()=>{
+    pageCount.current++
+    setPage(previous=>({...previous,status:'loading'}))
+    reader.current?.invalidate()
+   }}>{zh?'更早的经历':'Earlier experiences'}</button>}
   </div>
  </details></>
 }

@@ -80,6 +80,21 @@ test('older-page failure keeps existing rows and retries the same cursor', async
   h.unmount()
 })
 
+test('a restored chat scope never flashes voice messages from before access was lost', async () => {
+  const context = scope(), record = voice(context, 1)
+  let reads = 0
+  const h = setup(async () => page(++reads === 1 ? [record] : []))
+  h.render(context)
+  await settle()
+  assert.equal(h.render(context).messages.length, 1)
+  assert.equal(h.render(undefined).messages.length, 0)
+  assert.equal(h.render(context).messages.length, 0)
+  await settle()
+  assert.equal(h.render(context).messages.length, 0)
+  assert.equal(reads, 2)
+  h.unmount()
+})
+
 test('returning to the foreground reconciles removed voice messages', async () => {
   const context = scope(), record = voice(context, 1)
   let count = 0
