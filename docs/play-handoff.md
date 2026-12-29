@@ -4,7 +4,9 @@
 
 ## 当前交接 · 1.0.4（20261223）
 
-**已在 Mac 签名，等待 Play 启用上传密钥。** 2026 年 12 月 25 日，现有 Elynear 应用已受理重置。Google 回执给出的生效时间是 **12 月 27 日 03:55 UTC（北京时间 11:55）**。生效前 Google 暂停接收新的 AAB 和 APK。生效后原 Windows 上传密钥不能再发新版。此次仅更换[上传密钥](https://support.google.com/googleplay/android-developer/answer/9842756?hl=en)，Play 应用分发证书、OAuth 和 App Links 均保持原样。
+**已发布到原单人内测。** 北京时间 2026 年 12 月 29 日 09:20，Google Play 显示 1.0.4（20261223）可供内部测试者下载。轨道只有这一个构建号，1.0.3 已停用。不要重复上传或把旧包重新加入本次发布。未公开发布、扩大名单、启用收款或部署主站。
+
+Google 在 12 月 25 日受理[上传密钥重置](https://support.google.com/googleplay/android-developer/answer/9842756?hl=en)，通知生效时间为 12 月 27 日 03:55 UTC。12 月 29 日确认处理提示消失，Play 接收了用 Mac 上传密钥签名的 AAB。以后从 Mac 使用同一把上传密钥，原 Windows 上传密钥不再适用。应用分发证书、OAuth 和 App Links 均未更改。
 
 只使用原有的 Elynear Pixel 8 单人内部测试名单。客户端源码为 [2e25702](https://github.com/GeorgeLiuxy/xijie/commit/2e25702c634dbcb937f9acbf4bdb891b2a9bb155)，截至 12 月 25 日新增的验收工具、记录及服务端修复没有修改客户端。已选定 `app.elysium.xijie` 的全球计费版本，连接主站。该构建号只对应以下内容。
 
@@ -30,11 +32,15 @@ SIGNED_AAB="$PLAY_HOME/Signed/20261223/xijie-20261223-play-signed.aab"
 
 不提供 `--signed` 只查原始候选。`uploadSignature=VERIFIED` 表示本地签名通过。`WAIT_FOR_ACTIVATION` 表示尚未到 Google 通知的时间。到时只提示 `CHECK_PLAY_CONSOLE`，本地时钟无法证明申请最终生效。
 
-### 生效后只交付到原单人内测
+### 已发布版本及真机复核
 
-1. 回到原应用的 **App signing → Upload key**，确认处理结束。在空目录下载最新上传证书 DER。不要复用上次下载的旧证书或应用分发证书。将 `PLAY_UPLOAD_DER` 设为刚下载的文件，运行 `./mobile/mac-play verify --signed "$SIGNED_AAB" --play-upload-der "$PLAY_UPLOAD_DER"`。需返回 `CERTIFICATE_FILE_MATCHES`。这只说明所给文件匹配。控制台仍有待处理提示或证书不符时停止。
-2. 复核全部构建号、草稿、轨道和受众。12 月 25 日的最高构建号为 20261221。若 20261223 已出现，先核实已有记录，勿重复上传。仅向现有单人内部测试上传上表的 Mac 签名 AAB。未授权其他轨道、扩大名单、公开发布、付款或服务端部署。
-3. 等 20261223 在该轨道可用，从 Google Play 安装，保留独立包数据。用 `./mobile/mac-play run adb devices -l` 取得 Pixel 8 本次的 `TRANSPORT_ID`。从 Play 下载对应版本的已签名通用 APK，将 `PLAY_UNIVERSAL_APK` 指向它。在仓库根目录执行以下只读检查。
+发布前，内测仅选中原来 1 人的名单，没有其他草稿或待发布变更。应用包库中原有 20261221 和 20261216。发布后，原轨道和发布详情均显示 `Available to internal testers`，未保留旧包。仅使用虚构测试资料。本次未开放真实资料、收费或其他测试轨道。
+
+- **上传签名**　Mac 已签名 AAB 与原包的 688 个条目相同。新上传密钥已通过实际上传验证。本次未另行取得 Play 最新上传证书 DER，不要把历史下载的旧证书当作新证书。若需离线比对，使用 `./mobile/mac-play verify --signed "$SIGNED_AAB" --play-upload-der "$PLAY_UPLOAD_DER"`，匹配时输出 `CERTIFICATE_FILE_MATCHES`。
+- **Play 检查**　最低 API 24，目标 API 36。与 1.0.3 的上传包相比，9 项权限声明、显式对外开放的组件名单、四个架构的原生库和桥接文件相同。支持的手机和平板型号没有减少。首次安装与更新下载量预估分别为 23.1 MB 和 1.62 MB。
+- **两项警告**　发行构建未启用代码混淆，没有对应的混淆映射表。原生库缺少调试符号，可能影响原生崩溃定位。以后如有匹配的符号文件，按构建号与原生库核对后再处理。
+
+从原内部测试的 Google Play 商店页面安装或更新，保留设备上其他包的数据。用 `./mobile/mac-play run adb devices -l` 取得本次 Pixel 8 的 `TRANSPORT_ID`。在 20261223 的应用包详情中下载 `Signed, universal APK`，把 `PLAY_UNIVERSAL_APK` 指向该文件。通用 APK 只用于比对，不用它覆盖设备。回到仓库根目录做以下只读检查。
 
 ```sh
 ./mobile/mac-play verify --signed "$SIGNED_AAB" --transport-id "$TRANSPORT_ID"
