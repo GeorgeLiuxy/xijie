@@ -241,13 +241,13 @@ Android 原私聊的“拍摄”现接入 `ChatCapturePlugin`：启动前保存�
 
 2026 年 12 月 16 日，Pixel 8 上的 Play 版已通过系统选择器完成 Google 登录，正式回跳地址解析到 `app.elysium.xijie`。旧内测包与 Google 试验包均已停用，保留原数据。该机正式包已验证自愿订阅、解绑和重新开启，回收后台进程后收到一次无正文诊断通知。实际未读聊天触发和点击定位仍需单独验收。后续在该机测试优先通过同一 Play 轨道更新。详见[商店安装验收记录](../docs/play-v1-review.md)。
 
-**1.0.4（20261223）已由 Mac 签名，12 月 29 日发布到原单人内测。** 无需再次申请重置、重签或上传。设备安装与分包复核见[该版本的签名和验收步骤](../docs/play-handoff.md)。`--play-baseline` 会核对本次签名候选、基包的网页与原生桥接、已安装的配置分包、设备架构对应的原生库及系统默认回跳。其他检查报告标为 `DIAGNOSTIC_ONLY`。
+**当前归档为 1.0.6（20261230）。** 仅签署并上传 AAB，配套的未签名 APK 用于离线核对。发布及真机状态见[单人内测记录](../docs/elynear-1.0.6.md)。按[当前复核步骤](../docs/play-handoff.md)使用 `--play-baseline` 核对原始包、基包和分包、网页、签章及回跳。没有独立 Play 通用 APK 时，`--play-device-only` 会报告 `PARTIAL`、`DEVICE_ONLY` 并退出 3，保留独立 DEX 比对待办。仅元数据匹配、部分证据和完整交付核验须分开记录。
 
 以下命令仅用于今后有客户端变更的新候选。先核对控制台与已交接的构建号。Mac 上从仓库根目录执行 `./mobile/mac-play run pwsh -NoProfile`，在该 PowerShell 会话中使用正式包专用 Firebase 配置。构建依赖已缓存时可加 `-Offline`。
 
 ```powershell
 $release = @{ VersionCode = [int](Read-Host '未使用的新构建号'); VersionName = (Read-Host '新版本名'); Jdk = $env:JAVA_HOME }
-if ($release.VersionCode -le 20261223) { throw '请使用高于已发布版本且未被 Play 占用的新构建号。' }
+if ($release.VersionCode -le 20261230) { throw '请使用高于已发布版本且未被 Play 占用的新构建号。' }
 $priorFirebase = $env:XIJIE_FIREBASE_CONFIG
 try {
     $firebase = Join-Path $HOME 'Library/Application Support/Elynear/Android/Play/google-services.json'
@@ -258,7 +258,7 @@ try {
 }
 ```
 
-构建后保留同批未签名 APK、AAB 和暂存网页，逐一核对版本、摘要、主站、Google 登录、FCM 和计费能力。缺少正式 Firebase 配置的结构检查包不能发行。签名在构建进程之外进行。Mac 专用上传密钥、受钥匙串保护的口令、签名产物与本机签名程序均保留在仓库外。1.0.4 的本机程序限定此次输入，后续版本需审核新摘要并沿用同一把密钥。签完用 `verify-release.py --signed --upload-cert-sha256` 对照 Play 公布的上传证书再验两份产物。
+构建后保留同批未签名 APK、AAB 和暂存网页，逐一核对版本、摘要、主站、Google 登录、FCM 和计费能力。缺少正式 Firebase 配置的结构检查包不能发行。签名在构建进程之外进行。Mac 专用上传密钥、受钥匙串保护的口令、签名产物与本机签名程序均保留在仓库外。签发程序限定每次审核的版本与原始摘要，后续版本继续使用同一把密钥。仅签署 AAB 时，用对应版本的 `mac-play verify --signed` 核验原始条目和上传证书。只有 APK 与 AAB 都已签署时，才用 `verify-release.py --signed --upload-cert-sha256` 同时核对这两份签名。
 
 `play-upload.ps1` 是历史 Windows 流程，其原口令受该用户 DPAPI 保护。密钥重置后不要用旧脚本重新初始化或给新版签名。上传证书不用于 OAuth 或域名关联。安装与升级均须经 Google Play 核验。
 

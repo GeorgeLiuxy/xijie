@@ -11,10 +11,13 @@ from playwright.sync_api import expect, sync_playwright
 from verify_world import StaticApp
 
 
-def verify(browser, origin, zh, output):
+def verify(browser, origin, zh, output, *, letter_return=False, motion='reduce'):
     lang = 'zh-CN' if zh else 'en-US'
-    page = browser.new_page(locale=lang, is_mobile=True, has_touch=True, reduced_motion='reduce',
-                            viewport={'width': 390 if zh else 320, 'height': 844 if zh else 568})
+    width, height = (390, 844) if zh else (320, 568)
+    if letter_return:
+        width, height = (320, 568) if zh else (412, 915)
+    page = browser.new_page(locale=lang, is_mobile=True, has_touch=True, reduced_motion=motion,
+                            viewport={'width': width, 'height': height})
     page.set_default_timeout(5500)
     page.add_init_script('window.Capacitor = {isNativePlatform: () => true}')
     account, session, world, post = [str(uuid4()) for _ in range(4)]
@@ -62,6 +65,8 @@ def verify(browser, origin, zh, output):
                 data = [dict(kind='direct',personId=pid,conversationId=cid,title=people[pid],lastActivityAt=now,
                              lastMessage=dict(messages[cid], preview=messages[cid]['text'])) for cid,pid in chats.items()]
             else:
+                if letter_return and 'personId' not in req.post_data_json:
+                    return route.fulfill(status=403, json={'error': {'code':'CONSENT_REQUIRED'}})
                 pid = req.post_data_json['personId']
                 data = dict(id=next(cid for cid,p in chats.items() if p==pid), personId=pid,kind='direct',canSend=True)
         elif path.endswith('/messages'):
@@ -97,6 +102,33 @@ def verify(browser, origin, zh, output):
     page.route('**/*', handle)
     try:
         page.goto(origin+'/')
+        if letter_return:
+            # A Pixel 8 walkthrough once reached the memory editor after closing
+            # a letter. Exercise the next action immediately and after settling.
+            page.get_by_text('Welcome Kai').first.tap()
+            entry = page.locator('.chat-entry-input').first
+            expect(entry).to_be_visible()
+            for delay in (0, 240, 1000):
+                btn('更多', 'More').tap()
+                btn('写信', 'Letter').tap()
+                expect(dialog).to_be_visible()
+                close()
+                expect(page.get_by_role('dialog')).to_have_count(0)
+                btn('更多', 'More').tap()
+                gather = page.locator('#chat-actions').get_by_role('button', name='围坐' if zh else 'Gather', exact=True)
+                expect(gather).to_be_visible()
+                if delay:
+                    page.wait_for_timeout(delay)
+                gather.tap()
+                topbar = page.locator('.gathering .chat-topbar')
+                expect(topbar).to_be_visible()
+                expect(page.get_by_role('dialog')).to_have_count(0)
+                topbar.locator('button').first.tap()
+                expect(entry).to_be_visible()
+                expect(page.get_by_role('dialog')).to_have_count(0)
+                assert not writes and not errors, (len(writes), errors)
+                print('PASS', lang, motion, delay, 'closed letter, opened Gather and returned to chat')
+            return
         tabs = page.locator('.app-bottom-nav button')
         for attempt in range(2):
             tabs.nth(1).tap()
@@ -212,7 +244,10 @@ if __name__ == '__main__':
         browser = pw.chromium.launch(args=["--enable-unsafe-swiftshader"])
         try:
             for zh in [True,False]:
-                verify(browser, f'http://127.0.0.1:{server.server_port}', zh, output)
+                origin = f'http://127.0.0.1:{server.server_port}'
+                verify(browser, origin, zh, output)
+                for motion in ('no-preference', 'reduce'):
+                    verify(browser, origin, zh, output, letter_return=True, motion=motion)
         finally:
             browser.close()
             server.shutdown()

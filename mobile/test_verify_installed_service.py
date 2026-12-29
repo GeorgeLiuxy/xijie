@@ -1,4 +1,5 @@
 """Offline tests for matching an installed package to a build. No device required."""
+import io
 import json
 from copy import deepcopy
 from hashlib import sha256
@@ -12,7 +13,7 @@ from internal_signing import check_original_key, internal_home, require_signer
 from verify_installed_service import (
     CURRENT_UPLOAD_CERT, LEGACY_UPLOAD_CERT, PACKAGE, PLAY_STAMP, compare_candidate, compare_play_payloads,
     check_configuration, check_libraries, configuration_paths, delivery_upload, distribution_signer,
-    inspect_configurations, installed_path, main, payload,
+    compare_upload_payload, inspect_configurations, inspect_protected_device, installed_path, main, payload,
     protected_manifest, verify_current_play, verify_play_source, verify_return_profile, verify_return_resolution,
     verify_service_config,
 )
@@ -301,6 +302,31 @@ class InstalledPackage(TestCase):
                 payload(archive)
 
 class PlayConfigurationPackages(TestCase):
+    def test_device_only_cannot_be_used_as_current_play_proof(self):
+        options = ['verify_installed_service.py', '--kind', 'play', '--transport-id', '7', '--sdk', 'sdk',
+                   '--web-root', 'web', '--candidate', 'upload.aab', '--play-device-only']
+        for more in ([], ['--play-baseline', 'original.aab', '--play-universal', 'reference.apk'],
+                     ['--play-baseline', 'original.aab', '--kind', 'internal']):
+            with patch('sys.argv', options + more), patch('sys.stderr', new=io.StringIO()), \
+                    patch('verify_installed_service.read') as read, self.assertRaises(SystemExit) as exit_code:
+                main()
+            self.assertEqual(exit_code.exception.code, 2)
+            read.assert_not_called()
+        parent = '/data/app/~~salt/' + PACKAGE + '-abcd==/'
+        paths = f'package:{parent}base.apk\npackage:{parent}split_config.en.apk'
+        outputs = [paths, '', '', PACKAGE + '/app.elysium.figma.dev.MainActivity', paths]
+        with patch('sys.argv', options + ['--play-baseline', 'original.aab']), \
+                patch('verify_installed_service.read', side_effect=outputs), \
+                patch('verify_installed_service.inspect', return_value={'result': 'PARTIAL'}) as inspect, \
+                patch('verify_installed_service.inspect_configurations', return_value={'abi': 'arm64-v8a'}), \
+                patch('builtins.print') as output, self.assertRaises(SystemExit) as exit_code:
+            main()
+        self.assertTrue(inspect.call_args.args[1].play_device_only)
+        self.assertEqual(exit_code.exception.code, 3)
+        result = json.loads(output.call_args.args[0])
+        self.assertEqual(result['playSplits']['abi'], 'arm64-v8a')
+        self.assertEqual(result['androidReturnResolution'], 'RESOLVED_TO_PLAY_APP')
+
     def test_split_change_during_pull_never_reports_success(self):
         parent = '/data/app/~~salt/' + PACKAGE + '-abcd==/'
         before = f'package:{parent}base.apk\npackage:{parent}split_config.en.apk'
@@ -388,6 +414,19 @@ class PlayConfigurationPackages(TestCase):
 
 
 class PlayProtection(TestCase):
+    def test_device_only_is_not_an_independent_dex_match(self):
+        original = {'classes.dex': b'a', 'classes2.dex': b'b', 'public/index.html': b'c'}
+        delivered = {**original, 'classes.dex': b'd'}
+        difference = compare_upload_payload(original, delivered)
+        self.assertEqual(difference['matchingBundleEntries'], 2)
+        self.assertNotIn('verifiedPayloadEntries', difference)
+        for wrong in [original, {**delivered, 'other.dex': b'extra'}, {**delivered, 'classes.dex': b''},
+                      {**delivered, 'classes2.dex': b'diff'}, {**delivered, 'public/index.html': b'wrong'}]:
+            with self.assertRaises(ValueError):
+                compare_upload_payload(original, wrong)
+        with self.assertRaisesRegex(ValueError, 'baseline'):
+            inspect_protected_device(None, None, None, None, None)
+
     def test_only_an_exact_play_reference_can_explain_the_one_changed_dex(self):
         original = {'classes.dex': b'a', 'classes2.dex': b'b', 'public/index.html': b'c', 'capacitor.config.json': b'd'}
         delivered = {**original, 'classes.dex': b'e'}

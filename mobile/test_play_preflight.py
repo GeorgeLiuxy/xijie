@@ -11,6 +11,12 @@ import play_preflight as preflight
 
 
 class PlayPreflightTests(unittest.TestCase):
+    def test_unreviewed_reference_stays_pending(self):
+        with patch.object(preflight, 'UNIVERSAL_SHA256', None), patch.object(preflight, 'read') as read:
+            with self.assertRaisesRegex(ValueError, 'Independent comparison pending'):
+                preflight.check_play_reference(Path('anything.apk'))
+            read.assert_not_called()
+
     def test_universal_reference_checks_bytes_signer_and_source_stamp(self):
         proof = (f'Signer #1 certificate SHA-256 digest: {preflight.DISTRIBUTION_CERT}\n'
                  f'Source Stamp Signer certificate SHA-256 digest: {preflight.PLAY_STAMP}\n'
@@ -112,6 +118,21 @@ class PlayPreflightTests(unittest.TestCase):
         self.assertEqual(metadata['installation'], 'PLAY_APP_MISSING')
         self.assertEqual(list(metadata['packages']), ['app.elysium.xijie.sessionqa'])
 
+    def test_pixel_8_update_checks_the_store_install_independently_of_the_side_app(self):
+        # Both installations display the same launcher label. Package identity
+        # and store metadata determine which one is eligible for this check.
+        side = 'package:app.elysium.xijie.sessionqa versionCode:20261224 installer=null'
+        store = 'package:app.elysium.xijie versionCode:{} installer=com.android.vending'
+        for previous in (20261223, 20261229):
+            old = preflight.device_inventory(side + '\n' + store.format(previous))
+            self.assertEqual(old['installation'], 'VERSION_MISMATCH')
+        current = store.format(preflight.CODE)
+        for listing in (current, current + '\n' + side, side + '\n' + current):
+            report = preflight.device_inventory(listing)
+            self.assertEqual(report['installation'], 'METADATA_MATCH_ONLY')
+            self.assertEqual(report['packages'][preflight.PACKAGE],
+                             {'fromPlay': True, 'versionCode': preflight.CODE})
+
     def test_requires_package_version_and_store_and_still_only_reports_metadata(self):
         line = f'package:{preflight.PACKAGE} versionCode:{preflight.CODE}  installer=com.android.vending'
         for candidate, state in [
@@ -174,7 +195,7 @@ class PlayPreflightTests(unittest.TestCase):
     def test_preflight_requires_the_reviewed_bridge_and_full_web_build(self):
         report = dict(result='PASS', package=preflight.PACKAGE, versionCode=preflight.CODE,
                       versionName=preflight.VERSION, origin=preflight.ORIGIN, market='global',
-                      aabSha256=preflight.CURRENT_PLAY_AAB, stagedAssetCount=120,
+                      aabSha256=preflight.CURRENT_PLAY_AAB, stagedAssetCount=121,
                       nativeBridgeSha256=preflight.BRIDGE_SHA256, googleAudienceChecked=True,
                       nativeGoogleCapabilityCodeVerified=True, pushNotificationsConfigured=True,
                       billingEnabled=True)

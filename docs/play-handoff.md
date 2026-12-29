@@ -2,7 +2,40 @@
 
 最新进度以[同一安装的验收清单](play-readiness.md)为准。下文单独保留历史签名和升级记录。
 
-## 当前交接 · 1.0.4（20261223）
+## 当前交接 · 1.0.6（20261230）
+
+[本次构建和复测记录](elynear-1.0.6.md)沿用原 Elynear 内部测试和原包名。Google Play 于 12 月 29 日 15:57 将 1.0.6 分发给内部测试者，15:59 在 Pixel 8 上通过商店原位更新。不要重复上传或把 1.0.5 加回同一批次。1.0.5 发现的问题见[上版真机记录](elynear-1.0.5.md)。以下命令以当前版本的文件摘要为准。
+
+### 核对本地归档
+
+```sh
+PLAY_HOME="$HOME/Library/Application Support/Elynear/Android/Play"
+KIT="$PLAY_HOME/Candidates/20261230/Elynear-Play-1.0.6-20261230-ea3631cc"
+SIGNED_AAB="$PLAY_HOME/Signed/20261230/xijie-20261230-play-signed.aab"
+./mobile/mac-play verify --signed "$SIGNED_AAB"
+```
+
+预期同时得到 `unsignedKit=VERIFIED`、`uploadSignature=VERIFIED`、`signedEntries=689` 及 `stagedAssetCount=121`。本次用于比对的 APK 未签名，仅 AAB 已签发。工具中的 `CHECK_PLAY_CONSOLE` 提醒核对真实轨道，系统时间不能证明 Google 已收件。
+
+### 分开核对设备和独立分发包
+
+先在 Play 原单人轨道确认实际发布版本。用商店原位更新，保留用户数据。用 `./mobile/mac-play run adb devices -l` 核对当前 Pixel 8 的 `transport_id`，仅在本地将其赋给 `TRANSPORT_ID`。重连后号码可能变化。
+
+```sh
+./mobile/mac-play verify --signed "$SIGNED_AAB" --transport-id "${TRANSPORT_ID:?Select the connected Pixel 8}"
+./mobile/mac-play run python3 -EB mobile/verify_installed_service.py \
+  --transport-id "$TRANSPORT_ID" --kind play --candidate "$SIGNED_AAB" \
+  --play-baseline "$KIT/mobile/artifacts/xijie-20261230-play-unsigned.aab" \
+  --web-root "$KIT/mobile/.tmp/release-web" --play-device-only
+```
+
+第一条只检查商店来源、版本与回跳等元数据。第二条核对原签名包、设备分发证书、来源签章、基包和分包、网页、原生库和回跳。成功收集部分证据时也退出 3，输出 `PARTIAL`、`DEVICE_ONLY` 和 `playDevice.independentDexComparison=PENDING`。不得将这个退出状态当作独立分发核验通过。设备不匹配或签名异常须单独处理。
+
+Google Play 的保护机制使设备主 DEX 和上传包不同。完整核验还要单独取得 Google Play 该构建的通用 APK 并核实签名和来源签章。未记录可信摘要前，`mac-play verify --play-universal` 会拒绝本地文件。完成独立核验后才能以同构建的 `--play-universal "$PLAY_UNIVERSAL_APK"` 替换 `--play-device-only`。旧版通用 APK 或从这台手机提取的同一份基包不能充当该参照。安装核对不覆盖重新登录、授权选择、推送送达或交易。
+
+## 历史交接 · 1.0.4（20261223）
+
+以下旧命令记录当时的验收方法，仅适用于对应版本的工具和归档。当前验包工具已切换到 1.0.6。
 
 **已发布到原单人内测。** 北京时间 2026 年 12 月 29 日 09:20，Google Play 显示 1.0.4（20261223）可供内部测试者下载。轨道只有这一个构建号，1.0.3 已停用。不要重复上传或把旧包重新加入本次发布。未公开发布、扩大名单、启用收款或部署主站。
 

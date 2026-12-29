@@ -21,12 +21,12 @@ from service_entry import verify_entry, verify_service_client, verify_staged_web
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = 'app.elysium.xijie'
-# The reviewed, unsigned Play upload from 2e25702. A version number alone
+# The reviewed, unsigned Play upload from ef8beb5. A version number alone
 # doesn't distinguish two rebuilds of the same release.
-CURRENT_PLAY_AAB = '0ab41a8176fb238e9dba3e6e8d1edb7c81b44609012a1992f9f5d090e4afa459'
+CURRENT_PLAY_AAB = 'ea3631ccf2ade189b3554333530809045c4e7e79d6e53b6be6962cc02f7209d8'
 # The upload-key reset affects only the upload, never Android App Links or
-# the Play distribution signer. Bind the new pin to the one signed 1.0.4 file.
-CURRENT_PLAY_SIGNED_AAB = '37dba98191cad6a045088061bdfccd41fe083fe8b32bf9a502089d12b951e2b4'
+# the Play distribution signer. Bind the new pin to the one signed 1.0.6 file.
+CURRENT_PLAY_SIGNED_AAB = '8880b914c2f06669370380e74d8a4b4d420ed7d1b060a85196e28b94328f476f'
 CURRENT_UPLOAD_CERT = '538f098fcd894daecfc26398fb63404902445ce76e0b4f614a9d81b182577d67'
 RETURN_URL = 'https://app.reunion.chat/native-auth/complete'
 # Match implicit startActivity as documented for PackageManager.resolveActivity.
@@ -243,15 +243,19 @@ def compare_identity(reference, manifest):
             raise ValueError('Installed identity differs from the selected build: ' + key)
 
 
-def compare_play_payloads(original, universal, installed):
-    if universal != installed:
-        raise ValueError('Installed code or assets differ from Google Play’s signed reference.')
+def compare_upload_payload(original, installed):
+    """Report the protected DEX difference. This alone cannot verify the delivered code."""
     changed = {name for name in original.keys() | installed.keys() if original.get(name) != installed.get(name)}
     if changed != {'classes.dex'} or not original.get('classes.dex') or not installed.get('classes.dex'):
         raise ValueError('Unexpected difference between signed AAB and Play delivery.')
-    return dict(verifiedPayloadEntries=len(installed), matchingBundleEntries=len(original) - 1,
-                playTransformedEntry='classes.dex', originalDexSha256=original['classes.dex'].hex(),
-                deliveredDexSha256=installed['classes.dex'].hex())
+    return dict(matchingBundleEntries=len(original) - 1, playTransformedEntry='classes.dex',
+                originalDexSha256=original['classes.dex'].hex(), deliveredDexSha256=installed['classes.dex'].hex())
+
+
+def compare_play_payloads(original, universal, installed):
+    if universal != installed:
+        raise ValueError('Installed code or assets differ from Google Play’s signed reference.')
+    return dict(verifiedPayloadEntries=len(installed), **compare_upload_payload(original, installed))
 
 
 def verify_upload(bundle, certificate):
@@ -319,6 +323,22 @@ def delivery_upload(bundle, reviewed):
     return dict(uploadCertificate=certificate, bundleSha256=digest)
 
 
+def inspect_protected_device(installed, bundle, manifest, info, reviewed):
+    """Collect evidence on-device without declaring a match to a universal APK."""
+    if not reviewed:
+        raise ValueError('A reviewed current Play baseline is required for device-only evidence.')
+    upload = delivery_upload(bundle, reviewed)
+    actual = distribution_signer(info, True)
+    verify_auth_manifest(protected_manifest(manifest, 'DISTRIBUTION'), PACKAGE, play=True, push=True)
+    with ZipFile(bundle) as source, ZipFile(installed) as apk:
+        original = protobuf_manifest(source.read('base/manifest/AndroidManifest.xml'))
+        compare_identity(original, manifest)
+        verify_auth_manifest(original, PACKAGE, play=True, push=True)
+        difference = compare_upload_payload(payload(source, bundle=True), payload(apk))
+    return dict(**difference, **upload, distributionCertificate=actual, sourceStampCertificate=PLAY_STAMP,
+                independentDexComparison='PENDING')
+
+
 def verify_play_delivery(installed, bundle, universal, manifest, info, signer, aapt, reviewed=None):
     if bundle.suffix != '.aab' or universal.suffix != '.apk':
         raise ValueError('Provide the signed upload AAB and the signed Play universal APK.')
@@ -365,6 +385,9 @@ def inspect(installed, args, installer):
     aapt = tools / ('aapt2.exe' if os.name == 'nt' else 'aapt2')
     universal = getattr(args, 'play_universal', None)
     baseline = getattr(args, 'play_baseline', None)
+    device_only = getattr(args, 'play_device_only', False)
+    if device_only and (args.kind != 'play' or baseline is None or universal is not None):
+        raise ValueError('Device-only inspection requires a Play baseline and no universal APK.')
     if universal is not None and args.kind != 'play':
         raise ValueError('Only a Play installation can have a Play universal reference.')
     info = read(signer, 'verify', '--verbose', '--print-certs', installed)
@@ -381,7 +404,9 @@ def inspect(installed, args, installer):
     if baseline is not None:
         current = verify_current_play(args.kind, baseline, args.candidate)
     delivery = None
-    if universal is None:
+    if device_only:
+        delivery = inspect_protected_device(installed, args.candidate, manifest, info, current)
+    elif universal is None:
         compare_candidate(installed, args.candidate, manifest, args.kind)
     else:
         delivery = verify_play_delivery(installed, args.candidate, universal, manifest, info, signer, aapt, current)
@@ -407,16 +432,18 @@ def inspect(installed, args, installer):
         dex = verify_auth_dex(apk, sdk, application_id=package, play=play, push=push, google_audience=audience)
     if current and sha256(args.candidate.read_bytes()).hexdigest() != current['signedAabSha256']:
         raise ValueError('Signed Play build changed during device comparison.')
-    return dict(result='PASS', verificationScope='installed Android base APK only', kind=args.kind,
-                buildScope='CURRENT_PLAY' if current else 'DIAGNOSTIC_ONLY',
+    return dict(result='PARTIAL' if device_only else 'PASS',
+                verificationScope='installed Android base APK only', kind=args.kind,
+                buildScope='DEVICE_ONLY' if device_only else 'CURRENT_PLAY' if current else 'DIAGNOSTIC_ONLY',
                 **({'playCandidate': current} if current else {}),
                 package=package, serviceOrigin=origin, versionCode=manifest['attrs']['android:versionCode'],
                 versionName=manifest['attrs']['android:versionName'], entryProfile=entry,
                 baseSha256=sha256(installed.read_bytes()).hexdigest(), stagedAssetCount=count,
                 installedCertificate=certificates[0], nativeBridgeSha256=assets['native-bridge.js'].hex(),
-                evidence='Signed upload and matching Play-protected universal code and assets' if delivery else
+                evidence='Device identity and assets checked. Independent Play DEX comparison pending.' if device_only else
+                'Signed upload and matching Play-protected universal code and assets' if delivery else
                 'Play installer, signer, AAB identity, DEX and web assets' if play else 'identical signed APK',
-                **({'playDelivery': delivery} if delivery else {}),
+                **({'playDevice': delivery} if device_only else {'playDelivery': delivery} if delivery else {}),
                 startupPluginRegistrations=dex['startupPluginRegistrations'], pushConfigured=push,
                 billingIncluded=play, androidReturn=return_profile, deviceLoginVerified='NOT_RUN', paymentVerified='NOT_RUN')
 
@@ -428,13 +455,18 @@ def main():
     parser.add_argument('--candidate', type=Path, required=True, help='Play AAB or exact signed local APK')
     parser.add_argument('--play-baseline', type=Path,
                         help='Verify this Play build, installed configuration APKs and the default sign-in return handler')
-    parser.add_argument('--play-universal', type=Path,
-                        help='For protected Play builds only, the signed universal APK from Play Console for this version')
+    reference = parser.add_mutually_exclusive_group()
+    reference.add_argument('--play-universal', type=Path,
+                           help='For protected Play builds, the signed universal APK from Play Console for this version')
+    reference.add_argument('--play-device-only', action='store_true',
+                           help='Partial evidence for a protected Play install. Requires --play-baseline. Exits 3.')
     parser.add_argument('--web-root', type=Path, required=True, help='Original Vite output for this build')
     parser.add_argument('--sdk', type=Path, default=os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT'))
     args = parser.parse_args()
     if not __debug__ or args.transport_id <= 0 or not args.sdk:
         parser.error('Use an explicit device transport, Android SDK and Python with assertions enabled.')
+    if args.play_device_only and not args.play_baseline:
+        parser.error('--play-device-only requires --play-baseline.')
     if args.play_baseline and args.kind != 'play':
         parser.error('Current Play verification cannot use a local or internal package.')
     adb = shutil.which('adb') or args.sdk / 'platform-tools' / ('adb.exe' if os.name == 'nt' else 'adb')
@@ -456,6 +488,8 @@ def main():
         if installed_path(after, package) != path or (args.play_baseline and configuration_paths(after, path) != splits):
             raise ValueError('Package changed during inspection.')
         print(json.dumps(report, indent=2))
+        if args.play_device_only:
+            raise SystemExit(3)
 
 
 if __name__ == '__main__':

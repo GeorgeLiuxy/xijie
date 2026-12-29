@@ -14,10 +14,10 @@ from verify_installed_service import (
     distribution_signer, read, verify_current_play, verify_return_resolution,
 )
 
-CODE, VERSION = 20261223, '1.0.4'
-APK_SHA256 = '9b3da76feca1ca3879a412a3a30a9dcf8dd21bf9002c27010261f03c4c7dc313'
-# Play Console's signed universal APK for 20261223, distinct from the unsigned build above.
-UNIVERSAL_SHA256 = '5bad7ef7de91aaf05b2d2a2e47c2121a266ae83f779fb3f11d2a3362f73fa63e'
+CODE, VERSION = 20261230, '1.0.6'
+APK_SHA256 = 'a1b682e51c08d6deea1e2c15de9350120ea4431c602153be395e3f93b44023e4'
+# Play Console's signed universal APK for 20261230, distinct from the unsigned build above.
+UNIVERSAL_SHA256 = None  # Reject all downloads until the Play reference has been verified.
 DISTRIBUTION_CERT = 'c36af3d1600d68195779de486802badbfd228163f694dca071a7379a981a37ac'
 BRIDGE_SHA256 = '44ae55c944c91d5ebeb1ca2374e831d7920d1af6464faef8f0001a96252109bc'
 ORIGIN = 'https://app.reunion.chat'
@@ -55,10 +55,12 @@ def candidate_files(candidates):
 
 def check_play_reference(path):
     """Authenticate the reviewed download independently of the device and upload-key checks."""
+    if UNIVERSAL_SHA256 is None:
+        raise ValueError(f'No reviewed Google Play universal APK digest for {CODE}. Independent comparison pending.')
     if (path.is_symlink() or not path.is_file() or path.suffix.lower() != '.apk'
             or not 0 < path.stat().st_size <= 32 * 1024 * 1024
             or sha256(path.read_bytes()).hexdigest() != UNIVERSAL_SHA256):
-        raise ValueError('Expected the reviewed Google Play universal APK for 20261223.')
+        raise ValueError(f'Expected the reviewed Google Play universal APK for {CODE}.')
     sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
     if not sdk and os.environ.get('LOCALAPPDATA'):
         sdk = Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk'
@@ -84,7 +86,7 @@ def check_candidate(candidates, signed=None, play_upload_der=None):
     report = json.loads(result)
     required = dict(result='PASS', package=PACKAGE, versionCode=CODE, versionName=VERSION,
                     origin=ORIGIN, market='global', aabSha256=CURRENT_PLAY_AAB,
-                    stagedAssetCount=120, nativeBridgeSha256=BRIDGE_SHA256,
+                    stagedAssetCount=121, nativeBridgeSha256=BRIDGE_SHA256,
                     googleAudienceChecked=True, nativeGoogleCapabilityCodeVerified=True,
                     pushNotificationsConfigured=True, billingEnabled=True)
     if any(report.get(k) != v for k, v in required.items()):
