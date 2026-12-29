@@ -3,18 +3,22 @@ import argparse
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 from zipfile import BadZipFile
 
 from verify_installed_service import (
-    CURRENT_PLAY_AAB, CURRENT_UPLOAD_CERT, HERE, PACKAGE, RETURN_URL, TARGETS, read, verify_current_play,
-    verify_return_resolution,
+    CURRENT_PLAY_AAB, CURRENT_UPLOAD_CERT, HERE, PACKAGE, PLAY_STAMP, RETURN_QUERY, TARGETS,
+    distribution_signer, read, verify_current_play, verify_return_resolution,
 )
 
 CODE, VERSION = 20261223, '1.0.4'
 APK_SHA256 = '9b3da76feca1ca3879a412a3a30a9dcf8dd21bf9002c27010261f03c4c7dc313'
+# Play Console's signed universal APK for 20261223, distinct from the unsigned build above.
+UNIVERSAL_SHA256 = '5bad7ef7de91aaf05b2d2a2e47c2121a266ae83f779fb3f11d2a3362f73fa63e'
+DISTRIBUTION_CERT = 'c36af3d1600d68195779de486802badbfd228163f694dca071a7379a981a37ac'
 BRIDGE_SHA256 = '44ae55c944c91d5ebeb1ca2374e831d7920d1af6464faef8f0001a96252109bc'
 ORIGIN = 'https://app.reunion.chat'
 # Effective time in Google's reset acknowledgement, independent of the
@@ -47,6 +51,26 @@ def candidate_files(candidates):
         if sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError(f'File differs from the reviewed Play kit: {path.name}')
     return apk, aab, mobile / '.tmp/release-web'
+
+
+def check_play_reference(path):
+    """Authenticate the reviewed download independently of the device and upload-key checks."""
+    if (path.is_symlink() or not path.is_file() or path.suffix.lower() != '.apk'
+            or not 0 < path.stat().st_size <= 32 * 1024 * 1024
+            or sha256(path.read_bytes()).hexdigest() != UNIVERSAL_SHA256):
+        raise ValueError('Expected the reviewed Google Play universal APK for 20261223.')
+    sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+    if not sdk and os.environ.get('LOCALAPPDATA'):
+        sdk = Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk'
+    if not sdk:
+        raise ValueError('Set ANDROID_HOME to verify the Google Play universal APK.')
+    signer = Path(sdk) / 'build-tools/36.0.0' / ('apksigner.bat' if os.name == 'nt' else 'apksigner')
+    info = read(signer, 'verify', '--verbose', '--print-certs', path)
+    cert = distribution_signer(info, require_stamp=True)
+    if cert != DISTRIBUTION_CERT or sha256(path.read_bytes()).hexdigest() != UNIVERSAL_SHA256:
+        raise ValueError('Unexpected Play distribution signer or change to the universal APK.')
+    return dict(status='VERIFIED_REFERENCE_ONLY', sha256=UNIVERSAL_SHA256,
+                distributionCertificate=cert, sourceStampCertificate=PLAY_STAMP)
 
 
 def check_candidate(candidates, signed=None, play_upload_der=None):
@@ -109,9 +133,7 @@ def device_status(transport):
     shell = ['adb', '-t', str(transport), 'shell']
     result = device_inventory(read(*shell, 'pm', 'list', 'packages', '--user', '0',
                                    '--show-versioncode', '-i', 'app.elysium'))
-    output = read(*shell, 'cmd', 'package', 'resolve-activity', '--brief', '--user', '0',
-                  '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE',
-                  '-d', RETURN_URL)
+    output = read(*shell, *RETURN_QUERY)
     try:
         result['returnTarget'] = verify_return_resolution(output)
     except ValueError:
@@ -125,12 +147,18 @@ def main():
     parser.add_argument('--signed', type=Path, help='Check the exact reviewed Mac-signed AAB and its contents')
     parser.add_argument('--play-upload-der', type=Path,
                         help='After activation, compare a fresh Play upload certificate with the signed build')
+    parser.add_argument('--play-universal', type=Path,
+                        help='Check the reviewed Play Console signed universal APK offline, without installing')
     parser.add_argument('--transport-id', type=int, help='Read package metadata for Android user 0 on this transport')
     args = parser.parse_args()
     if args.play_upload_der is not None and args.signed is None:
         parser.error('--play-upload-der requires --signed.')
+    if args.play_universal is not None and args.signed is None:
+        parser.error('--play-universal requires --signed.')
     try:
         result = check_candidate(args.candidates, args.signed, args.play_upload_der)
+        if args.play_universal is not None:
+            result['playReference'] = check_play_reference(args.play_universal)
     except (OSError, ValueError, BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, f'Play preflight failed: {error}\n')
     if args.transport_id is not None:

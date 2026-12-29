@@ -29,6 +29,12 @@ CURRENT_PLAY_AAB = '0ab41a8176fb238e9dba3e6e8d1edb7c81b44609012a1992f9f5d090e4af
 CURRENT_PLAY_SIGNED_AAB = '37dba98191cad6a045088061bdfccd41fe083fe8b32bf9a502089d12b951e2b4'
 CURRENT_UPLOAD_CERT = '538f098fcd894daecfc26398fb63404902445ce76e0b4f614a9d81b182577d67'
 RETURN_URL = 'https://app.reunion.chat/native-auth/complete'
+# Match implicit startActivity as documented for PackageManager.resolveActivity.
+# MATCH_DEFAULT_ONLY (0x10000) filters out handlers that cannot be defaults.
+# Do not set a package or component. A browser or chooser must still fail.
+RETURN_QUERY = ('cmd', 'package', 'resolve-activity', '--brief', '--query-flags', '65536',
+                '--user', '0', '-a', 'android.intent.action.VIEW',
+                '-c', 'android.intent.category.BROWSABLE', '-d', RETURN_URL)
 # Observed on both Play Console's signed universal APK and the store-delivered
 # base APK. This is distinct from the application and upload signers.
 PLAY_STAMP = '3257d599a49d2c961a471ca9843f59d341a405884583fc087df4237b733bbd6d'
@@ -445,9 +451,7 @@ def main():
             splits = configuration_paths(paths, path)
             report['playSplits'] = inspect_configurations(device, splits, installed, args, report)
             report['verificationScope'] = 'installed Android base and configuration APKs'
-            report['androidReturnResolution'] = verify_return_resolution(read(
-                *device, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', '--user', '0',
-                '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE', '-d', RETURN_URL))
+            report['androidReturnResolution'] = verify_return_resolution(read(*device, 'shell', *RETURN_QUERY))
         after = read(*device, 'shell', 'pm', 'path', '--user', '0', package)
         if installed_path(after, package) != path or (args.play_baseline and configuration_paths(after, path) != splits):
             raise ValueError('Package changed during inspection.')

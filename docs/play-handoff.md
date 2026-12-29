@@ -16,6 +16,7 @@ Google 在 12 月 25 日受理[上传密钥重置](https://support.google.com/go
 | 同次构建的未签名 APK，仅用于比对 | `9b3da76feca1ca3879a412a3a30a9dcf8dd21bf9002c27010261f03c4c7dc313` |
 | 交接文件 `Elynear-Play-1.0.4-20261223-0ab41a81.zip` | `89bb8e117d7e6c17c8cdb7739d7f36688cef493ed4cbdda278c9dff76af6ca92` |
 | Mac 已签名 AAB，23,624,892 字节 | `37dba98191cad6a045088061bdfccd41fe083fe8b32bf9a502089d12b951e2b4` |
+| 从 Play 下载的签名通用 APK，24,099,595 字节 | `5bad7ef7de91aaf05b2d2a2e47c2121a266ae83f779fb3f11d2a3362f73fa63e` |
 | Mac 上传证书，按 DER 计算 | `538f098fcd894daecfc26398fb63404902445ce76e0b4f614a9d81b182577d67` |
 | 原 Windows 上传证书，仅供历史比对 | `dee72d029a030c852883e683d14c6f2665b2cca692375fc5000532a4493645f0` |
 
@@ -43,7 +44,7 @@ SIGNED_AAB="$PLAY_HOME/Signed/20261223/xijie-20261223-play-signed.aab"
 从原内部测试的 Google Play 商店页面安装或更新，保留设备上其他包的数据。用 `./mobile/mac-play run adb devices -l` 取得本次 Pixel 8 的 `TRANSPORT_ID`。在 20261223 的应用包详情中下载 `Signed, universal APK`，把 `PLAY_UNIVERSAL_APK` 指向该文件。通用 APK 只用于比对，不用它覆盖设备。回到仓库根目录做以下只读检查。
 
 ```sh
-./mobile/mac-play verify --signed "$SIGNED_AAB" --transport-id "$TRANSPORT_ID"
+./mobile/mac-play verify --signed "$SIGNED_AAB" --play-universal "$PLAY_UNIVERSAL_APK" --transport-id "$TRANSPORT_ID"
 ./mobile/mac-play run python3 -EB mobile/verify_installed_service.py --transport-id "$TRANSPORT_ID" --kind play \
   --play-baseline "$KIT/mobile/artifacts/xijie-20261223-play-unsigned.aab" \
   --candidate "$SIGNED_AAB" --play-universal "$PLAY_UNIVERSAL_APK" \
@@ -54,7 +55,13 @@ SIGNED_AAB="$PLAY_HOME/Signed/20261223/xijie-20261223-play-signed.aab"
 
 - `buildScope=CURRENT_PLAY`。核对原始 AAB、签名 AAB 和 Play 分发来源。基包的 DEX、网页、Capacitor 配置与 `native-bridge.js` 应匹配同版本的 Play 通用 APK。
 - `playSplits`。逐一检查手机已安装的语言、密度和架构分包的分发签名、包名、构建号、分包标识、无 DEX 声明及压缩包对齐。再核对本机架构的原生库与 AAB 内容、ELF 对齐。记录各分包摘要。检查中途安装路径集合变化时，等 Play 更新结束再重试。语言和图片仍需在屏幕上查看。
-- `androidReturnResolution=RESOLVED_TO_PLAY_APP`。工具查询系统默认处理程序，不指定目标应用，也不启动登录。若系统仍交给浏览器，检查设备关联状态及用户设置。本人选账号、授权、进入应用、收信和支付须分别验证。
+- `androidReturnResolution=RESOLVED_TO_PLAY_APP`。两个工具都按 [Android 对隐式启动的匹配规则](https://developer.android.com/reference/android/content/pm/PackageManager#resolveActivity(android.content.Intent,%20int)) 查询默认处理程序，使用 `--query-flags 65536`（`MATCH_DEFAULT_ONLY`），不指定目标应用，也不启动登录。浏览器、选择器或其他应用均不通过。本人选账号、授权、进入应用、收信和支付须分别验证。
+
+### 12 月 29 日实际交付 · 1.0.4
+
+从 Play 重新下载的原始 AAB 和 Mac 已签名文件逐字节相同。`--play-universal` 可独立于设备检查通用 APK 的文件摘要、分发证书及来源签章。`VERIFIED_REFERENCE_ONLY` 只代表下载文件通过。`--transport-id` 另查设备元数据和默认回跳。两者都不能代替上述完整的基包和分包核验。
+
+Pixel 8 经商店的 Update from Play 原位更新，首次安装时间未变，安装来源为 `com.android.vending`。Android 16 实机核验 `CURRENT_PLAY` 通过。基包 SHA-256 为 `42ed10ea3bb3556059d1d8bc4dccb74c3bf129076de37e266badf65cf3e9a371`，另有 arm64-v8a、en、zh、xxhdpi 四个分包。网页 120 项、原生桥、分发签名和签章均已核对。127 项受检内容中仅主 DEX 经 Play 保护处理，与 Play 通用 APK 的处理结果一致。默认回跳解析到正式包，未改动系统设置。详细测试边界见[验收记录](play-readiness.md)。
 
 ## 12 月 23 日实际交付 · 1.0.3 历史记录
 
