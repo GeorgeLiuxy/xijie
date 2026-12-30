@@ -384,7 +384,6 @@ export function Moments({ user, people, posts, positions, postDraft, photoPermis
   }, [unavailableText])
   const night = useContext(NightCtx)
   const [scrolled, setScrolled] = useState(false)
-  useStatusTone(night ? 'light' : 'dark')
   const [compose, setCompose] = useState(false)
   const [photoRequest, setPhotoRequest] = useState<PostDraft>()
   useBrowserBackStep(compose)
@@ -454,6 +453,7 @@ export function Moments({ user, people, posts, positions, postDraft, photoPermis
   const viewed = viewing ? list.find(post => post.id === viewing.postId) : undefined
   const photoCount = viewed?.media?.length || viewed?.images.length || 0
   const galleryOpen = !!viewing && viewing.index < photoCount
+  useStatusTone(night || galleryOpen ? 'light' : 'dark')
   useEffect(() => { if (viewing && !galleryOpen) setViewing(null) }, [viewing, galleryOpen])
   // Keep only the reference. The post, owner and exact edition must all remain visible.
   const [reading, setReading] = useState<EchoOpening>()

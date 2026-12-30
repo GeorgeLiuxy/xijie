@@ -19,7 +19,15 @@ def check_reading(page, newest, post, feed, reactions, reads, shot):
     dialog = page.get_by_role('dialog').last
     photo = newest.get_by_role('button', name='View photo 1', exact=True)
     expect(page.locator('#timeline-material-scope')).to_have_count(0)
+    page.evaluate("""() => {
+      window.barStyles = []
+      window.Capacitor.nativePromise = async (plugin, method, options) => {
+        if (plugin === 'SystemBars' && method === 'setStyle') barStyles.push(options.style)
+        return {}
+      }
+    }""")
     photo.tap()
+    page.wait_for_function("barStyles.at(-1) === 'DARK'", timeout=3500)
     expect(dialog).to_contain_text('Photo 1 / 2')
     expect(dialog.get_by_role('button', name='Previous')).to_be_disabled()
     viewer = dialog.locator('.moments-viewer')
@@ -75,6 +83,7 @@ def check_reading(page, newest, post, feed, reactions, reads, shot):
     dialog.get_by_role('button', name='Close photo').tap()
     expect(viewer).to_have_count(0)
     expect(photo).to_be_focused()
+    page.wait_for_function("barStyles.at(-1) === 'LIGHT'", timeout=3500)
 
     def open_menu():
         newest.get_by_role('button', name='Post actions').tap()
