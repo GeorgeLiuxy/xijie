@@ -48,7 +48,10 @@ final class AppViewController: CAPBridgeViewController {
         webView?.underPageBackgroundColor = background
         bridge?.registerPluginInstance(NativeAuthPlugin())
         bridge?.registerPluginInstance(ChatCapturePlugin())
-        bridge?.registerPluginInstance(OfflineHomePlugin())
+        let home = OfflineHomePlugin()
+        home.cache.home = home
+        bridge?.registerPluginInstance(home)
+        bridge?.registerPluginInstance(home.cache)
         bridge?.registerPluginInstance(DataExportPlugin())
         bridge?.registerPluginInstance(WindowSurfacePlugin())
         bridge?.registerPluginInstance(NavigationPolicy())

@@ -13,11 +13,11 @@ const settle = () => new Promise(resolve => setImmediate(resolve))
 const owner = () => ({accountId: randomUUID(), sessionId: randomUUID(), personId: randomUUID(), conversationId: randomUUID()})
 const line = (text, overrides = {}) => ({kind: 'me', text, serverId: randomUUID(), at: Date.now(), ...overrides})
 
-async function fixture() {
+async function fixture(platform = 'android') {
   const calls = [], id = owner()
   const store = { bound: true, value: undefined, gate: undefined }
   const window = Object.assign(new EventTarget(), {Capacitor: {
-    getPlatform: () => 'android', isNativePlatform: () => true, isPluginAvailable: () => true,
+    getPlatform: () => platform, isNativePlatform: () => true, isPluginAvailable: () => true,
     async nativePromise(name, method, data) {
       assert.equal(name, 'OfflineCache')
       assert.equal(data.accountId, id.accountId)
@@ -44,6 +44,24 @@ async function fixture() {
   const api = module.namespace, writer = api.threadWriter(id.accountId,id.sessionId)
   const stop = writer.start()
   return { store, window, calls, id, api, stop, writer, save: (...rows) => writer.save(id.personId, id.conversationId, rows) }
+}
+
+for (const os of ['ios','android']) {
+  test(os + ' restores only the current thread and waits for the native bridge', async () => {
+    const f = await fixture(os)
+    f.save(line('Read me offline'),line('pending',{serverId:undefined}))
+    await settle()
+    assert.equal((await f.api.readThread(f.id)).lines.length,1)
+    assert.equal((await f.api.readThread(f.id)).lines[0].text,'Read me offline')
+    assert.equal(f.api.decodeThread(f.store.value,{...f.id,sessionId:randomUUID()}),undefined)
+    f.window.Capacitor.isPluginAvailable = () => false
+    assert.equal(await f.api.readThread(f.id),undefined)
+    assert.equal(f.api.threadWriter(f.id.accountId,f.id.sessionId),undefined)
+    f.window.Capacitor.getPlatform = () => 'web'
+    f.window.Capacitor.isPluginAvailable = () => true
+    assert.equal(await f.api.readThread(f.id),undefined)
+    f.stop()
+  })
 }
 
 test('recent private text projects only confirmed ordinary messages, capped by count and UTF-8 bytes', async () => {

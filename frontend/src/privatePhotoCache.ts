@@ -14,7 +14,7 @@ type Read = Owner & {
   authorizationVersion: number; expires: number; thumbnail: boolean
 }
 
-// The browser has no persistent copy. Android additionally caps encrypted
+// The browser has no persistent copy. The native caches additionally cap encrypted
 // entries at 48 MiB / 256 items / 48 hours, under its verified session binding.
 const memory = new Map<string, Entry>()
 const active = new Set<{ id: string; canceled: boolean }>()

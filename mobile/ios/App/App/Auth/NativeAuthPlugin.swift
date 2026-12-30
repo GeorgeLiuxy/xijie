@@ -86,7 +86,7 @@ final class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
             guard (session == nil) == (account == nil), purpose == "sign_in" || session != nil else {
                 throw NativeAuthError.invalid
             }
-            if let prior = try NativeAuthJournal.load(origin: origin.value), prior.stage != .failed,
+            if let prior = try NativeAuthJournal.pendingForUI(origin: origin.value), prior.stage != .failed,
                prior.provider == provider, prior.purpose == purpose,
                prior.expectedSessionId == session, prior.previousAccountId == account {
                 call.resolve(prior.publicState)
@@ -115,6 +115,7 @@ final class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
             guard record.stage == .prepared else { throw NativeAuthError.restart }
             record.attemptId = id
             record.stage = .waiting
+            if #available(iOS 17.4, *) { record.browserProcess = NativeAuthRecord.process }
             // The server cannot extend the local five-minute lifetime, even if its clock is ahead.
             record.expiresAt = min(expires.doubleValue, record.expiresAt)
             try NativeAuthJournal.save(record)
@@ -142,7 +143,11 @@ final class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
                     self.browser = nil
                     self.anchor = nil
                     if let callback {
-                        try? origin.receive(callback, startKey: key)
+                        if (try? origin.receive(callback, startKey: key)) != true {
+                            // The system sheet is closed. Do not leave the user waiting
+                            // for a second callback that can no longer arrive.
+                            try? self.markFailed(origin, key: key, code: "AUTH_RESTART_REQUIRED")
+                        }
                     } else {
                         let cancelled = (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin
                         try? self.markFailed(origin, key: key, code: cancelled ? "AUTH_CANCELLED" : "AUTH_SERVICE_UNAVAILABLE")
@@ -184,7 +189,7 @@ final class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
         perform(call, fields: ["attemptId", "startKey"]) { origin, options in
             let id = try self.optionalId(options, "attemptId")
             let key = try self.optionalId(options, "startKey")
-            guard let record = try NativeAuthJournal.load(origin: origin.value) else {
+            guard let record = try NativeAuthJournal.pendingForUI(origin: origin.value) else {
                 if self.browserKey != nil { self.stopBrowser() }
                 call.resolve(["pending": false])
                 return

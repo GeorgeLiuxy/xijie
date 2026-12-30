@@ -36,12 +36,16 @@ struct NativeAuthOrigin {
         matches(parts) && parts.percentEncodedPath == Self.callbackPath
     }
 
-    @MainActor func receive(_ url: URL, startKey: String? = nil) throws {
-        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+    // A link delivered by iOS may belong to an older attempt. Never change
+    // the current attempt until the origin, action and the full receipt match.
+    func applying(_ url: URL, to pending: NativeAuthRecord, startKey: String? = nil) -> NativeAuthRecord? {
+        var record = pending
+        guard pending.origin == value, pending.expiresAt > NativeAuthRecord.now,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               isCallback(parts), parts.fragment == nil, let fields = parts.queryItems, fields.count == 2,
               let id = fields.first(where: { $0.name == "attemptId" })?.value,
-              var record = try NativeAuthJournal.load(origin: value), record.stage == .waiting,
-              record.attemptId == id, startKey == nil || startKey == record.startKey else { return }
+              record.stage == .waiting,
+              record.attemptId == id, startKey == nil || startKey == record.startKey else { return nil }
         if let ticket = fields.first(where: { $0.name == "ticket" })?.value,
            ticket.utf8.count == 43, ticket.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil {
             record.ticket = ticket
@@ -50,8 +54,16 @@ struct NativeAuthOrigin {
             record.failureCode = "AUTH_DENIED"
             record.stage = .failed
         } else {
-            return
+            return nil
         }
-        try NativeAuthJournal.save(record)
+        return record
+    }
+
+    @MainActor @discardableResult
+    func receive(_ url: URL, startKey: String? = nil) throws -> Bool {
+        guard let pending = try NativeAuthJournal.load(origin: value),
+              let updated = applying(url, to: pending, startKey: startKey) else { return false }
+        try NativeAuthJournal.save(updated)
+        return true
     }
 }

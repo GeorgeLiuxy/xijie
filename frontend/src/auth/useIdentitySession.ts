@@ -499,7 +499,7 @@ export function useIdentitySession(phoneOnly = false, deletionEntry = false) {
           await nativeAuth('clear',{attemptId:saved.attemptId,startKey:saved.startKey})
           if(!controller.signal.aborted && (!pendingRef.current || pendingRef.current.attemptId===saved.attemptId)){
             setProviderProgress(undefined);storeAttempt(null);setPending(null)
-            if(saved.transport==='google_sdk' && saved.failureCode==='AUTH_CANCELLED') setNotice(null)
+            if(saved.failureCode==='AUTH_CANCELLED') setNotice(null)
             else if(saved.transport==='google_sdk' && saved.failureCode==='AUTH_PROVIDER_UNAVAILABLE') setNotice('google-picker-unavailable')
             else setNotice(nativeFailureNotice(saved.failureCode))
           }

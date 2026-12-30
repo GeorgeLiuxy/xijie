@@ -43,6 +43,17 @@ struct NativeAuthRecord: Codable {
     var stage: Stage = .prepared
     var ticket: String?
     var failureCode: String?
+    // ASWebAuthenticationSession ends with this process. Older system
+    // browsers can still deliver Universal Links across launches.
+    var browserProcess: String?
+    static let process = UUID().uuidString
+
+    mutating func recoverBrowser() -> Bool {
+        guard stage == .waiting, let browserProcess, browserProcess != Self.process else { return false }
+        stage = .failed
+        failureCode = "AUTH_CANCELLED"
+        return true
+    }
 
     static let lifetime: Double = 300_000
     static var now: Double { Date().timeIntervalSince1970 * 1000 }
@@ -125,6 +136,12 @@ struct NativeAuthRecord: Codable {
             try clear()
             return nil
         }
+        return record
+    }
+
+    static func pendingForUI(origin: String) throws -> NativeAuthRecord? {
+        guard var record = try load(origin: origin) else { return nil }
+        if record.recoverBrowser() { try save(record) }
         return record
     }
 

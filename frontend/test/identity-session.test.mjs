@@ -759,3 +759,58 @@ test('cold-start 429 respects Retry-After even across focus events',async()=>{
  assert.equal(reads,1)
  h.unmount()
 })
+
+for (const provider of ['apple','google']) {
+  test('iOS ' + provider + ' uses the configured browser, cancels quietly and redeems a matched return once', async () => {
+    for (const cancel of [true, false]) {
+      const id = randomUUID(), startKey = randomUUID(), login = actor()
+      login.account.id = login.session.accountId
+      const journal = { pending:true, provider, purpose:'sign_in', transport:'browser', startKey,
+        redeemKey:randomUUID(), verifierChallenge:'a'.repeat(64), launchProof:'b'.repeat(43), expiresAt:Date.now()+220000 }
+      let pending = {pending:false}, verified = false, redeems = 0, launches = 0
+      const h = await harness({
+        native:true, nativePlatform:'ios', userAgent:'ElynearMarket/global',
+        providers:[{id:provider,enabled:true,nativeHandoffEnabled:true,nativeSdkEnabled:true}],
+        nativeHandler(method,args) {
+          if (method==='getCapabilities') return {version:1,googleNative:true,browserProviders:[provider],wechatNative:{configured:false,installed:false}}
+          if (method==='getPending') return pending
+          if (method==='prepare') { assert.equal(args.provider,provider);assert.equal(args.transport,undefined);return journal }
+          if (method==='launch') {
+            launches++
+            assert.equal(args.transport,undefined)
+            assert.equal(args.launchUrl,'https://app.example/launch')
+            pending={...journal,attemptId:id,...(cancel?{stage:'failed',failed:true,failureCode:'AUTH_CANCELLED'}:
+              {stage:'verified',ticket:'t'.repeat(43),verifier:'v'.repeat(43)})}
+            return {}
+          }
+          if (method==='clear') {assert.equal(args.startKey,startKey);pending={pending:false};return {}}
+          assert.fail(method)
+        },
+        identityRead:path=>verified?data(path==='/v1/sessions/current'?login.session:login.account):denied(),
+        fetcher(path,init) {
+          if (path==='/v1/auth/native-attempts') {
+            assert.equal(JSON.parse(init.body).provider,provider)
+            assert.equal(JSON.parse(init.body).transport,undefined)
+            return data({attemptId:id,expiresAt:new Date(journal.expiresAt).toISOString(),launchUrl:'https://app.example/launch'})
+          }
+          assert.equal(path,'/v1/auth/native-attempts/'+id+'/redeem')
+          assert.equal(init.headers['Idempotency-Key'],journal.redeemKey)
+          assert.equal(JSON.parse(init.body).ticket,pending.ticket)
+          redeems++;verified=true
+          return data({status:'verified'})
+        },
+      })
+      await h.current.startProvider(provider,'sign_in',new AbortController().signal)
+      h.render()
+      await h.focus()
+      await h.focus()
+      assert.equal(launches,1)
+      assert.equal(redeems,cancel?0:1)
+      assert.equal(h.current.pending,null)
+      assert.equal(h.current.view.kind,cancel?'signed-out':'signed-in')
+      if(cancel) assert.equal(h.current.notice,null)
+      else assert.equal(h.current.view.account.id,login.account.id)
+      h.unmount()
+    }
+  })
+}

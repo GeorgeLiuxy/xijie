@@ -268,7 +268,8 @@ export function useOfflineHome(view: IdentitySession['view'] | undefined, enable
     if (ready === 'contacts' && saved?.rows.length) return
     empty.current = false
     const cap = (window as Window & { Capacitor?: { getPlatform?: () => string; isPluginAvailable?: (name: string) => boolean } }).Capacitor
-    const link = cap?.getPlatform?.() === 'android' && cap?.isPluginAvailable?.('OfflineCache') !== false
+    const platform = cap?.getPlatform?.(), available = cap?.isPluginAvailable?.('OfflineCache')
+    const link = platform === 'android' && available !== false || platform === 'ios' && available === true
     current.current.save(ready ? projectHome(people, ready === true ? summaries : [], worlds, link && ready !== 'directory') : [])
   }, [allowed, view, saved, ready, people, summaries, worlds])
 

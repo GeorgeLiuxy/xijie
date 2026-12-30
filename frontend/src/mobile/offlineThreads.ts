@@ -15,8 +15,9 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 function bridge() {
   try {
     const cap = (window as Window & { Capacitor?: CacheBridge }).Capacitor
-    if (cap?.isNativePlatform() && cap.getPlatform() === 'android' &&
-        cap.isPluginAvailable?.('OfflineCache') !== false && typeof cap.nativePromise === 'function') return cap
+    if (!cap?.isNativePlatform() || typeof cap.nativePromise !== 'function') return
+    const platform = cap.getPlatform(), available = cap.isPluginAvailable?.('OfflineCache')
+    if (platform === 'android' && available !== false || platform === 'ios' && available === true) return cap
   } catch { /* No web storage fallback for private messages. */ }
 }
 function key({ accountId, sessionId, personId }: Identity) {

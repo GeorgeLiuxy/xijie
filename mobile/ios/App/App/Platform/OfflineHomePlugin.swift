@@ -56,6 +56,27 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
     private var generation = UUID()
     private var lastWrite = UUID()
     private var binding: Binding?
+    private var cacheOwner: OfflineCacheSession?
+    let cache = OfflineCachePlugin()
+
+    @MainActor private func restoreCache(_ identity: OfflineHomeIdentity, key: SymmetricKey) {
+        let owner = OfflineCacheSession(identity, homeKey: key)
+        guard owner != cacheOwner else { return }
+        cacheOwner = owner
+        cache.reset(owner)
+    }
+
+    @MainActor func authorizeCache(_ request: OfflineCacheRequest) async throws -> (owner: OfflineCacheSession, lease: ContinuousClock.Instant?) {
+        guard let owner = cacheOwner else { throw CaptureFailure.changed }
+        let source = try authority()
+        let cookie = try await source.cookie()
+        guard cacheOwner == owner, try authority().webView === source.webView else { throw CaptureFailure.changed }
+        let key = OfflineHomeFile.key(cookie: cookie, origin: source.origin)
+        guard OfflineCacheSession(owner.identity, homeKey: key) == owner else { throw CaptureFailure.changed }
+        let live = binding.map { $0.key == key && $0.identity == owner.identity && ContinuousClock.now < $0.deadline } ?? false
+        try owner.check(request, live: live)
+        return (owner, live ? binding?.deadline : nil)
+    }
     private var expiry: Task<Void, Never>?
 
     override func load() {
@@ -64,10 +85,10 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
 
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
         Task { @MainActor in
-            guard let binding = self.binding, let authority = try? self.authority() else { return }
+            guard let owner = self.cacheOwner, let authority = try? self.authority() else { return }
             let cookie = try? await authority.cookie()
-            guard self.binding?.id == binding.id else { return }
-            if cookie.map({ OfflineHomeFile.key(cookie: $0, origin: authority.origin) }) != binding.key {
+            guard self.cacheOwner == owner else { return }
+            if cookie.map({ OfflineCacheSession(owner.identity, homeKey: OfflineHomeFile.key(cookie: $0, origin: authority.origin)) }) != owner {
                 try? self.erase()
             }
         }
@@ -82,6 +103,8 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
 
     @MainActor private func erase() throws {
         generation = UUID()
+        cacheOwner = nil
+        cache.reset(nil)
         binding = nil
         expiry?.cancel()
         expiry = nil
@@ -130,6 +153,7 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
                 guard let data = try OfflineHomeFile.read(using: key) else { return ["sessionPresent": true] }
                 let identity = try OfflineHomeIdentity(snapshot: data)
                 guard let snapshot = String(data: data, encoding: .utf8) else { throw CaptureFailure.invalid }
+                self.restoreCache(identity, key: key)
                 self.expire(identity)
                 return ["sessionPresent": true, "snapshot": snapshot]
             } catch {
@@ -149,7 +173,7 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
             let cookie: String
             do {
                 cookie = try await source.verifySession(owner, expiresAtMs: identity.expiresAt)
-            } catch let failure as CaptureFailure where failure.status == 401 {
+            } catch let failure as CaptureFailure where failure.status == 401 || failure.status == 409 {
                 if self.generation == generation { try self.erase() }
                 throw failure
             }
@@ -161,6 +185,7 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
             }
             let binding = Binding(identity: identity, key: key)
             self.binding = binding
+            self.restoreCache(identity, key: key)
             self.expire(identity)
             return ["binding": binding.id]
         }
