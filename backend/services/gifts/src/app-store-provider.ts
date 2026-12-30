@@ -1,6 +1,7 @@
 import { createPrivateKey, X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
+import type { Pool, PoolClient } from 'pg'
 import {
   AppStoreServerAPIClient, Environment, SignedDataVerifier, VerificationException, VerificationStatus,
   type JWSTransactionDecodedPayload, type ResponseBodyV2DecodedPayload,
@@ -16,7 +17,14 @@ export type AppStoreProvider = {
   notification(source: string): Promise<ResponseBodyV2DecodedPayload>
   current(transactionId: string): Promise<JWSTransactionDecodedPayload>
 }
+// Install a shared checkout policy at service startup. It can restrict new
+// purchases, never the recovery or refund of transactions already charged.
+export type AppStoreCheckout = {
+  available(pool: Pool, account: string, cents: number): Promise<boolean>
+  admit(db: PoolClient, account: string, cents: number, replay: boolean): Promise<void>
+}
 export type AppStoreConfig = {
+  checkout?: AppStoreCheckout
   mode: StoreMode
   appId: number
   amount: number
@@ -35,7 +43,7 @@ function bytes(name: string) {
   return b
 }
 
-export function readAppStoreConfig(env: NodeJS.ProcessEnv = process.env): AppStoreConfig | undefined {
+export function readAppStoreConfig(env: NodeJS.ProcessEnv = process.env, checkout?: AppStoreCheckout): AppStoreConfig | undefined {
   const get = (k: string) => env['GIFTS_APP_STORE_' + k]?.trim() ?? ''
   function flag(k: string) {
     const value = get(k)
@@ -90,7 +98,7 @@ export function readAppStoreConfig(env: NodeJS.ProcessEnv = process.env): AppSto
     }
   }
   return {
-    appId, mode, amount: Number(get('PRICE_SGD_CENTS')), testAccounts, purchasesEnabled,
+    appId, mode, amount: Number(get('PRICE_SGD_CENTS')), testAccounts, purchasesEnabled, checkout,
     provider: {
       transaction: s => authenticated(() => original.verifyAndDecodeTransaction(s)),
       notification: s => authenticated(() => live.verifyAndDecodeNotification(s)),

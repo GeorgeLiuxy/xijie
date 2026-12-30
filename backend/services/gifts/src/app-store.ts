@@ -74,7 +74,9 @@ export class AppStore {
     if (!this.config.purchasesEnabled || !this.allowed(account)) return []
     await this.active(account)
     await this.ready()
-    return [{...sku, amount: this.config.amount}]
+    const {checkout, amount} = this.config
+    if (checkout && !await checkout.available(this.gifts.pool, account, amount)) return []
+    return [{...sku, amount}]
   }
 
   async intent(account: string, key: string, body: unknown) {
@@ -85,15 +87,19 @@ export class AppStore {
     await this.active(account)
     return this.gifts.tx(account, async db => {
       await this.ready(db)
+      // The account gate serializes concurrent acceptances. Check the policy
+      // under the same transaction as the intent, including on a key replay.
+      const prior = (await db.query(
+        'SELECT price_minor FROM app_store_intents WHERE account_id=$1 AND acceptance_key=$2', [account,key])).rows[0]
+      if (prior && prior.price_minor !== this.config.amount) throw new GiftsError(409,'IDEMPOTENCY_CONFLICT')
+      await this.config.checkout?.admit(db,account,this.config.amount,!!prior)
       await db.query('INSERT INTO app_store_bindings(account_id,token) VALUES($1,$2) ON CONFLICT DO NOTHING',
         [account, randomUUID()])
       const b = (await db.query('SELECT token FROM app_store_bindings WHERE account_id=$1',[account])).rows[0]
       if (!b) throw unavailableStore()
-      await db.query('INSERT INTO app_store_intents(account_id,acceptance_key,price_minor) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+      if (!prior) await db.query(
+        'INSERT INTO app_store_intents(account_id,acceptance_key,price_minor) VALUES($1,$2,$3)',
         [account,key,this.config.amount])
-      const old = await db.query('SELECT 1 FROM app_store_intents WHERE account_id=$1 AND acceptance_key=$2 AND price_minor=$3',
-        [account,key,this.config.amount])
-      if (!old.rowCount) throw new GiftsError(409,'IDEMPOTENCY_CONFLICT')
       return {...sku,amount:this.config.amount,appAccountToken:b.token}
     })
   }

@@ -34,6 +34,7 @@ CREATE TABLE app_store_intents(
  PRIMARY KEY(account_id,acceptance_key)
 );
 CREATE INDEX app_store_price ON app_store_intents(account_id,price_minor,created_at);
+CREATE INDEX app_store_recent_intents ON app_store_intents(created_at,account_id) INCLUDE (price_minor);
 CREATE TABLE app_store_purchases(
  id uuid PRIMARY KEY,
  account_id uuid NOT NULL REFERENCES app_store_bindings(account_id),

@@ -200,6 +200,46 @@ test('refund before phone delivery, old signed receipts, partial refunds and rev
   assert.equal((await f.recover()).orderCount,0)
 })
 
+test('checkout policy rechecks a key replay but leaves old deliveries and refunds available',async t=>{
+  const f=await setup(t), key=id()
+  let paused=true, accepted=0
+  f.config.checkout={
+    async available(pool,account,amount){
+      assert.equal(pool,f.pool)
+      assert.equal(account,f.account)
+      assert.equal(amount,offer.amount)
+      return !paused
+    },
+    async admit(db,account,amount,replay){
+      assert.equal(account,f.account)
+      assert.equal(amount,offer.amount)
+      const prior=await db.query('SELECT 1 FROM app_store_intents WHERE account_id=$1 AND acceptance_key=$2',[account,key])
+      assert.equal(replay,prior.rowCount===1)
+      if(paused)throw new GiftsError(503,'PURCHASE_UNAVAILABLE')
+      if(!replay)accepted++
+    },
+  }
+  const attempt=()=>f.store.intent(f.account,key,offer)
+  assert.deepEqual(await f.store.catalog(f.account),[])
+  await assert.rejects(attempt(),{code:'PURCHASE_UNAVAILABLE'})
+  assert.equal((await f.pool.query('SELECT * FROM app_store_bindings')).rowCount,0)
+  paused=false
+  assert.equal((await f.store.catalog(f.account)).length,1)
+  const [a,b]=await Promise.all([attempt(),attempt()])
+  assert.deepEqual(a,b)
+  assert.equal(accepted,1)
+  f.state.signed.appAccountToken=a.appAccountToken
+  paused=true
+  await assert.rejects(attempt(),{code:'PURCHASE_UNAVAILABLE'})
+  const paid=await f.pay()
+  assert.equal(paid.status,'credited')
+  assert.deepEqual(await f.pay(),paid)
+  assert.equal(await f.balance(),40)
+  f.revoke()
+  await f.notify()
+  assert.equal(await f.balance(),0)
+})
+
 test('catalog can pause new orders without abandoning confirmed purchases at the earlier price',async t=>{
   const f=await setup(t)
   await f.begin()
