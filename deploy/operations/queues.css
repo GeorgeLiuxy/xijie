@@ -45,3 +45,17 @@
   .queue-info dl { grid-template-columns:minmax(0,1fr); gap:2px }
   .queue-info dd { margin-bottom:6px }
 }
+
+.queue-mode { color:var(--accent) }
+.queue-advice { min-width:0 }
+.queue-handoff { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin-top:10px; font-size:13px }
+.queue-handoff strong { font-weight:550 }
+.queue-handoff .queue-copy { min-height:44px; color:var(--accent) }
+.queue-handoff textarea { width:100%; resize:vertical; overflow-wrap:anywhere }
+.queue-note summary { min-height:44px; line-height:44px; cursor:pointer }
+@media(max-width:760px) {
+  .queue-age { font-size:12px }
+  .queue-counts { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  .queue-info { gap:12px }
+  .queue-info p { font-size:14px; line-height:1.55 }
+}

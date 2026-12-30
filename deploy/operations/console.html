@@ -43,6 +43,12 @@
     </div>
     <p id="status" role="status"></p>
     <form id="lookup" role="search" aria-labelledby="lookupLabel">
+      <fieldset id="orderSource" hidden>
+        <legend>按客户提供的编号查找</legend>
+        <label><input type="radio" name="orderSource" value="id" checked>订单编号</label>
+        <label><input type="radio" name="orderSource" value="purchase">交易编号</label>
+        <label><input type="radio" name="orderSource" value="ticket">售后编号</label>
+      </fieldset>
       <label for="recordId" id="lookupLabel"></label>
       <div class="lookupControls">
         <div class="lookupInput"><input id="recordId" type="search" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="64" aria-describedby="lookupError"></div>

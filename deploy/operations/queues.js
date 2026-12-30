@@ -14,6 +14,52 @@ function check(row,at) {
   return waitingLong || row.expired>0 || row.failed>0 || ['interrupted','stale','changing'].includes(row.signal) ||
     (row.signal!=='recent' && (row.waiting>0 || row.running>0 || row.plansDue>0))
 }
+const impact = {
+  text_reply:'对话回复', letter_reply:'信件送达', offline_life:'近况更新', gather_reply:'围坐回应',
+  photo_reply:'照片回应', story_branch:'故事推进', encounters:'偶遇匹配', chat_push:'通知送达',
+}
+function priority(row,at) {
+  if (!check(row,at)) return 0
+  if (row.expired) return 4
+  if (['interrupted','stale'].includes(row.signal)) return 3
+  if (row.failed) return 2
+  return 1
+}
+function handoff(r,at) {
+  const team = r.purpose==='chat_push' ? '通知服务值班人员' : '对话服务值班人员'
+  const where = [names[r.purpose],r.purpose,'核对时间 '+clock(at),signals[r.signal],
+    r.waiting!==null && '待处理 '+r.waiting, r.expired!==null && '超时 '+r.expired,
+    r.failed!==null && '24 小时内失败 '+r.failed, r.oldest && '最早到期 '+clock(r.oldest),
+    r.lastSuccess && '最近成功 '+clock(r.lastSuccess), r.seen && '心跳核对 '+clock(r.seen)]
+    .filter(Boolean).join(' · ')
+  const group=el('div',undefined,'queue-handoff')
+  const copy=el('button','复制定位信息','queue-copy')
+  copy.type='button'
+  copy.setAttribute('aria-label','复制'+names[r.purpose]+'定位信息')
+  const note=el('span')
+  note.setAttribute('role','status')
+  const manual=el('textarea')
+  manual.readOnly=true
+  manual.hidden=true
+  manual.setAttribute('aria-label','手动复制'+names[r.purpose]+'定位信息')
+  manual.rows=4
+  manual.value=where
+  copy.onclick=async()=>{
+    try {
+      await navigator.clipboard.writeText(where)
+      manual.hidden=true
+      note.textContent='已复制'
+    } catch {
+      if (!group.isConnected) return
+      manual.hidden=false
+      note.textContent='请手动复制下方信息。'
+      manual.focus()
+      manual.select()
+    }
+  }
+  group.append(el('strong','交给'+team),copy,note,manual)
+  return group
+}
 function guidance(r) {
   const notes=[]
   if (r.signal==='inactive') notes.push('核对本次开放范围。未启用时请勿向用户承诺完成时间。')
@@ -49,7 +95,8 @@ function item(r,at,opened) {
   const heading=el('summary')
   const title=el('div',undefined,'queue-title')
   title.append(el('strong',names[r.purpose]),el('span',signals[r.signal],'queue-signal'))
-  if (check(r,at) && r.signal==='recent') title.append(el('span','需排查','queue-warn'))
+  const needsCheck=check(r,at)
+  if (needsCheck) title.append(el('span',impact[r.purpose]+'可能延迟','queue-warn'))
   const metrics=el('div',undefined,'queue-counts')
   for (const [name,value] of [['待处理',r.waiting],['稍后处理',r.scheduled],['处理中',r.running],['超时',r.expired]]) {
     if (value===null) continue
@@ -64,6 +111,10 @@ function item(r,at,opened) {
   else if (r.next) summary.append(el('span','下次 '+clock(r.next)))
   else summary.append(el('span','暂无等待'))
   if (r.failed || r.blocked) summary.append(el('span','24 小时内失败 '+r.failed+' · 受限 '+r.blocked))
+  const latest=r.lastSuccess ? '最近成功 '+clock(r.lastSuccess)
+    : r.seen ? '最近核对 '+clock(r.seen) : '尚无最近处理记录'
+  summary.append(el('span',latest))
+  if (needsCheck) summary.append(el('span','只读 · 可复制定位信息','queue-mode'))
   heading.append(title,metrics,summary)
   const body=el('div',undefined,'queue-info')
   const table=el('dl')
@@ -79,7 +130,10 @@ function item(r,at,opened) {
     add('24 小时内受限',r.blocked)
     add('24 小时内最近成功',r.lastSuccess?clock(r.lastSuccess):'暂无记录')
   } else add('完成情况','该项未统计成功与失败')
-  body.append(el('p',guidance(r)),table)
+  const action=el('div',undefined,'queue-advice')
+  action.append(el('p',guidance(r)))
+  if (needsCheck) action.append(handoff(r,at))
+  body.append(action,table)
   details.append(heading,body)
   return details
 }
@@ -87,6 +141,7 @@ function item(r,at,opened) {
 export async function mountPage(page) {
   const $=page.byId
   let timer
+  let opened=new Set()
   function filter() {
     const cards=[...$('queueList').children]
     for (const node of cards) node.hidden=$('attention').checked && node.dataset.check!=='true'
@@ -99,7 +154,9 @@ export async function mountPage(page) {
     $('queueTotals').replaceChildren()
   }
   async function read() {
-    const opened=new Set([...$('queueList').querySelectorAll('details[open]')].map(node=>node.dataset.queue))
+    if ($('queueList').childElementCount) {
+      opened=new Set([...$('queueList').querySelectorAll('details[open]')].map(node=>node.dataset.queue))
+    }
     clear()
     $('refresh').disabled=true
     const status=$('queueState')
@@ -120,7 +177,8 @@ export async function mountPage(page) {
         stat.append(el('strong',count+' 项'))
         $('queueTotals').append(stat)
       }
-      for (const row of rows) $('queueList').append(item(row,at,opened.has(row.purpose)))
+      const ordered=[...rows].sort((a,b)=>priority(b,at)-priority(a,at))
+      for (const row of ordered) $('queueList').append(item(row,at,opened.has(row.purpose)))
       filter()
       status.textContent='核对时间 '+clock(at)+' · 本地时间 · 手动刷新'
       $('queueContent').hidden=false

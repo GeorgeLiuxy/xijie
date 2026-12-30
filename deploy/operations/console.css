@@ -234,3 +234,13 @@ html:has(.opsWorkspace) {scroll-padding-top:76px}
   #workspace #recordResults #records td::before {font-size:12px}
   #recordResults :is(#orderNote,#copyNotice) {padding-inline:16px}
 }
+
+#workspace #orderSource:not([hidden]) {display:flex;gap:6px;flex-wrap:wrap;border:0;padding:0;margin:0 0 12px;min-width:0}
+#orderSource legend,#orderSource:not([hidden]) + #lookupLabel {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#workspace #orderSource label {display:inline-flex;align-items:center;gap:5px;min-height:44px;margin:0;padding:5px 10px;cursor:pointer;border-radius:8px;color:var(--muted);font-size:14px}
+#workspace #orderSource label:has(:checked) {background:#eceffa;color:var(--ink)}
+#workspace #orderSource input {width:16px;height:16px;margin:0;accent-color:var(--accent)}
+@media (max-width:430px) {
+  #workspace #orderSource:not([hidden]) {gap:2px}
+  #workspace #orderSource label {padding:4px;gap:3px;font-size:13px}
+}

@@ -71,7 +71,7 @@
         <form id="decision" autocomplete="off" hidden>
           <div class="choices">
             <label>处理决定
-              <select id="action" required>
+              <select id="action" required aria-describedby="impact">
                 <option value="">选择处理方式</option>
                 <option value="dismiss">不予限制</option>
                 <option value="restrict_visibility">限制内容可见</option>
@@ -79,13 +79,16 @@
             </label>
             <label>判断依据<select id="reason" required></select></label>
           </div>
-          <p id="impact"></p>
+          <p id="impact" class="decision-impact" aria-live="polite" aria-atomic="true"></p>
           <div class="report-row">
             <label for="reply">给举报人的处理说明</label><span id="count">0 / 500</span>
           </div>
           <textarea id="reply" rows="3" maxlength="500" required autocomplete="off" spellcheck="false" aria-describedby="privacy"
             placeholder="简要说明审核结论和依据"></textarea>
-          <p id="privacy">请勿引用私人内容或透露他人身份信息。</p>
+          <details class="writing-policy">
+            <summary id="privacy">反馈中请隐去私人信息</summary>
+            <p>只说明判断依据和处理结果，请勿引用私人内容或透露他人身份信息。</p>
+          </details>
           <button class="primary" id="submit" type="submit">核对处理决定</button>
         </form>
         <div id="uncertain" hidden>
@@ -96,11 +99,11 @@
       </section>
     </div>
   </main>
-  <dialog id="confirm" aria-labelledby="confirmTitle">
+  <dialog id="confirm" aria-labelledby="confirmTitle" aria-describedby="consequence">
     <h2 id="confirmTitle"></h2>
-    <p id="consequence"></p>
+    <p id="consequence" class="decision-impact"></p>
     <h3>举报人将看到以下说明</h3>
-    <p id="preview" class="quoted" dir="auto"></p>
+    <p id="preview" tabindex="0" class="quoted" dir="auto"></p>
     <div class="actions"><button id="cancel" autofocus>返回修改</button><button id="approve" class="primary">确认提交</button></div>
   </dialog>
 </body>

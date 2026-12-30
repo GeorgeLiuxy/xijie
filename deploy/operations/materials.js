@@ -27,6 +27,51 @@ function element(tag, text, cls) {
   return el
 }
 
+function impactSummary(row,changes) {
+  const box=element('section',null,'material-impact')
+  const relevant=(...fields)=>fields.some(field=>changes.has(field))
+  const places=new Set()
+  if (relevant('name','en','category','available','audience','source','cost','icon','art','effect','stackable')
+      || ['invalid','extra','missing'].includes(row.state)) places.add('礼物列表')
+  if (relevant('cost','available','name','en','audience','source','version')) places.add('寄送确认')
+  if (relevant('outcome','outcomeEn','effect','name','en')) places.add('新寄件回执')
+  if (relevant('art','icon','render','placement')) {
+    places.add('礼物预览')
+    if (row.placement || changes.has('placement')) places.add('世界摆放')
+  }
+  const live = row.active
+    ? '实际库 v'+row.active.version+' · '+(row.active.available?'已启用':'未启用')
+    : states[row.state]
+  box.append(element('strong',live))
+  if (places.size) box.append(element('p','需核对入口 · '+[...places].join('、')))
+  if (changes.size) {
+    const list=element('dl',null,'material-differences')
+    const special={art:'缺少客户端预览图',placement:'摆放规则不一致',source:'客户端或初始定义缺项'}
+    for (const key of changes) {
+      if (Object.hasOwn(special,key)) {
+        list.append(element('dt','定义'),element('dd',special[key]))
+        continue
+      }
+      if (!Object.hasOwn(labels,key)) continue
+      const values=new Map()
+      ;[row.client,row.seed,row.active].forEach((record,i)=>{
+        if (!record) return
+        const value=describe(key,record[key])
+        values.set(value,[...(values.get(value)??[]),sources[i]])
+      })
+      const pair=element('dd')
+      for (const [value,from] of values) {
+        const line=element('div')
+        line.append(element('small',from.join(' / ')),element('span',value))
+        pair.append(line)
+      }
+      list.append(element('dt',labels[key]),pair)
+    }
+    box.append(list)
+  }
+  return box
+}
+
 export async function mountPage(page) {
   const $ = page.byId
   const fields = ['materialUse','materialArt','materialCheck']
@@ -66,7 +111,7 @@ export async function mountPage(page) {
     const detail = element('div')
     detail.append(element('strong',item?.en ?? '缺少英文名'), element('p',row.id + ' · ' + (row.category?.[0] ?? '未知分类')),
       element('p',delivery(row) + (row.placement ? ' · ' + zones[row.placement[0]] : '')),
-      element('p',row.art ? artTypes[row.art.type] + ' · ' + row.art.file : '本版没有对应素材'))
+      element('p',row.art ? artTypes[row.art.type] : '本版没有对应素材'))
     top.append(image(row),detail)
     let note = stateOf(row) + '。'
     if (row.sourceDiff.length && row.state !== 'extra') note += '先核对客户端和服务的定义与摆放规则。'
@@ -97,7 +142,12 @@ export async function mountPage(page) {
         if (i === 2 && row.diff.includes(key) || i === 0 && row.sourceDiff.includes(key)) td.className = 'changed'
       })
     }
-    $('materialBody').replaceChildren(top,element('p',note,'material-tip' + (issue(row) ? ' warn' : '')),table)
+    const original=element('details',null,'material-sources')
+    original.append(element('summary','查看三方原值与素材来源'))
+    if (row.art) original.append(element('code',row.art.file))
+    original.append(table)
+    $('materialBody').replaceChildren(top,impactSummary(row,changes),
+      element('p',note,'material-tip' + (issue(row) ? ' warn' : '')),original)
     dialog.showModal()
     dialog.scrollTop = 0
   }

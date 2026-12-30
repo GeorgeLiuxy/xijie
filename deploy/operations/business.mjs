@@ -4,12 +4,12 @@ import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ticket = /^ELY-[1-9][0-9]{11}$/
 const users = ['active', 'restricted', 'deletion_pending', 'deleted']
 const orders = ['awaiting_payment', 'confirming', 'paid', 'closed']
 let running = 0
 
-// There is deliberately no generic SQL endpoint. The optional ID is a strictly
-// validated UUID passed as a transaction setting, never spliced into SQL.
+// Exact IDs and ticket numbers are passed through validated connection settings, never spliced into SQL.
 function query(kind, lookup) {
   if (kind === 'catalog') {
     // Only the public template fields needed for comparison. No holder, note,
@@ -25,7 +25,8 @@ function query(kind, lookup) {
         FROM public.gift_catalog_items ORDER BY id LIMIT 501
       ) AS item; COMMIT;`
   }
-  const where = lookup ? "WHERE id = current_setting('elynear.lookup')::uuid" : ''
+  const where = kind === 'order-reference' ? 'WHERE id = (SELECT id FROM public.elynear_order_reference)'
+    : lookup ? "WHERE id = current_setting('elynear.lookup')::uuid" : ''
   const select = kind === 'users'
     ? 'SELECT id, status, registered_at AS "createdAt" FROM public.accounts ' + where +
       ' ORDER BY registered_at DESC, id DESC LIMIT 20'
@@ -49,7 +50,14 @@ function parse(line, kind, id) {
   return {...result, accountId, fulfillment, amountMinor, currency}
 }
 
-export async function readBusiness(kind, id) {
+export async function readBusiness(kind, id, source = 'id') {
+  if (source === 'reference') {
+    if (kind !== 'orders' || typeof id !== 'string' || !(uuid.test(id) || ticket.test(id))) {
+      throw new TypeError('Expected one complete order reference')
+    }
+    return readRows('order-reference', ticket.test(id) ? id : id.toLowerCase())
+  }
+  if (source !== 'id') throw new TypeError('Unknown lookup type')
   if (!['users','orders'].includes(kind) || (id !== null && (typeof id !== 'string' || !uuid.test(id)))) {
     throw new TypeError('Expected users or orders and a UUID or null')
   }
@@ -76,7 +84,7 @@ async function readRows(kind, id) {
         PGCONNECT_TIMEOUT:'2', PGCLIENTENCODING:'UTF8', PGSSLMODE:'disable', PGGSSENCMODE:'disable',
         PGOPTIONS:'-c default_transaction_read_only=on -c statement_timeout=2000 -c lock_timeout=300 ' +
           '-c search_path=pg_catalog -c timezone=UTC -c max_parallel_workers_per_gather=0' +
-          (id ? ' -c elynear.lookup=' + id : ''),
+          (kind === 'order-reference' ? ' -c elynear.reference=' + id : id ? ' -c elynear.lookup=' + id : ''),
       },
     })
     const lines = stdout.trim() ? stdout.trim().split(/\r?\n/) : []
@@ -84,7 +92,7 @@ async function readRows(kind, id) {
       if (lines.length > 500) throw Error('Too many gifts')
       return lines.map(line => JSON.parse(line))
     }
-    const rows = lines.map(line=>parse(line,kind,id))
+    const rows = lines.map(line=>parse(line,kind,kind === 'order-reference' ? null : id))
     if (rows.length > (id ? 1 : 20)) throw Error('Unexpected result size')
     return {rows}
   } catch {

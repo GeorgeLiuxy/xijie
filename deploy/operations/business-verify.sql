@@ -20,7 +20,9 @@ BEGIN
           OR EXISTS (
             SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
               AND has_column_privilege(reader,c.oid,a.attnum,'SELECT') IS DISTINCT FROM
-                ((c.relname||'.'||a.attname)=ANY(allowed))
+                ((c.relname||'.'||a.attname)=ANY(allowed)
+                  OR (current_database()='xijie_gifts' AND c.relkind='v' AND c.relname='elynear_order_reference'
+                      AND a.attname='id' AND 'security_barrier=true'=ANY(coalesce(c.reloptions,ARRAY[]::text[]))))
           )
         )) OR (c.relkind='S' AND has_sequence_privilege(reader,c.oid,'USAGE,SELECT,UPDATE'))
       )

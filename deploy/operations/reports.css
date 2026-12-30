@@ -43,8 +43,13 @@ h3 {font-size:14px;margin:0}
 #note {margin-bottom:0}
 .choices {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-bottom:17px}
 #decision textarea {min-height:80px}
-#privacy {margin:6px 0 18px}
-#impact {color:#9c2d48;margin:0 0 15px}
+.writing-policy {margin:6px 0 14px;color:var(--muted);font-size:13px}
+.writing-policy summary {cursor:pointer;padding:6px 0}
+.decision-impact:not(:empty) {display:grid;gap:4px;line-height:1.55;font-size:14px;color:#354163;background:#f1f4fc;border-radius:10px;padding:10px 12px;margin:0 0 15px;overflow-wrap:anywhere}
+.decision-impact[data-restrict=true] {color:#902440;background:#fff2f5}
+#confirm .decision-impact {margin-top:12px}
+.decision-impact strong {color:var(--ink)}
+#confirm .actions button {min-height:44px}
 #notice,#detailNotice {padding:10px 14px;border-radius:10px;background:#eff2fc;color:#4d5680;scroll-margin:14px}
 #notice.error,#detailNotice {color:#9c2d48;background:#fff0f2}
 #notice.success {color:#14634e;background:#e6f8f2}

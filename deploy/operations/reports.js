@@ -83,6 +83,8 @@ export async function mountPage(page) {
     missing=false
     if(dialog.open)dialog.close()
     $('preview').textContent=$('source').textContent=$('note').textContent=''
+    $('impact').replaceChildren()
+    $('consequence').replaceChildren()
     $('decision').hidden=$('evidence').hidden=true
     $('cover').hidden=!!pending
     $('progress').textContent=progressMessage(current)
@@ -173,6 +175,21 @@ export async function mountPage(page) {
     select(result.data.find(r=>r.id===selected)??result.data[0])
     $('queue').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'})
   }
+  function showImpact(container,action){
+    container.replaceChildren()
+    if(!action)return
+    const restrict=action==='restrict_visibility'
+    const subject=document.createElement('strong')
+    subject.textContent=caption(current)+' · '+short(current.id)
+    const visibility=document.createElement('span')
+    visibility.textContent=restrict?consequences[current.subjectType]+'本页无法撤回。':
+      (missing?'按依据不足结案，不改变可见范围。':'结案，原内容可见范围不变。')
+    const appeal=document.createElement('span')
+    appeal.textContent=current.appealOf?'本次为复核，举报人不能再次申请复核。':
+      restrict?'限制后，举报人不能就本举报申请复核。':'原内容可核对时，举报人可申请一次复核。'
+    container.dataset.restrict=String(restrict)
+    container.append(subject,visibility,appeal)
+  }
   function reasonChoices(){
     const action=$('action').value
     const reasons=missing?['insufficient_evidence']:action==='dismiss'?['no_violation','insufficient_evidence']:
@@ -180,7 +197,7 @@ export async function mountPage(page) {
     $('reason').replaceChildren(...(reasons.length===1?[]:[new Option('请选择','')]),...reasons.map(r=>new Option(labels[r],r)))
     $('reason').disabled=!action
     $('submit').disabled=!action
-    $('impact').textContent=action==='restrict_visibility'?consequences[current.subjectType]+'本页无法撤回。':''
+    showImpact($('impact'),action)
   }
   function choices(){
     const inProgress=current.status==='reviewing'
@@ -234,8 +251,7 @@ export async function mountPage(page) {
     if(restrict&&!proof)return
     detail('')
     $('confirmTitle').textContent=labels[choice]+' · '+labels[$('reason').value]
-    $('consequence').textContent=caption(current)+'（'+short(current.id)+'）\n'+
-      (restrict?consequences[current.subjectType]+'本页无法撤回。':'将结束本次审核，不限制原内容。')
+    showImpact($('consequence'),choice)
     $('preview').textContent=text
     $('approve').textContent=restrict?'确认限制可见':'确认结案'
     $('approve').dataset.restrict=String(restrict)
@@ -299,7 +315,11 @@ export async function mountPage(page) {
   $('reply').oninput=()=>{$('count').textContent=[...$('reply').value].length+' / 500'}
   $('decision').onsubmit=review
   $('cancel').onclick=()=>dialog.close()
-  dialog.onclose=()=>{$('preview').textContent=''}
+  dialog.onclose=()=>{
+    if(dialog.open)return
+    $('preview').textContent=''
+    $('consequence').replaceChildren()
+  }
   $('approve').onclick=$('retry').onclick=()=>run(submit)
   page.canLeave(mayLeave)
   document.addEventListener('visibilitychange',()=>{

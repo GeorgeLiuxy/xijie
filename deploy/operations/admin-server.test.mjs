@@ -355,3 +355,29 @@ test('no synthesized zeroes, stale or inconsistent queue snapshots',async()=>{
     assert.throws(()=>projectQueues(data),{status:503})
   }
 })
+
+test('exact payment references stay out of URLs and expose only the existing audited order fields',async t=>{
+  const purchase=randomUUID(), ticket='ELY-123456789012', calls=[]
+  const order={id:randomUUID(),accountId:randomUUID(),amountMinor:199,currency:'SGD',status:'paid',fulfillment:'fulfilled',createdAt:'2026-12-09T12:00:00.000Z'}
+  const {login,post,get}=await setup(t,async(kind,id,source)=>{
+    calls.push([kind,id,source])
+    return {rows:id===ticket||id===purchase ? [{...order,token:'private',ticket}] : []}
+  })
+  const viewer=await login('staff')
+  assert.equal((await post('/admin/orders',{reference:ticket},{})).status,401)
+  assert.equal((await post('/admin/orders',{reference:ticket},{cookie:viewer.cookie})).status,403)
+  for(const input of [{reference:''},{reference:ticket+'x'},{reference:ticket,extra:'x'},{reference:'12345'}]) {
+    assert.equal((await post('/admin/orders',input,viewer)).status,400)
+  }
+  assert.equal(calls.length,0)
+  for(const reference of [purchase.toUpperCase(),ticket]){
+    const result=await post('/admin/orders',{reference},viewer)
+    assert.equal(result.status,200)
+    assert.deepEqual(await result.json(),{rows:[order]})
+  }
+  assert.deepEqual(calls,[['orders',purchase,'reference'],['orders',ticket,'reference']])
+  assert.deepEqual(await (await post('/admin/orders',{reference:randomUUID()},viewer)).json(),{rows:[]})
+  const audit=await (await get('/admin/audit',await login())).json()
+  assert.ok(audit.rows.some(row=>row.action==='orders'&&row.result==='success'))
+  for(const value of [purchase,ticket,order.id]) assert.ok(!JSON.stringify(audit).includes(value))
+})

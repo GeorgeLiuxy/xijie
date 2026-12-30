@@ -63,3 +63,15 @@
   #materialComparison td { display:grid; grid-template-columns:68px minmax(0,1fr); gap:5px }
   #materialComparison td::before { content:attr(data-label); color:var(--muted) }
 }
+
+.material-impact { margin-top:14px; line-height:1.5; font-size:14px }
+.material-impact strong { font-weight:600 }
+.material-differences { margin:12px 0; display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px; padding:12px; background:#f6f7fb; border-radius:10px }
+.material-differences dt { font-weight:550 }
+.material-differences dd { margin:0; min-width:0 }
+.material-differences dd div { display:flex; gap:0 8px; justify-content:space-between; flex-wrap:wrap; align-items:baseline }
+.material-differences dd div+div { margin-top:3px }
+.material-differences small { font-size:12px; color:var(--muted) }
+.material-differences span { white-space:pre-wrap; overflow-wrap:anywhere }
+.material-sources summary { min-height:44px; line-height:1.6; padding:12px 0; cursor:pointer; color:var(--accent) }
+.material-sources code { white-space:normal; overflow-wrap:anywhere }

@@ -8,6 +8,9 @@ const recordPage = byId('workspace')
 const panels = byId('panels')
 const dialog = byId('passwordDialog')
 const lookup = byId('lookup')
+const orderSource = byId('orderSource')
+const referenceLabels = {id:'订单编号', purchase:'交易编号', ticket:'售后编号'}
+const ticket = /^ELY-[1-9][0-9]{11}$/i
 const records = byId('records')
 const username = byId('username')
 const recordId = byId('recordId')
@@ -49,7 +52,7 @@ function price(row) {
 const views = {
   users: {title:'用户查询', label:'用户 ID', recent:'最近注册的用户', summary:'按注册时间查看最近 20 条记录，或按用户 ID 精确查询。', columns:['用户 ID','账号状态','注册时间'], types:['id','code','text'],
     values:row => [row.id, row.status, time(row.createdAt)]},
-  orders: {title:'订单查询', label:'订单 ID', recent:'最近订单', summary:'按下单时间查看最近 20 笔订单，或按订单 ID 精确查询。', columns:['订单 ID','用户 ID','订单报价','支付状态','发货状态','下单时间'],
+  orders: {title:'订单查询', label:'订单 ID', recent:'最近订单', summary:'按完整编号精确查询。交易和售后编号只显示已关联的订单。', columns:['订单 ID','用户 ID','订单报价','支付状态','发货状态','下单时间'],
     types:['id','account','text','code','code','text'],
     values:row => [row.id, row.accountId, price(row), row.status, row.fulfillment, time(row.createdAt)]},
   audit: {title:'操作审计', recent:'最近操作', summary:'查看最近 100 条员工操作记录及执行结果。', columns:['操作时间','员工账号','操作','结果'], types:['text','text','code','code'],
@@ -59,6 +62,7 @@ const views = {
 let session = null
 let view = 'users'
 let filter = ''
+let filterSource = 'id'
 // History carries an opaque entry key. Record IDs live only in this staff session.
 const historyFilters = new Map()
 let reading, writing, idle
@@ -502,6 +506,7 @@ function lock(message = '') {
   restoringIndex = null
   historyFilters.clear()
   filter = ''
+  filterSource = 'id'
   recordId.value = ''
   dialog.close()
   byId('changePassword').reset()
@@ -598,26 +603,47 @@ function render(rows) {
   byId('resultCount').textContent = rows.length + ' 条'
   byId('recordState').dataset.state = rows.length ? 'ready' : 'empty'
   feedback.textContent = rows.length ? '已加载 ' + rows.length + ' 条记录' : filter ? '没有匹配的记录' : '暂无记录'
-  byId('recordHint').textContent = !rows.length && filter ? '核对完整' + model.label + '，或返回最近记录。' : ''
+  byId('recordHint').textContent = !rows.length && filter
+    ? view !== 'orders' ? '核对完整' + model.label + '，或返回最近记录。'
+      : filterSource === 'id' ? '请核对完整订单编号。若客户提供的是交易编号，请改选「交易编号」。'
+      : '请核对完整' + referenceLabels[filterSource] + '。购买可能仍在确认中，请由支付专员在支付工作台核对，勿让客户重复购买。'
+    : ''
 }
-async function read(id) {
+function orderInput(source) {
+  const radio = [...orderSource.querySelectorAll('input')].find(input => input.value === source)
+  if (!radio) return
+  radio.checked = true
+  byId('lookupLabel').textContent = referenceLabels[source]
+  recordId.placeholder = source === 'ticket' ? 'ELY- 后接 12 位数字' : '输入或粘贴完整的' + referenceLabels[source]
+}
+async function read(id, source='id') {
   if (!session || writing) return
-  if (id && !uuid.test(id)) {
-    byId('lookupError').textContent = '请输入完整的' + views[view].label + '，共 36 位，包含 4 个连字符。'
+  if (view !== 'orders') source='id'
+  else {
+    if (ticket.test(id)) { source='ticket'; id=id.toUpperCase(); recordId.value=id }
+    orderInput(source)
+  }
+  if (source==='ticket' ? !ticket.test(id) : id ? !uuid.test(id) : source!=='id') {
+    byId('lookupError').textContent = source==='ticket' ? '请输入完整售后编号，格式为 ELY- 后接 12 位数字。' :
+      '请输入完整的' + (view==='orders'?referenceLabels[source]:views[view].label) + '，共 36 位，包含 4 个连字符。'
     recordId.setAttribute('aria-invalid','true')
     recordId.focus()
     return
   }
   clearRows()
   filter = id
+  filterSource = source
   rememberFilter(id)
+  byId('refresh').hidden = false
   byId('recent').hidden = !id
   byId('resultsTitle').textContent = id ? '查询结果' : views[view].recent
   const controller = reading = new AbortController()
   byId('recordState').dataset.state = 'loading'
   feedback.textContent = '正在查询…'
   try {
-    const result = await request(view + (id ? '?id=' + encodeURIComponent(id) : ''),controller)
+    const result = source === 'id'
+      ? await request(view + (id ? '?id=' + encodeURIComponent(id) : ''),controller)
+      : await request('orders',controller,{reference:id})
     if (reading !== controller) return
     activity()
     render(result.rows)
@@ -639,10 +665,11 @@ function rememberFilter(id) {
   }
   const entry = existing || crypto.randomUUID()
   if (!existing) history.replaceState({...history.state,opsEntry:entry},'')
-  historyFilters.set(entry,id)
+  historyFilters.set(entry,{id,source:filterSource})
 }
 
-function show(next,id = '') {
+function show(next,saved = '') {
+  const {id,source} = typeof saved === 'string' ? {id:saved,source:'id'} : saved
   if (!session || writing || (next === 'audit' && session.role !== 'owner')) return
   view = next
   const model = views[view]
@@ -653,6 +680,8 @@ function show(next,id = '') {
   byId('lookupLabel').textContent = model.label || ''
   document.title = model.title + ' · 西界运营中心'
   lookup.hidden = byId('readOnly').hidden = view === 'audit'
+  orderSource.hidden = view !== 'orders'
+  byId('refresh').hidden = false
   recordId.value = id
   recordId.placeholder = model.label ? '输入或粘贴完整的' + model.label : ''
   records.dataset.view = view
@@ -662,7 +691,7 @@ function show(next,id = '') {
     th.textContent = label
     return th
   }))
-  read(id)
+  read(id,source)
 }
 async function authenticate(action,data) {
   if (writing) return
@@ -706,20 +735,41 @@ async function authenticate(action,data) {
       writing = null
       busy(false)
     }
-    if (resumeRead && session && !writing) read(filter)
+    if (resumeRead && session && !writing) read(filter,filterSource)
   }
 }
 if (username) initConsole()
 function initConsole() {
 window.addEventListener('popstate',onHistory)
 byId('retryRoute').onclick = () => displayRoute()
-lookup.onsubmit = event => { event.preventDefault(); read(recordId.value.trim()) }
+function editOrderLookup(source) {
+  // Stop a late response being shown under a different reference. Refresh is for a submitted lookup.
+  clearRows()
+  filter = ''
+  filterSource = source
+  rememberFilter('')
+  byId('refresh').hidden = true
+  byId('recent').hidden = false
+  byId('resultsTitle').textContent = '查询结果'
+}
+orderSource.onchange = () => {
+  const source = orderSource.querySelector(':checked').value
+  // The two UUID formats can be corrected without retyping. A ticket is a different format.
+  if ((source === 'ticket') !== (filterSource === 'ticket')) recordId.value = ''
+  orderInput(source)
+  editOrderLookup(source)
+}
+lookup.onsubmit = event => {
+  event.preventDefault()
+  read(recordId.value.trim(),view === 'orders' ? orderSource.querySelector(':checked').value : 'id')
+}
 recordId.oninput = () => {
+  if (view === 'orders' && recordId.value.trim() !== filter) editOrderLookup(filterSource)
   byId('lookupError').textContent = ''
   recordId.removeAttribute('aria-invalid')
 }
 byId('recent').onclick = () => show(view)
-byId('refresh').onclick = () => read(filter)
+byId('refresh').onclick = () => read(filter,filterSource)
 byId('login').onsubmit = event => {
   event.preventDefault()
   const password = byId('password').value

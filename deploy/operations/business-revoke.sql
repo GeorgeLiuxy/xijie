@@ -13,6 +13,10 @@ COMMIT;
 \connect xijie_gifts
 BEGIN;
 \ir business-check.sql
+SELECT to_regclass('public.elynear_order_reference') IS NOT NULL AS has_reference_view \gset
+\if :has_reference_view
+REVOKE SELECT (id) ON public.elynear_order_reference FROM xijie_ops_reader;
+\endif
 REVOKE SELECT (id,version,snapshot) ON public.gift_catalog_items FROM xijie_ops_reader;
 REVOKE SELECT (id,account_id,quote_id,payment_state,fulfillment_state,created_at)
   ON public.commerce_orders FROM xijie_ops_reader;

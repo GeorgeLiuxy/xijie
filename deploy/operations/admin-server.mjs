@@ -176,12 +176,21 @@ export async function startAdmin({file, port=0, hostname, query=readBusiness, cl
       if (url==='/admin/login-policy') return send(await loginPolicy(req,token))
       if (await content(req,res,token,send)) return
       const match=/^\/admin\/(users|orders)(?:\?id=([0-9a-fA-F-]+))?$/.exec(url)
-      check(method==='GET' && match,'未找到接口',404)
-      const [,kind,id]=match
+      const byReference=method==='POST' && url==='/admin/orders'
+      check(byReference || method==='GET' && match,'未找到接口',404)
+      const [,kind,id]=byReference ? [null,'orders',(await readForm(req,['reference'])).reference] : match
       check(['owner','viewer'].includes(current.role),'权限不足',403)
-      check(id===undefined || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),'请输入完整编号')
+      const ticket=byReference && /^ELY-[1-9][0-9]{11}$/.test(id)
+      check(ticket || id===undefined || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id),'请输入完整编号')
       let result
-      try { result=await query(kind,id?.toLowerCase()??null) }
+      try {
+        result=byReference ? await query('orders',ticket?id:id.toLowerCase(),'reference') : await query(kind,id?.toLowerCase()??null)
+        if (byReference) {
+          if (!Array.isArray(result?.rows) || result.rows.length>1) throw Error()
+          result={rows:result.rows.map(({id,status,createdAt,accountId,amountMinor,currency,fulfillment})=>
+            ({id,status,createdAt,accountId,amountMinor,currency,fulfillment}))}
+        }
+      }
       catch {
         store.record(token,kind,'failed')
         throw new OperationError('业务数据暂时不可用，请稍后刷新',503)
