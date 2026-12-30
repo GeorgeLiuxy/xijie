@@ -1,4 +1,4 @@
-"""Run against a local Android service web build. Synthetic sessions, push bridge and API only."""
+"""Run against a local mobile service web build. Synthetic sessions, push bridge and API only."""
 import json
 from pathlib import Path
 import re
@@ -9,7 +9,7 @@ from uuid import uuid4
 from playwright.sync_api import expect, sync_playwright
 
 
-def verify(browser, root, mode):
+def verify(browser, root, mode, ios=False):
     origin = 'https://localhost'
     page = browser.new_page(locale='zh-CN', is_mobile=True, has_touch=True, reduced_motion='reduce',
                             service_workers='block', viewport={'width': 393, 'height': 852})
@@ -35,7 +35,7 @@ def verify(browser, root, mode):
         history[conversation][13]['unreadReply'] = True
     errors, resolves, contexts, receipts, writes = [], [], [], [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    device = dict(account=account, session=session, installation=installation, binding=binding,
+    device = dict(ios=ios, account=account, session=session, installation=installation, binding=binding,
                   delivery=delivery, bound=mode != 'settings', cold=mode == 'cold')
     page.add_init_script('window.device = ' + json.dumps(device) + """; {
       const d = window.device
@@ -48,17 +48,18 @@ def verify(browser, root, mode):
       }
       if (d.cold) d.tap()
       window.Capacitor = {
-        isNativePlatform: () => true, getPlatform: () => 'android', isPluginAvailable: n => n === 'ChatPush',
+        isNativePlatform: () => true, getPlatform: () => d.ios ? 'ios' : 'android', isPluginAvailable: n => n === 'ChatPush',
         async nativePromise(name, method, args) {
           if (name !== 'ChatPush') return {}
           if (args.sessionId !== d.session || args.accountId !== d.account) d.badScope = true
           d.calls.push(method)
+          if (method === 'settings') { d.opened = true; return {} }
           if (method === 'consume') { const tap = d.pending; delete d.pending; return tap || {} }
           if (method === 'disable') { d.bound = false; return {} }
           if (method === 'bind') { d.bound = true; d.binding = args.bindingId; return {} }
           if (method === 'enable' && d.deny) { d.permission = 'denied'; throw Error('Permission denied') }
           if (method === 'enable') d.permission = 'granted'
-          return {available: true, permission: d.permission, bindingId: d.bound ? d.binding : undefined,
+          return {available: true, environment: d.ios ? 'sandbox' : undefined, permission: d.permission, bindingId: d.bound ? d.binding : undefined,
             ...(d.bound || method === 'enable' ? {installationId: d.installation, token: 'synthetic'} : {})}
         }
       }
@@ -70,7 +71,7 @@ def verify(browser, root, mode):
         if not req.url.startswith(origin + '/'):
             return route.abort()
         if not path.startswith('/v1/'):
-            # Serve the Android bundle in-process. No request leaves Playwright.
+            # Serve the local bundle in-process. No request leaves Playwright.
             asset = (root / (unquote(path).lstrip('/') or 'index.html')).resolve()
             if root not in asset.parents or not asset.is_file():
                 return route.fulfill(status=404)
@@ -95,6 +96,7 @@ def verify(browser, root, mode):
                 data = dict(id=chats[pid], personId=pid, kind='direct', canSend=True)
         elif path.startswith('/v1/conversations/push/'):
             assert req.headers.get('x-xijie-expected-session') == session
+            assert path.startswith('/v1/conversations/push/apns/sandbox/') == ios
             if path.endswith('/resolve'):
                 resolves.append(req.post_data_json)
                 if mode == 'expired':
@@ -153,7 +155,7 @@ def verify(browser, root, mode):
             elif mode in ('moments', 'atlas', 'me', 'settings'):
                 get('.app-bottom-nav button').nth({'moments': 1, 'atlas': 2, 'me': 3, 'settings': 3}[mode]).tap()
             if mode == 'settings':
-                check_settings(page, writes)
+                check_settings(page, writes, ios)
             else:
                 # Two serialized wakeups provide a completion barrier even for rejected taps.
                 page.evaluate("stale => { device.calls = []; device.tap(stale) }", mode == 'stale')
@@ -190,13 +192,15 @@ def verify(browser, root, mode):
         page.close()
 
 
-def check_settings(page, writes):
+def check_settings(page, writes, ios):
     def button(name):
         return page.get_by_role('button', name=name, exact=True)
 
     button('消息通知').tap()
     panel = page.locator('.me-push')
-    expect(panel).to_contain_text('Google Firebase')
+    expect(panel).to_contain_text('Apple' if ios else 'Google Firebase')
+    if ios:
+        expect(panel).not_to_contain_text('Firebase')
     expect(panel).to_contain_text('锁屏不显示正文')
     start = panel.locator('input[type=time]').first
     expect(start).to_have_value('22:00')
@@ -207,12 +211,17 @@ def check_settings(page, writes):
     assert not page.evaluate('device.calls.includes("enable")')
     page.evaluate('device.deny = true')
     button('开启消息通知').tap()
-    expect(panel).to_contain_text('Android')
+    denied = '系统通知已关闭' if ios else 'Android 已阻止通知'
+    expect(panel).to_contain_text(denied)
+    if ios:
+        expect(panel).not_to_contain_text('Android')
+        button('打开通知设置').tap()
+        page.wait_for_function('device.opened')
     assert writes == []
     page.evaluate('device.deny = false; device.permission = "granted"')
-    expect(panel).to_contain_text('Android 已阻止通知')
+    expect(panel).to_contain_text(denied)
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    expect(panel).not_to_contain_text('Android 已阻止通知')
+    expect(panel).not_to_contain_text(denied)
     assert writes == []
     expect(start).to_have_value('23:20')
     button('开启消息通知').tap()
@@ -226,9 +235,10 @@ def check_settings(page, writes):
 if __name__ == '__main__':
     root = Path(sys.argv[1]).resolve()
     with sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        ios = '--ios' in sys.argv[2:]
+        browser = (pw.webkit if ios else pw.chromium).launch()
         try:
             for scenario in ('cold', 'same', 'other', 'draft', 'blur', 'settings', 'expired', 'stale', 'home', 'moments', 'atlas', 'me'):
-                verify(browser, root, scenario)
+                verify(browser, root, scenario, ios)
         finally:
             browser.close()

@@ -734,3 +734,64 @@ test("the internal active-session check sends only owner and session IDs, refusi
   status = 503
   await assert.rejects(deps.pushSession(accountId, sessionId), { status: 503 })
 })
+
+test("independent APNs and Android delivery, Apple device resolution and revocation", async t => {
+  const { f, owner, other, key, worker, sent, bind, reply, due, conversation } = await setup(t)
+  const config = { webOrigin: "http://localhost", serviceToken: randomBytes(32).toString("hex"), queueSchema: f.queueSchema }
+  const env = { XIJIE_PUSH_TOKEN_KEY:key.toString("hex"), FCM_ENABLED:"true", APNS_ENABLED:"true", APNS_ENVIRONMENT:"sandbox" }
+  const prev = Object.fromEntries(Object.keys(env).map(name=>[name,process.env[name]]))
+  let app
+  try {
+    Object.assign(process.env,env)
+    app = await NestFactory.create(ConversationsModule.register(config, f.store), {logger:false})
+  } finally {
+    for (const [name,value] of Object.entries(prev)) {
+      if (value===undefined) delete process.env[name]
+      else process.env[name]=value
+    }
+  }
+  app.use(conversationHeaders)
+  app.useGlobalFilters(new ConversationErrors())
+  await app.listen(0,'127.0.0.1')
+  t.after(()=>app.close())
+  const {apnsTokenKey}=await import('../dist/chat-push.js')
+  const apple=[],appleWorker=new ChatPushWorker(f.pool,f.dependencies,apnsTokenKey(env),async d=>{apple.push(d);return 'sent'})
+  const base=(await app.getUrl())+'/v1/conversations/push/apns/'
+  const target='devices/'+randomUUID(),token=randomBytes(32).toString('hex')
+  async function req(path, method='GET', body, headers={}, session=owner, mode='sandbox'){
+    const result=await fetch(base+mode+'/'+path, {method,headers:{Cookie:'xijie_dev_session='+session.credential,
+      'X-Xijie-Expected-Session':session.sessionId,Origin:config.webOrigin,'Content-Type':'application/json',
+      'Idempotency-Key':randomUUID(),...headers},body:body?JSON.stringify(body):undefined})
+    return {status:result.status,...await result.json()}
+  }
+  await worker.heartbeat()
+  assert.equal((await req('availability')).data.available,false)
+  await appleWorker.heartbeat()
+  assert.equal((await req('availability')).data.available,true)
+  assert.equal((await req('availability','GET',null,{},owner,'production')).data.available,false)
+  assert.equal((await req(target,'PUT',prefs())).status,400)
+  assert.equal((await req(target,'PUT',prefs({token}),{},owner,'production')).status,503)
+  const device=(await req(target,'PUT',prefs({token}))).data
+  assert.equal(device.enabled,true)
+  assert.equal(JSON.stringify(device).includes(token),false)
+  await bind()
+  const message=await reply()
+  await due()
+  await worker.runBatch()
+  assert.equal(sent.length,1)
+  assert.notEqual(sent[0].token,token)
+  await appleWorker.runBatch()
+  assert.equal(apple.length,1)
+  assert.equal(apple[0].token,token)
+  const {bindingId,deliveryId}=apple[0]
+  assert.equal(bindingId,device.bindingId)
+  assert.equal((await req('resolve','POST',{bindingId,deliveryId},{},other)).status,404)
+  const linked=await req('resolve','POST',{bindingId,deliveryId})
+  assert.deepEqual(linked.data,{conversationId:conversation.id,messageId:message,personId:owner.person.id})
+  const off=await req(target,'DELETE',undefined,{'If-Match':'"'+bindingId+'"'})
+  assert.equal(off.data.configured,false)
+  assert.equal((await req('resolve','POST',{bindingId,deliveryId})).status,404)
+  await reply();await due()
+  assert.equal(await appleWorker.runBatch(),0)
+  assert.equal(await worker.runBatch(),1)
+})

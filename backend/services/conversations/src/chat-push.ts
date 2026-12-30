@@ -45,6 +45,17 @@ export function pushTokenKey(env = process.env) {
     ? Buffer.from(raw, "hex")
     : undefined
 }
+// Keep the existing FCM bindings intact. A worker may only claim rows
+// sealed for its own provider and APNs environment.
+export function apnsTokenKey(env = process.env) {
+  const raw = env.XIJIE_PUSH_TOKEN_KEY
+  const mode = env.APNS_ENVIRONMENT
+  if (env.APNS_ENABLED !== 'true' || !raw || !/^[0-9a-f]{64}$/iu.test(raw) ||
+      (mode !== 'sandbox' && mode !== 'production')) return
+  return createHmac('sha256', Buffer.from(raw, 'hex'))
+    .update('chat-push:apns:v1:' + mode).digest()
+}
+
 export function keyFingerprint(key: Buffer) {
   return createHmac("sha256", key).update("chat-push:worker:v1").digest("hex")
 }

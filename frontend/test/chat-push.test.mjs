@@ -19,6 +19,7 @@ const target = () => ({ conversationId: randomUUID(), personId: randomUUID(), me
 // Exercise the real TypeScript client with the ChatPushPlugin wire contract.
 // This fake installation never uses the computer's cookies, network or storage.
 function harness(options = {}) {
+  const root = '/v1/conversations/push/' + (options.apple ? 'apns/'+options.apple+'/' : '')
   const owner = { accountId: randomUUID(), sessionId: randomUUID() }
   const installationId = randomUUID()
   const path = root + 'devices/' + installationId
@@ -43,11 +44,12 @@ function harness(options = {}) {
       const { permission, available, bindingId, token, tokenChanged } = device
       const granted = permission === 'granted' && available
       return {
-        permission, available, bindingId,
+        permission, available, bindingId, ...(options.apple ? {environment: options.apple} : {}),
         ...(bindingId || (method === 'enable' && granted) ? { installationId } : {}),
         ...(granted && (bindingId || method === 'enable') ? { token, tokenChanged } : {}),
       }
     }
+    if (method === 'settings' && options.apple) return {}
     if (method === 'consume') {
       const tap = device.pending
       device.pending = undefined
@@ -66,7 +68,7 @@ function harness(options = {}) {
     throw new Error('Unexpected native method ' + method)
   }
   window.Capacitor = {
-    nativePromise, isNativePlatform: () => true, getPlatform: () => 'android',
+    nativePromise, isNativePlatform: () => true, getPlatform: () => options.apple ? 'ios' : 'android',
     isPluginAvailable: name => name === 'ChatPush', ...options.bridge,
   }
   if (options.web) delete window.Capacitor
@@ -127,7 +129,7 @@ function harness(options = {}) {
 test('web, server rendering, iOS and Android builds without the plugin have no notification side effects', async () => {
   for (const options of [
     { ssr: true }, { web: true }, { bridge: { isNativePlatform: () => false } },
-    { bridge: { getPlatform: () => 'ios' } }, { bridge: { isPluginAvailable: () => false } },
+    { bridge: { getPlatform: () => 'ios', isPluginAvailable: () => false } }, { bridge: { isPluginAvailable: () => false } },
     { bridge: { nativePromise: undefined } }, { bridge: { isPluginAvailable: undefined } },
   ]) {
     const h = harness(options)
@@ -346,4 +348,53 @@ test('a revoked OS permission still permits deletion without a token; an offline
   assert.equal(h.service.current, undefined)
   h.verifyScope()
   stop()
+})
+
+for (const apple of ['sandbox','production']) {
+  test('iOS '+apple+' keeps notifications optional, handles a tap once and isolates device routes', async () => {
+    const h=harness({apple})
+    h.device.token='ab'.repeat(32)
+    const stop=h.start()
+    await settle()
+    assert.deepEqual(h.calls.map(c=>c.method),['status'])
+    h.service.available=false
+    await assert.rejects(h.client.enable(prefs()))
+    assert.equal(h.calls.some(c=>c.method==='enable'),false)
+    h.service.available=true
+    const chosen=prefs()
+    assert.equal((await h.client.enable(chosen)).enabled,true)
+    const bindingId=h.device.bindingId
+    h.device.pending={bindingId:randomUUID(), deliveryId:randomUUID()}
+    await h.wake()
+    assert.equal(h.targets.length,0)
+    h.device.pending={bindingId,deliveryId:randomUUID()}
+    await h.wake();await h.wake()
+    assert.deepEqual(h.targets,[h.service.target])
+    h.device.token='cd'.repeat(32);h.device.tokenChanged=true
+    await h.wake()
+    assert.notEqual(h.device.bindingId,bindingId)
+    assert.deepEqual(h.service.current.mutedPersonIds,chosen.mutedPersonIds)
+    await h.client.disable()
+    assert.equal(h.service.current,undefined)
+    h.device.permission='denied'
+    const before=h.requests.length
+    assert.equal((await h.client.read()).permission,'denied')
+    await h.client.settings()
+    assert.equal(h.requests.length,before+1)
+    assert.equal(h.calls.at(-1).method,'settings')
+    assert.ok(h.requests.every(req=>req.url.startsWith(root+'apns/'+apple+'/')))
+    h.verifyScope()
+    stop()
+  })
+}
+
+test('older services or a missing APNs environment cannot route an Apple token to FCM', async () => {
+  const old=harness({apple:'production'})
+  old.service.intercept=()=>response({},404)
+  assert.equal((await old.client.read()).available,false)
+  await assert.rejects(old.client.enable(prefs()))
+  assert.equal(old.calls.some(c=>c.method==='enable'),false)
+  const missing=harness({bridge:{getPlatform:()=>'ios'}})
+  await assert.rejects(missing.client.enable(prefs()))
+  assert.equal(missing.requests.length,0)
 })

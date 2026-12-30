@@ -18,6 +18,8 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
   zh: boolean
   onBusy: (busy: boolean) => void
 }) {
+  const ios = push.platform === 'ios'
+  const [settingsFailed, setSettingsFailed] = useState(false)
   const [saved, setSaved] = useState<PushState>()
   const [draft, setDraft] = useState<PushPrefs>()
   const [pending, setPending] = useState<Action | null>(null)
@@ -89,7 +91,7 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
           setDraft(preferences(next))
         }
         setStatus('ready')
-        // Service availability and Android permission are checked again on return.
+        // Service availability and system permission are checked again on return.
         return 'done'
       } catch (error) {
         if (!active()) return 'done'
@@ -138,7 +140,10 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
   }
 
   return <div ref={panel} tabIndex={-1} className="me-push me-preferences" aria-busy={!!pending}>
-    <p>{zh
+    <p>{ios ? zh
+      ? '仅提醒未读私聊。锁屏不显示正文。开启后，Apple 会收到设备推送标识和随机编号。你可以随时在这里关闭提醒。'
+      : 'Get alerts for unread private chats without message previews. Apple receives a device token and random IDs. You can turn alerts off here anytime.'
+      : zh
       ? '数字人的私聊有未读消息时才提醒你。锁屏不显示正文。开启后，Google Firebase 会收到设备推送标识和随机编号。你可以随时在这里关闭通知。'
       : 'Only unread private chats with your characters trigger alerts. Message text stays off your lock screen. If you opt in, Google Firebase receives a device push token and random IDs. Turn alerts off here anytime.'}</p>
     {(saved?.enabled || (!saved && status === 'offline')) && <div className="me-push-state">
@@ -156,9 +161,17 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
         : status === 'reauth' ? zh ? '正在核实登录状态。' : 'Checking your sign-in.'
         : status === 'restricted' ? zh ? '当前账号无法使用消息通知。' : 'Notifications are unavailable for this account.'
         : status === 'unavailable' ? zh ? '暂时无法读取这台设备的通知设置。' : 'We couldn’t check this device’s settings.'
+        : denied && ios ? zh ? '系统通知已关闭。可以在系统设置中允许通知，返回后会自动更新。' : 'Alerts are off in Settings. You can allow notifications there and return here.'
         : denied ? zh ? 'Android 已阻止通知。如想开启，请到系统设置里的「应用 → Elynear → 通知」。返回后会自动核实。' : 'Android blocks alerts. To allow them, open Settings → Apps → Elynear → Notifications. We’ll check when you return.'
+        : ios && saved?.unavailableReason === 'device' ? zh ? '此设备暂时无法接收通知。' : 'Alerts are unavailable on this device.'
         : saved?.unavailableReason === 'device' ? zh ? '这台设备暂时无法使用 Google Play 服务。' : 'Google Play services are unavailable on this device.'
         : zh ? '消息通知服务暂未开放。稍后回来时会重新核实。' : 'The notification service isn’t available yet. We’ll check again when you return.'}</p>
+      {ios && denied && status === 'ready' && push.settings && <button type="button" className="me-secondary"
+        disabled={!!pending} onClick={() => {
+          setSettingsFailed(false)
+          void push.settings?.().catch(() => setSettingsFailed(true))
+        }}>{zh ? '打开通知设置' : 'Open notification settings'}</button>}
+      {denied && settingsFailed && <p role="alert">{zh ? '请前往「设置 → 通知 → Elynear」。' : 'Go to Settings → Notifications → Elynear.'}</p>}
     </div>}
     {saved && draft && <>
       {(!actionable || !saved.enabled || needsPermission || changed) && <p className="text-sm text-ink-soft">

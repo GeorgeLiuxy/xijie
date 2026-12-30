@@ -1,4 +1,5 @@
 import UIKit
+import UserNotifications
 import Capacitor
 import WebKit
 
@@ -7,7 +8,34 @@ private extension UIColor {
 }
 
 @main
-final class AppDelegate: UIResponder, UIApplicationDelegate {
+final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+        ChatPushCenter.shared.didRegister(token)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        ChatPushCenter.shared.didRegister(nil)
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        Task { @MainActor in
+            ChatPushCenter.shared.open(response)
+            completionHandler()
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+                                            withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        // Foreground conversations already receive live updates.
+        completionHandler([])
+    }
+
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: "西界", sessionRole: session.role)
@@ -21,6 +49,7 @@ final class AppScene: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard session.role == .windowApplication, let scene = scene as? UIWindowScene else { return }
+        if let response = options.notificationResponse { ChatPushCenter.shared.open(response) }
         for activity in options.userActivities { _ = NativeAuthPlugin.handleUniversalLink(activity) }
         let window = UIWindow(windowScene: scene)
         window.backgroundColor = .appLaunchBackground
@@ -48,6 +77,7 @@ final class AppViewController: CAPBridgeViewController {
         webView?.underPageBackgroundColor = background
         bridge?.registerPluginInstance(NativeAuthPlugin())
         bridge?.registerPluginInstance(ChatCapturePlugin())
+        bridge?.registerPluginInstance(ChatPushPlugin())
         let home = OfflineHomePlugin()
         home.cache.home = home
         bridge?.registerPluginInstance(home)

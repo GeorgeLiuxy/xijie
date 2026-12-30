@@ -2,6 +2,8 @@ export type PushPrefs = { quietHours: { start: string; end: string } | null; mut
 export type PushState = PushPrefs & { unavailableReason?: 'device' | 'service'; enabled: boolean; available: boolean; permission: 'granted' | 'prompt' | 'denied' }
 export type PushTarget = { conversationId: string; messageId: string; personId: string }
 export type ChatPushClient = {
+  platform: 'ios' | 'android'
+  settings?: () => Promise<void>
   start: (onTarget: (target: PushTarget) => void) => () => void
   read: () => Promise<PushState>
   enable: (prefs: PushPrefs) => Promise<PushState>
@@ -12,6 +14,7 @@ export type ChatPushClient = {
 type Owner = { accountId: string; sessionId: string }
 type Device = Pick<PushState, 'available' | 'permission'> & {
   installationId?: string; bindingId?: string; token?: string; tokenChanged?: boolean
+  environment?: 'sandbox' | 'production'
 }
 type Settings = PushPrefs & { available: boolean; configured: boolean; bindingId?: string; enabled?: boolean }
 type Tap = { bindingId: string; deliveryId: string }
@@ -43,9 +46,11 @@ function state(device: Device, settings?: Settings): PushState {
 export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPushClient | undefined {
   if (typeof window === 'undefined') return
   const bridge = (window as Window & { Capacitor?: Bridge }).Capacitor
-  if (!bridge?.isNativePlatform?.() || bridge.getPlatform?.() !== 'android' ||
+  const platform = bridge?.getPlatform?.()
+  if (!bridge?.isNativePlatform?.() || (platform !== 'android' && platform !== 'ios') ||
       bridge.isPluginAvailable?.('ChatPush') !== true || typeof bridge.nativePromise !== 'function') return
   const call = bridge.nativePromise.bind(bridge)
+  let environment: Device['environment']
   let lifetime = new AbortController()
   let pending: Tap | undefined
   let removal: { installationId: string; bindingId: string } | undefined
@@ -62,6 +67,11 @@ export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPu
     check(signal)
     const result = await call('ChatPush', method, { ...owner, ...data })
     check(signal)
+    if (platform === 'ios' && (method === 'status' || method === 'enable')) {
+      const value = (result as Device)?.environment
+      if ((value !== 'sandbox' && value !== 'production') || (environment && environment !== value)) throw failure()
+      environment = value
+    }
     return result as T
   }
   async function request<T>(signal: AbortSignal, path: string, method = 'GET', body?: object, match?: string) {
@@ -75,12 +85,16 @@ export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPu
     signal.addEventListener('abort', cancel)
     const timer = setTimeout(cancel, 15000)
     try {
-      const response = await fetch('/v1/conversations/push/' + path, {
+      // A server with only FCM routes cannot accept an iOS registration.
+      if (platform === 'ios' && !environment) throw failure()
+      const channel = platform === 'ios' ? 'apns/' + environment + '/' : ''
+      const response = await fetch('/v1/conversations/push/' + channel + path, {
         signal: controller.signal, method, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
         headers, body: body && JSON.stringify(body),
       })
       check(signal)
       if (response.status === 401) onUnauthorized()
+      if (platform === 'ios' && path === 'availability' && response.status === 404) return { available:false } as T
       if (!response.ok) throw Object.assign(failure(), { status: response.status, response })
       const { data } = await response.json()
       check(signal)
@@ -155,6 +169,8 @@ export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPu
     if (prefs.available && prefs.enabled) await bind(signal, device, prefs)
   }
   return {
+    platform,
+    settings: platform === 'ios' ? () => serial(async signal => { await native(signal, 'settings') }) : undefined,
     start(onTarget) {
       if (lifetime.signal.aborted) lifetime = new AbortController()
       const scope = lifetime
@@ -190,6 +206,7 @@ export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPu
       return state(device, device.available ? await request<Settings>(signal, 'availability') : undefined)
     }),
     enable: prefs => serial(async signal => {
+      if (platform === 'ios' && !environment) await native<Device>(signal, 'status')
       await remove(signal)
       if ((await request<Settings>(signal, 'availability')).available !== true) throw failure()
       const device = await native<Device>(signal, 'enable')

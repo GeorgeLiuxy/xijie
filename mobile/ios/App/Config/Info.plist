@@ -11,6 +11,7 @@
     <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
     <key>LSRequiresIPhoneOS</key><true/>
+    <key>XijiePushEnvironment</key><string>$(XIJIE_APNS_ENVIRONMENT)</string>
     <key>XijieServiceOrigin</key><string>https://$(XIJIE_SERVICE_HOST)</string>
     <key>WKAppBoundDomains</key><array><string>$(XIJIE_SERVICE_HOST)</string><string>localhost</string></array>
     <key>NSCameraUsageDescription</key><string>拍摄照片，发送给你选择的聊天对象。</string>

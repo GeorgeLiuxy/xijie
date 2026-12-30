@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto"
 import type { Pool } from "pg"
 import { ConversationError } from "./contracts.js"
 import type { ContextProvider } from "./dependencies.js"
-import { keyFingerprint, pushTokenKey, unseal } from "./chat-push.js"
-import { createFcmSender, type FcmSender } from "./fcm.js"
+import { apnsTokenKey, keyFingerprint, pushTokenKey, unseal } from "./chat-push.js"
+import { createFcmSender, type PushSender } from "./fcm.js"
+import { createApnsSender, type ApnsSender } from "./apns.js"
 
 type Lease = {
   id: string
@@ -40,7 +41,7 @@ export class ChatPushWorker {
     private readonly pool: Pool,
     private readonly deps: ContextProvider,
     private readonly key: Buffer,
-    private readonly send: FcmSender,
+    private readonly send: PushSender,
   ) {
     this.fingerprint = keyFingerprint(key)
   }
@@ -106,7 +107,7 @@ export class ChatPushWorker {
   private async deliver(
     lease: Lease,
     signal?: AbortSignal,
-  ): Promise<Awaited<ReturnType<FcmSender>>> {
+  ): Promise<Awaited<ReturnType<PushSender>>> {
     if (!(await this.eligible(lease))) return "failed"
     const person = await this.deps.person(lease.account_id, lease.person_id)
     if (
@@ -146,7 +147,7 @@ export class ChatPushWorker {
   }
 
   private async process(lease: Lease, signal?: AbortSignal) {
-    let outcome: Awaited<ReturnType<FcmSender>>
+    let outcome: Awaited<ReturnType<PushSender>>
     try {
       outcome = await this.deliver(lease, signal)
     } catch (error) {
@@ -167,11 +168,11 @@ export class ChatPushWorker {
       const state =
         outcome === "sent"
           ? "sent"
-          : outcome === "retry" && lease.attempts < 4
+          : (outcome === "retry" || outcome === "defer") && lease.attempts < 4
             ? "queued"
             : "discarded"
       const backoff =
-        60 * 2 ** (lease.attempts - 1) + Math.floor(Math.random() * 16)
+        (outcome === "defer" ? 900 : 60 * 2 ** (lease.attempts - 1)) + Math.floor(Math.random() * 16)
       await this.pool.query(
         `UPDATE chat_push_deliveries SET state=$3,lease_id=NULL,lease_until=NULL,
         due_at=CASE WHEN $3='queued' THEN now()+$4*interval '1 second' ELSE due_at END,
@@ -207,20 +208,22 @@ export async function startChatPush(pool: Pool, deps: ContextProvider) {
     )
   ).rows[0].present
   if (!installed) return
-  const key = pushTokenKey()
-  const disabled = process.env.FCM_ENABLED === "false"
-  let sender: FcmSender | undefined
-  if (key) {
+  const workers: ChatPushWorker[] = []
+  const fcmKey = pushTokenKey(), appleKey = apnsTokenKey()
+  const disabled = process.env.FCM_ENABLED === "false" && process.env.APNS_ENABLED !== "true"
+  let apns: ApnsSender | undefined
+  if (fcmKey) {
     try {
-      sender = await createFcmSender()
-    } catch {
-      console.error(
-        "Device notifications disabled: invalid sender configuration.",
-      )
-    }
+      const send = await createFcmSender()
+      if (send) workers.push(new ChatPushWorker(pool, deps, fcmKey, send))
+    } catch { console.error("FCM disabled: invalid sender configuration.") }
   }
-  const worker =
-    key && sender ? new ChatPushWorker(pool, deps, key, sender) : undefined
+  if (appleKey) {
+    try {
+      apns = await createApnsSender()
+      if (apns) workers.push(new ChatPushWorker(pool, deps, appleKey, apns))
+    } catch { console.error("APNs disabled: invalid sender configuration.") }
+  }
   const life = new AbortController()
   const active = new Set<Promise<void>>()
   function track(work: Promise<unknown>) {
@@ -246,26 +249,24 @@ export async function startChatPush(pool: Pool, deps: ContextProvider) {
   }
   const cleanup = setInterval(() => track(clean()), 60_000).unref()
   track(clean())
-  if (worker) track(worker.heartbeat())
-  const heart =
-    worker && setInterval(() => track(worker.heartbeat()), 20_000).unref()
-  let draining = false
-  const tick =
-    worker &&
-    setInterval(() => {
+  const timers = workers.flatMap(worker => {
+    track(worker.heartbeat())
+    const heart = setInterval(() => track(worker.heartbeat()), 20_000).unref()
+    let draining = false
+    const tick = setInterval(() => {
       if (life.signal.aborted || draining) return
       draining = true
-      track(worker.runBatch(life.signal).finally(() => {
-        draining = false
-      }))
+      track(worker.runBatch(life.signal).finally(() => { draining = false }))
     }, 1000).unref()
+    return [heart, tick]
+  })
   return async () => {
     clearInterval(cleanup)
-    clearInterval(heart)
-    clearInterval(tick)
+    for (const timer of timers) clearInterval(timer)
     life.abort()
     await Promise.all(active)
-    if (worker) {
+    apns?.close()
+    for (const worker of workers) {
       // A failed database connection must not prevent the main worker exiting.
       // Lost heartbeats become stale after 60 seconds independently.
       await worker.retire().catch(() => console.error("Notification heartbeat cleanup failed."))

@@ -2,8 +2,8 @@ import { createPrivateKey, sign, type KeyObject } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 
-type Outcome = 'sent' | 'revoked' | 'retry' | 'failed'
-export type FcmSender = (
+type Outcome = 'sent' | 'revoked' | 'retry' | 'defer' | 'failed'
+export type PushSender = (
   input: { token: string; bindingId: string; deliveryId: string }, signal?: AbortSignal,
 ) => Promise<Outcome>
 
@@ -16,7 +16,7 @@ type Access = { value: string; issued: number; refreshAt: number }
 
 // Only the push worker calls this factory. Never take an HTTP endpoint from
 // environment overrides or from the service account's token_uri field.
-export async function createFcmSender(env: NodeJS.ProcessEnv = process.env): Promise<FcmSender | undefined> {
+export async function createFcmSender(env: NodeJS.ProcessEnv = process.env): Promise<PushSender | undefined> {
   if (env.FCM_ENABLED === undefined || env.FCM_ENABLED === 'false') return
   let key: KeyObject, project: string, email: string, kid: string
   try {

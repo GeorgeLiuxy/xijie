@@ -89,6 +89,7 @@ if sys.argv[3] == "archive":
     assert info["CFBundleShortVersionString"] == sys.argv[4] and info["CFBundleVersion"] == sys.argv[5]
     signed = plistlib.loads(subprocess.check_output(["codesign", "-d", "--entitlements", "-", str(app)]))
     host = urlsplit(origin).hostname
+    assert info["XijiePushEnvironment"] == signed["aps-environment"] == "production"
     assert signed["application-identifier"].endswith("." + info["CFBundleIdentifier"])
     assert set(signed["com.apple.developer.associated-domains"]) == {"applinks:" + host, "webcredentials:" + host}
 print("Verified iOS app resources:", app)

@@ -1,6 +1,6 @@
 import type {Pool} from 'pg'
 import {textPurposeAllowed, type TextPolicy} from '../../../runtime/managed-text.mjs'
-import {keyFingerprint, pushTokenKey} from './chat-push.js'
+import {apnsTokenKey, keyFingerprint, pushTokenKey} from './chat-push.js'
 
 const jobs = {
   text_reply:'generation_jobs', letter_reply:'letter_reply_jobs', offline_life:'offline_life_runs',
@@ -64,8 +64,11 @@ const query = `WITH queues AS (
   SELECT purpose,max(heartbeat_at) seen FROM conversation_worker_presence
     WHERE (queue_schema=$1 OR purpose='encounters') AND heartbeat_at<=statement_timestamp() GROUP BY purpose
   UNION ALL
-  SELECT 'chat_push',max(heartbeat_at) FROM chat_push_worker
-    WHERE key_fingerprint=$2 AND heartbeat_at<=statement_timestamp()
+  SELECT 'chat_push',CASE WHEN count(*)=count(last_seen) THEN min(last_seen) END
+  FROM (SELECT fingerprint, max(heartbeat_at) AS last_seen
+    FROM unnest($2::text[]) AS expected(fingerprint)
+    LEFT JOIN chat_push_worker ON key_fingerprint=fingerprint AND heartbeat_at<=statement_timestamp()
+    GROUP BY fingerprint) AS active
 )
 SELECT queues.*,seen,statement_timestamp() AS at,
   CASE WHEN purpose='offline_life' THEN
@@ -74,8 +77,8 @@ SELECT queues.*,seen,statement_timestamp() AS at,
   FROM queues LEFT JOIN workers USING(purpose) ORDER BY purpose`
 
 export async function queueSnapshot(pool:Pick<Pool,'query'>, schema:string, current:()=>ProcessState) {
-  const key=pushTokenKey()
-  const {rows}=await pool.query<RecordRow>(query,[schema,key ? keyFingerprint(key) : null])
+  const keys=[pushTokenKey(),apnsTokenKey()].flatMap(key=>key ? [keyFingerprint(key)] : [])
+  const {rows}=await pool.query<RecordRow>(query,[schema,keys])
   const state=current()
   const at=rows[0].at
   const now=Date.now()
@@ -89,7 +92,7 @@ export async function queueSnapshot(pool:Pick<Pool,'query'>, schema:string, curr
       else if (!textPurposeAllowed(state.policy,purpose)) signal='inactive'
       else if (!state.subscribed[purpose]) signal='changing'
       else signal=state.interrupted[purpose]?'interrupted':'recent'
-    } else if (purpose==='chat_push' && process.env.FCM_ENABLED==='false') signal='inactive'
+    } else if (purpose==='chat_push' && process.env.FCM_ENABLED==='false' && process.env.APNS_ENABLED!=='true') signal='inactive'
     else if (!seen) signal='unseen'
     else signal=at.getTime()-seen.getTime()<(purpose==='chat_push'?60000:150000)?'recent':'stale'
     return {purpose,signal,seen,...metrics}

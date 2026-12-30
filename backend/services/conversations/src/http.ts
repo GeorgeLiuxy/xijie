@@ -34,7 +34,8 @@ import {
 } from "./contracts.js"
 import { ConversationStore } from "./store.js"
 import { ConversationChanges } from './changes.js'
-import { ChatPush, pushInput, pushTokenKey } from './chat-push.js'
+import { apnsTokenKey, ChatPush, pushInput, pushTokenKey } from './chat-push.js'
+import { isApnsToken } from './apns.js'
 import { eraseInput, eraseConversations, exportConversations, rightsContext, rightsQuery, rightsToken } from './data-rights.js'
 import {AutomaticSourceStore,automaticEventQuery,automaticReferences,emptyAutomaticBody} from './automatic-sources.js'
 import {GiftProjectionStore} from './gifts.js'
@@ -155,6 +156,8 @@ class ConversationsController {
   private readonly transcribeVoice: ReturnType<typeof voiceTranscriber>
   private readonly chatVoiceMessages: ChatVoiceMessages
   private readonly push: ChatPush
+  private readonly applePush: ChatPush
+  private readonly appleMode = process.env.APNS_ENVIRONMENT
   constructor(
     @Inject(CONFIG) private readonly config: ConversationConfig,
     @Inject(ConversationStore) private readonly store: ConversationStore,
@@ -163,6 +166,7 @@ class ConversationsController {
     this.transcribeVoice = voiceTranscriber(config.voiceTranscriptionOrigin)
     this.chatVoiceMessages = new ChatVoiceMessages(store.pool, store.dependencies)
     this.push = new ChatPush(store.pool, store.dependencies, pushTokenKey())
+    this.applePush = new ChatPush(store.pool, store.dependencies, apnsTokenKey())
   }
   private session(request: Request) {
     return this.store.dependencies.session(
@@ -391,40 +395,53 @@ class ConversationsController {
     const {session}=await this.writer(r)
     return {data:await this.store.encounters.withdraw(session.accountId,identifier(p),identifier(id))}
   }
+  // Distinct routes keep older FCM-only deployments from accepting APNs tokens.
+  private pushClient(request:Request) {
+    const mode = request.params.environment
+    if (mode === undefined) return this.push
+    if (mode !== 'sandbox' && mode !== 'production') throw invalid()
+    if (mode !== this.appleMode) {
+      // No compatible worker. Still allow an existing owner to turn alerts off.
+      return new ChatPush(this.store.pool, this.store.dependencies)
+    }
+    return this.applePush
+  }
   private checkPushRequest(request:Request) {
     if (Object.keys(request.query).length || !uuid.test(request.get('X-Xijie-Expected-Session') ?? '')) throw invalid()
   }
-  @Get('conversations/push/availability')
+  @Get(['conversations/push/availability','conversations/push/apns/:environment/availability'])
   async pushAvailability(@Req() request:Request) {
     this.checkPushRequest(request)
     const session = await this.session(request)
-    return {data:{available:session.storyStorage.allowed && await this.push.available()}}
+    return {data:{available:session.storyStorage.allowed && await this.pushClient(request).available()}}
   }
-  @Get('conversations/push/devices/:installationId')
+  @Get(['conversations/push/devices/:installationId','conversations/push/apns/:environment/devices/:installationId'])
   async readPush(@Req() request:Request,@Param('installationId') id:string) {
     this.checkPushRequest(request)
-    return {data:await this.push.device(await this.session(request),identifier(id))}
+    return {data:await this.pushClient(request).device(await this.session(request),identifier(id))}
   }
-  @Put('conversations/push/devices/:installationId')
+  @Put(['conversations/push/devices/:installationId','conversations/push/apns/:environment/devices/:installationId'])
   async savePush(@Req() request:Request,@Param('installationId') id:string,@Body() body:unknown) {
     this.checkPushRequest(request)
     const {session,key}=await this.writer(request)
-    return {data:await this.push.change(session,identifier(id),key,{kind:'bind',prefs:pushInput(body)})}
+    const prefs=pushInput(body)
+    if (request.params.environment !== undefined && !isApnsToken(prefs.token)) throw invalid()
+    return {data:await this.pushClient(request).change(session,identifier(id),key,{kind:'bind',prefs})}
   }
-  @Delete('conversations/push/devices/:installationId')
+  @Delete(['conversations/push/devices/:installationId','conversations/push/apns/:environment/devices/:installationId'])
   async disablePush(@Req() request:Request,@Param('installationId') id:string) {
     this.checkPushRequest(request)
     const {session,key}=await this.writer(request)
     const match=/^"([^"]+)"$/.exec(request.get('If-Match')??'')
     if(!match)throw new ConversationError(428,'PRECONDITION_REQUIRED','The current binding is required.')
-    return {data:await this.push.change(session,identifier(id),key,{kind:'remove',expected:identifier(match[1])})}
+    return {data:await this.pushClient(request).change(session,identifier(id),key,{kind:'remove',expected:identifier(match[1])})}
   }
-  @Post('conversations/push/resolve')
+  @Post(['conversations/push/resolve','conversations/push/apns/:environment/resolve'])
   @HttpCode(200)
   async resolvePush(@Req() request:Request,@Body() body:unknown) {
     this.checkPushRequest(request)
     const {session}=await this.writer(request)
-    return {data:await this.push.resolve(session,body)}
+    return {data:await this.pushClient(request).resolve(session,body)}
   }
 
   @Get('conversations/changes')

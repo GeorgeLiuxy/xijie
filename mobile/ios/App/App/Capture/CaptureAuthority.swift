@@ -86,19 +86,23 @@ struct CaptureAuthority {
 
     @discardableResult
     func verifySession(_ owner: [String: String], expiresAtMs: Int? = nil) async throws -> String {
+        let session = try await verifiedSession(owner)
+        if let expiresAtMs, session.expiresAt != expiresAtMs { throw CaptureFailure.changed }
+        return session.cookie
+    }
+
+    func verifiedSession(_ owner: [String: String]) async throws -> (cookie: String, expiresAt: Int) {
         let token = try await cookie()
         let result = try await get("/v1/sessions/current", owner: owner, cookie: token)
         guard let session = result["data"] as? CaptureObject else { throw CaptureFailure.service }
         guard session["id"] as? String == owner["sessionId"], session["accountId"] as? String == owner["accountId"],
               try await cookie() == token else { throw CaptureFailure(409, "CAPTURE_OWNER_CHANGED") }
-        if let expiresAtMs {
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            guard let timestamp = session["expiresAt"] as? String, let date = formatter.date(from: timestamp),
-                  Int((date.timeIntervalSince1970 * 1000).rounded()) == expiresAtMs, date > Date()
-            else { throw CaptureFailure(409, "CAPTURE_OWNER_CHANGED") }
-        }
-        return token
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let timestamp = session["expiresAt"] as? String,
+              let date = formatter.date(from: timestamp) ?? ISO8601DateFormatter().date(from: timestamp), date > Date()
+        else { throw CaptureFailure(409, "CAPTURE_OWNER_CHANGED") }
+        return (token, Int((date.timeIntervalSince1970 * 1000).rounded()))
     }
 
     func versions(_ owner: [String: String]) async throws -> [String: Int] {
