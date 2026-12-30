@@ -175,7 +175,9 @@ def verify(browser, origin, mode, output):
                     media=[media[key] for key in ids], reactionCount=0, commentCount=0, reactedByMe=False,
                     reactionPreview=[], commentPreview=[], createdAt=created, version=1)
 
-    feed = [post(f'Earlier {i}', [], '2026-11-15T02:00:00Z') for i in range(22)]
+    # The service breaks time ties by UUID. Give the reading marker a stable
+    # place halfway down the page, independent of the random IDs in this run.
+    feed = [post(f'Earlier {i}', [], f'2026-11-15T02:00:{59-i:02d}Z') for i in range(22)]
 
     def ready(item):
         item.pop('failureCode', None)

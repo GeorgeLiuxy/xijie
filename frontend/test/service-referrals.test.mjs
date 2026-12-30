@@ -15,7 +15,8 @@ async function harness(fetch,storage=new Map(),free=false){
  const module=new vm.SourceTextModule(code,{context});await module.link(name=>{
    if(name==='./mobile/connectivity')return loadConnectivity(context)
    assert.equal(name,'./commerce/freePlay')
-   return new vm.SyntheticModule(['isPlayRelease'],function(){this.setExport('isPlayRelease',()=>free)},{context})
+   // Keep the flag inside the linked VM, as in the album tests.
+   return new vm.SourceTextModule('export const isPlayRelease = () => '+Boolean(free),{context})
  });await module.evaluate();return {api:module.namespace,storage}
 }
 test('free Play never creates an invitation and preserves viewing and revoking a previous one',async()=>{

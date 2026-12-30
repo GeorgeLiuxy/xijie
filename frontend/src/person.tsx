@@ -1551,7 +1551,7 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
         <button autoFocus onClick={closeCall} aria-label={t('common.back')} className="call-surface h-12 w-12 shrink-0 flex items-center justify-center rounded-full glass-dim"><I.Back className="h-5 w-5" /></button>
         <div className="min-w-0 flex-1 text-center">
           <div title={person.name} className="truncate font-serif text-[22px] leading-tight tracking-[0.1em]">{person.name}</div>
-          <div className="call-secondary mt-1 truncate font-mono text-[9.5px] tracking-[0.18em]">{preview?(zh?'动态照片预览':'Moving photo preview'):video ? t('call.video.label') : t('call.label')}</div>
+          <div className="call-secondary call-kind mt-1 text-balance break-words font-mono text-[10.5px] leading-[1.35] tracking-[0.02em]">{preview?(zh?'动态照片预览':'Moving photo preview'):video ? t('call.video.label') : t('call.label')}</div>
         </div>
         <div className="call-secondary h-11 w-11 shrink-0 flex items-center justify-center font-mono text-[11px]">{live ? fmtDuration(secs) : ''}</div>
       </div>
