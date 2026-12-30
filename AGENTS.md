@@ -19,7 +19,8 @@ This is the canonical project structure. Start with task-relevant files below. O
 - `frontend/index.html` - Vite HTML shell containing the `#root` element and loading `frontend/src/main.tsx`
 - `frontend/preview-server/` - Local preview endpoints mounted by Vite
 - `backend/` - Production service boundary and implementation references
-- `mobile/android/` - Capacitor USB debug host
+- `mobile/android/` and `mobile/ios/` - Capacitor Android and iOS hosts, including offline, sign-in, push, capture, export, audio and store integrations
+- `mobile/verify_pair.py` - paired local checks. Develop both hosts alongside shared features. On the Mac run `mobile/mac-play run python3 -B mobile/verify_pair.py` and check affected user journeys in both simulators. Record device and live service gaps separately in [the mobile checklist](docs/ios-android-parity.md).
 - `package.json` - Project dependencies and the Vite build, development, preview, and formatting scripts
 - `vite.config.ts` - Vite configuration with React, Tailwind CSS v4, and Figma Make plugins plus the `@` alias for `frontend/src`
 - `.mise.toml` - Toolchain versions for Node.js and pnpm

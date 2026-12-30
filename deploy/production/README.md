@@ -25,6 +25,14 @@
 
 全局停发时把 API 与所有发送进程的 `FCM_ENABLED` 和 `APNS_ENABLED` 都显式设为 `false` 并重启，保留带清理逻辑的 Worker 运行。正常关停立即撤销该进程心跳，异常中断最多保留 60 秒。确认没有活跃的旧 Worker，且待发和发送中的投递已清空再恢复。异常中断时至少等一次心跳失效及后续清理周期。已交给 Google 的消息可能仍在途中。回退应用版本时保留迁移记录和表，避免改写已执行迁移。详见[会话服务说明](../../backend/services/conversations/README.md#android-私聊回复系统通知)。
 
+## iOS 服务与双端核对
+
+先核对[双端本地验收](../../docs/ios-android-parity.md)。只读核对和模拟器测试不需要线上密钥。关联域、实际回跳和通知资格见 [iOS 构建说明](../../mobile/ios/README.md)。
+
+APNs 与 FCM 可独立开关。[发送进程](../../backend/services/conversations/README.md#ios-和-android-私聊回复系统通知)需要与 API 使用同一环境和绑定密钥。APNs 签名文件只挂载到发送进程。开发令牌和生产令牌不能通用，停用两端发送时要同时关闭两个开关。
+
+Gifts 服务启用前先核对备份与迁移，确认已包含 `014_app_store.sql`。App Store 验单与新购买默认关闭。Apple 签名材料只用于 Gifts API。核对[验单配置、回调与退款](../../backend/services/gifts/README.md#app-store-consumable-postage)，同一数据库里的两家商店必须处于对应的测试或生产环境。既有订单核验与暂停新购买分别处理。
+
 ## Android 与 Google Play 联调
 
 执行 `check-play` 时须同时配置账号数据导出与注销、内容举报的 API 和处理进程。按实际运行清单启用 `rights-worker` 与 `reports-worker`，核对六个业务服务的地址和对应角色凭据、导出加密密钥、队列名及身份提供方删除配置。检查只读配置，不会开启收款或发起删除。对外发布前还要按[公开隐私与注销网页](./public-privacy.md)核实中英文页面和收件渠道，按[内容审核](../operations/README.md#内容审核)验证审核权限、处置结果与复核。构建与部署 Identity 时保留服务目录下的 `shared/`。

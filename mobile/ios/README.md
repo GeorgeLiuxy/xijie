@@ -37,9 +37,12 @@ bash mobile/ios/build.sh archive https://app.example.com YOURTEAMID 1.0.0 1
 
 - 先在 iPhone 和 Android 登录同一测试账号。在 iPhone 选择已有聊天对象，拍照、确认发送，在 Android 的同一对话回读消息和照片。另测取消、相机权限拒绝、拍摄完成后终止并重新启动应用、切换账号，以及断网后的手动重试。核对待发照片只对原会话开放，重试后服务端只出现一条消息。
 - 从资料导出入口选择“文件”中的目录，保存后打开 JSON 核对对应的导出请求。另测取消保存、原文件同名、保存过程中退出账号。测试机分别覆盖本机目录和 iCloud 文件提供方。
-- 邮资余额和历史订单由共享后端提供。当前 iOS 购买使用已有的“购买暂未开放”反馈，保留查看和刷新订单。StoreKit 商店商品、服务端验单与权益发放仍需独立接入和沙箱验收。
+- 邮资余额和订单由共享后端提供。iOS 的 StoreKit 2 连接[验单与账本](../../backend/services/gifts/README.md#app-store-consumable-postage)。服务开关默认关闭，仍可查看记录。只有在服务开放、商品和价格匹配、登录身份有效时才可购买。Xcode 本地 StoreKit 数据不能用于线上验单。Apple 沙箱仍需另验。
+- 私聊回复通过 [APNs](../../backend/services/conversations/README.md) 和绑定到会话的设备登记投递。由用户主动开启。调试与发布使用不同环境，开启前需为目标 App ID 和签名配置 Push Notifications。退出、切换账号和撤回后的投递与点击也要做实机验收。
 - 在 iPhone 的浅色和深色模式下检查聊天输入框、键盘、底部安全区和系统文件选择器。语音能力需按已有功能开关和系统麦克风权限在真机验证。
 
-2026 年 12 月 22 日在 Mac 完成 iOS 模拟器编译、仅供本机运行的签名与资源核验。使用正式主站的 HTTPS 来源，比对 Android 计费候选与 iOS 模拟器程序的 119 个共用文件。启动页和 WebKit 首次加载共用蝴蝶标志，浅色、深色启动均已查看。应用登录页随后使用应用内主题。公开策略目前在 iOS 提供账号和免登录入口。
+2026 年 12 月 22 日在 Mac 完成 iOS 模拟器编译、仅供本机运行的签名与资源核验。使用正式主站的 HTTPS 来源，比对 Android 计费候选与 iOS 模拟器程序的 119 个共用文件。启动页和 WebKit 首次加载共用蝴蝶标志，浅色、深色启动均已查看。应用登录页随后使用应用内主题。当时的公开策略在 iOS 提供账号和免登录入口。
+
+本轮核对见[双端验收](../../docs/ios-android-parity.md)。登录入口按后端策略、市场和可用渠道决定，全球版在渠道均可用时 iOS 优先 Apple、Android 优先 Google。使用测试目录走到确认与取消，不代表相应渠道已经在主站开放。离线聊天、手输草稿、音频路由、权限设置和包内媒体由两端各自的原生桥承接。
 
 [启动图源文件](LaunchEmblem.svg)沿用[共享标志的轮廓](../../frontend/src/auth/auth-launch-mask.svg)。更新时用 `rsvg-convert` 分别以 1、2、3 倍输出到 `App/App/LaunchEmblem.png`、`LaunchEmblem@2x.png`、`LaunchEmblem@3x.png`。构建会检查启动故事板、三个尺寸、独立入口与公共资源。模拟器使用本地签名，发行归档仍需原团队配置。真实外部登录、实体机拍摄和文件保存、分发签名及 TestFlight 尚待验收。

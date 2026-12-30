@@ -75,30 +75,59 @@ final class BundledMediaTests: XCTestCase {
             if (try? await view.evaluateJavaScript("document.body?.id") as? String) == "ready" { break }
             try await Task.sleep(nanoseconds:50_000_000)
         }
+        let root = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("public")
+        var images: [String] = [], audio: [String] = []
+        for directory in ["world-themes/builtin", "assets", "experience"] {
+            let base = root.appendingPathComponent(directory)
+            for name in try FileManager.default.contentsOfDirectory(atPath: base.path).sorted() {
+                let path = directory + "/" + name
+                switch (name as NSString).pathExtension {
+                case "jpg", "png", "webp": images.append(path)
+                case "mp3": audio.append(path)
+                default: break
+                }
+            }
+        }
+        XCTAssertTrue(images.contains("experience/courtyard-v2.jpg"))
+        XCTAssertGreaterThanOrEqual(images.count, 12)
+        XCTAssertGreaterThanOrEqual(audio.count, 3)
         let result = try await view.callAsyncJavaScript("""
         const root = 'elynear-art://bundle/'
         const canvas = document.createElement('canvas'), context = canvas.getContext('2d')
-        for (const path of ['world-themes/builtin/courtyard-day.webp', 'world-themes/builtin/tide-sunset.webp',
-                            'world-themes/builtin/isles-night.webp', 'experience/courtyard-v2.jpg']) {
+        for (const path of images) {
           const img = new Image()
           img.crossOrigin = 'anonymous'
           img.src = root + path
-          await img.decode()
-          if (img.naturalWidth < 10) return 'empty'
-          context.drawImage(img, 0, 0)
-          context.getImageData(0,0,1,1)
+          try {
+            await img.decode()
+            if (!img.naturalWidth || !img.naturalHeight) return 'empty ' + path
+            context.drawImage(img, 0, 0, 1, 1)
+            context.getImageData(0,0,1,1)
+          } catch (e) { return 'bad image ' + path + ': ' + e.name }
         }
-        const film = document.createElement('video')
-        film.playsInline = true
-        film.preload = 'metadata'
-        document.body.append(film)
-        return new Promise(resolve => {
-          const timeout = setTimeout(()=>resolve('timeout'), 7000)
-          film.onloadedmetadata = () => {clearTimeout(timeout);resolve(film.videoWidth ? 'renderable' : 'empty')}
-          film.onerror = () => {clearTimeout(timeout);resolve('failed')}
-          film.src = root + 'experience/courtyard-v2.mp4'
-        })
-        """,arguments:[:],in:nil,contentWorld:.page)
+        for (const path of [...audio, 'experience/courtyard-v2.mp4']) {
+          const video = path.endsWith('.mp4')
+          const item = document.createElement(video ? 'video' : 'audio')
+          item.playsInline = true
+          item.muted = true
+          item.preload = 'metadata'
+          document.body.append(item)
+          const status = await new Promise(resolve => {
+            const timeout = setTimeout(()=>resolve('timeout'), 10000)
+            item.onloadedmetadata = () => {
+              clearTimeout(timeout)
+              resolve((video ? item.videoWidth : item.duration > 0) ? 'ready' : 'empty')
+            }
+            item.onerror = () => {clearTimeout(timeout);resolve('failed')}
+            item.src = root + path
+            item.load()
+          })
+          if (status !== 'ready') return status + ' ' + path
+          item.remove()
+        }
+        return 'renderable'
+        """, arguments:["images": images, "audio": audio], in:nil, contentWorld:.page)
+        print("Checked bundled media", images.count, "images,", audio.count, "audio, 1 video")
         XCTAssertEqual(result as? String, "renderable")
     }
 }
