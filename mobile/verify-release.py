@@ -167,7 +167,11 @@ with zipfile.ZipFile(args.apk) as apk:
  native_capture=b''.join(apk.read(name) for name in apk.namelist() if name.endswith('.dex'))
  assert all(value in native_capture for value in [b'Lapp/elysium/figma/dev/ChatCapturePlugin;',b'reconcileOwner',b'CAPTURE_VERSION_CONFLICT',b'xijie-chat-capture']), 'APK is missing native camera recovery.'
  assert b'xijie.chat-capture.v1' in bundled and b'ChatCapture' in bundled, 'APK is missing the camera recovery client.'
- auth_dex=verify_auth_dex(apk,sdk,application_id='app.elysium.xijie',play=args.play,push=push,google_audience=audience)
+ # Preserve checks of existing Play deliveries through 1.0.6.
+ call_audio=not (args.play and release_info['versionCode'] <= 20261230 and b'CallAudio' not in bundled)
+ if call_audio:
+  assert b'CallAudio' in bundled and b'xijie:call-audio' in bundled, 'Missing call routing client.'
+ auth_dex=verify_auth_dex(apk,sdk,application_id='app.elysium.xijie',play=args.play,push=push,google_audience=audience,call_audio=call_audio)
 gradle=(Path(__file__).resolve().parent/'android/app/build.gradle').read_text(encoding='utf-8')
 assert "implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'" in gradle,'The official SDK dependency must remain pinned.'
 if args.signed:
@@ -219,7 +223,7 @@ if args.aab:
   bundle_tree=protobuf_manifest(manifest)
   bundle_auth_manifest=verify_auth_manifest(bundle_tree,'app.elysium.xijie',play=args.play,push=push)
   assert verify_release_manifest(bundle_tree)==release_info, 'APK/AAB release identities differ.'
-  bundle_auth_dex=verify_auth_dex(bundle,sdk,prefix='base/dex/',application_id='app.elysium.xijie',play=args.play,push=push,google_audience=audience)
+  bundle_auth_dex=verify_auth_dex(bundle,sdk,prefix='base/dex/',application_id='app.elysium.xijie',play=args.play,push=push,google_audience=audience,call_audio=call_audio)
   assert bundle_auth_manifest==auth_manifest,'APK and AAB authentication manifest policy must agree.'
   assert b'android.permission.MODIFY_AUDIO_SETTINGS' in manifest, 'AAB must also declare Capacitor audio settings permission.'
   assert b'android.permission.ACCESS_NETWORK_STATE' in manifest, 'AAB must support WebView offline recovery.'

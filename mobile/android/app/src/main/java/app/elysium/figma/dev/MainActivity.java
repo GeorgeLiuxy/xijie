@@ -157,6 +157,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen splash = SplashScreen.installSplashScreen(this);
         registerPlugin(WindowSurfacePlugin.class);
+        registerPlugin(CallAudioPlugin.class);
         registerPlugin(NativeAuthPlugin.class);
         registerPlugin(DataExportPlugin.class);
         registerPlugin(ChatCapturePlugin.class);

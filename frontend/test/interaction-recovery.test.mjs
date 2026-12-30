@@ -47,6 +47,7 @@ async function ui(file, name, { fetch, storage = new Map(), imports = {}, global
       if (specifier === '../serviceReferrals') return load('serviceReferrals.ts')
       if (specifier.endsWith('serviceStoryControls')) return load('serviceStoryControls.ts')
       if (specifier.endsWith('serviceReports')) return load('serviceReports.ts')
+      if (specifier === './mobile/callAudio') return load('mobile/callAudio.ts')
       if (specifier === './voiceCalls') return load('voiceCalls.ts')
       if (specifier.endsWith('/model')) return synthetic({ nid: () => 1 })
       throw Error('Unexpected import ' + specifier)
@@ -340,6 +341,36 @@ test('denial, revoked agreement, missing or malformed voice service cannot creat
     if (result === ready) assert.match(view.error, /麦克风/)
     if (result?.voice === 'permission') assert.match(view.error, /同意/)
     if (result?.voice === 'unavailable') assert.match(view.error, /暂时不可用/)
+    h.unmount()
+  }
+})
+
+test('a missing or interrupted microphone cannot start a call while audio output is being acquired', async () => {
+  for (const mode of ['empty', 'ended', 'during-route', 'silent-end']) {
+    let stopped = 0
+    const methods = [], requests = []
+    const track = { readyState: mode === 'ended' ? 'ended' : 'live', stop() { stopped++ } }
+    const tracks = mode === 'empty' ? [] : [track]
+    const globals = voiceGlobals(async () => ({getTracks: () => tracks, getAudioTracks: () => tracks}))
+    globals.window.Capacitor = {
+      getPlatform: () => 'ios', isNativePlatform: () => true, isPluginAvailable: () => true,
+      nativePromise: async (_, method) => {
+        methods.push(method)
+        if (method === 'begin') {
+          track.readyState = 'ended'
+          if (mode === 'during-route') track.onended()
+          return {route:'receiver', switchable:true}
+        }
+      },
+    }
+    const h = await ui('voiceCalls.ts', 'useVoiceCall', { globals, fetch: async path => { requests.push(path); return response(ready) } })
+    h.render({ ...actor(), conversationId: randomUUID() })
+    await h.tree.start()
+    assert.equal(h.render().phase, 'primer')
+    assert.equal(h.render().busy, false)
+    assert.deepEqual(requests, [capabilityUrl])
+    assert.equal(stopped, tracks.length)
+    assert.deepEqual(methods, ['empty','ended'].includes(mode) ? [] : ['begin','end'])
     h.unmount()
   }
 })

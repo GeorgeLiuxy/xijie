@@ -1586,7 +1586,10 @@ export function CallOverlay({ person, mode, onSwitchVoice, onClose, onEnd,servic
           <div className="grid grid-cols-4 gap-2">
             <CallBtn icon={muted ? I.MicOff : I.Mic} label={t('call.mute')} on={muted} onClick={() => realVoice?voice.mute():setMuted((v) => !v)} disabled={preview} />
             <CallBtn icon={I.Captions} label={t('call.captions')} on={captions} onClick={() => setCaptions((v) => !v)} />
-            <CallBtn icon={I.Speaker} label={t('call.speaker')} on={loud} onClick={() => {if(realVoice)voice.speaker();else{setLoud((v) => !v);window.speechSynthesis?.cancel()}}} disabled={preview} />
+            <CallBtn icon={I.Speaker} label={realVoice && !voice.outputRoute ? (zh ? '声音' : 'Sound')
+              : voice.outputRoute?.route === 'external' ? (zh ? '外接设备' : 'Audio device') : t('call.speaker')}
+              on={loud} onClick={() => {if(realVoice)voice.speaker();else{setLoud((v) => !v);window.speechSynthesis?.cancel()}}}
+              disabled={preview || realVoice && voice.outputRoute?.switchable === false} />
             <button onClick={closeCall} className="flex min-w-0 flex-col items-center gap-1.5"><span className="w-full max-w-14 aspect-square rounded-full bg-coral text-pearl flex items-center justify-center active:scale-95 transition-transform"><I.Hangup className="h-6 w-6" /></span><span className="call-secondary max-w-full text-[11.5px] [overflow-wrap:anywhere]">{t('call.hangup')}</span></button>
           </div>
           {video && <button onClick={onSwitchVoice} className="call-secondary mt-1 min-h-11 mx-auto block text-[12.5px] underline underline-offset-2">{t('call.toVoice')}</button>}

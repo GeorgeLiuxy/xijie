@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
+import {callAudio, type OutputRoute} from './mobile/callAudio'
 import {fmtTime,isZh,useI18n} from './i18n'
 import {nid,type Msg} from './model'
 import {offlineHint,readDelay,readNotBefore,routeChanged,serviceReached,transientRead} from './mobile/connectivity'
@@ -41,11 +42,14 @@ const captureCode=`class VoiceCapture extends AudioWorkletProcessor{constructor(
 export function useVoiceCall(service:VoiceCallContext|undefined){
  const {lang}=useI18n(),zh=isZh(lang),[call,setCall]=useState<VoiceCall>(),[phase,setPhase]=useState<'primer'|'connecting'|'listening'|'thinking'|'replying'>('primer'),[error,setError]=useState(''),[caption,setCaption]=useState(''),[muted,setMutedState]=useState(false),[loud,setLoudState]=useState(true),[seconds,setSeconds]=useState(0),[busy,setBusy]=useState(false)
  const lifetime=useRef<AbortController|null>(null),socket=useRef<WebSocket|null>(null),microphone=useRef<MediaStream|null>(null),audio=useRef<AudioContext|null>(null),gain=useRef<GainNode|null>(null),processor=useRef<AudioWorkletNode|null>(null),sources=useRef(new Set<AudioBufferSourceNode>()),playAt=useRef(0),mutedRef=useRef(false),current=useRef<Intent|undefined>(undefined),record=useRef<VoiceCall|undefined>(undefined),captionId=useRef(''),working=useRef(false),scope=useRef(service);scope.current=service
+ const route=useRef<ReturnType<typeof callAudio>>(undefined)
+ const [outputRoute,setOutputRoute]=useState<OutputRoute>()
  const revision=useRef(0),dial=useRef<AbortController|null>(null),connectTimer=useRef<number|undefined>(undefined)
  const key=service?storageKey(service):''
  const clearPlayback=()=>{for(const source of sources.current){try{source.stop()}catch{}}sources.current.clear();playAt.current=0}
  const stopMedia=()=>{
   dial.current?.abort();dial.current=null;working.current=false
+  route.current?.close();route.current=undefined
   if(connectTimer.current!==undefined)window.clearTimeout(connectTimer.current)
   connectTimer.current=undefined
   microphone.current?.getTracks().forEach(track=>{track.onended=null;track.stop()});microphone.current=null
@@ -156,6 +160,7 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
   const live=()=>!signal.aborted&&attemptRevision===revision.current&&scope.current&&storageKey(scope.current)===key
   const fail=(problem:unknown)=>{if(live()){setError(message(problem));release();setBusy(false);setPhase('primer');setCall(undefined);setCaption('')}}
   try{
+   setOutputRoute(undefined)
    window.speechSynthesis?.cancel()
    if(record.current&&terminal(record.current)){current.current=undefined;remember(service)}
    const saved=current.current??intent(service);current.current=saved
@@ -171,7 +176,24 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
    const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})
    if(!live()){stream.getTracks().forEach(t=>t.stop());return}
    microphone.current=stream
-   for(const track of stream.getAudioTracks()){track.enabled=!mutedRef.current;track.onended=()=>fail(new DOMException('Microphone disconnected','NotReadableError'))}
+   // Acquire the route only while the microphone is still ours. An unplug
+   // during the native hand-off must not create a billable server session.
+   const tracks=stream.getAudioTracks()
+   const disconnected=()=>fail(new DOMException('Microphone disconnected','NotReadableError'))
+   if(!tracks.length||tracks.some(track=>track.readyState==='ended'))return disconnected()
+   for(const track of tracks){track.enabled=!mutedRef.current;track.onended=disconnected}
+   const devices=callAudio(signal,next=>{
+    if(live()){setOutputRoute(next);setLoudState(next.route==='speaker')}
+   },()=>{if(live()){
+    release();setBusy(false);setPhase('primer');setCall(undefined);setCaption('')
+    setError(zh?'通话已中断，麦克风已关闭。准备好后可以重新连接。':'The call was interrupted. Your microphone is off. Reconnect when ready.')
+   }})
+   route.current=devices
+   if(devices){
+    await devices.start()
+    if(!live())return
+    if(tracks.some(track=>track.readyState==='ended'))return disconnected()
+   }
    if(!saved.conversationId){const detail=await request<{id:string;kind:string;personId:string}>(service,'/v1/conversations',signal,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':saved.ensureKey},body:JSON.stringify({kind:'direct',personId:service.personId})});if(!live())return;if(!uuid.test(detail.id)||detail.kind!=='direct'||detail.personId!==service.personId)throw new VoiceRequestError(502,'INVALID_RESPONSE');saved.conversationId=detail.id;remember(service,saved)}
    let value:VoiceCall
    if(saved.callId)value=await request<VoiceCall>(service,'/v1/call-sessions/'+saved.callId,signal)
@@ -183,7 +205,7 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
    const url=new URL(access.url),origin=new URL(location.origin);origin.protocol=origin.protocol==='https:'?'wss:':'ws:'
    if(url.origin!==origin.origin||url.username||url.password||url.pathname!=='/v1/call-sessions/'+value.id+'/stream'||url.search||url.hash||! /^[A-Za-z0-9_-]{43}$/.test(access.token)||Date.parse(access.expiresAt)<=Date.now())throw new VoiceRequestError(502,'INVALID_RESPONSE')
    const blob=URL.createObjectURL(new Blob([captureCode],{type:'text/javascript'}));try{await context.audioWorklet.addModule(blob)}finally{URL.revokeObjectURL(blob)}if(!live())return
-   const output=context.createGain();output.gain.value=loud?1:0;output.connect(context.destination);gain.current=output
+   const output=context.createGain();output.gain.value=devices||loud?1:0;output.connect(context.destination);gain.current=output
    const ws=new WebSocket(url.href,['xijie.voice.v1','xijie.grant.'+access.token]);ws.binaryType='arraybuffer';socket.current=ws;setPhase('connecting')
    connectTimer.current=window.setTimeout(()=>fail(null),20000)
    const capture=new AudioWorkletNode(context,'xijie-voice-capture');processor.current=capture;const silent=context.createGain();silent.gain.value=0;context.createMediaStreamSource(stream).connect(capture);capture.connect(silent).connect(context.destination)
@@ -215,9 +237,13 @@ export function useVoiceCall(service:VoiceCallContext|undefined){
  }
  async function end(){release();setBusy(false);setPhase('primer');setCaption('');setCall(undefined)}
  const mute=()=>{mutedRef.current=!mutedRef.current;setMutedState(mutedRef.current);microphone.current?.getAudioTracks().forEach(t=>t.enabled=!mutedRef.current);if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'mute',muted:mutedRef.current}))}
- const speaker=()=>{setLoudState(v=>{if(gain.current)gain.current.gain.value=v?0:1;return!v})}
+ const speaker=()=>{
+  if(route.current){if(outputRoute?.switchable)void route.current.speaker(outputRoute.route!=='speaker');return}
+  // In a normal browser the only portable output control is sound on/off.
+  setLoudState(v=>{if(gain.current)gain.current.gain.value=v?0:1;return!v})
+ }
  const interrupt=()=>{clearPlayback();setCaption('');if(socket.current?.readyState===WebSocket.OPEN)socket.current.send(JSON.stringify({type:'interrupt'}))}
- return{call,phase,error,caption,seconds,muted,loud,busy,start,end,mute,speaker,interrupt,listen:()=>{void audio.current?.resume()}}
+ return{call,phase,error,caption,seconds,muted,loud,outputRoute,busy,start,end,mute,speaker,interrupt,listen:()=>{void audio.current?.resume()}}
 }
 
 export function useVoiceCallRecords(service:VoiceCallContext|undefined,conversationId:string|undefined){

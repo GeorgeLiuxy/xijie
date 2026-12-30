@@ -134,7 +134,7 @@ def plugin(name):
 def startup(push=False, play=False):
     activity = '.method protected onCreate(Landroid/os/Bundle;)V\n'
     activity += ''.join(plugin(name) for name in ('WindowSurface', 'NativeAuth', 'DataExport', 'ChatCapture',
-                                                  'OfflineHome', 'OfflineCache'))
+                                                  'OfflineHome', 'OfflineCache', 'CallAudio'))
     if push:
         activity += plugin('ChatPush')
     activity += 'invoke-static {p0}, ' + HOST + 'StorePlugins;->' + STORE + '\n' + CREATE + '\n.end method'
@@ -171,7 +171,9 @@ class PackagedPlugins(TestCase):
     def test_compiled_class_without_registration_before_capacitor_startup_is_not_enough(self):
         activity, store = startup()
         self.assertIn('NativeAuthPlugin', verify_plugin_registration(activity, store, play=False, push=False))
-        for bad in (activity.replace(plugin('NativeAuth'), ''), activity.replace('p0, v1', 'p0, v3', 1),
+        old = activity.replace(plugin('CallAudio'), '')
+        verify_plugin_registration(old, store, play=False, push=False, call_audio=False)
+        for bad in (old, activity.replace(plugin('NativeAuth'), ''), activity.replace('p0, v1', 'p0, v3', 1),
                     activity.replace(plugin('OfflineCache'), '').replace(CREATE, CREATE + '\n' + plugin('OfflineCache')),
                     activity.replace('StorePlugins;->', 'Uncalled;->'), activity.replace('onCreate', 'otherMethod')):
             with self.assertRaises(AssertionError):

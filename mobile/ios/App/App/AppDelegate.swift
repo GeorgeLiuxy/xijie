@@ -85,6 +85,7 @@ final class AppViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(home.cache)
         bridge?.registerPluginInstance(DataExportPlugin())
         bridge?.registerPluginInstance(WindowSurfacePlugin())
+        bridge?.registerPluginInstance(CallAudioPlugin())
         bridge?.registerPluginInstance(NavigationPolicy())
     }
 }

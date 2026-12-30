@@ -351,7 +351,7 @@ def verify_no_advertising_id(data):
         assert marker not in data, 'Advertising ID reference detected. Review the Play declaration before distribution.'
 
 
-def verify_plugin_registration(activity, store, *, play, push):
+def verify_plugin_registration(activity, store, *, play, push, call_audio=True):
     """Inspect the packaged startup instructions, not just the set of defined classes."""
     def body(code, signature):
         methods = re.findall(r'^\.method [^\n]* ' + re.escape(signature) + r'\s*$(.*?)^\.end method',
@@ -375,6 +375,7 @@ def verify_plugin_registration(activity, store, *, play, push):
     for name in ('WindowSurfacePlugin', 'NativeAuthPlugin', 'DataExportPlugin', 'ChatCapturePlugin',
                  'OfflineHomePlugin', 'OfflineCachePlugin'):
         assert plugins.count(name) == 1, 'Missing or duplicate startup registration: ' + name
+    assert plugins.count('CallAudioPlugin') == int(call_audio), 'Audio bridge registration mismatch.'
     assert plugins.count('ChatPushPlugin') == int(push), 'Push bridge registration mismatch.'
     register = 'register(Lapp/elysium/figma/dev/MainActivity;)V'
     assert before.count('invoke-static {p0}, Lapp/elysium/figma/dev/StorePlugins;->' + register) == 1, 'Missing store registration call.'
@@ -409,7 +410,7 @@ def verify_auth_preparation(code):
             assert 'NativeAuthState;->save(' in handler, 'Missing persistent authorization preparation.'
 
 
-def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False, push=False, google_audience=None):
+def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.dev', play=False, offline_preview=False, push=False, google_audience=None, call_audio=True):
     assert not (push and offline_preview), 'Offline previews cannot register for push.'
     assert not any(name.lower().endswith('google-services.json') or 'firebase-adminsdk-' in name.lower()
                    for name in package.namelist()), 'Do not package source Firebase configuration or Admin credentials.'
@@ -468,7 +469,7 @@ def verify_auth_dex(package, sdk, prefix='', application_id='app.elysium.figma.d
             assert result.returncode == 0, 'Official apkanalyzer could not read ' + name
             return result.stdout.decode('utf-8', errors='strict').replace('\r\n', '\n')
 
-        plugins = verify_plugin_registration(disassemble('MainActivity'), disassemble('StorePlugins'), play=play, push=push)
+        plugins = verify_plugin_registration(disassemble('MainActivity'), disassemble('StorePlugins'), play=play, push=push, call_audio=call_audio)
         for name in plugins:
             assert ('Lapp/elysium/figma/dev/' + name + ';').encode() in defined, 'Missing packaged plugin class: ' + name
         code = disassemble('NativeAuthPlugin')
