@@ -7,6 +7,21 @@ CREATE TABLE app_store_environment(
  app_id bigint NOT NULL CHECK(app_id>0),
  recovery_blocked boolean NOT NULL DEFAULT false
 );
+-- Each API or reconciliation process may only know one provider. Serialize
+-- initial enrollment across both providers, even when two processes race.
+CREATE FUNCTION check_native_wallet_environment() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
+ PERFORM pg_advisory_xact_lock('app_store_environment'::regclass::oid::bigint);
+ IF EXISTS (SELECT 1 FROM play_environment g CROSS JOIN app_store_environment a
+            WHERE (g.mode='live') IS DISTINCT FROM (a.mode='Production')) THEN
+   RAISE EXCEPTION 'Native store environments cannot share a wallet' USING ERRCODE='23514';
+ END IF;
+ RETURN NULL;
+END$$;
+CREATE TRIGGER check_wallet_mode AFTER INSERT OR UPDATE OF mode ON app_store_environment
+ FOR EACH ROW EXECUTE FUNCTION check_native_wallet_environment();
+CREATE TRIGGER check_wallet_mode AFTER INSERT OR UPDATE OF mode ON play_environment
+ FOR EACH ROW EXECUTE FUNCTION check_native_wallet_environment();
+
 CREATE TABLE app_store_bindings(
  account_id uuid PRIMARY KEY REFERENCES gifts_account_write_gates(account_id),
  token uuid UNIQUE NOT NULL, created_at timestamptz(3) NOT NULL DEFAULT clock_timestamp()

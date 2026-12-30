@@ -135,13 +135,19 @@ node --env-file=.env.local dist/worker.js
 
 ## 本轮接口
 
-### Android 私聊回复系统通知
+### iOS 和 Android 私聊回复系统通知
+
+iOS 使用 `/v1/conversations/push/apns/{sandbox|production}` 作为下表路径的前缀。API 与发送进程配置相同的 `APNS_ENABLED=true`、`APNS_ENVIRONMENT` 和独立的 `XIJIE_PUSH_TOKEN_KEY`，按环境派生不同的 APNs 密钥。发送进程另需 `APNS_TEAM_ID`、`APNS_KEY_ID` 和只读的 `APNS_KEY_FILE`。设备令牌、通知绑定和心跳按平台及环境隔离，运营接口不返回设备令牌。通知用 `CHAT_REPLY` 本地化，包含一次性投递编号和绑定编号。锁屏不展示消息内容。点击时应用重新核对会话与消息可见性。
+
+`GET /v1/conversations/push/apns/sandbox/availability` 返回当前测试环境的服务可用状态。真实设备收件和点击仍需另测。通知首次开启由用户操作，拒绝后可打开系统设置。全局停发时，两端的 API 与所有发送进程同时配置 `APNS_ENABLED=false` 和 `FCM_ENABLED=false`，核实旧进程退出并保留清理进程。单独停用一个渠道时确认该渠道的待发消息已经过期或处理完毕，另一渠道继续独立发送。
+
+#### Android 配置与共用接口
 
 默认关闭。先为 Identity 部署仅允许 Conversations 服务调用的 `POST /internal/v1/conversations/push-session`，再给 Conversations 应用 `028_chat_push.sql`。API 和 Worker 的 `FCM_ENABLED=true` 与 `XIJIE_PUSH_TOKEN_KEY` 必须一致。密钥是独立随机生成的 32 字节，以 64 个十六进制字符保存。仅 Worker 通过 `FCM_SERVICE_ACCOUNT_FILE` 读取只读挂载的服务账号文件，使用绝对路径。密钥、令牌与服务账号文件都不得进入客户端、构建产物或日志。替换加密密钥后需重新注册设备。密钥不匹配的 Worker 不能消费旧绑定。
 
 通用 `dist/worker.js` 和托管文字服务的 `dist/text-worker.js` 均支持推送，沿用站点原有入口。启用前确认 `GET /v1/conversations/push/availability` 返回 `data.available=true`。它检查故事存储授权、迁移、配置与最近 60 秒内相同密钥的 Worker 心跳。此检查不向 Google 发送消息，无法替代真实设备送达验收。
 
-数据库只在相同密钥的发送进程有有效心跳时创建投递。正常退出只撤销本进程的心跳。常规重启保留重试，异常退出的心跳在 60 秒后失效。全局停用时，在 API 和每个发送进程显式设置 `FCM_ENABLED=false` 并重启，停止所有旧发送进程，保留关闭状态的 Worker 执行清理。启动及每分钟清理一次，移除失去发送进程的待发任务，保留已发点击记录。恢复前确认未发任务已清空。部署路径见[生产模板](../../../deploy/production/README.md#android-私聊回复通知)。
+数据库只在相同密钥的发送进程有有效心跳时创建投递。正常退出只撤销本进程的心跳。常规重启保留重试，异常退出的心跳在 60 秒后失效。全局停用时，在 API 和每个发送进程显式设置 `FCM_ENABLED=false`、`APNS_ENABLED=false` 并重启，停止所有旧发送进程，保留关闭状态的 Worker 执行清理。启动及每分钟清理一次，移除失去发送进程的待发任务，保留已发点击记录。恢复前确认未发任务已清空。部署路径见[生产模板](../../../deploy/production/README.md#android-私聊回复通知)。
 
 所有接口沿用同源登录 Cookie 和 `X-Xijie-Expected-Session`，不接受查询参数。写请求和点击解析还要求已登记的 Origin 和 UUID 格式的 `Idempotency-Key`。安装 ID 由设备随机生成，不能用电话、硬件标识或账号 ID 代替。
 

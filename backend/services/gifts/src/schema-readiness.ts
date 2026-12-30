@@ -26,6 +26,10 @@ export async function requireGiftsSchema(pool: Pool) {
     `)
     const result = await pool.query(
       `SELECT 1 FROM gifts_schema_migrations WHERE name IN ('009_play_payments.sql','010_play_retention.sql','011_play_support.sql','014_app_store.sql')
+        AND 2 = (SELECT count(*) FROM pg_trigger WHERE tgname='check_wallet_mode' AND tgenabled IN ('O','A')
+          AND tgrelid IN ('app_store_environment'::regclass,'play_environment'::regclass))
+        AND NOT EXISTS (SELECT 1 FROM play_environment g CROSS JOIN app_store_environment a
+          WHERE (g.mode='live') IS DISTINCT FROM (a.mode='Production'))
         AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='app_store_purchases'::regclass
           AND tgname='app_store_paid_check' AND tgenabled IN ('O','A'))
         AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='play_accounts'::regclass

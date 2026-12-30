@@ -92,10 +92,39 @@ test('App Store is fail-closed without explicit credentials, retention and appro
     GIFTS_APP_STORE_ISSUER_ID:id(),GIFTS_APP_STORE_KEY_ID:'EXAMPLE123',GIFTS_APP_STORE_PURCHASES_ENABLED:'true',
     GIFTS_FINANCIAL_RETENTION_POLICY_VERSION:'fixture',GIFTS_FINANCIAL_RETENTION_DAYS:'10'}
   assert.throws(()=>readAppStoreConfig(base),/approval/)
+  for (const [mode,other] of [['Sandbox','live'],['Production','test']]) {
+    assert.throws(()=>readAppStoreConfig({...base,GIFTS_APP_STORE_ENVIRONMENT:mode,
+      GIFTS_GOOGLE_PLAY_PAYMENTS_ENABLED:'true',GIFTS_GOOGLE_PLAY_VERIFICATION_MODE:other}),/matching wallet/)
+  }
   for(const mode of ['LocalTesting','Xcode','Sandbox','test',''])assert.throws(()=>readAppStoreConfig({...base,GIFTS_APP_STORE_ENVIRONMENT:mode}))
   const verifier=new SignedDataVerifier([],true,Environment.SANDBOX,appStoreBundle,123)
   await assert.rejects(verifier.verifyAndDecodeTransaction(payment.signedTransaction))
   await assert.rejects(verifier.verifyAndDecodeNotification(note.signedPayload))
+})
+
+test('both native stores pin one wallet mode across startup races and backup verification',async t=>{
+  const f=await setup(t)
+  const enroll = mode=>f.pool.query("INSERT INTO play_environment(mode,package_name,key_id) VALUES($1,$2,$3)",[mode,appStoreBundle,'a'.repeat(64)])
+  await assert.rejects(enroll('live'),{code:'23514'})
+  await enroll('test')
+  await assert.rejects(f.pool.query("UPDATE play_environment SET mode='live'"),{code:'23514'})
+  await assert.rejects(f.pool.query("UPDATE app_store_environment SET mode='Production'"),{code:'23514'})
+  const mixed = (s,rows)=>s.includes('public.play_environment')?[{mode:'live',package_name:appStoreBundle}]:rows
+  await assert.rejects(f.recover(mixed), /App Store purchase and ledger differ/)
+  await f.pool.query('DELETE FROM play_environment; DELETE FROM app_store_environment')
+  const tx=await f.pool.connect()
+  try {
+    await tx.query('BEGIN')
+    await tx.query("INSERT INTO play_environment(mode,package_name,key_id) VALUES('live',$1,$2)",[appStoreBundle,'b'.repeat(64)])
+    const pending = assert.rejects(f.store.initialize(),{code:'23514'})
+    await tx.query('COMMIT')
+    await pending
+    assert.equal((await f.pool.query('SELECT 1 FROM app_store_environment')).rowCount,0)
+    await new AppStore(f.gifts,{...f.config,mode:'Production'}).initialize()
+  } finally {
+    await tx.query('ROLLBACK')
+    tx.release()
+  }
 })
 
 test('concurrent app, server and interrupted delivery reach one order and one wallet credit',async t=>{

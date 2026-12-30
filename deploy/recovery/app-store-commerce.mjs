@@ -19,6 +19,8 @@ export const appStoreColumns = {
 export function verifyAppStoreCommerce(f,{orders,quotes,attempts,refunds,paidByOrder,refundEvidence}) {
   const byOrder = new Map(), byQuote = new Set(), seen = new Set()
   const env = f.app_store_environment?.[0]
+  const play = f.play_environment?.[0]
+  if (env && play && (env.mode === 'Production') !== (play.mode === 'live')) fail()
   const owners = new Set((f.app_store_bindings ?? []).map(r => r.account_id))
   if (f.app_store_environment?.length > 1 || (!env && owners.size)
     || env && (!['Sandbox','Production'].includes(env.mode) || env.bundle_id !== bundle

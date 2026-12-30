@@ -48,6 +48,11 @@ export function readAppStoreConfig(env: NodeJS.ProcessEnv = process.env): AppSto
     return
   }
   const mode = get('ENVIRONMENT')
+  // Both stores credit one wallet. Refuse incompatible setup before either
+  // provider pins its identity to an otherwise empty database.
+  if (env.GIFTS_GOOGLE_PLAY_PAYMENTS_ENABLED === 'true'
+      && env.GIFTS_GOOGLE_PLAY_VERIFICATION_MODE !== (mode === Environment.PRODUCTION ? 'live' : 'test'))
+    throw Error('App Store and Google Play require matching wallet environments')
   const appId = Number(get('APP_ID'))
   const issuer = get('ISSUER_ID'), keyId = get('KEY_ID')
   if ((mode !== Environment.SANDBOX && mode !== Environment.PRODUCTION)
