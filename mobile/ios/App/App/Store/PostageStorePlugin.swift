@@ -2,7 +2,33 @@ import Capacitor
 import StoreKit
 import UIKit
 
-private typealias Receipt = VerificationResult<StoreKit.Transaction>
+typealias PostageTransaction = VerificationResult<StoreKit.Transaction>
+
+// StoreKit can return a successful purchase before it appears in unfinished.
+// Keep the verified receipt through a network failure or manual review. Never
+// store the signed payload in web storage, and only acknowledge its exact version.
+struct PendingPostage {
+    private(set) var receipts: [UInt64: PostageTransaction] = [:]
+
+    @discardableResult
+    mutating func remember(_ result: PostageTransaction) -> Bool {
+        guard case .verified(let tx) = result, tx.productID == PostageReceipt.product,
+              tx.productType == .consumable else { return false }
+        if let previous = receipts[tx.id], case .verified(let prior) = previous {
+            guard tx.signedDate >= prior.signedDate,
+                  tx.signedDate != prior.signedDate || prior.revocationDate == nil || tx.revocationDate != nil
+            else { return false }
+        }
+        receipts[tx.id] = result
+        return true
+    }
+
+    mutating func removeFinished(_ result: PostageTransaction) {
+        guard case .verified(let tx) = result,
+              receipts[tx.id]?.jwsRepresentation == result.jwsRepresentation else { return }
+        receipts.removeValue(forKey: tx.id)
+    }
+}
 
 @objc(PostageStorePlugin)
 final class PostageStorePlugin: CAPPlugin, CAPBridgedPlugin {
@@ -15,7 +41,7 @@ final class PostageStorePlugin: CAPPlugin, CAPBridgedPlugin {
     private var listener: Task<Void, Never>?
     @MainActor private var busy = false
     @MainActor private var opening: String?
-    @MainActor private var updates: [UInt64: Receipt] = [:]
+    @MainActor private var pending = PendingPostage()
 
     // Register on the first signed-in sync. The logged-out landing screen
     // should not access the App Store. Unfinished receipts cover cold starts.
@@ -24,10 +50,7 @@ final class PostageStorePlugin: CAPPlugin, CAPBridgedPlugin {
         listener = Task { @MainActor [weak self] in
             for await result in StoreKit.Transaction.updates {
                 guard !Task.isCancelled, let self else { return }
-                guard case .verified(let tx) = result, tx.productID == PostageReceipt.product,
-                      tx.productType == .consumable else { continue }
-                self.updates[tx.id] = result
-                self.changed()
+                if self.pending.remember(result) { self.changed() }
             }
         }
     }
@@ -63,7 +86,7 @@ final class PostageStorePlugin: CAPPlugin, CAPBridgedPlugin {
         return (p, try captureNumber(offer["amount"]))
     }
 
-    @MainActor private func deliver(_ result: Receipt, expected: UUID?, auth: CaptureAuthority,
+    @MainActor private func deliver(_ result: PostageTransaction, expected: UUID?, auth: CaptureAuthority,
                                     owner: [String: String], cookie: String) async throws -> CaptureObject {
         guard case .verified(let tx) = result, tx.productID == PostageReceipt.product,
               tx.productType == .consumable, tx.purchasedQuantity == 1, tx.appAccountToken != nil,
@@ -72,22 +95,15 @@ final class PostageStorePlugin: CAPPlugin, CAPBridgedPlugin {
         let decision = try PostageReceipt.delivery(data, transactionID: tx.id, revoked: tx.revocationDate != nil)
         if decision.finish {
             await tx.finish()
-            if let current = updates[tx.id], current.jwsRepresentation == result.jwsRepresentation {
-                updates.removeValue(forKey: tx.id)
-            }
+            pending.removeFinished(result)
         }
         return decision.outcome
     }
 
     @MainActor private func reconcile(_ auth: CaptureAuthority, _ owner: [String: String]) async throws -> CaptureObject {
         // No sign-in, catalog request or permission prompt when there's nothing to deliver.
-        var receipts: [UInt64: Receipt] = [:]
-        for await result in StoreKit.Transaction.unfinished {
-            guard case .verified(let tx) = result, tx.productID == PostageReceipt.product,
-                  tx.productType == .consumable else { continue }
-            receipts[tx.id] = result
-        }
-        receipts.merge(updates) { _, update in update }
+        for await result in StoreKit.Transaction.unfinished { pending.remember(result) }
+        let receipts = pending.receipts
         guard !receipts.isEmpty else { return ["status": "idle"] }
         let cookie = try await auth.verifySession(owner)
         var last: CaptureObject = ["status": "idle"]
@@ -137,7 +153,7 @@ final class PostageStorePlugin: CAPPlugin, CAPBridgedPlugin {
         case .userCancelled: return ["status": "cancelled"]
         case .pending: return ["status": "pending"]
         case .success(let receipt):
-            guard case .verified = receipt else { return ["status": "review"] }
+            guard pending.remember(receipt) else { return ["status": "review"] }
             do {
                 return try await deliver(receipt, expected: token, auth: auth, owner: owner, cookie: cookie)
             } catch let failure as CaptureFailure where failure.code == "APP_STORE_ACCOUNT_CHANGED" {

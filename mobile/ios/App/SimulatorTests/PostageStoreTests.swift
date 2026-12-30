@@ -4,8 +4,15 @@ import StoreKit
 import StoreKitTest
 @testable import App
 
-final class PostageStoreTests: XCTestCase {
-    @MainActor func testStoreKitUnfinishedPurchaseDeliveryAndRefund() async throws {
+// Start the local catalog before either test can attach a StoreKit listener.
+// Switching to a local store after a signed-in WebView has started a listener
+// can leave the process on the sandbox storefront instead.
+@MainActor final class LocalPostageStore {
+    static let shared = Result { try LocalPostageStore() }
+    let session: SKTestSession
+    private let configuration: URL
+
+    private init() throws {
         // The test-specific store is created in temporary storage. No product
         // configuration, test price or simulated transaction enters the app.
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".storekit")
@@ -21,10 +28,18 @@ final class PostageStoreTests: XCTestCase {
         }
         """
         try Data(fixture.utf8).write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        let test = try SKTestSession(contentsOf: file)
-        test.disableDialogs = true
-        test.storefront = "SGP"
+        configuration = file
+        session = try SKTestSession(contentsOf: file)
+        session.disableDialogs = true
+        session.storefront = "SGP"
+    }
+
+    deinit { try? FileManager.default.removeItem(at: configuration) }
+}
+
+final class PostageStoreTests: XCTestCase {
+    @MainActor func testStoreKitUnfinishedPurchaseDeliveryAndRefund() async throws {
+        let test = try LocalPostageStore.shared.get().session
         test.clearTransactions()
         defer { test.clearTransactions() }
         let products = try await Product.products(for: [PostageReceipt.product])
@@ -47,29 +62,47 @@ final class PostageStoreTests: XCTestCase {
         XCTAssertEqual(tx.environment, .xcode)
         XCTAssertEqual(tx.appAccountToken, token)
         XCTAssertEqual(tx.purchasedQuantity, 1)
-        func outstanding() async -> StoreKit.Transaction? {
-            for await result in StoreKit.Transaction.unfinished {
-                guard case .verified(let transaction) = result, transaction.id == tx.id else { continue }
-                XCTAssertFalse(result.jwsRepresentation.isEmpty)
-                return transaction
+        // The transaction list updates asynchronously after buy and finish.
+        // Check both visibility transitions, including the gap before the first.
+        func outstanding(present: Bool) async throws -> PostageTransaction? {
+            for attempt in 0...50 {
+                var found: PostageTransaction?
+                for await result in StoreKit.Transaction.unfinished {
+                    guard case .verified(let transaction) = result, transaction.id == tx.id else { continue }
+                    XCTAssertEqual(transaction.appAccountToken, token)
+                    XCTAssertFalse(result.jwsRepresentation.isEmpty)
+                    found = result
+                    break
+                }
+                if (found != nil) == present { return found }
+                if attempt < 50 { try await Task.sleep(nanoseconds: 100_000_000) }
             }
+            XCTFail("The test store did not reach the expected transaction state")
             return nil
         }
+        var pending = PendingPostage()
+        let first = try await outstanding(present: true)
+        let receipt = try XCTUnwrap(first)
+        XCTAssertTrue(pending.remember(receipt))
         // A lost network response and a review both leave StoreKit responsible
         // for redelivery. A subsequent pass can finish only the matching ID.
         XCTAssertThrowsError(try PostageReceipt.delivery([:], transactionID: tx.id, revoked: false))
-        let first = await outstanding()
-        XCTAssertEqual(first?.id, tx.id)
+        XCTAssertEqual(pending.receipts[tx.id]?.jwsRepresentation, receipt.jwsRepresentation)
         let waiting = try PostageReceipt.delivery(["status":"review","transactionId":String(tx.id)],
                                                    transactionID: tx.id, revoked: false)
         XCTAssertFalse(waiting.finish)
-        let recovered = await outstanding()
-        let delivered = try XCTUnwrap(recovered)
+        let recovered = try await outstanding(present: true)
+        XCTAssertTrue(try pending.remember(XCTUnwrap(recovered)))
+        XCTAssertEqual(pending.receipts.count, 1)
+        let active = try XCTUnwrap(pending.receipts[tx.id])
+        guard case .verified(let delivered) = active else { return XCTFail("Unverified redelivery") }
         let confirmed = try PostageReceipt.delivery(["status":"credited","transactionId":String(tx.id),
             "orderId":UUID().uuidString], transactionID: tx.id, revoked: false)
         guard confirmed.finish else { return XCTFail("Verified delivery was not acknowledged") }
         await delivered.finish()
-        let remaining = await outstanding()
+        pending.removeFinished(active)
+        XCTAssertTrue(pending.receipts.isEmpty)
+        let remaining = try await outstanding(present: false)
         XCTAssertNil(remaining)
         let local = try XCTUnwrap(test.allTransactions().first(where: { $0.identifier == UInt(tx.id) }))
         try test.refundTransaction(identifier: local.identifier)
