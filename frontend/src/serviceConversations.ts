@@ -10,7 +10,7 @@ import { ChatPhotoUpload, readChatPhotoIntent, type ChatPhotoIntent } from './se
 import type { ReadPrivatePhoto } from './PrivatePhoto'
 import { giftMessageText } from './gifts/messageText'
 import type { ConversationAnchor } from './serviceConversationSearch'
-import { needsCurrentSelfHarmSupport } from '../../backend/services/conversations/src/conversation-safety'
+import { needsCurrentSelfHarmSupport } from '../../backend/runtime/companion-safety.mjs'
 import type { ChatCaptureClient, CaptureRecord } from './mobile/chatCapture'
 
 export type ConversationTarget = { kind: 'direct'; personId: string } | { kind: 'gather'; worldId: string }

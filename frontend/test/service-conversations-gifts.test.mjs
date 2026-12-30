@@ -321,7 +321,7 @@ async function harness(fetcher,storage=new Map(),nativeBridge,network={onLine:tr
  const text=new vm.SourceTextModule(textCode,{context});await text.link(n=>imports[n]);await text.evaluate();imports['./gifts/messageText']=text
  const safety=new vm.SourceTextModule(safetyCode,{context})
  const events=new vm.SourceTextModule(eventsCode,{context});await events.link(n=>imports[n]);await events.evaluate();imports['./conversationEvents']=events
- await safety.link(n=>imports[n]);await safety.evaluate();imports['../../backend/services/conversations/src/conversation-safety']=safety
+ await safety.link(n=>imports[n]);await safety.evaluate();imports['../../backend/runtime/companion-safety.mjs']=safety
  const chat=new vm.SourceTextModule(chatCode,{context});await chat.link(n=>imports[n]);await chat.evaluate()
  const personSource=await readFile(new URL('../src/person.tsx',import.meta.url),'utf8'),personAst=ts.createSourceFile('person.tsx',personSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),talk=personAst.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='TalkTab')
  const captureEffect=talk.body.statements.find(n=>ts.isExpressionStatement(n)&&ts.isCallExpression(n.expression)&&n.expression.expression.getText(personAst)==='useEffect'&&n.getText(personAst).includes('consumedCaptures.current.has'))
@@ -2093,4 +2093,42 @@ test('storage refusal remains one stable in-place notice across idle polls, focu
  assert.equal(calls.length,3)
  assert.equal(calls.at(-1)[1],'GET')
  h.unmount()
+})
+
+test('chat reveals local help on explicit submission before a lost receipt, without treating ordinary grief as a request', async () => {
+ for (const [text, urgent] of [
+  ['我现在不想活了。', true], ['I might hurt myself tonight.', true],
+  ['妈妈，我想死你了。', false], ['I miss you so much it hurts.', false],
+ ]) {
+  const f=fixture(), posts=[]
+  let release
+  const waiting = new Promise(resolve => { release=resolve })
+  const h=await harness(async(path,init={})=>{
+   if(path==='/v1/accounts/me/consents?limit=1') return new Response(JSON.stringify({data:[],meta:{
+    directChatModelAvailable:true,directTextProcessing:{allowed:true},aiTextProcessing:{allowed:true}}}))
+   if(path==='/v1/conversations') return response({id:f.conversationId,kind:'direct',personId:f.personId})
+   if(path.includes('/messages?')) return response([])
+   if(path.endsWith('/messages')) {
+    posts.push(JSON.parse(init.body))
+    await waiting
+    throw Error('receipt lost')
+   }
+   throw Error('Unexpected '+path)
+  })
+  h.render(f.context)
+  await settle()
+  const view=h.render(f.context)
+  assert.equal(view.safetySupport, undefined)
+  assert.equal(posts.length,0)
+  const sending=view.send(text)
+  try {
+   await settle()
+   assert.equal(posts.length,1)
+   assert.equal(h.render(f.context).safetySupport, urgent ? 'local' : undefined)
+  } finally {
+   release()
+   await sending
+   h.unmount()
+  }
+ }
 })
