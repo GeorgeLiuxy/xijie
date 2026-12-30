@@ -178,7 +178,7 @@ final class AppViewController: CAPBridgeViewController {
 
 // Capacitor initiates the first navigation with load(URLRequest). Supply only
 // the signed app's root document, leaving WebKit in charge of HTTPS and cookies.
-private final class AppWebView: WKWebView {
+final class AppWebView: WKWebView {
     weak var home: OfflineHomePlugin?
     private var launchCover: (surface: UIView, mark: UIImageView)?
     private var launchObservation: NSKeyValueObservation?
@@ -287,10 +287,24 @@ private final class AppWebView: WKWebView {
     }
 
     func wakeForegroundReads() {
-        guard let url, isAppRoot(url), !isLoading, window != nil else { return }
-        // No addresses, network identifiers, interface types or synthetic
-        // online state cross the bridge. JS still observes Retry-After.
-        evaluateJavaScript("window.dispatchEvent(new Event('xijie:network-change'))", completionHandler: nil)
+        guard let url, isAppRoot(url), let origin = NativeAuthOrigin(url.absoluteString),
+              window?.windowScene?.activationState == .foregroundActive else { return }
+        // A slow image can keep isLoading true while the conversation is already usable.
+        // Check the actual main document in an isolated world before delivering a hint.
+        callAsyncJavaScript("""
+            const wake = () => {
+              if (document.visibilityState !== 'visible' || location.origin !== expected ||
+                  location.pathname !== '/' || location.search || location.hash) return
+              window.dispatchEvent(new Event('xijie:network-change'))
+            }
+            if (document.readyState === 'loading') {
+              if (window.elynearWakePending) return
+              window.elynearWakePending = true
+              document.addEventListener('DOMContentLoaded', wake, {once:true})
+            } else {
+              wake()
+            }
+            """, arguments: ["expected": origin.value], in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     // Capacitor calls reload() after a WebContent process termination.

@@ -15,6 +15,7 @@
   sessionStorage.removeItem('paired-test-reads')
   delete window.__pairedReads
   const writes = []
+  let interruptDirectory = false, unavailableReads = 0
   window.fetch = async (input, options) => {
     const url = new URL(input.url || input, location.href)
     const method = options?.method || input.method || 'GET'
@@ -38,6 +39,11 @@
         : new Response(JSON.stringify(value), {headers:{'Content-Type':'application/json'}})
     }
     const auth = local && url.pathname === '/v1/auth/providers'
+    if (auth && interruptDirectory) {
+      unavailableReads++
+      return new Response(JSON.stringify({error:{code:'UNAVAILABLE'}}),
+        {status:503,headers:{'Content-Type':'application/json'}})
+    }
     const session = local && ['/v1/sessions/current', '/v1/accounts/me'].includes(url.pathname)
     return new Response(JSON.stringify(auth ? directory : {error:{code:session ? 'UNAUTHENTICATED' : 'UNAVAILABLE'}}),
       {status:auth ? 200 : session ? 401 : 503, headers:{'Content-Type':'application/json'}})
@@ -193,8 +199,17 @@
       assert(await call(plugin,method).then(()=>false,()=>true), 'Missing owner must be rejected')
     }
     await checkSignedOutFiles(bridge, assert)
-    const first = buttons().map(label).find(name => name.startsWith('Sign in with '))
-    assert(first === 'Sign in with '+primary, 'Incorrect primary channel')
+    const first = () => buttons().map(label).find(name => name.startsWith('Sign in with '))
+    assert(first() === 'Sign in with '+primary, 'Incorrect primary channel')
+    // A connection can return before the sign-in directory is reachable.
+    // Neither network notification should start login or need a manual tap.
+    interruptDirectory = true
+    window.dispatchEvent(new Event('online'))
+    await wait(() => unavailableReads>0 && !button('Sign in with '+primary) && !button('Sign in with '+secondary))
+    interruptDirectory = false
+    window.dispatchEvent(new Event('online'))
+    await wait(() => button('Sign in with '+primary) && button('Sign in with '+secondary))
+    assert(first() === 'Sign in with '+primary, 'Incorrect order after reconnection')
     for (const provider of [primary, secondary]) {
       const start = button('Sign in with '+provider)
       start.scrollIntoView({block:'center',behavior:'instant'})

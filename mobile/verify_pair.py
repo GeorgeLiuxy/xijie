@@ -90,6 +90,7 @@ def iphone_checks(sample):
               expect=('testPairedLoginAfterReload]\' passed', 'testStoreKitUnfinishedPurchaseDeliveryAndRefund]\' passed',
                       'Chat + Moments + Privacy + Wallet', 'Checked bundled media',
                       'Checked native export cancellation and session loss',
+                      "testVisibleDocumentWithDelayedAsset]' passed",
                       'testWebKitDecodesImagesCanvasAndVideoWithoutNetwork]\' passed','** TEST SUCCEEDED **'))
         container = Path(output('xcrun', 'simctl', 'get_app_container', device, 'app.elysium.xijie', 'data'))
         if device not in container.parts:

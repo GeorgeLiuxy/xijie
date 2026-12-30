@@ -125,6 +125,64 @@ final class AppSurfaceTests: XCTestCase {
         }
     }
 
+    @MainActor private final class DelayedAsset: NSObject, WKURLSchemeHandler {
+        var pending: WKURLSchemeTask?
+        func webView(_ webView: WKWebView, start task: WKURLSchemeTask) { pending = task }
+        func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) { pending = nil }
+    }
+
+    @MainActor func testVisibleDocumentWithDelayedAsset() async throws {
+        let domain = "https://parity.elynear.invalid"
+        try XCTSkipUnless(Bundle.main.object(forInfoDictionaryKey: "XijieServiceOrigin") as? String == domain)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = try XCTUnwrap(scene.windows.first { $0.isKeyWindow })
+        let asset = DelayedAsset()
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(asset, forURLScheme: "paired-delay")
+        let page = AppWebView(frame: window.bounds, configuration: config)
+        window.insertSubview(page, at: 0)
+        defer {
+            page.stopLoading()
+            page.removeFromSuperview()
+        }
+        let url = try XCTUnwrap(URL(string: domain + "/"))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                                    headerFields: ["Content-Type":"text/html"]))
+        let html = """
+            <!doctype html><title>Delayed image</title>
+            <body><img src="paired-delay://asset/image.png">
+            <script>
+            window.hints = []
+            window.addEventListener('xijie:network-change', event => window.hints.push('detail' in event))
+            </script></body>
+            """
+        page.loadSimulatedRequest(URLRequest(url: url), response: response, responseData: Data(html.utf8))
+        for _ in 0..<160 {
+            if asset.pending != nil, scene.activationState == .foregroundActive,
+               (try? await page.evaluateJavaScript("document.readyState === 'interactive' && document.visibilityState === 'visible' && !!window.hints")) as? Bool == true { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNotNil(asset.pending)
+        XCTAssertTrue(page.isLoading)
+        let phase = try await page.evaluateJavaScript("document.readyState + '/' + document.visibilityState")
+        XCTAssertEqual(phase as? String, "interactive/visible")
+        page.wakeForegroundReads()
+        let hints = try await page.callAsyncJavaScript("""
+            for (let i=0; i<80 && !window.hints.length; i++) await new Promise(done=>setTimeout(done,25))
+            return window.hints
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertTrue(page.isLoading)
+        XCTAssertEqual(hints as? [Bool], [false], "A pending image must not suppress a foreground route hint")
+        _ = try await page.evaluateJavaScript("history.replaceState(null, '', '/unrelated')")
+        page.wakeForegroundReads()
+        let count = try await page.callAsyncJavaScript("""
+            await new Promise(done=>setTimeout(done,150))
+            return window.hints.length
+            """, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual((count as? NSNumber)?.intValue, 1, "A different page must not receive app route changes")
+    }
+
     @MainActor func testPairedLoginAfterReload() async throws {
         let domain = "https://parity.elynear.invalid"
         try XCTSkipUnless(Bundle.main.object(forInfoDictionaryKey: "XijieServiceOrigin") as? String == domain,
@@ -162,7 +220,10 @@ final class AppSurfaceTests: XCTestCase {
             addEventListener('xijie:network-change', e => window.__routeHints.push('detail' in e))
             """)
         appScene.networkPathChanged()
-        let hints = try await web.evaluateJavaScript("window.__routeHints")
+        let hints = try await web.callAsyncJavaScript("""
+            for (let i=0; i<80 && !window.__routeHints.length; i++) await new Promise(done=>setTimeout(done,25))
+            return window.__routeHints
+            """, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(hints as? [Bool], [false], "Only a content-free hint reaches the active page")
         let top = try await web.evaluateJavaScript("parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--safe-area-inset-top'))")
         XCTAssertEqual((top as? NSNumber)?.doubleValue ?? -1, Double(window.safeAreaInsets.top), accuracy: 1)
