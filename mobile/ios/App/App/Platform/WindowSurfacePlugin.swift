@@ -8,6 +8,7 @@ public final class WindowSurfacePlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "WindowSurface"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setBackground", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openPermissionSettings", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getClientInfo", returnType: CAPPluginReturnPromise)
     ]
 
@@ -47,6 +48,20 @@ public final class WindowSurfacePlugin: CAPPlugin, CAPBridgedPlugin {
             } catch {
                 call.reject("Client information is unavailable.", "UNAVAILABLE")
             }
+        }
+    }
+
+    @objc func openPermissionSettings(_ call: CAPPluginCall) {
+        Task { @MainActor in
+            guard let authority = try? CaptureAuthority(self.webView, configuredServer: self.bridge?.config.serverURL),
+                  authority.webView.url?.path == "/",
+                  authority.webView.window?.windowScene?.activationState == .foregroundActive,
+                  let target = URL(string: UIApplication.openSettingsURLString),
+                  await UIApplication.shared.open(target) else {
+                call.reject("Settings unavailable.", "UNAVAILABLE")
+                return
+            }
+            call.resolve()
         }
     }
 

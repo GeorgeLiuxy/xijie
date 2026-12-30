@@ -11,7 +11,7 @@ import { ResidenceGift } from '../gifts/ResidenceGift'
 import {StoryControls} from './StoryControls'
 import type {ReferralContext} from '../serviceReferrals'
 import type {StoryBranch} from '../serviceStoryControls'
-import { DAY_WORLD_SCENES, worldPreview } from '../worlds'
+import { DAY_WORLD_SCENES, mediaRoot, worldPreview } from '../worlds'
 import tideNear from '../study/assets/tide/threshold-close.webp'
 import islesNear from '../study/assets/isles/threshold-close.webp'
 import './world-view.css'
@@ -177,7 +177,7 @@ export function WorldView({ world, people, calm = false, visit, view, onView, on
   const approach = useRef<{ person: number; id: number; owner?: string; record?: string } | null>(null)
   const backButton = useRef<HTMLButtonElement>(null)
   const sheetOpener = useRef<HTMLElement | null>(null)
-  const source = world === 'courtyard' ? `${import.meta.env.BASE_URL}experience/courtyard-v2.mp4` : undefined
+  const source = world === 'courtyard' ? `${mediaRoot ?? import.meta.env.BASE_URL}experience/courtyard-v2.mp4` : undefined
   // A visit starts with the original sound. Only an explicit choice can select
   // a bundled score, and a published track always owns the single audio player.
   const [scoreScene, setScoreScene] = useState<WorldId | null>(null)

@@ -57,6 +57,19 @@ const impacts: Partial<Record<ProcessingPurpose, [string,string]>> = {
   private_chat_reply_speech: ['只涉及你选择朗读的回应', 'Only replies you choose to hear'],
 }
 
+function permissionShortcut() {
+  type Bridge = { getPlatform?(): string; isNativePlatform?(): boolean; isPluginAvailable?(name: string): boolean
+    nativePromise?(name: string, method: string, args: object): Promise<unknown> }
+  try {
+    const bridge = (window as Window & { Capacitor?: Bridge }).Capacitor
+    const platform = bridge?.getPlatform?.()
+    if (bridge?.isNativePlatform?.() === true && (platform === 'android' || platform === 'ios') &&
+        bridge.isPluginAvailable?.('WindowSurface') && typeof bridge.nativePromise === 'function') {
+      return { platform, open: bridge.nativePromise.bind(bridge, 'WindowSurface', 'openPermissionSettings', {}) }
+    }
+  } catch { /* The explanatory copy still applies if a device has no settings shortcut. */ }
+}
+
 export function PermissionSettings(props: {
   dataLink?: React.ReactNode; links?: React.ReactNode
   sessionId: string; onUnauthorized: () => void; onChanged?: () => void; onNotifications?: () => void
@@ -65,6 +78,8 @@ export function PermissionSettings(props: {
   const [active, setActive] = useState<ProcessingPurpose>()
   const [all, setAll] = useState(false)
   const [details, setDetails] = useState(false)
+  const [shortcutFailed, setShortcutFailed] = useState(false)
+  const shortcut = permissionShortcut()
   const [summary, setSummary] = useState<Overview | null>()
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<'retry' | 'limited' | 'stopped' | 'auth'>()
@@ -193,10 +208,21 @@ export function PermissionSettings(props: {
         <button data-choice="all" type="button" className="my-3 min-h-12 w-full rounded-2xl border border-line px-3 text-ink"
           onClick={() => { lastRow.current = 'all'; setAll(true) }}>{zh ? '按功能查看全部用途' : 'See all uses by feature'}</button>
         <h4 className="mt-4 font-semibold text-ink">{zh ? '设备权限' : 'Device permissions'}</h4>
-        <p>{zh ? '麦克风和相机在你主动使用时由设备询问。也可以继续打字。' : 'Your device asks about the microphone or camera when you choose to use it. You can keep typing.'}</p>
-        {props.onNotifications && <button type="button" className="min-h-12 text-sky-deep" onClick={props.onNotifications}>
-          {zh ? '管理消息通知' : 'Manage notifications'}
-        </button>}
+        <p>{zh ? '使用麦克风或相机时才会请求权限。' : 'We ask for microphone or camera access only when you use it.'}</p>
+        <div className="flex flex-wrap gap-x-5">
+          {shortcut && <button type="button" className="min-h-12 text-sky-deep" onClick={async () => {
+            setShortcutFailed(false)
+            try { await shortcut.open() } catch { setShortcutFailed(true) }
+          }}>{shortcut.platform === 'ios'
+            ? zh ? '打开系统设置' : 'Open Settings'
+            : zh ? '打开应用设置' : 'Open app settings'}</button>}
+          {props.onNotifications && <button type="button" className="min-h-12 text-sky-deep" onClick={props.onNotifications}>
+            {zh ? '管理消息通知' : 'Manage notifications'}
+          </button>}
+        </div>
+        {shortcut && shortcutFailed && <p role="alert">{shortcut.platform === 'ios'
+          ? zh ? '请在系统设置中搜索「西界」或 Elynear。' : 'Search for Elynear in Settings.'
+          : zh ? '请前往「设置 → 应用 → Elynear → 权限」。' : 'Go to Settings → Apps → Elynear → Permissions.'}</p>}
         <details className="me-rights-disclosure" onToggle={event => setDetails(event.currentTarget.open)}>
           <summary>{zh ? '查看完整隐私与 AI 使用声明' : 'Read the full privacy and AI statement'}</summary>
           {details && <PrivacyStatement {...props} scope="all" />}

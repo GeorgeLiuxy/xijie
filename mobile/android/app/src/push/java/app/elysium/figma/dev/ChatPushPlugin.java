@@ -186,6 +186,13 @@ public final class ChatPushPlugin extends Plugin {
 
     @Override @PluginMethod public void requestPermissions(PluginCall call) { call.unavailable(); }
 
+    @PluginMethod public void settings(PluginCall call) {
+        run(ChatPushStore.SERIAL, call, () -> {
+            if (checked(call).cookie == null || !"denied".equals(permission())) throw new SecurityException();
+            WindowSurfacePlugin.openSettings(this, call, true);
+        });
+    }
+
     @PluginMethod public void enable(PluginCall call) {
         run(ChatPushStore.SERIAL, call, () -> {
             ChatPushStore store = checked(call);

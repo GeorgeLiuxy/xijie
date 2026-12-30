@@ -929,7 +929,7 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
   useEffect(() => () => { clearInterval(recT.current); try { recog.current?.stop?.() } catch { /* noop */ } }, [])
 
   if (k === 'name') return (
-    <div className="space-y-4">
+    <div className="seek-name-fields space-y-4">
       {service && <MaterialGuidance field="story" zh={zh} />}
       <label className="block"><span className="text-[12.5px] tracking-[0.12em] text-ink-soft">{t('seek.name.called')}</span>
         <input autoFocus value={d.called} aria-label={t('seek.name.called')} aria-describedby="count-called" aria-invalid={[...d.called.trim()].length > peopleFieldLimits.displayName} onChange={(e) => service ? service.setField('displayName', e.target.value) : set({ called: e.target.value })} placeholder={t('seek.name.called.ph')} className={`mt-2 ${field}`} />{counter(d.called, peopleFieldLimits.displayName, "count-called")}</label>

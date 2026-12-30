@@ -41,6 +41,12 @@ public final class OfflineHomePlugin extends Plugin {
     private static final Executor NETWORK = Executors.newFixedThreadPool(2);
     static final OfflineHomeScope.Bindings BINDINGS = new OfflineHomeScope.Bindings();
 
+    // The process can survive recreation or a WebView reload. Keep cached
+    // threads readable but require a new live session for drafts and images.
+    static void newDocument() {
+        STORAGE.execute(BINDINGS::invalidate);
+    }
+
     private interface Work { void run() throws Exception; }
     private static void run(Executor executor, PluginCall call, Work work) {
         executor.execute(() -> {

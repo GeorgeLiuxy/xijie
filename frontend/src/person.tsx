@@ -211,12 +211,17 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
     ...(!serviceAccount && person.greeting?.trim() ? [{ id: nid(), kind: 'him', time: nowT(), text: person.greeting } as Msg] : []),
   ])
   const [draft, storeDraft, dictatedDraft] = useConversationDraft(draftOwner, serviceConversation?.storyBranchId?'story:'+serviceConversation.storyBranchId:serviceAccount ? person.serverId ?? person.id : person.id, serviceAccount)
+  const device = serviceAccount && !serviceConversation?.storyBranchId && serviceConversation?.personId === person.serverId
+    ? serviceConversation?.localThreads : undefined
   const arrivingReply = useRef<string | undefined>(undefined)
   const remote = useServiceConversation(serviceConversation, (message, liveTurn) => {
     arrivingReply.current = liveTurn ? message.serverId : undefined
     if (readAloud && !voiceSuspended && message.kind === 'him') speak(message.text, lang, person, undefined, draftOwner)
   }, text => {
-    if (draft.trim() === text) storeDraft('')
+    if (draft.trim() === text) {
+      storeDraft('')
+      if (person.serverId) device?.editDraft(person.serverId, '', false)
+    }
   })
   const requestChatFeature = useFeatureRequest(remote.key)
   const encounterChat = useEncounterChat(serviceConversation, person.serverId, person.world)
@@ -248,9 +253,17 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const draftOnly = remote.historyPaused || branchPaused || (remote.replyNotice?.draftOnly(displayedDraft) &&
     !(remote.pendingText === undefined && encounterChat.canAsk(displayedDraft.trim())))
   const draftRevision = useRef(0)
+  const readyForDraft = remote.historyState === 'ready' && !remote.loading && remote.pendingText === undefined
+  useEffect(() => {
+    if (!readyForDraft || !person.serverId || draft || draftRevision.current) return
+    return device?.restoreDraft(person.serverId, saved => {
+      if (!draftRevision.current) storeDraft(saved)
+    })
+  }, [device, person.serverId, readyForDraft, draft])
   const setDraft = (value: string, dictated = false) => {
     draftRevision.current++
     storeDraft(value, dictated)
+    if (person.serverId) device?.editDraft(person.serverId, value, dictated)
   }
   const [demoTyping, setTyping] = useState(false)
   const expectedReplies = useRef(new Set<number>())
@@ -472,6 +485,9 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
         }
       }
       encounterChat.close()
+      // Once submitted the existing idempotent send owns recovery. Never
+      // restore an uncertain request as fresh input after a cold start.
+      if (submittedFromDraft && person.serverId) device?.editDraft(person.serverId, '', false)
       void (remote.retryText ? remote.retryText() : remote.send(text,inputMode)).then(accepted => {
         if (!accepted) return
         if (submittedFromDraft && draftRevision.current === submittedRevision) setDraft('')

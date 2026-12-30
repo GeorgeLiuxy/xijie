@@ -123,3 +123,26 @@ test('a delayed permission summary cannot overwrite newer consent or restore wit
   assert.equal(h.calls[0].options.signal.aborted,true)
   assert.equal(props(h.render(),'private_story_storage').children[1].props.children[0],'Allowed')
 })
+
+for (const platform of ['android','ios']) test(platform+' device shortcut is opt-in, fixed destination and leaves choices unchanged',async t=>{
+  const {meta,policies}=snapshot(),actions=[]
+  const h=await harness(async path=>Response.json(path.includes('/consents')?{meta}:{data:policies}))
+  t.after(h.dispose)
+  const link=()=>nodes(h.render()).find(n=>n.type==='button' && n.props.children.includes(platform==='ios'?'Open Settings':'Open app settings'))
+  h.render();await settle()
+  assert.equal(link(),undefined)
+  let fail=true
+  h.window.Capacitor={isNativePlatform:()=>true,getPlatform:()=>platform,isPluginAvailable:name=>name==='WindowSurface',
+    nativePromise:async (...args)=>{actions.push(args);if(fail)throw Error('No handler')}}
+  const initial=link()
+  assert.equal(actions.length,0)
+  const reads=h.calls.length
+  await initial.props.onClick()
+  assert.equal(nodes(h.render()).some(n=>n.props?.role==='alert'),true)
+  fail=false
+  await link().props.onClick()
+  assert.equal(nodes(h.render()).some(n=>n.props?.role==='alert'),false)
+  assert.equal(h.calls.length,reads)
+  assert.equal(actions.length,2)
+  for(const args of actions)assert.deepEqual(JSON.parse(JSON.stringify(args)),['WindowSurface','openPermissionSettings',{}])
+})

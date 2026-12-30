@@ -101,6 +101,15 @@ final class OfflineHomePlugin: CAPPlugin, CAPBridgedPlugin, WKHTTPCookieStoreObs
         return source
     }
 
+    // WebKit can restart without killing the native app. Keep encrypted
+    // history but retire any in-flight verification from the previous page.
+    @MainActor func newDocument() {
+        generation = UUID()
+        binding = nil
+        lastWrite = UUID()
+        if let cacheOwner { cache.reset(cacheOwner) }
+    }
+
     @MainActor private func erase() throws {
         generation = UUID()
         cacheOwner = nil

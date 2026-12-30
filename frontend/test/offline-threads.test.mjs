@@ -13,16 +13,16 @@ const settle = () => new Promise(resolve => setImmediate(resolve))
 const owner = () => ({accountId: randomUUID(), sessionId: randomUUID(), personId: randomUUID(), conversationId: randomUUID()})
 const line = (text, overrides = {}) => ({kind: 'me', text, serverId: randomUUID(), at: Date.now(), ...overrides})
 
-async function fixture(platform = 'android') {
+async function fixture(platform = 'android', kind = 'thread') {
   const calls = [], id = owner()
   const store = { bound: true, value: undefined, gate: undefined }
-  const window = Object.assign(new EventTarget(), {Capacitor: {
+  const window = Object.assign(new EventTarget(), {setTimeout,clearTimeout,Capacitor: {
     getPlatform: () => platform, isNativePlatform: () => true, isPluginAvailable: () => true,
     async nativePromise(name, method, data) {
       assert.equal(name, 'OfflineCache')
       assert.equal(data.accountId, id.accountId)
       assert.equal(data.sessionId, id.sessionId)
-      assert.equal(data.kind, 'thread')
+      assert.equal(data.kind, kind)
       assert.equal(data.key, id.personId)
       calls.push(method)
       if (!store.bound) throw Error('no lease')
@@ -136,3 +136,81 @@ test('the offline reader masks only legacy persona text, retaining the original 
   assert.equal(read.lines[1].text, '[此 AI 回复已隐藏]')
   assert.equal(read.lines[1].id, lines[1].id)
 })
+
+for (const os of ['ios','android']) {
+  test(os+' keeps only live same-owner, typed, unsent direct text', async () => {
+    const f = await fixture(os,'draft')
+    const {personId,accountId,sessionId} = f.id
+    const edit = (text, dictated=false) => {
+      f.writer.editDraft(personId,text,dictated)
+      f.window.dispatchEvent(new Event('pagehide'))
+      return settle()
+    }
+    const saved = {accountId,sessionId,personId,text:'A walk at noon'}
+    await edit('temporary')
+    await edit(saved.text)
+    assert.deepEqual(JSON.parse(f.store.value),saved)
+    await edit('do not store my dictation',true)
+    assert.equal(f.store.value,undefined)
+    await edit('another note')
+    await edit('')
+    assert.equal(f.store.value,undefined)
+    await edit('x'.repeat(8193))
+    assert.equal(f.store.value,undefined)
+    f.stop()
+    const g = await fixture(os,'draft')
+    const row = {accountId:g.id.accountId,sessionId:g.id.sessionId,personId:g.id.personId,text:saved.text}
+    const received = []
+    for (const other of [{personId},{accountId},{sessionId},{url:'forbidden'},{text:0},{text:' '},{text:'z'.repeat(8193)}]) {
+      g.store.value=JSON.stringify({...row,...other})
+      g.writer.restoreDraft(row.personId,text=>received.push(text))
+      await settle()
+    }
+    assert.deepEqual(received,[])
+    g.store.value=JSON.stringify(row)
+    g.store.bound=false
+    g.writer.restoreDraft(row.personId,text=>received.push(text))
+    await settle()
+    assert.deepEqual(received,[])
+    g.store.bound=true
+    g.window.dispatchEvent(new Event('xijie:offline-home-saved'))
+    await settle()
+    assert.deepEqual(received,[row.text])
+    g.stop()
+  })
+
+  test(os+' cancels late drafts after typing, leaving, erasure or session retirement', async () => {
+    for (const action of ['edited','left','erased','logout','revoked','cleared']) {
+      const f=await fixture(os,'draft')
+      const {accountId,sessionId,personId} = f.id
+      f.store.value=JSON.stringify({accountId,sessionId,personId,text:'older'})
+      let resume
+      f.store.gate=new Promise(resolve=>{resume=resolve})
+      const received=[]
+      const close=f.writer.restoreDraft(personId, text=>received.push(text))
+      if(action==='edited')f.writer.editDraft(personId,'new',false)
+      if(action==='left')close()
+      if(action==='erased')f.window.dispatchEvent(new Event('xijie:private-drafts-erased'))
+      if(action==='revoked')f.window.dispatchEvent(new Event('xijie:consents-changed'))
+      if(action==='cleared')f.writer.editDraft(personId,'',false)
+      if(action==='logout')f.stop()
+      f.window.dispatchEvent(new Event('pagehide'))
+      resume()
+      await settle()
+      assert.deepEqual(received,[],action)
+      if(action==='edited')assert.equal(JSON.parse(f.store.value).text,'new')
+      if(action==='cleared')assert.equal(f.store.value,undefined)
+      f.stop()
+    }
+    const f = await fixture(os,'draft')
+    let resume
+    f.store.gate = new Promise(resolve=>{resume=resolve})
+    f.writer.editDraft(f.id.personId,'stale',false)
+    f.window.dispatchEvent(new Event('pagehide'))
+    f.window.dispatchEvent(new Event('xijie:offline-home-cleared'))
+    resume()
+    await settle()
+    assert.deepEqual(f.calls,['read'])
+    f.stop()
+  })
+}

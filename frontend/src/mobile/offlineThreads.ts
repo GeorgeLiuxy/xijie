@@ -70,10 +70,108 @@ function project(owner: Owner, personId: string, conversationId: string, message
   return lines.length ? JSON.stringify({ version: 1, ...owner, personId, conversationId, savedAt: Date.now(), lines: lines.reverse() }) : ''
 }
 
+// Keep a typed direct-chat draft out of the read-only transcript. It needs
+// a fresh native session, expires after a day, and is never auto-submitted.
+function typedDrafts(native: CacheBridge, owner: Owner) {
+  const edits = new Map<string, string>(), touched = new Set<string>()
+  let timer: number | undefined, epoch = 0, busy = false, wake = 0
+  const args = (personId: string) => ({ ...owner, kind:'draft', key:personId })
+
+  async function flush() {
+    if (busy || !edits.size) return
+    busy = true
+    const attempt = wake
+    try {
+      for (const [personId, text] of [...edits]) {
+        if (edits.get(personId) !== text) continue
+        const revision = epoch
+        const current = () => revision === epoch && edits.get(personId) === text
+        const entry = args(personId)
+        try {
+          if (!text) await native.nativePromise('OfflineCache','remove',entry)
+          else {
+            const {token} = await native.nativePromise('OfflineCache','read',entry)
+            if (!current() || !token) continue
+            const value = JSON.stringify({ ...owner, personId, text })
+            await native.nativePromise('OfflineCache','write',{ ...entry, token, value })
+          }
+          if (current()) edits.delete(personId)
+        } catch { /* Retry only on a new edit or a confirmed binding. */ }
+      }
+    } finally {
+      busy = false
+      if (wake !== attempt) void flush()
+    }
+  }
+  function resume() {
+    if (timer !== undefined) window.clearTimeout(timer)
+    timer = undefined
+    wake++
+    void flush()
+  }
+  function reset() {
+    epoch++
+    if (timer !== undefined) window.clearTimeout(timer)
+    timer = undefined
+    edits.clear()
+    touched.clear()
+  }
+  function edit(personId: string, input: string) {
+    if (!uuid.test(personId)) return
+    touched.add(personId)
+    // Clear a superseded copy if the new text is too long or was dictated.
+    const text = input.trim() && input.length <= 8192 &&
+      new TextEncoder().encode(JSON.stringify(input)).length <= 32_400 ? input : ''
+    edits.delete(personId)
+    if (edits.size >= 32) edits.delete(edits.keys().next().value!)
+    edits.set(personId,text)
+    if (!text) { resume(); return }
+    if (timer === undefined) {
+      timer = window.setTimeout(resume, 220)
+      window.dispatchEvent(new Event('xijie:offline-cache-needed'))
+    }
+  }
+  function restore(personId: string, apply: (text:string) => void) {
+    if (!uuid.test(personId) || touched.has(personId)) return
+    let active = true, busy = false, repeat = false
+    const revision = epoch
+    const current = () => active && revision === epoch && !touched.has(personId)
+    function stop() {
+      active = false
+      window.removeEventListener('xijie:offline-home-saved', read)
+    }
+    async function read() {
+      if (!current()) return
+      if (busy) { repeat = true; return }
+      busy = true
+      try {
+        const {value} = await native.nativePromise('OfflineCache','read',args(personId))
+        if (!current()) return
+        stop()
+        if (!value || value.length > 32768) return
+        const row = JSON.parse(value)
+        if (row && Object.keys(row).length === 4 && row.sessionId === owner.sessionId &&
+            row.accountId === owner.accountId && row.personId === personId &&
+            typeof row.text === 'string' && row.text.trim() && row.text.length <= 8192) apply(row.text)
+      } catch { /* The home binding may still be loading. */ }
+      finally {
+        busy = false
+        if (repeat && current()) { repeat = false; void read() }
+      }
+    }
+    window.addEventListener('xijie:offline-home-saved', read)
+    window.dispatchEvent(new Event('xijie:offline-cache-needed'))
+    void read()
+    return stop
+  }
+  return {edit, restore, resume, reset}
+}
+
 export function threadWriter(accountId: string, sessionId: string) {
   const native = bridge()
   if (!native) return
   const owner = { accountId, sessionId }
+  const drafts = typedDrafts(native,owner)
   const pending = new Map<string, string>()
   let busy = false, active = true, epoch = 0, wake = 0
   async function flush() {
@@ -104,8 +202,15 @@ export function threadWriter(accountId: string, sessionId: string) {
     } finally { busy = false; if (active && wake !== attempt) void flush() }
   }
   function resume() { wake++; void flush() }
-  function cancel() { epoch++; pending.clear() }
+  function cancel() { epoch++; pending.clear(); drafts.reset() }
+  const background = () => { if (document.visibilityState === 'hidden') drafts.resume() }
   return {
+    editDraft(personId: string, text: string, dictated: boolean) {
+      if (active) drafts.edit(personId, dictated ? '' : text)
+    },
+    restoreDraft(personId: string, apply: (text:string) => void) {
+      if (active) return drafts.restore(personId, apply)
+    },
     save(personId: string, conversationId: string, messages: Msg[]) {
       if (!active || !uuid.test(personId) || !uuid.test(conversationId)) return
       window.dispatchEvent(new Event('xijie:offline-cache-needed'))
@@ -124,10 +229,16 @@ export function threadWriter(accountId: string, sessionId: string) {
       const reset = ['xijie:private-drafts-erased','xijie:reported-message-hidden','xijie:consents-changed','xijie:offline-home-cleared']
       for (const event of reset) window.addEventListener(event, cancel)
       window.addEventListener('xijie:offline-home-saved', resume)
+      window.addEventListener('xijie:offline-home-saved', drafts.resume)
+      window.addEventListener('pagehide', drafts.resume)
+      window.addEventListener('visibilitychange', background)
       return () => {
         active = false; cancel()
         for (const event of reset) window.removeEventListener(event, cancel)
         window.removeEventListener('xijie:offline-home-saved', resume)
+        window.removeEventListener('xijie:offline-home-saved', drafts.resume)
+        window.removeEventListener('pagehide', drafts.resume)
+        window.removeEventListener('visibilitychange', background)
       }
     },
   }

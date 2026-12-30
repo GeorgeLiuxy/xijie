@@ -29,7 +29,7 @@ args=(-project "$project" -scheme App -derivedDataPath "$ios_dir/DerivedData")
 if [[ $mode == simulator ]]; then
   # Sign only for local execution. SpringBoard validates the launch resources
   # even in Simulator. This does not select a team or a distribution identity.
-  xcodebuild "${args[@]}" -configuration Debug -destination 'generic/platform=iOS Simulator' \
+  xcodebuild "${args[@]}" -jobs 2 -configuration Debug -destination 'generic/platform=iOS Simulator' \
     CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build
   app="$ios_dir/DerivedData/Build/Products/Debug-iphonesimulator/App.app"
   codesign --verify --strict "$app"
@@ -80,6 +80,11 @@ assert (app / "AppEntry.html").read_bytes() == Path(sys.argv[6]).read_bytes()
 entry = (app / "AppEntry.html").read_bytes()
 verify_entry(entry, "service", market)
 verify_service_client(entry)
+assert info["XijiePushEnvironment"] == ("development" if sys.argv[3] == "simulator" else "production")
+for token in (b'PostageStore', b'OfflineCache', b'CallAudio', b'openPermissionSettings',
+              b'elynear-art://bundle/', b'ChatPush'):
+    assert token in entry, token
+assert not list(app.rglob("PairedEntry.js")) and not list(app.rglob("*.storekit")), "Test resources in app"
 public = app / "public"
 files = web_hashes(public)
 verify_entry((public / "index.html").read_bytes(), "service", market, files)

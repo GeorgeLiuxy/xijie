@@ -1,6 +1,9 @@
 package app.elysium.figma.dev;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.provider.Settings;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -97,6 +100,34 @@ public class WindowSurfacePlugin extends Plugin {
             call.resolve(result);
         });
     }
+
+    // No URL, package, action or permission can be selected by the WebView.
+    static void openSettings(Plugin plugin, PluginCall call, boolean notifications) {
+        plugin.getBridge().executeOnMainThread(() -> {
+            try {
+                Activity activity = plugin.getActivity();
+                String url = plugin.getBridge().getWebView().getUrl();
+                if (activity == null || activity.isFinishing() || activity.isDestroyed() || !activity.hasWindowFocus()
+                    || !trustedPage(plugin.getBridge().getConfig().getServerUrl(), url, BuildConfig.DEBUG)
+                    || !"/".equals(URI.create(url).getRawPath())) {
+                    call.reject("Settings unavailable.", "UNAVAILABLE");
+                    return;
+                }
+                Intent target = notifications && Build.VERSION.SDK_INT >= 26
+                    ? new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName())
+                    : new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", activity.getPackageName(), null));
+                activity.startActivity(target);
+                call.resolve();
+            } catch (RuntimeException unavailable) {
+                call.reject("Settings unavailable.", "UNAVAILABLE");
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openPermissionSettings(PluginCall call) { openSettings(this, call, false); }
 
     @PluginMethod
     public void setBackground(PluginCall call) {

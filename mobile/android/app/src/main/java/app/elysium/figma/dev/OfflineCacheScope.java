@@ -13,7 +13,8 @@ final class OfflineCacheScope {
 
     enum Kind {
         THREAD("thread", MIB / 2, 64, 12 * MIB, 14),
-        IMAGE("image", MIB, 256, 48 * MIB, 2);
+        IMAGE("image", MIB, 256, 48 * MIB, 2),
+        DRAFT("draft", 32 * 1024, 32, MIB, 1);
 
         final String name;
         final int maxBytes, maxRows, budget;
@@ -31,6 +32,8 @@ final class OfflineCacheScope {
             for (Kind kind : values()) if (kind.name.equals(value)) return kind;
             throw new IllegalArgumentException();
         }
+
+        boolean needsLiveRead() { return this != THREAD; }
 
         boolean fresh(long written, long now) {
             return written > 0 && written <= now && now - written < lifetime;
@@ -120,6 +123,8 @@ final class OfflineCacheScope {
     }
 
     String slot(Kind kind, String key) throws Exception {
+        if (kind == Kind.DRAFT && (key == null || !key.matches("(?i)[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")))
+            throw new IllegalArgumentException();
         if (key == null || key.isEmpty() || key.length() > 1024 || key.getBytes(StandardCharsets.UTF_8).length > 1024)
             throw new IllegalArgumentException();
         for (int i = 0; i < key.length(); i++) {

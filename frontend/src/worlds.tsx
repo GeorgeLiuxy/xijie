@@ -14,16 +14,18 @@ import islesLanding from './study/assets/isles/landfall.webp'
 
 const U = (id: string, w: number, h: number) => `https://images.unsplash.com/photo-${id}?w=${w}&h=${h}&fit=crop&auto=format&q=75`
 
+export const mediaRoot = typeof __ELYNEAR_BUNDLED_MEDIA__ === 'string' ? __ELYNEAR_BUNDLED_MEDIA__ : import.meta.env.BASE_URL
+
 // These flat images remain the fallback for the immersive viewer.
 export const DAY_WORLD_SCENES: Record<WorldId, string> = {
-  courtyard: `${import.meta.env.BASE_URL}experience/courtyard-v2.jpg`,
+  courtyard: `${mediaRoot}experience/courtyard-v2.jpg`,
   tide: tideLanding,
   isles: islesLanding,
 }
 
 // Non-interactive surfaces must work offline and must never replace a user's own photo.
 export function worldPreview(world: WorldId, night: boolean) {
-  return `${import.meta.env.BASE_URL}world-themes/builtin/${world}-${night ? 'night' : 'day'}.webp`
+  return `${mediaRoot}world-themes/builtin/${world}-${night ? 'night' : 'day'}.webp`
 }
 
 export type WorldDef = {

@@ -109,7 +109,7 @@ export function Sheet({ onClose, children, title, dark, tall, footer, fullScreen
     <SheetBackDepth.Provider value={backDepth + 1}>
     <div ref={nativeBackRoot} className="absolute inset-0 z-[85]">
       <div aria-hidden className={`absolute inset-0 animate-fade ${dark ? 'bg-black/45' : 'bg-ink/30'}`} onClick={onClose} />
-      <div role="dialog" aria-modal="true" aria-labelledby={title ? titleId : undefined} aria-label={title ? undefined : t('common.close')}
+      <div role="dialog" aria-modal="true" data-modal-sheet={fullScreen ? undefined : tall ? "tall" : "auto"} aria-labelledby={title ? titleId : undefined} aria-label={title ? undefined : t('common.close')}
         className={fullScreen
           ? `absolute inset-0 flex flex-col animate-fade pt-[var(--app-status-height)] ${dark ? 'bg-abyss text-pearl' : 'bg-canvas text-ink'}`
           : `absolute inset-x-0 bottom-0 rounded-t-[30px] animate-sheet flex flex-col ${tall ? 'top-[64px]' : 'max-h-[86%]'} ${dark ? 'glass-deep text-pearl' : 'bg-canvas text-ink shadow-2xl'}`}

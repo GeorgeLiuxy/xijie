@@ -168,9 +168,12 @@ with zipfile.ZipFile(args.apk) as apk:
  assert all(value in native_capture for value in [b'Lapp/elysium/figma/dev/ChatCapturePlugin;',b'reconcileOwner',b'CAPTURE_VERSION_CONFLICT',b'xijie-chat-capture']), 'APK is missing native camera recovery.'
  assert b'xijie.chat-capture.v1' in bundled and b'ChatCapture' in bundled, 'APK is missing the camera recovery client.'
  # Preserve checks of existing Play deliveries through 1.0.6.
- call_audio=not (args.play and release_info['versionCode'] <= 20261230 and b'CallAudio' not in bundled)
+ archived_107=(release_info['versionCode']==20261231 and hashlib.sha256(args.apk.read_bytes()).hexdigest()
+              == '091b527e11cb785b97e51c5c1e0f47b5a526a296acf6c3fc097cf4a5294bbffa')
+ call_audio=not (args.play and (release_info['versionCode'] <= 20261230 or archived_107) and b'CallAudio' not in bundled)
  if call_audio:
   assert b'CallAudio' in bundled and b'xijie:call-audio' in bundled, 'Missing call routing client.'
+  assert b'openPermissionSettings' in bundled and b'openPermissionSettings' in native_capture, 'Missing app settings handoff.'
  auth_dex=verify_auth_dex(apk,sdk,application_id='app.elysium.xijie',play=args.play,push=push,google_audience=audience,call_audio=call_audio)
 gradle=(Path(__file__).resolve().parent/'android/app/build.gradle').read_text(encoding='utf-8')
 assert "implementation 'com.tencent.mm.opensdk:wechat-sdk-android:6.8.40'" in gradle,'The official SDK dependency must remain pinned.'
@@ -220,6 +223,8 @@ if args.aab:
   assert all(value in native_capture for value in [b'Lapp/elysium/figma/dev/ChatCapturePlugin;',b'reconcileOwner',b'CAPTURE_VERSION_CONFLICT',b'xijie-chat-capture']), 'AAB is missing native camera recovery.'
   assert b'xijie.chat-capture.v1' in bundled and b'ChatCapture' in bundled, 'AAB is missing the camera recovery client.'
   manifest=bundle.read('base/manifest/AndroidManifest.xml');assert b'android.permission.RECORD_AUDIO' in manifest and b'/native-auth/complete' in manifest
+  if call_audio:
+   assert all(token in bundled for token in [b'CallAudio',b'xijie:call-audio',b'openPermissionSettings']) and b'openPermissionSettings' in native_capture, 'AAB settings or audio bridge missing.'
   bundle_tree=protobuf_manifest(manifest)
   bundle_auth_manifest=verify_auth_manifest(bundle_tree,'app.elysium.xijie',play=args.play,push=push)
   assert verify_release_manifest(bundle_tree)==release_info, 'APK/AAB release identities differ.'

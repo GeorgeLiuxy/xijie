@@ -1692,7 +1692,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
           {route.s !== 'world' && <StatusBar tone={barTone} />}
 
           <div ref={content} inert={!!iris || !!permissions.sheet} className="absolute inset-0 z-10" style={contentZoomStyle(zoomed ? LARGE_CONTENT_ZOOM : 1, legacyZoomBounds)}>
-            <div className="absolute inset-0" hidden={switchingAccount} inert={overlayOpen || switchingAccount}>
+            <div data-page-stack className="absolute inset-0" hidden={switchingAccount} inert={overlayOpen || switchingAccount}>
             {checkingSession && <p role="status" className="sr-only">{isZh(lang) ? '正在确认会话…' : 'Checking your session…'}</p>}
             {retrySession && identity && <SessionRecovery offline={offline} connecting={restoring === 'checking'}
               onRetry={() => identity.refresh(true)} />}

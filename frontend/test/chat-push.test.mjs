@@ -49,7 +49,7 @@ function harness(options = {}) {
         ...(granted && (bindingId || method === 'enable') ? { token, tokenChanged } : {}),
       }
     }
-    if (method === 'settings' && options.apple) return {}
+    if (method === 'settings' && device.permission === 'denied') return {}
     if (method === 'consume') {
       const tap = device.pending
       device.pending = undefined
@@ -348,6 +348,19 @@ test('a revoked OS permission still permits deletion without a token; an offline
   assert.equal(h.service.current, undefined)
   h.verifyScope()
   stop()
+})
+
+test('Android notification shortcut opens the blocked setting without opting in or disclosing a token',async()=>{
+  const h=harness()
+  h.device.permission='denied'
+  assert.equal((await h.client.read()).permission,'denied')
+  const before=h.requests.length
+  await h.client.settings()
+  assert.equal(h.requests.length,before)
+  assert.equal(h.calls.at(-1).method,'settings')
+  assert.deepEqual(Object.keys(h.calls.at(-1).data).sort(),['accountId','sessionId'])
+  assert.equal(h.service.current,undefined)
+  h.verifyScope()
 })
 
 for (const apple of ['sandbox','production']) {

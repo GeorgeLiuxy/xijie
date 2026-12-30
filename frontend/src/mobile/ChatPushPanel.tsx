@@ -162,16 +162,18 @@ export function ChatPushPanel({ push, people = [], zh, onBusy }: {
         : status === 'restricted' ? zh ? '当前账号无法使用消息通知。' : 'Notifications are unavailable for this account.'
         : status === 'unavailable' ? zh ? '暂时无法读取这台设备的通知设置。' : 'We couldn’t check this device’s settings.'
         : denied && ios ? zh ? '系统通知已关闭。可以在系统设置中允许通知，返回后会自动更新。' : 'Alerts are off in Settings. You can allow notifications there and return here.'
-        : denied ? zh ? 'Android 已阻止通知。如想开启，请到系统设置里的「应用 → Elynear → 通知」。返回后会自动核实。' : 'Android blocks alerts. To allow them, open Settings → Apps → Elynear → Notifications. We’ll check when you return.'
+        : denied ? zh ? 'Android 已阻止通知。返回后会自动核实。' : 'Android has blocked alerts. We’ll check when you return.'
         : ios && saved?.unavailableReason === 'device' ? zh ? '此设备暂时无法接收通知。' : 'Alerts are unavailable on this device.'
         : saved?.unavailableReason === 'device' ? zh ? '这台设备暂时无法使用 Google Play 服务。' : 'Google Play services are unavailable on this device.'
         : zh ? '消息通知服务暂未开放。稍后回来时会重新核实。' : 'The notification service isn’t available yet. We’ll check again when you return.'}</p>
-      {ios && denied && status === 'ready' && push.settings && <button type="button" className="me-secondary"
+      {denied && status === 'ready' && push.settings && <button type="button" className="me-secondary"
         disabled={!!pending} onClick={() => {
           setSettingsFailed(false)
           void push.settings?.().catch(() => setSettingsFailed(true))
         }}>{zh ? '打开通知设置' : 'Open notification settings'}</button>}
-      {denied && settingsFailed && <p role="alert">{zh ? '请前往「设置 → 通知 → Elynear」。' : 'Go to Settings → Notifications → Elynear.'}</p>}
+      {denied && settingsFailed && <p role="alert">{ios
+        ? zh ? '请前往「设置 → 通知 → Elynear」。' : 'Go to Settings → Notifications → Elynear.'
+        : zh ? '请前往「设置 → 应用 → Elynear → 通知」。' : 'Go to Settings → Apps → Elynear → Notifications.'}</p>}
     </div>}
     {saved && draft && <>
       {(!actionable || !saved.enabled || needsPermission || changed) && <p className="text-sm text-ink-soft">

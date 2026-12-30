@@ -197,6 +197,7 @@ def check_settings(page, writes, ios):
         return page.get_by_role('button', name=name, exact=True)
 
     button('消息通知').tap()
+    expect(page.locator('.app-bottom-nav')).to_be_hidden()
     panel = page.locator('.me-push')
     expect(panel).to_contain_text('Apple' if ios else 'Google Firebase')
     if ios:
@@ -215,8 +216,8 @@ def check_settings(page, writes, ios):
     expect(panel).to_contain_text(denied)
     if ios:
         expect(panel).not_to_contain_text('Android')
-        button('打开通知设置').tap()
-        page.wait_for_function('device.opened')
+    button('打开通知设置').tap()
+    page.wait_for_function('device.opened')
     assert writes == []
     page.evaluate('device.deny = false; device.permission = "granted"')
     expect(panel).to_contain_text(denied)
@@ -230,6 +231,8 @@ def check_settings(page, writes, ios):
     button('关闭通知').tap()
     expect(button('开启消息通知')).to_be_enabled()
     assert writes == ['PUT', 'PUT', 'DELETE']
+    page.locator('.me-settings-sheet button[aria-label="关闭"]').first.tap()
+    expect(page.locator('.app-bottom-nav')).to_be_visible()
 
 
 if __name__ == '__main__':

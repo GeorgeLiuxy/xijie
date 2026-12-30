@@ -170,7 +170,7 @@ export function chatPushClient(owner: Owner, onUnauthorized: () => void): ChatPu
   }
   return {
     platform,
-    settings: platform === 'ios' ? () => serial(async signal => { await native(signal, 'settings') }) : undefined,
+    settings: () => serial(async signal => { await native(signal, 'settings') }),
     start(onTarget) {
       if (lifetime.signal.aborted) lifetime = new AbortController()
       const scope = lifetime

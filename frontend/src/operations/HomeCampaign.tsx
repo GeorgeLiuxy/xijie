@@ -1,3 +1,4 @@
+import { mediaRoot } from '../worlds'
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { CaretDown } from '@phosphor-icons/react'
 import { clientInfo, platform } from './platform'
@@ -148,7 +149,7 @@ function Card({ campaign, zh, seen }: { campaign: Campaign; zh: boolean; seen: R
 
   return <article className="home-campaign relative isolate mb-2 overflow-hidden rounded-[18px] bg-slate-900 text-white"
     hidden={!loaded} data-campaign-id={campaign.id} data-campaign-revision={campaign.revision}>
-    <img src={import.meta.env.BASE_URL + 'world-themes/builtin/' + campaign.image + '.webp'} alt=""
+    <img src={mediaRoot + 'world-themes/builtin/' + campaign.image + '.webp'} alt=""
       className="pointer-events-none absolute inset-0 -z-20 size-full object-cover" onLoad={() => setLoaded(true)}
       onError={() => { setLoaded(false); reportIssue('campaign_image') }} />
     <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 bg-linear-to-r from-slate-950/80 to-slate-950/50" />

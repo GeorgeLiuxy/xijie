@@ -156,6 +156,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen splash = SplashScreen.installSplashScreen(this);
+        OfflineHomePlugin.newDocument();
         registerPlugin(WindowSurfacePlugin.class);
         registerPlugin(CallAudioPlugin.class);
         registerPlugin(NativeAuthPlugin.class);
@@ -174,6 +175,11 @@ public class MainActivity extends BridgeActivity {
             // Let the WebView draw underneath the system mark. Release at the
             // first local frame, independently of React, fonts and session I/O.
             bridge.addWebViewListener(new WebViewListener() {
+                @Override
+                public void onPageStarted(WebView view) {
+                    OfflineHomePlugin.newDocument();
+                }
+
                 @Override
                 public void onPageCommitVisible(WebView view, String url) {
                     if (pageCommitted) return;

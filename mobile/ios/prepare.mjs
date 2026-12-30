@@ -34,7 +34,27 @@ try {
 
   // WebKit cannot intercept HTTPS subresources. Keep the shared public build
   // intact, and compile a self-contained root document from the same sources.
+  const mediaRoot = 'elynear-art://bundle/'
+  const theme = JSON.parse(readFileSync(path.join(assets,'world-themes/builtin.json'),'utf8'))
+  if (theme.revision !== 'builtin') throw new Error('Missing built-in theme')
+  for (const scene of Object.values(theme.scenes)) {
+    for (const name of Object.values(scene.images)) {
+      if (!/^builtin\/[a-z0-9-]+\.webp$/.test(name) || !readFileSync(path.join(assets,'world-themes',name)).length)
+        throw new Error('Missing published fallback scene')
+    }
+  }
   const { output } = await build({
+    define: {
+      __ELYNEAR_BUNDLED_MEDIA__: JSON.stringify(mediaRoot),
+      __ELYNEAR_BUNDLED_THEME__: JSON.stringify(theme),
+    },
+    experimental: {
+      // Only static artwork and media. The document, all links and fetches
+      // retain the configured HTTPS origin and the normal cookie boundaries.
+      renderBuiltUrl(file) {
+        if (/^assets\/[A-Za-z0-9_-]+\.(webp|png|jpg|mp3|mp4)$/.test(file)) return mediaRoot + file
+      },
+    },
     mode: 'production', logLevel: 'error',
     build: {
       write: false, modulePreload: false, cssCodeSplit: false,
@@ -42,6 +62,11 @@ try {
       rolldownOptions: { output: { codeSplitting: false } },
     },
   })
+  for (const file of output) {
+    if (file.type !== 'asset' || !/\.(webp|png|jpg|mp3|mp4)$/.test(file.fileName)) continue
+    if (!Buffer.from(file.source).equals(readFileSync(path.join(assets,file.fileName))))
+      throw new Error('Media differs from the shared web build: ' + file.fileName)
+  }
   const scripts = output.filter(file => file.type === 'chunk')
   const styles = output.filter(file => file.fileName.endsWith('.css'))
   const html = output.find(file => file.fileName === 'index.html')?.source
@@ -57,10 +82,14 @@ try {
     throw new Error('Unexpected iOS app entry markup.')
   }
   // Let WebKit parse the launch markup before the large inline module.
+  // Legacy full-screen sheets also use raw env() in Tailwind utilities.
+  // Keep WebKit's value as a fallback until UIKit publishes this window's insets.
+  const css = styles[0].source.replace(/env\(safe-area-inset-(top|bottom|left|right)\)/g,
+    (_, side) => 'var(--safe-area-inset-' + side + ',env(safe-area-inset-' + side + '))')
   const entry = html
     .replace(scriptTag, '')
     .replace('</body>', () => '<script type="module">' + scripts[0].code.replace(/<\/script/gi, '<\\/script') + '</script>\n  </body>')
-    .replace(styleTag, () => '<style>' + styles[0].source + '</style>')
+    .replace(styleTag, () => '<style>' + css + '</style>')
   writeFileSync(path.join(generated, 'AppEntry.html'), entry)
 
   const config = {

@@ -8,10 +8,36 @@ html.native-app {
   overflow: hidden;
 }
 .native-app body { overflow: hidden; background: var(--color-abyss); }
-.native-app .app-shell { display: block; height: 100%; min-height: 0; padding: 0; }
+.native-app .app-shell {
+  display: block; height: 100%; min-height: 0;
+  padding: 0 var(--safe-area-inset-right, 0px) 0 var(--safe-area-inset-left, 0px);
+}
 @supports (height: 100dvh) {
   .native-app .app-shell { height: 100dvh; }
 }
+/* Small text controls can leave WKWebView zoomed and panned on dismissal.
+   Keep pinch zoom available and preserve larger text. */
+@supports (-webkit-touch-callout: none) {
+  .native-app :is(input, textarea):is(.text-sm, .text-xs, [class*="text-[15"], [class*="text-[14"], [class*="text-[13"], [class*="text-[12"]),
+  .native-app .gg-help textarea { font-size: max(16px, 1rem); }
+}
+html.native-app[data-ios-keyboard] { --app-safe-bottom: 0px; }
+.native-app[data-ios-keyboard] .app-shell {
+  position: absolute;
+  inset: var(--ios-visible-top) 0 auto;
+  height: var(--ios-visible-height);
+}
+/* Use the visible space above the iOS keyboard without covering the active field. */
+.native-app[data-ios-keyboard] [data-modal-sheet="auto"] {
+  max-height: calc(100% - var(--app-status-height) - 4px);
+}
+.native-app[data-ios-keyboard] [data-modal-sheet="tall"] { top: calc(var(--app-status-height) + 4px); }
+.native-app[data-ios-keyboard] [data-modal-sheet] > :first-child { padding-top: 6px; }
+.native-app[data-ios-keyboard] [data-modal-sheet] > :nth-child(2) { padding-block: 0; }
+.native-app[data-ios-keyboard] .sheet-scroll-area { padding-bottom: 6px; scroll-padding-block: 6px; }
+.native-app[data-ios-keyboard] .sheet-scroll-area + div { padding-block: 6px; }
+.native-app[data-ios-keyboard] .seek-name-fields > :not(:last-child) { margin-block-end: 6px; }
+.native-app[data-ios-keyboard] .seek-name-fields input { padding-block: 11px; margin-top: 4px; }
 .native-app .app-device-frame { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; border-radius: 0; box-shadow: none; }
 .native-app .app-composer { padding-bottom: calc(var(--app-safe-bottom) + 8px); }
 .native-app .app-bottom-nav { bottom: calc(var(--app-safe-bottom) + 8px); }
@@ -165,6 +191,11 @@ body {
 .app-shell .app-bottom-nav {
   background: var(--ely-glass);
   box-shadow: inset 0 0 0 1px var(--ely-stroke), var(--ely-shadow);
+}
+/* Container queries on a tab can put even a modal under its sibling nav.
+   Keep the controls out of hit testing and keyboard order until it closes. */
+[data-page-stack]:has([aria-modal="true"]:not([hidden])) > .app-bottom-nav {
+  display: none;
 }
 .app-bottom-nav__indicator {
   inset: 6px auto 6px 0;

@@ -1,5 +1,6 @@
 import UIKit
 import UserNotifications
+import Network
 import Capacitor
 import WebKit
 
@@ -46,6 +47,41 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
 
 final class AppScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private var routeMonitor: NWPathMonitor?
+    private var previousPath: NWPath?
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard scene === window?.windowScene, routeMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        routeMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            DispatchQueue.main.async {
+                guard let self, let monitor, self.routeMonitor === monitor else { return }
+                let previous = self.previousPath
+                self.previousPath = path
+                // Foregrounding already wakes the web client. The first
+                // reading is only a baseline, never proof of connectivity.
+                if let previous, previous != path { self.networkPathChanged() }
+            }
+        }
+        monitor.start(queue: .main)
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) { stopMonitoring() }
+    func sceneDidDisconnect(_ scene: UIScene) { stopMonitoring() }
+
+    private func stopMonitoring() {
+        routeMonitor?.cancel()
+        routeMonitor = nil
+        previousPath = nil
+    }
+
+    func networkPathChanged() {
+        guard routeMonitor != nil, window?.windowScene?.activationState == .foregroundActive,
+              let controller = window?.rootViewController as? AppViewController,
+              let page = controller.webView as? AppWebView else { return }
+        page.wakeForegroundReads()
+    }
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard session.role == .windowApplication, let scene = scene as? UIWindowScene else { return }
@@ -65,7 +101,17 @@ final class AppScene: UIResponder, UIWindowSceneDelegate {
 
 final class AppViewController: CAPBridgeViewController {
     override func webView(with frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
-        AppWebView(frame: frame, configuration: configuration)
+        configuration.setURLSchemeHandler(BundledMediaHandler(), forURLScheme: BundledMedia.scheme)
+        // Simulated HTTPS documents can lose CSS env() values on reload.
+        // Ask UIKit for the current geometry in an isolated, main-frame world.
+        let insets = SafeAreaListener()
+        configuration.userContentController.add(insets, contentWorld: .defaultClient, name: "elynearInsets")
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: SafeAreaListener.install,
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+        let view = AppWebView(frame: frame, configuration: configuration)
+        insets.view = view
+        return view
     }
 
     override func capacitorDidLoad() {
@@ -81,6 +127,7 @@ final class AppViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(PostageStorePlugin())
         let home = OfflineHomePlugin()
         home.cache.home = home
+        (webView as? AppWebView)?.home = home
         bridge?.registerPluginInstance(home)
         bridge?.registerPluginInstance(home.cache)
         bridge?.registerPluginInstance(DataExportPlugin())
@@ -90,9 +137,49 @@ final class AppViewController: CAPBridgeViewController {
     }
 }
 
+@MainActor private final class SafeAreaListener: NSObject, WKScriptMessageHandler {
+    // Keyboard pan and resize are independent on iOS. A fixed 100dvh
+    // shell can move under the status bar even with correct safe-area values.
+    static let install = """
+        (() => {
+          window.webkit.messageHandlers.elynearInsets.postMessage(null)
+          const viewport = window.visualViewport
+          if (!viewport) return
+          const root = document.documentElement
+          let frame = 0
+          function sync() {
+            frame = 0
+            const layout = Math.max(root.clientHeight, parseFloat(root.style.getPropertyValue('--ios-window-height')) || 0)
+            const visible = Math.min(innerHeight, viewport.height)
+            const keyboard = Math.abs(viewport.scale - 1) < .02 && layout - visible > 75 && visible > 0
+            if (!keyboard) {
+              root.removeAttribute('data-ios-keyboard')
+              root.style.removeProperty('--ios-visible-height')
+              root.style.removeProperty('--ios-visible-top')
+              return
+            }
+            root.setAttribute('data-ios-keyboard', '')
+            const top = Math.max(0, Math.min(viewport.pageTop, layout - visible))
+            root.style.setProperty('--ios-visible-top', top + 'px')
+            root.style.setProperty('--ios-visible-height', visible + 'px')
+          }
+          function queue() { if (!frame) frame = requestAnimationFrame(sync) }
+          for (const event of ['scroll','resize']) viewport.addEventListener(event, queue)
+          for (const event of ['resize','pageshow','focusin','focusout','elynear:insets']) window.addEventListener(event, queue)
+          queue()
+        })()
+        """
+    weak var view: AppWebView?
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, view === message.webView else { return }
+        view?.syncInsets(force: true)
+    }
+}
+
 // Capacitor initiates the first navigation with load(URLRequest). Supply only
 // the signed app's root document, leaving WebKit in charge of HTTPS and cookies.
 private final class AppWebView: WKWebView {
+    weak var home: OfflineHomePlugin?
     private var launchCover: (surface: UIView, mark: UIImageView)?
     private var launchObservation: NSKeyValueObservation?
 
@@ -159,8 +246,32 @@ private final class AppWebView: WKWebView {
         launchCover = nil
     }
 
+    private var lastInsets: UIEdgeInsets?
+    private var lastSize: CGSize?
+
+    func syncInsets(force: Bool = false) {
+        guard let window, let url, isAppRoot(url), !bounds.isEmpty else { return }
+        let frame = convert(bounds, to: window)
+        let safe = window.safeAreaLayoutGuide.layoutFrame
+        guard safe.intersects(frame) else { return }
+        let insets = UIEdgeInsets(top: max(0, safe.minY - frame.minY), left: max(0, safe.minX - frame.minX),
+                                  bottom: max(0, frame.maxY - safe.maxY), right: max(0, frame.maxX - safe.maxX))
+        guard force || lastInsets != insets || lastSize != frame.size else { return }
+        lastSize = frame.size
+        lastInsets = insets
+        let sides = ["top": insets.top, "left": insets.left, "bottom": insets.bottom, "right": insets.right]
+        callAsyncJavaScript("""
+            const style = document.documentElement.style
+            for (const [side, points] of Object.entries(sides))
+                style.setProperty('--safe-area-inset-' + side, points + 'px')
+            style.setProperty('--ios-window-height', height + 'px')
+            window.dispatchEvent(new Event('elynear:insets'))
+            """, arguments: ["sides": sides, "height": frame.height], in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        syncInsets()
         guard let (surface, mark) = launchCover else { return }
         surface.frame = bounds
         // Match the shared launch layer's min(172px, 46vw, 40vh).
@@ -175,6 +286,13 @@ private final class AppWebView: WKWebView {
         return NativeAuthOrigin(url.absoluteString)?.value == origin.value
     }
 
+    func wakeForegroundReads() {
+        guard let url, isAppRoot(url), !isLoading, window != nil else { return }
+        // No addresses, network identifiers, interface types or synthetic
+        // online state cross the bridge. JS still observes Retry-After.
+        evaluateJavaScript("window.dispatchEvent(new Event('xijie:network-change'))", completionHandler: nil)
+    }
+
     // Capacitor calls reload() after a WebContent process termination.
     override func reload() -> WKNavigation? {
         guard let url, isAppRoot(url) else { return super.reload() }
@@ -182,6 +300,8 @@ private final class AppWebView: WKWebView {
     }
 
     override func load(_ request: URLRequest) -> WKNavigation? {
+        lastInsets = nil
+        home?.newDocument()
         if self.url != nil { hideLaunchCover() }
         guard let url = request.url, isAppRoot(url), request.httpMethod == "GET", request.httpBody == nil,
               let file = Bundle.main.url(forResource: "AppEntry", withExtension: "html"),

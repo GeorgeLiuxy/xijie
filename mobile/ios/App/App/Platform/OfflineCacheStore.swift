@@ -28,11 +28,24 @@ struct OfflineCacheSession: Equatable {
 struct OfflineCacheRequest {
     enum Action { case read, write, remove, clear }
     enum Kind: String, CaseIterable {
-        case thread, image
-        var limit: Int { self == .thread ? 524_288 : 1_048_576 }
-        var count: Int { self == .thread ? 64 : 256 }
-        var budget: Int { (self == .thread ? 12 : 48) * 1_048_576 }
-        var lifetime: Int { (self == .thread ? 14 : 2) * 86_400_000 }
+        case thread, image, draft
+        var limit: Int {
+            switch self { case .thread: 524_288; case .image: 1_048_576; case .draft: 32_768 }
+        }
+        var count: Int {
+            switch self { case .thread: 64; case .image: 256; case .draft: 32 }
+        }
+        var budget: Int {
+            let mib = 1_048_576
+            switch self { case .thread: return 12 * mib; case .image: return 48 * mib; case .draft: return mib }
+        }
+        var lifetime: Int {
+            let day = 86_400_000
+            switch self { case .thread: return 14 * day; case .image: return 2 * day; case .draft: return day }
+        }
+        var prefix: String {
+            switch self { case .thread: "c-"; case .image: "i-"; case .draft: "d-" }
+        }
     }
 
     let account: String
@@ -42,7 +55,7 @@ struct OfflineCacheRequest {
     let key: String
     let token: String?
     let value: String?
-    var requiresLease: Bool { action == .write || (action == .read && kind == .image) }
+    var requiresLease: Bool { action == .write || (action == .read && kind != .thread) }
     var thumbnail: Bool { kind == .image && key.hasSuffix(":thumb") }
 
     init(_ action: Action, _ raw: Any?) throws {
@@ -57,7 +70,7 @@ struct OfflineCacheRequest {
         if kind == nil, action != .clear || args["kind"] != nil { throw CaptureFailure.invalid }
         key = args["key"] as? String ?? ""
         if action != .clear {
-            if kind == .thread {
+            if kind != .image {
                 _ = try captureID(key)
             } else {
                 let parts = key.split(separator: ":", omittingEmptySubsequences: false)
@@ -71,7 +84,7 @@ struct OfflineCacheRequest {
         value = args["value"] as? String
         if action == .write {
             guard let token, UUID(uuidString: token) != nil, let kind, let value, !value.isEmpty,
-                  value.utf8.count <= (kind == .thread ? kind.limit : 4 * ((kind.limit + 2) / 3))
+                  value.utf8.count <= (kind != .image ? kind.limit : 4 * ((kind.limit + 2) / 3))
             else { throw CaptureFailure.invalid }
         }
     }
@@ -86,8 +99,14 @@ struct OfflineCacheRequest {
         let data = Data(value.utf8)
         guard let obj = try JSONSerialization.jsonObject(with: data) as? CaptureObject,
               try captureID(obj["accountId"]) == account, try captureID(obj["sessionId"]) == session,
-              obj["personId"] as? String == key, let lines = obj["lines"] as? [CaptureObject],
-              (1...150).contains(lines.count) else { throw CaptureFailure.invalid }
+              obj["personId"] as? String == key else { throw CaptureFailure.invalid }
+        if kind == .draft {
+            guard obj.count == 4, let text = obj["text"] as? String,
+                  !text.isEmpty, text.utf16.count <= 8192 else { throw CaptureFailure.invalid }
+        } else {
+            guard let lines = obj["lines"] as? [CaptureObject], (1...150).contains(lines.count)
+            else { throw CaptureFailure.invalid }
+        }
         return data
     }
 }
@@ -187,7 +206,7 @@ actor OfflineCacheStore {
         let namespace = root.appendingPathComponent(owner.slot("owner"), isDirectory: true)
         if request.action == .clear {
             for kind in Kind.allCases where request.kind == nil || request.kind == kind {
-                revisions = revisions.filter { !$0.key.hasPrefix(kind == .thread ? "c-" : "i-") &&
+                revisions = revisions.filter { !$0.key.hasPrefix(kind.prefix) &&
                     !(kind == .image && $0.key.hasPrefix("t-")) }
                 let dir = namespace.appendingPathComponent(kind.rawValue)
                 if manager.fileExists(atPath: dir.path) { try manager.removeItem(at: dir) }
@@ -196,7 +215,7 @@ actor OfflineCacheStore {
         }
         guard let kind = request.kind else { throw CaptureFailure.invalid }
         let dir = namespace.appendingPathComponent(kind.rawValue, isDirectory: true)
-        let prefix = kind == .thread ? "c-" : request.thumbnail ? "t-" : "i-"
+        let prefix = request.thumbnail ? "t-" : kind.prefix
         let slot = prefix + owner.slot(kind.rawValue + "\n" + request.key)
         let file = dir.appendingPathComponent(slot)
         let associated = Data(slot.utf8)

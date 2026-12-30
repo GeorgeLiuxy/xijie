@@ -119,9 +119,14 @@ export function useWorldTheme(visit: WorldVisit) {
     const controller = new AbortController()
     const { signal } = controller
     void (async () => {
-      const current = fallback ? null : await fetchTheme('current', signal, published)
+      // The iOS HTTPS page cannot read bundle files via the public service.
+      // Keep explicitly configured publisher updates ahead of local artwork.
+      const builtin = typeof __ELYNEAR_BUNDLED_THEME__ !== 'undefined' &&
+        typeof __ELYNEAR_BUNDLED_MEDIA__ === 'string'
+        ? parseWorldTheme(__ELYNEAR_BUNDLED_THEME__, __ELYNEAR_BUNDLED_MEDIA__ + 'world-themes/') : null
+      const current = fallback || (builtin && published === local) ? null : await fetchTheme('current', signal, published)
       if (signal.aborted) return
-      const chosen = current ?? await fetchTheme('builtin', signal, local)
+      const chosen = current ?? builtin ?? await fetchTheme('builtin', signal, local)
       if (signal.aborted) return
       // A packaged edition may ship just builtin.json with no published revision.
       if (!chosen || (published !== local && !fallback && !current)) reportIssue('theme_fetch')

@@ -135,6 +135,27 @@
   .atlas-root:lang(en) .atlas-law { font-size: 12px; text-wrap: pretty; }
   .atlas-residents { margin-block: 2px 6px; }
 }
+/* A short landscape viewport has room beside the planets. Keep both
+   actions, the contact list and the full-size tab bar independently tappable. */
+@container atlas (max-height: 460px) and (min-width: 500px) {
+  .atlas-layout:has(> .atlas-head) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(235px, 1fr);
+    grid-template-rows: auto minmax(178px, 1fr);
+    padding-bottom: calc(var(--app-safe-bottom) + 78px);
+    scroll-padding-bottom: calc(var(--app-safe-bottom) + 78px);
+  }
+  .atlas-layout > .atlas-head { grid-column: 1 / -1; }
+  .atlas-layout:has(> .atlas-head) > .atlas-carousel { min-width: 0; overflow: hidden; }
+  .atlas-layout:has(> .atlas-head) > .atlas-world-info {
+    align-self: center;
+    min-width: 0;
+    padding: 4px 16px 4px 8px;
+  }
+  .atlas-layout:has(> .atlas-head) .atlas-world-actions button {
+    min-width: 0; font-size: 14px; letter-spacing: normal; gap: 4px; padding-inline: 6px;
+  }
+}
 @supports not (container-type: size) {
   @media (max-height: 700px) {
     .atlas-stage { min-height: 105px; }

@@ -1,3 +1,4 @@
+import { mediaRoot } from '../worlds'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { LangProvider, isZh, useI18n } from '../i18n'
 import { I, NightCtx, useStatusTone } from '../ui'
@@ -296,7 +297,7 @@ function PublicInvite({ id }: { id: string }) {
     {result ? <>
       <p className="gi-sender"><I.PaperBird aria-hidden /><span>{result.publicName || (zh ? '一位朋友' : 'A friend')}{zh ? '邀请你来到西界' : ' invites you to Elynear'}</span></p>
       <button type="button" className="gi-sunset" disabled={joining} onClick={() => setVisiting(true)}>
-        <img src={import.meta.env.BASE_URL + 'world-themes/builtin/tide-sunset.webp'} alt="" referrerPolicy="no-referrer" />
+        <img src={mediaRoot + 'world-themes/builtin/tide-sunset.webp'} alt="" referrerPolicy="no-referrer" />
         <span><strong>{zh ? '去渡口看一场黄昏' : 'Watch the sunset'}</strong>
           <small>{zh ? '免登录体验 · 不参与邀请' : 'Preview without signing in or joining'}</small></span>
         <I.Chevron aria-hidden />

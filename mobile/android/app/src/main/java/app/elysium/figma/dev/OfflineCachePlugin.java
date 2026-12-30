@@ -66,8 +66,8 @@ public final class OfflineCachePlugin extends Plugin {
         String cookie = OfflineHomePlugin.cookie(origin);
         byte[] digest = OfflineHomeScope.digest(origin, cookie);
         // A cold, cookie-authenticated Home snapshot allows text reads only.
-        // Images still require the live binding AND the web layer's read grant.
-        boolean live = op == Operation.WRITE || (op == Operation.READ && kind == Kind.IMAGE);
+        // Images and unsent drafts require the current verified session.
+        boolean live = op == Operation.WRITE || (op == Operation.READ && kind.needsLiveRead());
         String owner = authorize(data, digest, live);
         String key = op == Operation.CLEAR ? null : (String) data.opt("key");
         String slot = op == Operation.CLEAR ? null : SCOPE.slot(kind, key);
@@ -81,6 +81,14 @@ public final class OfflineCachePlugin extends Plugin {
         else if (op == Operation.REMOVE) STORE.remove(kind, slot);
         else if (op == Operation.WRITE) {
             byte[] value = bytes(kind, (String) data.opt("value"));
+            if (kind == Kind.DRAFT) {
+                JSONObject draft = new JSONObject((String) data.opt("value"));
+                if (draft.length() != 4 || !key.equals(draft.opt("personId"))
+                    || !data.opt("accountId").equals(draft.opt("accountId"))
+                    || !data.opt("sessionId").equals(draft.opt("sessionId"))
+                    || !(draft.opt("text") instanceof String) || draft.getString("text").isEmpty()
+                    || draft.getString("text").length() > 8192) throw new IllegalArgumentException();
+            }
             STORE.write(SCOPE, kind, slot, thumbnail, System.currentTimeMillis(), value, () -> {
                 OfflineHomePlugin.unchanged(this, origin, cookie);
                 authorize(data, digest, true);

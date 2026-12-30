@@ -64,6 +64,17 @@ public final class OfflineCacheScopeTest {
         denied(() -> cache.authorize(user, id, cookie, false, binding, now, 1));
         String namespace = cache.restore(owner, cookie);
         check(namespace.matches("[a-f0-9]{64}"));
+        check(Kind.DRAFT.needsLiveRead() && Kind.IMAGE.needsLiveRead() && !Kind.THREAD.needsLiveRead());
+        check(Kind.DRAFT.fresh(now-86_399_999, now) && !Kind.DRAFT.fresh(now-86_400_000, now));
+        check(Kind.DRAFT.maxBytes == 32 * 1024 && Kind.DRAFT.maxRows == 32 && Kind.DRAFT.budget == 1024*1024);
+        String draft = cache.slot(Kind.DRAFT, id);
+        check(!draft.equals(cache.slot(Kind.THREAD, id)));
+        denied(() -> cache.slot(Kind.DRAFT, "person"));
+        String edit = cache.token(Kind.DRAFT, draft);
+        cache.clear(Kind.THREAD);
+        cache.check(Kind.DRAFT, draft, edit);
+        cache.clear(Kind.DRAFT);
+        denied(() -> cache.check(Kind.DRAFT, draft, edit));
         check(cache.authorize(user, id, cookie, false, binding, now, 1).equals(namespace));
         denied(() -> cache.authorize(user, id, cookie, true, binding, now, 1));
         denied(() -> cache.authorize(user, id, changed, false, binding, now, 1));

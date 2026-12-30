@@ -807,7 +807,7 @@ for (const lang of ['en','zh-CN']) test('Play invitations only promise available
   const free={isPlayRelease:()=>true}
   const h=await ui('gifts/InviteFriends.tsx','InviteFriends',{lang,globals,
     imports:{'../ui':{I:{Back:'back',Chevron:'next'},NightCtx:{value:false},useStatusTone(){}},
-      '../commerce/freePlay':free,'./commerce/freePlay':free,'./goals.css':{},'./invite.css':{},
+      '../commerce/freePlay':free,'./commerce/freePlay':free,'./goals.css':{},'./invite.css':{},'../worlds':{mediaRoot:'/'},
       './PublicGiftFrame':{PublicGiftFrame:'frame'},'../mobile/ContextSheet':{ContextSheet:'sheet'},
       '../deferredPage':{deferredPage:()=>null},'./client':{getPublicInvite:assert.fail,inviteStatus:assert.fail,inviteUrl:assert.fail,syncInviteRewards:assert.fail}},
     fetch:async(path,init)=>{

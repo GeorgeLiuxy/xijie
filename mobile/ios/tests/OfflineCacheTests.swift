@@ -76,6 +76,35 @@ struct OfflineCacheTests {
         await denied("cleared photo") {
             _ = try await cold.execute(request(.write, photo, ["token": loaded["token"]!, "value": picture]), owner: owner, lease: fresh)
         }
+        let draft = try request(.read, person, ["kind": "draft"])
+        await denied("offline draft") { _ = try await cold.execute(draft, owner: owner, lease: nil) }
+        let first = try await cold.execute(draft, owner: owner, lease: fresh)["token"]!
+        let draftData = try JSONSerialization.data(withJSONObject:
+            ["accountId": account, "sessionId": session, "personId": person, "text": secret])
+        let text = String(decoding: draftData, as: UTF8.self)
+        let draftWrite = try request(.write, person, ["kind":"draft", "value":text, "token":first])
+        await denied("other person draft") {
+            _ = try await cold.execute(request(.write, person, ["kind":"draft",
+                "value":text.replacingOccurrences(of: person, with: id()), "token":first]), owner: owner, lease: fresh)
+        }
+        await denied("message submitted as draft") {
+            _ = try await cold.execute(request(.write, person, ["kind":"draft",
+                "value":value, "token":first]), owner: owner, lease: fresh)
+        }
+        _ = try await cold.execute(draftWrite, owner: owner, lease: fresh, now: now)
+        let draftDir = root.appendingPathComponent(owner.slot("owner") + "/draft")
+        let saved = try FileManager.default.contentsOfDirectory(at: draftDir, includingPropertiesForKeys: nil)
+        let sealed = try Data(contentsOf: saved[0])
+        precondition(sealed.range(of: Data(secret.utf8)) == nil && !saved[0].path.contains(person))
+        let back = try await cold.execute(draft, owner: owner, lease: fresh, now: now+86_399_999)
+        precondition(back["value"] == text)
+        let old = try await cold.execute(draft, owner: owner, lease: fresh, now: now+86_400_000)
+        precondition(old["value"] == nil)
+        _ = try await cold.execute(request(.clear, person, ["kind":"draft"]), owner: owner, lease: nil)
+        await denied("cleared draft") {
+            _ = try await cold.execute(request(.write, person, ["kind":"draft", "value":text,
+                "token":old["token"]!]), owner: owner, lease: fresh)
+        }
         let stillHere = try await cold.execute(read, owner: owner, lease: nil)
         precondition(stillHere["value"] == value)
         var damaged = bytes

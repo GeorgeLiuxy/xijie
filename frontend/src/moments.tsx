@@ -756,7 +756,7 @@ export function Moments({ user, people, posts, positions, postDraft, photoPermis
               }}
                 aria-label={commenting.toName ? t('moments.reply.ph', { name: commenting.toName }) : t('moments.comment.ph')}
                 placeholder={commenting.toName ? t('moments.reply.ph', { name: commenting.toName }) : t('moments.comment.ph')}
-                className="min-w-0 flex-1 h-11 rounded-full bg-paper ring-1 ring-line px-4 text-[15.5px] text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
+                className="min-w-0 flex-1 h-11 rounded-full bg-paper ring-1 ring-line px-4 text-[16px] text-ink outline-none placeholder:text-muted focus:ring-sky/40" />
               <button onClick={() => { void sendComment() }} disabled={!!pending || !draft.trim()} aria-busy={pending === 'comment'} className="h-11 shrink-0 px-5 rounded-full btn-dark text-[15px] font-medium active:scale-95 transition-transform disabled:opacity-60">{t('talk.send')}</button>
             </div>
           </div>
