@@ -13,6 +13,37 @@ final class AppSurfaceTests: XCTestCase {
         return nil
     }
 
+    @MainActor private func checkCallbackRouting(domain: String) throws {
+        guard try NativeAuthJournal.load(origin: domain) == nil else {
+            return XCTFail("The dedicated simulator must have an empty sign-in journal")
+        }
+        let current = UUID().uuidString.lowercased()
+        var record = try NativeAuthRecord(origin: domain, provider: "apple", purpose: "sign_in",
+                                          expectedSessionId: nil, previousAccountId: nil)
+        record.attemptId = current
+        record.stage = .waiting
+        try NativeAuthJournal.save(record)
+        defer { try? NativeAuthJournal.clear() }
+
+        let link = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+        let path = NativeAuthOrigin.callbackPath
+        link.webpageURL = URL(string: "https://other.invalid" + path)
+        XCTAssertFalse(NativeAuthPlugin.handleUniversalLink(link))
+        link.webpageURL = URL(string: domain + "/unrelated")
+        XCTAssertFalse(NativeAuthPlugin.handleUniversalLink(link))
+
+        // A late browser return stays private and cannot cancel the current attempt.
+        let stale = UUID().uuidString.lowercased()
+        link.webpageURL = URL(string: domain + path + "?attemptId=\(stale)&status=failed")
+        XCTAssertTrue(NativeAuthPlugin.handleUniversalLink(link))
+        let waiting = try XCTUnwrap(NativeAuthJournal.load(origin: domain))
+        XCTAssertEqual(waiting.attemptId, current)
+        XCTAssertEqual(waiting.stage, .waiting)
+        link.webpageURL = URL(string: domain + path + "?attemptId=\(current)&status=failed")
+        XCTAssertTrue(NativeAuthPlugin.handleUniversalLink(link))
+        XCTAssertEqual(try NativeAuthJournal.load(origin: domain)?.failureCode, "AUTH_DENIED")
+    }
+
     @MainActor func testPairedLoginAfterReload() async throws {
         let domain = "https://parity.elynear.invalid"
         try XCTSkipUnless(Bundle.main.object(forInfoDictionaryKey: "XijieServiceOrigin") as? String == domain,
@@ -59,6 +90,7 @@ final class AppSurfaceTests: XCTestCase {
         let folder = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
         let input = folder.appendingPathComponent("paired-reads.json")
         guard FileManager.default.fileExists(atPath: input.path) else { return }
+        try checkCallbackRouting(domain: domain)
         let sample = try String(contentsOf: input, encoding: .utf8)
         // Keep Capacitor's script ordering and isolated content worlds
         // intact across reloads. Only pass JSON as a value, never as code.

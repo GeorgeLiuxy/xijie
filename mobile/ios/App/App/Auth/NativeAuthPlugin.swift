@@ -31,7 +31,7 @@ final class NativeAuthPlugin: CAPPlugin, CAPBridgedPlugin {
         guard activity.activityType == NSUserActivityTypeBrowsingWeb, let url = activity.webpageURL,
               let origin = configuredOrigin, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
               origin.isCallback(parts) else { return false }
-        try? origin.receive(url)
+        _ = try? origin.receive(url)
         return true
     }
 
