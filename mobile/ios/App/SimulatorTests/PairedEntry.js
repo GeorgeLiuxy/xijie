@@ -139,6 +139,32 @@
     window.checkPairedSession = () => returningUser(writes)
     return
   }
+  // All identifiers are well-formed but this device has no session. Neither a camera
+  // request nor a file picker should escape this screen, even on a second attempt.
+  async function checkSignedOutFiles(bridge, assert) {
+    const id = () => crypto.randomUUID()
+    const identity = {accountId:id(), sessionId:id()}, pageId = id()
+    const capture = (method, args) => bridge.nativePromise('ChatCapture',method,args)
+    const idle = async () => (await capture('getPending',{identity,pageId})).pending === false
+    assert(await idle(), 'Expected an empty capture journal')
+    const owner = {...identity, personId:id(), conversationId:id()}
+    const error = await capture('capture',{owner,operationId:id(),pageId}).then(()=>null,e=>e.code)
+    assert((error==='UNAUTHENTICATED' || (!ios && error==='CAPTURE_SERVICE_UNAVAILABLE')) && await idle(),
+      'An unavailable session must not start a camera operation')
+    for (let attempt=0;attempt<2;attempt++) {
+      const args = {expectedSessionId:identity.sessionId, operationId:id(), requestId:id(), grantId:id()}
+      const result = bridge.nativePromise('DataExport','save',args).then(()=>null,e=>e.code)
+      let timer
+      try {
+        const timeout = new Promise(resolve => {timer=setTimeout(()=>resolve('timeout'),8000)})
+        assert(await Promise.race([result,timeout])==='UNAUTHENTICATED', 'Export needs a session before asking for a folder')
+      } finally {
+        clearTimeout(timer)
+        await bridge.nativePromise('DataExport','cancel',{operationId:args.operationId,expectedSessionId:identity.sessionId})
+      }
+    }
+  }
+
   window.checkPairedEntry = async () => {
     const assert = (condition, message) => { if (!condition) throw Error(message) }
     const wait = async predicate => {
@@ -166,6 +192,7 @@
     for (const [plugin, method] of [['ChatCapture','capture'],['DataExport','save']]) {
       assert(await call(plugin,method).then(()=>false,()=>true), 'Missing owner must be rejected')
     }
+    await checkSignedOutFiles(bridge, assert)
     const first = buttons().map(label).find(name => name.startsWith('Sign in with '))
     assert(first === 'Sign in with '+primary, 'Incorrect primary channel')
     for (const provider of [primary, secondary]) {

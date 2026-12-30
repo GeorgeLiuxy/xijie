@@ -44,6 +44,87 @@ final class AppSurfaceTests: XCTestCase {
         XCTAssertEqual(try NativeAuthJournal.load(origin: domain)?.failureCode, "AUTH_DENIED")
     }
 
+    @MainActor private func checkExportPicker(_ web: WKWebView, _ window: UIWindow, domain: String) async throws {
+        let store = web.configuration.websiteDataStore.httpCookieStore
+        let url = try XCTUnwrap(URL(string: domain))
+        guard url.host == "parity.elynear.invalid" else { return XCTFail("Expected the isolated simulator origin") }
+        let field = "__Host-xijie_session=" + String(repeating: "Q", count: 43) + "; Path=/; Secure; HttpOnly"
+        let cookie = try XCTUnwrap(HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie":field], for: url).first)
+        let existing = await store.allCookies()
+        guard !existing.contains(where: { $0.name == cookie.name }) else {
+            return XCTFail("The simulator must have no user session")
+        }
+        await store.setCookie(cookie)
+        do {
+            try await exercisePicker(web, window, store, cookie)
+        } catch {
+            await store.deleteCookie(cookie)
+            throw error
+        }
+        await store.deleteCookie(cookie)
+        print("Checked native export cancellation and session loss")
+    }
+
+    @MainActor private func exercisePicker(_ web: WKWebView, _ window: UIWindow,
+                                          _ store: WKHTTPCookieStore, _ cookie: HTTPCookie) async throws {
+        let host = try XCTUnwrap(window.rootViewController)
+        for action in ["abort", "cancel", "sign-out"] {
+            _ = try await web.evaluateJavaScript("""
+                (() => {
+                    const id = () => crypto.randomUUID()
+                    const args = {operationId:id(),grantId:id(),expectedSessionId:id(),requestId:id()}
+                    const invoke = (method,options) => Capacitor.nativePromise('DataExport',method,options)
+                    const result = invoke('save',args).then(()=>'unexpected',e=>e.code)
+                    window.pairedExport = {args,invoke,result}
+                    return true
+                })()
+                """)
+            for _ in 0..<100 {
+                if let picker = host.presentedViewController as? UIDocumentPickerViewController,
+                   !picker.isBeingPresented, picker.viewIfLoaded?.window != nil { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let picker = try XCTUnwrap(host.presentedViewController as? UIDocumentPickerViewController)
+            XCTAssertFalse(picker.allowsMultipleSelection)
+            XCTAssertNotNil(picker.viewIfLoaded?.window)
+            if action == "abort" {
+                let busy = try await web.callAsyncJavaScript("""
+                    const {args,invoke} = window.pairedExport
+                    await invoke('cancel',{...args,expectedSessionId:crypto.randomUUID()})
+                    await invoke('cancel',{...args,operationId:crypto.randomUUID()})
+                    const second = invoke('save',{...args,operationId:crypto.randomUUID()}).then(()=>'unexpected',e=>e.code)
+                    return await Promise.race([second,new Promise(resolve=>setTimeout(()=>resolve('timeout'),8000))])
+                    """, arguments: [:], in: nil, contentWorld: .page)
+                XCTAssertEqual(busy as? String, "REQUEST_IN_PROGRESS")
+                XCTAssertTrue(picker === host.presentedViewController)
+                _ = try await web.callAsyncJavaScript("""
+                    const {args,invoke} = window.pairedExport
+                    await invoke('cancel',args)
+                    return true
+                    """, arguments: [:], in: nil, contentWorld: .page)
+            } else if action == "cancel" {
+                // Exercise the system's cancellation delegate. Never select a folder.
+                let delegate = try XCTUnwrap(picker.delegate)
+                picker.dismiss(animated: false)
+                delegate.documentPickerWasCancelled?(picker)
+            } else {
+                await store.deleteCookie(cookie)
+            }
+            let result = try await web.callAsyncJavaScript("""
+                const timeout = new Promise(resolve => setTimeout(()=>resolve('timeout'),8000))
+                const outcome = await Promise.race([window.pairedExport.result, timeout])
+                delete window.pairedExport
+                return outcome
+                """, arguments: [:], in: nil, contentWorld: .page)
+            XCTAssertEqual(result as? String, action == "sign-out" ? "UNAUTHENTICATED" : "EXPORT_CANCELLED")
+            for _ in 0..<80 {
+                if host.presentedViewController == nil { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            XCTAssertNil(host.presentedViewController)
+        }
+    }
+
     @MainActor func testPairedLoginAfterReload() async throws {
         let domain = "https://parity.elynear.invalid"
         try XCTSkipUnless(Bundle.main.object(forInfoDictionaryKey: "XijieServiceOrigin") as? String == domain,
@@ -91,6 +172,7 @@ final class AppSurfaceTests: XCTestCase {
         let input = folder.appendingPathComponent("paired-reads.json")
         guard FileManager.default.fileExists(atPath: input.path) else { return }
         try checkCallbackRouting(domain: domain)
+        try await checkExportPicker(web, window, domain: domain)
         let sample = try String(contentsOf: input, encoding: .utf8)
         // Keep Capacitor's script ordering and isolated content worlds
         // intact across reloads. Only pass JSON as a value, never as code.

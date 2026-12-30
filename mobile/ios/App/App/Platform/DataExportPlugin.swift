@@ -100,13 +100,6 @@ public final class DataExportPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPick
             do {
                 let job = try ExportJob(call: call, origin: self.origin())
                 guard self.active == nil else { throw ExportFailure(409, "REQUEST_IN_PROGRESS") }
-                guard let presenter = self.bridge?.viewController, presenter.viewIfLoaded?.window != nil,
-                      presenter.presentedViewController == nil else { throw ExportFailure(503, "NATIVE_EXPORT_UNAVAILABLE") }
-                let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
-                picker.delegate = self
-                picker.allowsMultipleSelection = false
-                picker.isModalInPresentation = true
-                job.picker = picker
                 self.active = job
                 self.webView?.configuration.websiteDataStore.httpCookieStore.add(self)
                 job.pageObservation = self.webView?.observe(\.url, options: [.new]) { [weak self, weak job] _, _ in
@@ -115,7 +108,24 @@ public final class DataExportPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPick
                         if (try? self.origin()) != job.origin { self.stop(job, ExportFailure(401, "UNAUTHENTICATED")) }
                     }
                 }
-                presenter.present(picker, animated: true)
+                // A grant can outlive the local session. Check WebKit before asking for a
+                // folder, but only download personal data after the user chooses one.
+                job.task = Task { @MainActor in
+                    do {
+                        let cookie = try await self.cookie(for: job)
+                        guard let presenter = self.bridge?.viewController, presenter.viewIfLoaded?.window != nil,
+                              presenter.presentedViewController == nil else {
+                            throw ExportFailure(503, "NATIVE_EXPORT_UNAVAILABLE")
+                        }
+                        job.sessionCookie = cookie
+                        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+                        picker.delegate = self
+                        picker.allowsMultipleSelection = false
+                        picker.isModalInPresentation = true
+                        job.picker = picker
+                        presenter.present(picker, animated: true)
+                    } catch { self.fail(job, error) }
+                }
             } catch { self.reject(call, error) }
         }
     }
@@ -165,7 +175,7 @@ public final class DataExportPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPick
         job.task = Task { @MainActor in
             do {
                 let cookie = try await cookie(for: job)
-                job.sessionCookie = cookie
+                guard cookie == job.sessionCookie else { throw ExportFailure(401, "UNAUTHENTICATED") }
                 let body = try await fetch(job.contentPath, job, cookie, limit: exportLimit)
                 let digest = try await validate(body, request: job.request)
                 try await verifySession(job, cookie)
