@@ -59,3 +59,12 @@ export const permissionIntentKey = (sessionId: string, purpose: ProcessingPurpos
   const pending = permissionOptions.find(item => item.purpose === purpose)!.pending
   return 'xijie.' + pending + '-permission.intent.' + sessionId
 }
+
+// The identity service serves versioned permission documents as complete plain text.
+// An HTML fallback or a JSON envelope cannot be shown as the terms of a decision.
+export async function readPermissionDocument(response: Response): Promise<string | undefined> {
+  const type = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase()
+  if (response.status !== 200 || type !== 'text/plain') return
+  const text = await response.text()
+  if (text.length <= 500_000 && text.trim()) return text
+}

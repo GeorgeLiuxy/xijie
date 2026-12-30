@@ -798,3 +798,21 @@ test('a lost first-save response resumes only a confirmed grant for that purpose
     assert.equal(h.changes.length, scenario === 'confirmed' ? 1 : 0)
   }
 })
+
+test('only complete plain-text policy documents can reach the consent sheet or its session cache', async () => {
+  for (const [type, body, status] of [
+    ['application/json', '{"data":[]}', 200], ['text/html', '<html>Unavailable</html>', 200],
+    ['text/plain', 'Partial text', 206], ['text/plain', '   ', 200], ['text/plain', 'x'.repeat(500001), 200],
+  ]) {
+    const h = await harness()
+    const { api } = h.client(h.sessionId, new AbortController(), 'story')
+    h.beforeFetch = ({ path }) => /^\/v1\/policies\/[a-f0-9-]+\//.test(path)
+      ? new Response(body, { status, headers: { 'Content-Type': type } }) : undefined
+    await assert.rejects(api.load(), error => error.status === 502 && error.code === 'INVALID_RESPONSE')
+    h.beforeFetch = undefined
+    const recovered = await api.load()
+    assert.equal(recovered.documents.length, 2)
+    assert.ok(recovered.documents.every(doc => doc.text === 'Current policy for ' + doc.purpose))
+    assert.ok(h.calls.every(call => call.method === 'GET'))
+  }
+})

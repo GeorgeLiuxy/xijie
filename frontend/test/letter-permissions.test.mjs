@@ -10,7 +10,7 @@ const settle=async()=>{for(let i=0;i<7;i++)await new Promise(r=>setImmediate(r))
 const element=(type,props,...children)=>({type,props:{...props,children:children.flat()}})
 const all=node=>node&&typeof node==='object'?[node,...(node.props?.children??[]).flatMap(all)]:[]
 const text=node=>typeof node==='string'?node:node&&typeof node==='object'?(node.props?.children??[]).map(text).join(''):''
-async function harness(purpose,authorityName,componentName,chatOnly=false,failures=[]){
+async function harness(purpose,authorityName,componentName,chatOnly=false,failures=[],documentReplies=[]){
  const timers=new Map();let timerId=0
  let si=0,ri=0,ei=0,version=chatOnly?1:0,allowed=false;const states=[],refs=[],effects=[],pending=[],storage=new Map(),posts=[],listeners=new Map(),sessionId=randomUUID()
  const policy={id:randomUUID(),kind:purpose,version:1},privacy={id:randomUUID(),kind:'privacy_notice',version:1}
@@ -21,9 +21,9 @@ async function harness(purpose,authorityName,componentName,chatOnly=false,failur
   if(path.startsWith('/v1/policies/current') && failures.length) return new Response(null,{status:failures.shift()})
   if(path.startsWith('/v1/policies/current'))return new Response(JSON.stringify({data:[privacy,policy].map(p=>({...p,documentUrl:'/v1/policies/'+p.id+'/1?locale=zh-CN'}))}))
   if(path.startsWith('/v1/accounts/me/consents'))return new Response(JSON.stringify({data:[],meta:{currentAuthorizationVersions:{privacy_notice:1,ai_text_processing:0,private_story_storage:0,[purpose]:version},currentDecisions:{privacy_notice:'acknowledge',...(version?{[purpose]:allowed||chatOnly?'grant':'revoke'}:{})},[authorityName]:{allowed,authorizationVersion:version},...(purpose==='ai_text_processing'?{directTextProcessing:{allowed:allowed||chatOnly,authorizationVersion:version}}:{})}}))
-  return new Response('当前独立政策正文')
+  return documentReplies.shift() ?? new Response('当前独立政策正文')
  }
- const context=vm.createContext({React:{createElement:element},fetch:fetcher,Headers,AbortSignal,AbortController,crypto:globalThis.crypto,Event,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{setInterval:()=>1,clearInterval(){},setTimeout:(run,delay)=>{timers.set(++timerId,{run,delay});return timerId},clearTimeout:id=>timers.delete(id),addEventListener:add,removeEventListener:remove,dispatchEvent(event){for(const f of listeners.get(event.type)??[])f()}},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
+ const context=vm.createContext({React:{createElement:element},fetch:fetcher,Headers,AbortSignal,AbortController,DOMException,crypto:globalThis.crypto,Event,sessionStorage:{getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},window:{setInterval:()=>1,clearInterval(){},setTimeout:(run,delay)=>{timers.set(++timerId,{run,delay});return timerId},clearTimeout:id=>timers.delete(id),addEventListener:add,removeEventListener:remove,dispatchEvent(event){for(const f of listeners.get(event.type)??[])f()}},document:{visibilityState:'visible',addEventListener:add,removeEventListener:remove}})
  const synthetic=values=>new vm.SyntheticModule(Object.keys(values),function(){for(const [k,v]of Object.entries(values))this.setExport(k,v)},{context})
  const imports={react:synthetic({useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return [states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))pending.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})}}),'../i18n':synthetic({useI18n:()=>({lang:'zh-CN'}),isZh:()=>true})}
  const purposes=new vm.SourceTextModule(ts.transpileModule(await readFile(new URL('../src/auth/consentPurposes.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText,{context});await purposes.link(()=>assert.fail('Unexpected purpose import'));await purposes.evaluate()
@@ -90,4 +90,23 @@ test('letter storage, letter replies and gathering replies use separate original
   }
   h.unmount()
  }
+})
+
+test('a settings sheet cannot act on a JSON envelope instead of policy text and can retry without writing', async () => {
+  const invalid = Response.json({ data: [], meta: {} })
+  const h = await harness('private_chat_reply_speech','chatReplySpeech','ChatReplySpeechPermission',false,[],[invalid])
+  h.render()
+  await settle()
+  const unavailable = h.render()
+  assert.match(text(unavailable), /暂时无法核实/)
+  assert.doesNotMatch(text(unavailable), /data|开启朗读|当前独立政策正文/)
+  const buttons = all(unavailable).filter(n => n.type === 'button')
+  assert.deepEqual(buttons.map(text), ['重新读取'])
+  buttons[0].props.onClick()
+  await settle()
+  const shown = text(h.render())
+  assert.match(shown, /当前独立政策正文/)
+  assert.doesNotMatch(shown, /暂时无法核实/)
+  assert.deepEqual(h.posts, [])
+  h.unmount()
 })

@@ -1,4 +1,4 @@
-import { consentPurposes, featureAvailability, featureUses, permissionOptions, permissionIntentKey, type FeatureUse, type Purpose, type ProcessingPurpose } from './consentPurposes'
+import { consentPurposes, featureAvailability, featureUses, permissionOptions, permissionIntentKey, readPermissionDocument, type FeatureUse, type Purpose, type ProcessingPurpose } from './consentPurposes'
 
 type Policy = { id: string; kind: Purpose; version: number; documentUrl: string; privateFeedProcessingEnabled?: boolean }
 type Decision = { policyId: string; version: number; purpose: Purpose; decision: 'acknowledge' | 'grant'; expectedAuthorizationVersion: number; grantScope?: 'direct_chat' }
@@ -158,8 +158,8 @@ export function consentBundle(context: Context, signal: AbortSignal, locale: 'zh
     }
     const documents = await Promise.all(purposes.map(async purpose => {
       const url = selected[purpose].documentUrl
-      const text = readDocuments.get(url) ?? await (await request(url)).text()
-      if (!text.trim() || text.length > 500000) throw new ConsentError(502, 'INVALID_RESPONSE')
+      const text = readDocuments.get(url) ?? await readPermissionDocument(await request(url))
+      if (!text) throw new ConsentError(502, 'INVALID_RESPONSE')
       if (feature || directChat || scope === 'story' || scope === 'personPhotos') readDocuments.set(url, text)
       return { purpose, text }
     }))

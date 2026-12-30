@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { readDelay, readNotBefore, routeChanged, serviceReached, transientRead } from '../mobile/connectivity'
 import { isZh, useI18n } from '../i18n'
-import { featureUses, permissionIntentKey as intentKey, type ProcessingPurpose, type Purpose } from './consentPurposes'
+import { featureUses, permissionIntentKey as intentKey, readPermissionDocument, type ProcessingPurpose, type Purpose } from './consentPurposes'
 
 type Policy = { id: string; kind: string; version: number; documentUrl: string; privateFeedProcessingEnabled?: boolean }
 type Decision = { policyId: string; version: number; purpose: Purpose; decision: 'acknowledge' | 'grant' | 'revoke'; expectedAuthorizationVersion: number }
@@ -223,8 +223,9 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose, 
         const path = '/v1/policies/' + policy.id + '/' + policy.version + '?locale=' + locale
         if (policy.documentUrl !== path) throw new Error('Invalid policy document path')
         selected[purpose] = policy
-        documents[purpose] = await (await request(path, signal)).text()
-        if (!documents[purpose].trim()) throw new Error('Empty permission policy')
+        const document = await readPermissionDocument(await request(path, signal))
+        if (!document) throw new Error('Invalid permission policy')
+        documents[purpose] = document
       }))
       if (!live()) return false
       notBefore.current = readFailures.current = 0
