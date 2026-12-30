@@ -14,6 +14,7 @@ from verify_world import StaticApp
 
 def verify(browser, origin, out):
     account, session, person, world, conversation, message = [str(uuid4()) for _ in range(6)]
+    person, other = sorted([person, str(uuid4())])
     expiry = datetime.now(timezone.utc) + timedelta(hours=1)
     stamp = datetime.now(timezone.utc).isoformat()
     state = dict(mode='offline', snapshot=None, local_session=False, thread=None, preview='明天去海边',
@@ -78,6 +79,8 @@ def verify(browser, origin, out):
         if path == '/v1/accounts/me/consents':
             return route.fulfill(json={'data': [], 'meta': {'directChatModelAvailable': True}})
         if path == '/v1/conversations' and request.method == 'POST':
+            if state['mode'] == 'ordering':
+                state['selected'] = request.post_data_json['personId']
             assert request.post_data_json['personId'] == person
             if state['mode'] == 'waiting':
                 state['opening'] = route
@@ -99,6 +102,9 @@ def verify(browser, origin, out):
                     '/v1/conversations': [dict(kind='direct', conversationId=conversation, personId=person, title='阿岚',
                         worldId=None, lastActivityAt=stamp, lastMessage=dict(id=message, kind='text', preview=state['preview'],
                         createdAt=stamp, author={'kind': 'self'}))]}
+            if state['mode'] == 'ordering':
+                rows['/v1/persons'].append(dict(rows['/v1/persons'][0], id=other, displayName='新联系人'))
+                rows['/v1/conversations'][0].update(personId=other, title='新联系人', conversationId=str(uuid4()))
             return route.fulfill(json={'data': rows[path]})
         return route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE'}})
 
@@ -123,9 +129,10 @@ def verify(browser, origin, out):
       }).observe(document, {childList:true, subtree:true});
       if (location.search.includes('slow')) {
         const original = window.fetch;
-        const stall = location.search.includes('profile') ? '/v1/accounts/me' : '/v1/sessions/current';
+        const stall = location.search.includes('inbox') ? '/v1/conversations'
+          : location.search.includes('profile') ? '/v1/accounts/me' : '/v1/sessions/current';
         window.fetch = (path, options) => {
-          if (path === stall && !window.stalled) {
+          if (new URL(path, location.href).pathname === stall && !window.stalled) {
             window.stalled = true;
             return new Promise((resolve, reject) => {
               window.finishRead = () => resolve(original(path, options));
@@ -241,7 +248,14 @@ def verify(browser, origin, out):
             page.wait_for_function('window.stalled')
             expect(page.locator('.meet-title [role=status]')).to_contain_text('正在连接')
             expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
-            expect(page.locator('.auth-root, .session-recovery')).to_have_count(0)
+            expect(page.locator('.auth-root, .session-recovery, .meet-connection')).to_have_count(0)
+            # A cached chat stays under the user's finger when the read finishes.
+            page.set_viewport_size({'width': 320 if stage == 'slow' else 390, 'height': 844})
+            expect(page.locator('.meet-heading')).to_have_count(1)
+            assert page.locator('.meet-heading').evaluate(
+                'e => e.offsetHeight <= e.querySelector(".meet-tools").offsetHeight')
+            top = page.locator('.meet-conversation').bounding_box()['y']
+            capture('connecting-' + stage)
             page.locator('.meet-conversation').tap()
             expect(page.locator('[data-offline-thread]')).to_contain_text(reply)
             assert not state['writes']
@@ -254,7 +268,9 @@ def verify(browser, origin, out):
                 expect(page.locator('.meet-title [role=status]')).to_have_count(0)
                 expect(page.locator('.meet-conversation')).to_contain_text(state['preview'])
                 expect(page.locator('.chat-history')).to_have_count(0)
+                assert abs(page.locator('.meet-conversation').bounding_box()['y'] - top) < 1
                 assert not state['writes']
+            page.set_viewport_size({'width': 390, 'height': 844})
             assert not page.evaluate('window.sawEntry')
         state['mode'] = 'offline'
         state['writes'].clear()
@@ -312,6 +328,32 @@ def verify(browser, origin, out):
         page.goto(origin + '/?offline')
         expect(login).to_be_visible()
         expect(page.locator('body')).not_to_contain_text('阿岚')
+        # The address book can arrive first. Let newer summaries reverse the
+        # sort between a physical touch down and up, including a cancelled tap.
+        state['mode'] = 'ordering'
+        client = context.new_cdp_session(page)
+        first = page.locator('.meet-conversation').first
+        for finish in ('touchCancel', 'touchEnd'):
+            state.update(snapshot=None, thread=None, selected=None)
+            page.goto(origin + '/?slow-inbox')
+            page.wait_for_function('window.stalled')
+            expect(first).to_contain_text('阿岚')
+            box = first.bounding_box()
+            point = dict(x=box['x'] + box['width']/2, y=box['y'] + box['height']/2, id=1)
+            client.send('Input.dispatchTouchEvent', dict(type='touchStart', touchPoints=[point]))
+            page.evaluate('window.finishRead()')
+            expect(page.locator('.meet-title [role=status]')).to_have_count(0)
+            expect(page.locator('.meet-conversation').last).to_contain_text(state['preview'])
+            expect(first).to_contain_text('阿岚')
+            client.send('Input.dispatchTouchEvent', dict(type=finish, touchPoints=[]))
+            if finish == 'touchCancel':
+                expect(first).to_contain_text('新联系人')
+                assert state['selected'] is None
+            else:
+                expect(page.locator('.chat-history')).to_contain_text(state['preview'])
+                assert state['selected'] == person
+        client.detach()
+        print('PASS chat identity during reorder and touch cancellation')
         assert not state['errors'], state['errors']
         print('PASS offline startup, reconnect, private projection, visibility, denial and purge')
     except Exception:

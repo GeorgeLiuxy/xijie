@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Bell, Eye, EyeSlash, Gift, MagnifyingGlass, PencilSimpleLine, Planet, Sparkle, Ticket, UserPlus, WifiSlash } from '@phosphor-icons/react'
-import { conversationDate, conversationRows, serviceConversationRows } from './conversationList'
+import { conversationDate, conversationRows, serviceConversationRows, type ConversationRow } from './conversationList'
 import { hasConversationDraft } from './conversationHistory'
 import { atlasPlanets } from './atlas/AtlasCarousel'
 import { useConversationSearch, type ConversationAnchor, type SearchSession } from './serviceConversationSearch'
@@ -117,6 +117,57 @@ function HomeGiftActivity({ giftOwner, people, chats, searching, onGiftActivity 
   </button>
 }
 
+function conversationKey(row: ConversationRow) {
+  if (row.person?.serverId) return row.person.serverId
+  return row.worldId ? 'g:' + row.worldId : row.key
+}
+
+// Only the order is held. Read content, permissions and membership from the
+// latest response, even while the user's finger is down.
+function useConversationPress(incoming: ConversationRow[]) {
+  const [held, setHeld] = useState<Map<string, number>>()
+  const rows = useMemo(() => {
+    if (!held) return incoming
+    const position = (row: ConversationRow) => held.get(conversationKey(row)) ?? held.size
+    return [...incoming].sort((a, b) => position(a) - position(b))
+  }, [incoming, held])
+
+  function press(event: React.PointerEvent<HTMLButtonElement>) {
+    if (!event.isPrimary || event.button !== 0) return
+    const { currentTarget: button, pointerId } = event
+    const order = new Map(rows.map((row, index) => [conversationKey(row), index]))
+    if (order.size) setHeld(order)
+
+    // A removal or a session handoff can unmount the pressed button before
+    // WebView dispatches the click. Do not activate its replacement.
+    const controller = new AbortController()
+    const options = { capture: true, signal: controller.signal }
+    const finish = () => {
+      controller.abort()
+      window.clearTimeout(timeout)
+      if (order.size) setHeld(current => current === order ? undefined : current)
+    }
+    let timeout = window.setTimeout(finish, 15000)
+    window.addEventListener('pointerdown', e => { if (e.isPrimary) finish() }, options)
+    window.addEventListener('blur', finish, { signal: controller.signal })
+    window.addEventListener('pointercancel', e => { if (e.pointerId === pointerId) finish() }, options)
+    window.addEventListener('pointerup', e => {
+      if (e.pointerId !== pointerId) return
+      window.clearTimeout(timeout)
+      timeout = window.setTimeout(finish, 500)
+    }, options)
+    window.addEventListener('click', e => {
+      if (!e.detail) return // Keyboard and assistive activation have no pointer target.
+      if (!(e.target instanceof Node) || !button.contains(e.target)) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      finish()
+    }, options)
+  }
+  return { rows, press }
+}
+
 export function Home({ cached, local, returnKey, people, chats, serviceAccount = false, conversationSummaries = [], pendingPreviews, conversationWorlds = [], searchSession, peopleLoad = 'ready', peopleIncomplete = false, onRetryPeople, connection, onRetrySummaries, canSeek, giftOwner, query, onQuery, onSearchMemories, onOpen, onGather, onPrepareConversation, onLetter, onReadLetterReply, onGuestTransfer, onSeek, onVisit, onGiftActivity, onInvite, onSystem, systemCount = 0, systemPreview: serviceSystemPreview, invitePromotion, onUpdates, suggestion }: HomeProps) {
   const { t, lang } = useI18n()
   const zh = isZh(lang)
@@ -182,9 +233,10 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
   const worldError = !!missingWorlds.length && searchWorlds.key === worldKey && searchWorlds.failed
   const worldsReady = !missingWorlds.length || searchWorlds.key === worldKey && !searchWorlds.failed
   const worlds = searchWorlds.key === worldKey ? [...conversationWorlds, ...searchWorlds.worlds.filter(world => !conversationWorlds.some(value => value.id === world.id))] : conversationWorlds
-  const rows = useMemo(() => serviceAccount
+  const incoming = useMemo(() => serviceAccount
     ? serviceConversationRows(people, chats, query, search.hits, t, lang, conversationSummaries, worlds, pendingPreviews)
     : conversationRows(people, chats, query, t, lang), [serviceAccount, people, chats, query, search.hits, t, lang, conversationSummaries, worlds, pendingPreviews])
+  const { rows, press } = useConversationPress(incoming)
   const circles = WORLD_IDS.filter(world => people.filter(p => p.world === world).length > 1)
   const searchOpen = searchMode !== 'closed'
   const searching = Boolean(query.trim())
@@ -204,6 +256,10 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
   const letterWriter = unreadLetter ? people.find(person => person.serverId === unreadLetter.personId) : undefined
   const searchReady = !serviceAccount || !searching || canReadHistory && search.status === 'ready' && worldsReady
   const needsStorage = connection === 'permission' || ['STORAGE_PERMISSION_REQUIRED', 'FORBIDDEN', 'STORY_PERMISSION_REQUIRED'].includes(search.error ?? '')
+  // Background reads should not move a chat out from under a tap. Keep the
+  // full row for offline context, failures or a decision the user needs to make.
+  const syncing = connection === 'connecting' || connection === 'retrying'
+  const connectionNotice = needsStorage || (connection && !syncing && (!searching || !canReadHistory))
   const reviewStorage = () => { void requestFeature('storyAccess', 'review') }
   const titleFor = (row: HomeRow) => row.group ? t('gather.title', { world: t('world.' + row.world) }) : row.name
   const previewFor = (row: HomeRow) => row.preview
@@ -346,10 +402,13 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
           label={searchFieldLabel} />
         <button className="meet-search-cancel" autoFocus={searchMode === 'restored'} onClick={closeSearch}>{t('common.cancel')}</button>
       </div> : <div className="meet-heading">
-        <div className="meet-title flex flex-wrap items-center gap-x-2">
+        <div className="meet-title flex items-center gap-x-2">
           <h1>{t('nav.meet')}</h1>
-          {connection === 'connecting' && <span role="status" className="text-xs text-ink-soft">
-            {zh ? '正在连接…' : 'Connecting…'}
+          {syncing && !needsStorage && <span role="status" className="@container min-w-0 flex-1 text-xs text-ink-soft">
+            <span className="sr-only @min-[7.5em]:not-sr-only">
+              {connection === 'connecting' ? (zh ? '正在连接…' : 'Connecting…') : (zh ? '同步中…' : 'Syncing…')}
+            </span>
+            <span aria-hidden="true" className="@min-[7.5em]:hidden">…</span>
           </span>}
         </div>
         <div className="meet-tools">
@@ -392,7 +451,7 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
         </div>
       </div>}
     </header>
-    {(connection || needsStorage) && !(searching && canReadHistory && !needsStorage) && !(local && connection === 'connecting' && !cached?.rows.length) &&
+    {connectionNotice &&
       <div className="meet-connection mx-5 mb-2 flex flex-wrap items-center gap-x-3 rounded-2xl bg-paper/75 px-3 text-[13px] leading-5 text-ink-soft">
         {connection === 'offline' && <WifiSlash size={18} className="shrink-0" aria-hidden />}
         <p role="status" className="min-w-[10rem] flex-1 py-2">
@@ -407,7 +466,6 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
               ? (zh ? '离线时仅匹配本机可用的内容。' : 'Offline. Searching only what’s available here.')
               : cached?.rows.length ? (zh ? '离线浏览本机内容，联网后自动更新。' : 'Offline. Saved content will update when you reconnect.')
               : (zh ? '离线中，联网后会自动同步。' : 'Offline. Chats will sync when you reconnect.')
-            : connection === 'retrying' || connection === 'connecting' ? (zh ? '正在同步对话…' : 'Syncing conversations…')
             : cached?.rows.length ? (zh ? '正在重新连接，暂时显示本机内容。' : 'Reconnecting. Showing saved content.')
             : (zh ? '暂时连不上，正在自动重试。' : 'Can’t connect yet. Retrying automatically.')}
         </p>
@@ -445,7 +503,8 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
           <small>{zh ? '先查看，再决定是否保存到这里' : 'Review it before keeping it here'}</small></span>
       </button>}
       {!local && !cached && !searchOpen && !searching && <HomeCampaign zh={zh} />}
-      {localRows?.map((row, index) => <button key={index} className="meet-row meet-conversation" onClick={() => setDetail(row)}>
+      {localRows?.map((row, index) => <button key={row.personId ?? JSON.stringify([index, row.group, row.world, row.name])}
+        className="meet-row meet-conversation" onPointerDown={press} onClick={() => setDetail(row)}>
         {row.group ? <span className="meet-circle"><I.Gather /></span> :
           <span className="contents" aria-hidden><Lens world={row.world} avatar="" name={row.name} size={52} dark={night} /></span>}
         <span className="meet-copy"><b>{matchText(titleFor(row), query)}</b>
@@ -455,7 +514,9 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
       {cached && connection !== 'connecting' && !searching && !cached.rows.length && <div className="meet-empty">
         <p>{zh ? '本机还没有保存对话，联网后会自动加载。' : 'No conversations saved on this device yet. They’ll load when connected.'}</p>
       </div>}
-      {rows.map(row => <button key={row.key} className="meet-row meet-conversation" data-unread={row.unread || undefined} onFocus={onPrepareConversation} onPointerDown={onPrepareConversation} onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
+      {rows.map(row => <button key={conversationKey(row)} className="meet-row meet-conversation" data-unread={row.unread || undefined}
+        onFocus={onPrepareConversation} onPointerDown={event => { press(event); onPrepareConversation?.() }}
+        onPointerEnter={event => { if (event.pointerType === 'mouse') onPrepareConversation?.() }}
         onClick={() => {
           if (owner && row.person?.serverId && !row.anchor) {
             const personId = row.person.serverId
