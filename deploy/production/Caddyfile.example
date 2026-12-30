@@ -40,6 +40,8 @@ https://app.example.test:8443 {
         reverse_proxy @social 127.0.0.1:3105
         @media path /v1/person-voices /v1/person-voices/* /v1/media /v1/media/*
         reverse_proxy @media 127.0.0.1:3106
+        @appStore path /v1/app-store/products /v1/app-store/intents /v1/app-store/purchases /v1/app-store/orders/*/refund-target
+        reverse_proxy @appStore 127.0.0.1:3107
         @play path /v1/play/products /v1/play/intents /v1/play/intents/* /v1/play/purchases /v1/play/purchases/*
         reverse_proxy @play 127.0.0.1:3107
         @gifts path /v1/gift-catalog /v1/gift-catalog/* /v1/gift-deliveries /v1/gift-deliveries/* /v1/gift-delivery-photos /v1/gift-delivery-photos/* /v1/received-gifts /v1/received-gifts/* /v1/notifications /v1/notifications/* /v1/wallet /v1/wallet/* /v1/products /v1/products/* /v1/purchase-quotes /v1/purchase-quotes/* /v1/orders /v1/orders/* /v1/callbacks/payments/* /v1/callbacks/refunds/*

@@ -46,7 +46,7 @@ const unavailable = (error: unknown) => error instanceof OrderServiceError && er
 const declinedPurchase = (error: unknown) => unavailable(error) || error instanceof OrderServiceError && error.checkoutLimited
 const hasRefund = (v: OrderView) => v.playStatus === 'refunded' || !!v.refund && v.refund.status !== 'failed'
 const canRequestRefund = (v: OrderView) => v.paymentState === 'paid' && v.fulfillmentStatus === 'fulfilled'
-  && !hasRefund(v) && (v.channel !== 'google-play' || v.playStatus === 'ready')
+  && v.channel !== 'app-store' && !hasRefund(v) && (v.channel !== 'google-play' || v.playStatus === 'ready')
 
 export function createCheckoutClient(context: OrderServiceContext, storage?: Pick<Storage, 'getItem' | 'setItem'>) {
   if (!uuid.test(context.accountId) || !uuid.test(context.sessionId)) throw new OrderServiceError(400, 'INVALID_ARGUMENT')
@@ -114,7 +114,7 @@ export function createCheckoutClient(context: OrderServiceContext, storage?: Pic
     let j = load()
     if (!j.command) {
       const current = assertOrder(await orders.read(id), id, expected)
-      if (kind === 'attempt' && current.channel === 'google-play') throw new OrderServiceError(503, 'PURCHASE_UNAVAILABLE')
+      if (kind === 'attempt' && (current.channel === 'google-play' || current.channel === 'app-store')) throw new OrderServiceError(503, 'PURCHASE_UNAVAILABLE')
       if (kind === 'attempt' && (current.paymentState === 'confirming' || current.paymentState === 'paid' || current.paymentState === 'closed')) return current
       if (kind === 'close' && current.paymentState !== 'awaiting_payment') return current
       if (kind === 'refund' && !canRequestRefund(current)) return current

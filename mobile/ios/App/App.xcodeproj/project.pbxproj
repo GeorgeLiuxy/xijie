@@ -4,6 +4,58 @@
 	classes = {};
 	objectVersion = 77;
 	objects = {
+
+		A10000000000000000000001 /* ElynearSimulatorTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000004;
+			buildPhases = (A10000000000000000000005, A10000000000000000000006, A10000000000000000000007,);
+			buildRules = ();
+			dependencies = (A10000000000000000000008,);
+			fileSystemSynchronizedGroups = (A10000000000000000000003,);
+			name = ElynearSimulatorTests;
+			productName = ElynearSimulatorTests;
+			productReference = A10000000000000000000002;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		A10000000000000000000002 /* Test bundle */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = ElynearSimulatorTests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A10000000000000000000003 /* Simulator tests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SimulatorTests;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000004 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (A1000000000000000000000A,);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A10000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000006 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000007 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A10000000000000000000008 = {isa = PBXTargetDependency; target = 000000000000000000000005; targetProxy = A10000000000000000000009; };
+		A10000000000000000000009 = {isa = PBXContainerItemProxy; containerPortal = 000000000000000000000006; proxyType = 1; remoteGlobalIDString = 000000000000000000000005; remoteInfo = App; };
+		A1000000000000000000000A = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.elysium.xijie.simulatortests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/App.app/App";
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@loader_path/Frameworks",);
+			};
+			name = Debug;
+		};
+
 		000000000000000000000006 /* Project */ = {
 			isa = PBXProject;
 			attributes = { BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2600; };
@@ -16,12 +68,12 @@
 			productRefGroup = 000000000000000000000004 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (000000000000000000000005 /* App */,);
+			targets = (000000000000000000000005 /* App */, A10000000000000000000001 /* ElynearSimulatorTests */,);
 		};
 
 		000000000000000000000002 /* Files */ = {
 			isa = PBXGroup;
-			children = (000000000000000000000007 /* App sources */, 000000000000000000000008 /* Config */, 000000000000000000000009 /* Generated */, 000000000000000000000004 /* Products */,);
+			children = (000000000000000000000007 /* App sources */, 000000000000000000000008 /* Config */, 000000000000000000000009 /* Generated */, 000000000000000000000004 /* Products */, A10000000000000000000003 /* Simulator tests */,);
 			sourceTree = "<group>";
 		};
 
@@ -47,7 +99,7 @@
 
 		000000000000000000000004 /* Products */ = {
 			isa = PBXGroup;
-			children = (00000000000000000000000F /* App.app */,);
+			children = (00000000000000000000000F /* App.app */, A10000000000000000000002 /* ElynearSimulatorTests.xctest */,);
 			name = Products;
 			sourceTree = "<group>";
 		};
@@ -195,6 +247,7 @@
 				SWIFT_VERSION = 5.0;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				ENABLE_TESTABILITY = YES;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;

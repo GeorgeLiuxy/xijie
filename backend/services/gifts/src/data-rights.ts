@@ -46,6 +46,11 @@ export class GiftsDataRights {
         }
         const financialRetention=await financialRetentionPlan(db,account,request,this.store.options.financialRetention,'erase');
         const stamp = (await db.query('UPDATE gifts_account_write_gates SET erased_at=clock_timestamp(),request_id=$2,version=version+1,updated_at=clock_timestamp() WHERE account_id=$1 RETURNING erased_at', [account, request])).rows[0].erased_at;
+        // Financial facts are already archived under the account's retention
+        // plan. Discard the appAccountToken and the link to the store purchase.
+        await db.query('DELETE FROM app_store_purchases WHERE account_id=$1',[account]);
+        await db.query('DELETE FROM app_store_intents WHERE account_id=$1',[account]);
+        await db.query('DELETE FROM app_store_bindings WHERE account_id=$1',[account]);
         await db.query('DELETE FROM play_support_cases WHERE account_id=$1',[account]);
         await db.query('DELETE FROM play_commands WHERE account_id=$1',[account]);
         await db.query(`UPDATE play_messages SET review_secret=NULL,order_digest=NULL

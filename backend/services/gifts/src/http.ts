@@ -9,6 +9,8 @@ import { GiftReturnsStore } from './returns.js';
 import { GiftPhotosStore } from './photos.js';
 import { AlbumRewardsStore } from './promotions.js';
 import { customerSupport,requestSupport,supportHistory } from './play-support.js'
+import { AppStore } from './app-store.js';
+import { unavailableStore } from './app-store-provider.js';
 import { PlayStore } from './play-store.js';
 import { CommerceStore } from './commerce.js';
 import { GiftsError, missing, invalid, unavailable, identifier, object, sendInput } from './contracts.js';
@@ -40,7 +42,40 @@ class GiftsController {
     readonly store: GiftsStore,
     @Inject(CommerceStore)
     readonly commerce: CommerceStore,
-    @Inject(PlayStore) readonly play: PlayStore | null) { }
+    @Inject(PlayStore) readonly play: PlayStore | null,
+    @Inject(AppStore) readonly apple: AppStore | null) { }
+    private appStore() {
+        if (!this.apple) throw unavailableStore()
+        return this.apple
+    }
+    @Get('app-store/products')
+    async appleProducts(@Req() r: Request,@Query() q: Record<string,unknown>) {
+        object(q,[])
+        const a = await this.session(r)
+        return {data:this.apple ? await this.apple.catalog(a.accountId) : []}
+    }
+    @Post('app-store/intents')
+    async appleIntent(@Req() r: Request,@Body() body: unknown) {
+        const a = await this.write(r)
+        return {data:await this.appStore().intent(a.accountId,identifier(r.get('Idempotency-Key')),body)}
+    }
+    @Post('app-store/purchases')
+    async applePurchase(@Req() r: Request,@Body() body: unknown) {
+        const a = await this.write(r)
+        return {data:await this.appStore().purchase(a.accountId,body)}
+    }
+    @Post('app-store/orders/:id/refund-target')
+    async appleRefundTarget(@Req() r: Request,@Param('id') id: string,@Body() body: unknown) {
+        object(body,[])
+        const a = await this.write(r)
+        return {data:await this.appStore().refundTarget(a.accountId,identifier(id))}
+    }
+    @Post('callbacks/payments/app-store')
+    @HttpCode(200)
+    async appleNotification(@Body() body: unknown) {
+        await this.appStore().notification(body)
+        return {}
+    }
     private payments() {
         if (!this.play) throw new GiftsError(503,'GOOGLE_PLAY_UNAVAILABLE');
         return this.play;
@@ -127,7 +162,9 @@ class GiftsController {
     async closeOrder(@Req() r:Request,@Param('id') id:string,@Body() body:unknown){object(body,[]);const a=await this.write(r);return{data:await this.commerce.close(a.accountId,identifier(id),identifier(r.get('Idempotency-Key')))};}
     @Post('orders/:id/refunds')
     async refundOrder(@Req() r:Request,@Param('id') id:string,@Body() body:unknown){object(body,[]);const a=await this.write(r);const order=identifier(id), key=identifier(r.get('Idempotency-Key'));
-        if(this.play && (await this.commerce.get(a.accountId,order)).channel==='google-play'){
+        const channel = (await this.commerce.get(a.accountId,order)).channel
+        if(channel==='app-store')throw new GiftsError(409,'APP_STORE_REFUND_REQUIRED')
+        if(this.play && channel==='google-play'){
             await this.play.requestRefund(a.accountId,order,key);
             return {data:await this.commerce.get(a.accountId,order)};
         }
@@ -271,8 +308,10 @@ class InternalGiftsController {
 }
 @Module({})
 export class GiftsModule {
-    static register(config: GiftsConfig, store: GiftsStore, commerce:CommerceStore, play:PlayStore|null): DynamicModule { return { module: GiftsModule, controllers: [GiftsController, InternalGiftsController], providers: [{ provide: CONFIG, useValue: config }, { provide: GiftsStore, useValue: store },{provide:CommerceStore,useValue:commerce},{provide:PlayStore,useValue:play}] }; }
+    static register(config: GiftsConfig, store: GiftsStore, commerce:CommerceStore, play:PlayStore|null, apple:AppStore|null): DynamicModule { return { module: GiftsModule, controllers: [GiftsController, InternalGiftsController], providers: [{ provide: CONFIG, useValue: config }, { provide: GiftsStore, useValue: store },{provide:CommerceStore,useValue:commerce},{provide:PlayStore,useValue:play},{provide:AppStore,useValue:apple}] }; }
 }
 export async function createGiftsApp(config: GiftsConfig, store: GiftsStore, commerce=new CommerceStore(store), play:PlayStore|null=config.play ? new PlayStore(store,config.play) : null) {
     if(play)await play.initialize();
-    const app = await NestFactory.create(GiftsModule.register(config, store,commerce,play), { logger: ['error', 'warn'], abortOnError: false,bodyParser:false,rawBody:true }); app.getHttpAdapter().getInstance().disable('x-powered-by');app.use(giftsHeaders);app.use(json({limit:'32kb',verify(req,_res,bytes){(req as Request&{rawBody?:Buffer}).rawBody=Buffer.from(bytes)}}));app.use(urlencoded({extended:false,limit:'32kb',parameterLimit:100})); app.useGlobalFilters(new GiftsErrors()); return app; }
+    const apple = config.appStore ? new AppStore(store,config.appStore) : null
+    if(apple)await apple.initialize()
+    const app = await NestFactory.create(GiftsModule.register(config, store,commerce,play,apple), { logger: ['error', 'warn'], abortOnError: false,bodyParser:false,rawBody:true }); app.getHttpAdapter().getInstance().disable('x-powered-by');app.use(giftsHeaders);app.use(json({limit:'32kb',verify(req,_res,bytes){(req as Request&{rawBody?:Buffer}).rawBody=Buffer.from(bytes)}}));app.use(urlencoded({extended:false,limit:'32kb',parameterLimit:100})); app.useGlobalFilters(new GiftsErrors()); return app; }

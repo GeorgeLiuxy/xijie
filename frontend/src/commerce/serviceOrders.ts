@@ -2,6 +2,7 @@ export type OrderServiceContext = { accountId: string; sessionId: string; onUnau
 export type CheckoutLaunch = { type: 'redirect'; url: string; expiresAt: string }
 type Price = { amount: number; currency: string }
 export type OrderView = {
+  appStoreStatus?: 'ready' | 'review' | 'refunded'
   playStatus?: 'ready' | 'confirming' | 'review' | 'partial' | 'refunded' | 'used'
   orderId: string
   productSnapshot: { id: string; version: number; name: string; units: number; assetType: 'postage'; assetId: 'postage'; price: Price; channel: string }
@@ -15,13 +16,15 @@ export type OrderView = {
 }
 export function orderProductName(order: OrderView, zh: boolean) {
   const product = order.productSnapshot
-  // Only translate the known, fixed Play item. Keep all other historical
+  // Only translate the known, fixed mobile item. Keep all other historical
   // product names exactly as recorded by the seller.
-  if (!zh && order.channel === 'google-play' && product.id === 'postage-40'
+  if (!zh && (order.channel === 'google-play' || order.channel === 'app-store') && product.id === 'postage-40'
     && product.version === 1 && product.units === 40 && product.name === '40 邮资') return '40 postage units'
   return product.name
 }
 export function playOrderNote(v: OrderView, copy: (cn: string, en: string) => string) {
+  if (v.appStoreStatus === 'refunded') return copy('退款已确认', 'Refund confirmed')
+  if (v.appStoreStatus === 'review') return copy('订单核对中', 'Order under review')
   switch(v.playStatus) {
     case 'partial': return copy('Google Play 已部分退款', 'Partially refunded by Google Play')
     case 'refunded': return copy('退款已确认', 'Refund confirmed')
@@ -76,6 +79,12 @@ export function validateOrder(v: OrderView): OrderView {
       || a.launch !== undefined && (v.paymentState !== 'confirming' || !['preparing','pending'].includes(a.status)))
     || r !== null && (!r || v.paymentState !== 'paid' || v.fulfillmentStatus !== 'fulfilled' || !uuid.test(r.refundId) || !['reserved','pending','refunded','failed','review'].includes(r.status) || r.failureCode !== null && !text(r.failureCode))
     || v.refundStatus !== (r ? r.status === 'reserved' || r.status === 'review' ? 'requested' : r.status : 'none')) throw invalid()
+  if (v.channel === 'app-store' || v.appStoreStatus !== undefined) {
+    if (v.channel !== 'app-store' || v.fulfillmentStatus !== 'fulfilled' || !v.appStoreStatus
+      || !['ready','review','refunded'].includes(v.appStoreStatus) || r && v.appStoreStatus === 'ready'
+      || p.id !== 'postage-40' || p.version !== 1 || p.units !== 40 || v.price.currency !== 'SGD'
+      || a?.status !== 'succeeded' || a.launch !== undefined) throw invalid()
+  }
   if (v.playStatus !== undefined && (v.channel !== 'google-play' || v.fulfillmentStatus !== 'fulfilled'
     || !['ready','confirming','review','partial','refunded','used'].includes(v.playStatus))) throw invalid()
   if (a?.launch !== undefined) {

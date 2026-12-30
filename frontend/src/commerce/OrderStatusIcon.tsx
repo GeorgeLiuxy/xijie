@@ -3,8 +3,8 @@ import type { OrderView } from './serviceOrders'
 
 // Payment can remain "paid" throughout the entire refund lifecycle.
 export function orderIndicator(order: OrderView) {
-  if (order.playStatus === 'review' || order.playStatus === 'confirming') return 'pending'
-  if (order.playStatus === 'refunded' || order.playStatus === 'partial') return 'refunded'
+  if (order.appStoreStatus === 'review' || order.playStatus === 'review' || order.playStatus === 'confirming') return 'pending'
+  if (order.appStoreStatus === 'refunded' || order.playStatus === 'refunded' || order.playStatus === 'partial') return 'refunded'
   if (order.refund) {
     if (order.refund.status === 'failed' || order.refund.status === 'refunded') return order.refund.status
     return 'pending'
@@ -13,8 +13,8 @@ export function orderIndicator(order: OrderView) {
   return order.paymentState === 'paid' ? 'fulfilled' : 'pending'
 }
 
-export function OrderStatusIcon({ order }: { order: OrderView }) {
-  const status = orderIndicator(order)
+export function OrderStatusIcon({ order, pending }: { order: OrderView; pending?: boolean }) {
+  const status = pending ? 'pending' : orderIndicator(order)
   return <span className="checkout-symbol">
     {status === 'pending' ? <Clock weight="duotone" size={28} aria-hidden />
       : status === 'cancelled' || status === 'failed' ? <WarningCircle weight="duotone" size={28} aria-hidden />

@@ -50,7 +50,7 @@ function exactPrice(money) {
 // A minimized archive only retains the ledger reference, not the gift itself.
 export function verifyPlayRecaptures(f, retained = false) {
   const totals = new Map(), sources = new Set(), ids = new Set()
-  const txs = f.transactions.filter(t => t.policy_version === 'play-refund-recapture-v1')
+  const txs = f.transactions.filter(t => ['play-refund-recapture-v1','app-store-refund-recapture-v1'].includes(t.policy_version))
   if (!txs.length) return {totals,ids}
   const entries = indexBy(f.entries, 'transaction_id')
   const transactions = unique(f.transactions,'id'), lots = unique(f.lots,'id')
@@ -58,6 +58,7 @@ export function verifyPlayRecaptures(f, retained = false) {
   const orders = unique(retained ? f.orders : f.commerce_orders,'id')
   const proofs = indexBy(retained ? f.evidence : f.commerce_verified_evidence,'refund_id')
   for (const tx of txs) {
+    const channel = tx.policy_version === 'play-refund-recapture-v1' ? 'google-play' : 'app-store'
     const parts = tx.source_id?.split(':') ?? []
     const [refundId, reversalId] = parts
     if (tx.reason !== 'purchase_refund' || parts.length !== 2 || sources.has(tx.source_id)

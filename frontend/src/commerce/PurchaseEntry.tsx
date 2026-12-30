@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { isZh, useI18n } from '../i18n'
 import { paymentOutstanding, usePlayBilling } from './playSession'
+import { appleOffer, appleStore } from './appStore'
 import { lookupPlayPrice, PriceChanged } from './playCatalog'
 import { isFreePlayRelease } from './freePlay'
 import { createCheckoutClient } from './serviceCheckout'
@@ -37,6 +38,7 @@ function createAvailability(context: OrderServiceContext) {
       publish(value)
     }
     async function read(): Promise<Availability> {
+      if (orders && appleStore()) return await appleOffer(context, controller.signal) ? 'open' : 'closed'
       if (orders) {
         const price = await lookupPlayPrice(orders.playCatalog, controller.signal, undefined, true)
         return price?.priceMicros ? 'open' : 'closed'

@@ -101,7 +101,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
           <div><dt>{copy('下单时间','Ordered')}</dt><dd>{new Date(order.createdAt).toLocaleString(zh ? 'zh-CN' : 'en', {dateStyle:'medium', timeStyle:'short'})}</dd></div>
           <div><dt>{copy('商品', 'Item')}</dt><dd>{orderProductName(order, zh)}</dd></div>
           <div><dt>{copy('商品所含邮资', 'Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div>
-          <div><dt>{copy('付款方式', 'Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付', 'Online checkout')}</dd></div>
+          <div><dt>{copy('付款方式', 'Payment method')}</dt><dd>{order.channel === 'app-store' ? 'App Store' : order.channel === 'google-play' ? 'Google Play' : copy('收银台支付', 'Online checkout')}</dd></div>
           <div><dt>{copy('订单金额', 'Order total')}</dt><dd>{amount(order.price)}</dd></div>
           {order.paidAmount && <div><dt>{copy('实付金额', 'Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}
           <div><dt>{copy('订单编号', 'Order number')}</dt><dd className="checkout-reference"><bdi>…{order.orderId.slice(-8)}</bdi></dd></div>

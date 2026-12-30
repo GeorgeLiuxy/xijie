@@ -4,7 +4,7 @@ import type { GiftsStore } from "./store.js"
 import { GiftsError } from "./contracts.js"
 import type { CommerceProduct, verified } from "./commerce-provider.js"
 
-// Both hosted checkout and Play call this inside the existing account gate.
+// Hosted checkout, Google Play and the App Store call this inside the existing account gate.
 // Provider verification, job fencing and reservation locks precede settlement.
 export async function settleCommerce(
   db: PoolClient,

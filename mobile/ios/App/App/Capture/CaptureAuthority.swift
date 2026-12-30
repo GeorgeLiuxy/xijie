@@ -49,6 +49,44 @@ struct CaptureAuthority {
     }
 
     private func get(_ path: String, owner: [String: String], cookie: String) async throws -> CaptureObject {
+        try await request(path, owner: owner, cookie: cookie, post: nil)
+    }
+
+    enum StoreAction {
+        case products
+        case intent(amount: Int)
+        case purchase(jws: String)
+        case refund(order: String)
+    }
+
+    func store(_ action: StoreAction, owner: [String: String], cookie: String) async throws -> CaptureObject {
+        let path: String
+        let body: CaptureObject?
+        switch action {
+        case .products: path = "products"; body = nil
+        case .intent(let cents):
+            path = "intents"
+            body = ["productId": "postage_40", "currency": "SGD", "amount": cents]
+        case .purchase(let jws):
+            guard jws.utf8.count <= 28000 else { throw CaptureFailure.invalid }
+            path = "purchases"
+            body = ["signedTransaction": jws]
+        case .refund(let order):
+            path = "orders/" + (try captureID(order)) + "/refund-target"
+            body = [:]
+        }
+        guard try await self.cookie() == cookie else { throw CaptureFailure.changed }
+        let object = try await request("/v1/app-store/" + path, owner: owner, cookie: cookie, post: body)
+        guard try await self.cookie() == cookie else { throw CaptureFailure.changed }
+        if case .products = action {
+            let offers = object["data"] as? [CaptureObject] ?? []
+            return offers.count == 1 ? offers[0] : [:]
+        }
+        guard let data = object["data"] as? CaptureObject else { throw CaptureFailure.service }
+        return data
+    }
+
+    private func request(_ path: String, owner: [String: String], cookie: String, post: CaptureObject?) async throws -> CaptureObject {
         // All callers construct fixed first-party paths. No URLs or cookie values come from JavaScript.
         guard let url = URL(string: path, relativeTo: origin)?.absoluteURL else { throw CaptureFailure.service }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -58,6 +96,12 @@ struct CaptureAuthority {
         request.setValue(originHeader?.string, forHTTPHeaderField: "Origin")
         request.setValue(owner["sessionId"], forHTTPHeaderField: "X-Xijie-Expected-Session")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let post {
+            request.httpMethod = "POST"
+            request.httpBody = try JSONSerialization.data(withJSONObject: post)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(UUID().uuidString.lowercased(), forHTTPHeaderField: "Idempotency-Key")
+        }
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = 30
         config.httpShouldSetCookies = false
@@ -70,8 +114,11 @@ struct CaptureAuthority {
             let (stream, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { throw CaptureFailure.service }
             if http.statusCode == 401 { throw CaptureFailure(401, "UNAUTHENTICATED") }
+            if http.statusCode == 404 && path == "/v1/app-store/products" { return ["data": []] }
             if http.statusCode == 404 && path.hasPrefix("/v1/conversations/") { throw CaptureFailure(404, "CAPTURE_TARGET_UNAVAILABLE") }
-            guard http.statusCode == 200, http.mimeType?.lowercased() == "application/json",
+            let success = http.statusCode == 200 || (post != nil && http.statusCode == 201)
+            guard success || (path.hasPrefix("/v1/app-store/") && http.statusCode == 409),
+                  http.mimeType?.lowercased() == "application/json",
                   http.expectedContentLength <= 65536 else { throw CaptureFailure.service }
             var data = Data()
             for try await byte in stream {
@@ -79,6 +126,13 @@ struct CaptureAuthority {
                 data.append(byte)
             }
             guard let object = try JSONSerialization.jsonObject(with: data) as? CaptureObject else { throw CaptureFailure.service }
+            if !success {
+                if let failure = object["error"] as? CaptureObject, let code = failure["code"] as? String,
+                   ["APP_STORE_ACCOUNT_CHANGED", "APP_STORE_PRICE_CHANGED"].contains(code) {
+                    throw CaptureFailure(409, code)
+                }
+                throw CaptureFailure.service
+            }
             return object
         } catch let error as CaptureFailure { throw error }
         catch { throw CaptureFailure.service }

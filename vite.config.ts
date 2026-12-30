@@ -62,7 +62,7 @@ export default defineConfig(({ mode, command }) => {
     ...(campaigns ? { '^/v1/operations/(resolve|impression)$': {
       target: 'http://127.0.0.1:8792', changeOrigin: true,
     } } : {}),
-    ...(giftsTarget ? { '^/v1/play/(products|intents|purchases)([/?]|$)': { target: giftsTarget }, '^/v1/(gift-catalog|gift-deliveries|gift-delivery-photos|received-gifts|notifications|wallet|products|purchase-quotes|orders)([/?]|$)': { target: giftsTarget }, '^/v1/callbacks/payments/google-play([?]|$)': {target:giftsTarget}, '^/v1/callbacks/(payments|refunds)/(jeepay|hyperswitch)([/?]|$)': {target:giftsTarget} } : {}),
+    ...(giftsTarget ? { '^/v1/app-store/(products|intents|purchases|orders)([/?]|$)': { target: giftsTarget }, '^/v1/play/(products|intents|purchases)([/?]|$)': { target: giftsTarget }, '^/v1/(gift-catalog|gift-deliveries|gift-delivery-photos|received-gifts|notifications|wallet|products|purchase-quotes|orders)([/?]|$)': { target: giftsTarget }, '^/v1/callbacks/payments/google-play([?]|$)': {target:giftsTarget}, '^/v1/callbacks/(payments|refunds)/(jeepay|hyperswitch)([/?]|$)': {target:giftsTarget} } : {}),
     ...(identityTarget ? { '^/v1/(auth|sessions|accounts|policies|data-request-receipts|referrals|content-reports)([/?]|$)': { target: identityTarget }, '^/v1/public/referrals([/?]|$)': {target:identityTarget} } : {}),
     ...(conversationsTarget ? {
       '^/v1/search\\?(?:[^&]*&)*scope=conversations(?:&|$)': { target: conversationsTarget },

@@ -174,3 +174,20 @@ test('untrusted retry headers cannot impose arbitrary wait periods or appear in 
  assert.match(api.checkoutPause(true,Date.now()+90000),/2 分钟/)
  assert.match(api.checkoutPause(false,Date.now()+90000),/2 minutes/)
 })
+
+test('Apple orders stay readable on either phone and never expose hosted card or Google payment actions', async()=>{
+  const api=await harness()
+  const money={amount:299,currency:'SGD'}
+  const v=order()
+  Object.assign(v,{channel:'app-store',paymentState:'paid',fulfillmentStatus:'fulfilled',price:money,paidAmount:money,
+    status:'fulfilled',appStoreStatus:'ready',attemptSummary:{attemptId:randomUUID(),status:'succeeded'}})
+  Object.assign(v.productSnapshot,{id:'postage-40',name:'40 邮资',price:money,channel:'app-store'})
+  assert.equal(api.orderProductName(api.validateOrder(v),false),'40 postage units')
+  for(const [status,text] of [['review','Order under review'],['refunded','Refund confirmed']]){
+    v.appStoreStatus=status
+    assert.equal(api.playOrderNote(api.validateOrder(v),(_,en)=>en),text)
+  }
+  for(const fields of [{appStoreStatus:undefined},{appStoreStatus:'used'},{playStatus:'ready'},
+    {attemptSummary:{...v.attemptSummary,launch:{type:'redirect',url:'https://test.invalid'}}},
+    {productSnapshot:{...v.productSnapshot,units:41}}])assert.throws(()=>api.validateOrder({...v,...fields}))
+})

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
+import { appleStore, createApplePayments } from './appStore'
 import { playStore } from './playCatalog'
 import { isFreePlayRelease } from './freePlay'
 import { PurchaseProvider } from './PurchaseEntry'
@@ -15,8 +16,11 @@ export function PlayBilling({ context, onChanged, children }: {
   const latest = useRef({ context, onChanged })
   latest.current = { context, onChanged }
   const client = useMemo(() => {
-    const store = context && !isFreePlayRelease() && playStore()
-    if (!context || !store) return null
+    if (!context || isFreePlayRelease()) return null
+    const apple = appleStore()
+    if (apple) return createApplePayments(context, apple, () => latest.current.onChanged())
+    const store = playStore()
+    if (!store) return null
     return createPlayPayments({ ...context, onUnauthorized: () => latest.current.context?.onUnauthorized() },
       store, () => latest.current.onChanged())
   }, [context?.accountId, context?.sessionId])
@@ -51,7 +55,8 @@ export function PlayBilling({ context, onChanged, children }: {
     })
     document.addEventListener('visibilitychange', sync)
     window.addEventListener('online', sync)
-    window.addEventListener('elynearPlayChanged', sync)
+    const event = appleStore() ? 'xijie:store-changed' : 'elynearPlayChanged'
+    window.addEventListener(event, sync)
     window.addEventListener('xijie:private-drafts-erased', erased)
     sync()
     return () => {
@@ -59,7 +64,7 @@ export function PlayBilling({ context, onChanged, children }: {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', sync)
       window.removeEventListener('online', sync)
-      window.removeEventListener('elynearPlayChanged', sync)
+      window.removeEventListener(event, sync)
       window.removeEventListener('xijie:private-drafts-erased', erased)
       client.dispose()
     }

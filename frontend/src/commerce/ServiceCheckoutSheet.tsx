@@ -1,3 +1,4 @@
+import { appleRefund, appleStore } from './appStore'
 import { Check, Stamp, Wallet, WarningCircle, X } from '@phosphor-icons/react'
 import { RecordHelp } from './RecordHelp'
 import { orderIndicator, OrderStatusIcon } from './OrderStatusIcon'
@@ -38,11 +39,13 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
   const product = client.hostedCheckoutAvailable && ready ? recoveryProduct ?? products.find(p => p.id === productId) ?? products[0] : undefined
   const pendingElsewhere = Boolean(pending && (pendingId && pendingId !== detailId || pending === 'quote' || pending === 'order'))
   const resume = pendingElsewhere ? undefined : pending
-  const canRefund = order && !pending && (order.channel !== 'google-play' || order.playStatus === 'ready') && order.paymentState === 'paid'
+  const [requested, setRequested] = useState('')
+  const appleSubmitted = order?.appStoreStatus === 'ready' && requested === order.orderId
+  const canRefund = order && order.channel !== 'app-store' && !pending && (order.channel !== 'google-play' || order.playStatus === 'ready') && order.paymentState === 'paid'
     && order.fulfillmentStatus === 'fulfilled' && (!order.refund || order.refund.status === 'failed')
   const refundBusy = busy || !!order && play.orderId === order.orderId && play.phase === 'credited'
   useEffect(() => {
-    if (order?.channel === 'google-play' && order.orderId === play.orderId && !play.busy &&
+    if (order && (order.channel === 'google-play' || order.channel === 'app-store') && order.orderId === play.orderId && !play.busy &&
       (order.refund || order.status === 'refunded' || order.playStatus === 'refunded' || order.playStatus === 'partial')) {
       billing?.dismissCredit(order.orderId)
     }
@@ -139,6 +142,12 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
     : ({ awaiting_payment: copy('待付款','Awaiting payment'), confirming: copy('待支付确认','Payment pending'), fulfilled: v.fulfillmentStatus === 'fulfilled' ? copy('邮资已到账','Postage added') : copy('付款已确认','Payment confirmed'), closed: copy('订单已关闭','Order closed'), refunded: copy('退款已确认','Refund confirmed') })[v.status])
   const detailMessage = (value: OrderView) => {
     if (cancelling) return copy('取消结果还没有确认。可以查询原订单，或继续上次取消。', 'Cancellation is unconfirmed. Check the order or retry the same cancellation.')
+    if (value.channel === 'app-store') {
+      if (value.appStoreStatus === 'review') return copy('正在核对这笔 App Store 订单。', 'This App Store order is under review.')
+      if (value.appStoreStatus === 'refunded') return copy('退款详情可在 Apple 购买记录中查看。', 'See your Apple purchase history for details.')
+      if (requested === value.orderId) return copy('已提交给 Apple 审核。', 'Your request was sent to Apple for review.')
+      if (!appleStore()) return copy('如需退款，请在 iOS 上打开这笔订单。', 'To request a refund, open this order on iOS.')
+    }
     if (value.playStatus === 'used') return copy('这笔订单的邮资已使用。如需帮助，可在 Google Play 订单记录中反馈。', 'Postage from this order has been used. For help, report the issue in Google Play order history.')
     if (value.playStatus === 'review' || value.playStatus === 'partial' || value.playStatus === 'refunded')
       return copy('可在 Google Play 订单记录中核对退款明细。', 'Review the refund details in Google Play order history.')
@@ -194,7 +203,7 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
   if (view.kind === 'orders') return <ServiceOrderHistory key={play.orderId} context={context} onClose={onClose} onUnavailable={() => setView({ kind: 'purchase' })} onSelect={v => setView({ kind: 'detail', id: v.orderId, fromOrders: true })} />
   if (reviewing && order && order.paidAmount) {
     const cancel = () => setRefundReview(null)
-    const channel = order.channel === 'google-play' ? 'Google Play' : copy('原支付渠道', 'Original payment method')
+    const channel = order.channel === 'app-store' ? 'App Store' : order.channel === 'google-play' ? 'Google Play' : copy('原支付渠道', 'Original payment method')
     return <ContextSheet label={title} className="checkout-preview" onClose={cancel} closeDisabled={busy} backPriority={50}>
       <header className="checkout-header">
         <h2 ref={heading} tabIndex={-1}>{title}</h2>
@@ -244,10 +253,10 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       </>}
       {view.kind === 'purchase' && client.hostedCheckoutAvailable && ready && !product && <div className="checkout-empty"><span className="checkout-symbol"><Stamp weight="duotone" size={28} aria-hidden /></span><h3>{copy('购买暂未开放','Purchasing is not available yet')}</h3><p>{copy('已有订单仍可在订单记录中查看。','Your existing orders remain available in order history.')}</p></div>}
       {view.kind === 'detail' && order && <>
-        <section className="checkout-status" data-status={orderIndicator(order)} role="status"><OrderStatusIcon order={order} /><div><h3>{label(order)}</h3><p>{detailMessage(order)}</p></div></section>
+        <section className="checkout-status" data-status={appleSubmitted ? 'pending' : orderIndicator(order)} role="status"><OrderStatusIcon order={order} pending={appleSubmitted} /><div><h3>{appleSubmitted ? copy('已提交退款申请','Refund requested') : label(order)}</h3><p>{detailMessage(order)}</p></div></section>
         <dl className="checkout-receipt">
           <div><dt>{copy('下单时间','Ordered')}</dt><dd>{new Date(order.createdAt).toLocaleString(zh ? 'zh-CN' : 'en', {dateStyle:'medium', timeStyle:'short'})}</dd></div>
-          <div><dt>{copy('商品','Item')}</dt><dd>{orderProductName(order, zh)}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference"><bdi>…{order.orderId.slice(-8)}</bdi></dd></div></dl>
+          <div><dt>{copy('商品','Item')}</dt><dd>{orderProductName(order, zh)}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'app-store' ? 'App Store' : order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference"><bdi>…{order.orderId.slice(-8)}</bdi></dd></div></dl>
         <RecordHelp kind="order" id={order.orderId} zh={zh} context={order.channel==='google-play'?context:undefined}/>
       </>}
       {view.kind === 'detail' && pendingElsewhere && <div className="checkout-error" role="status">
@@ -268,6 +277,12 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
         {cancelling && !error && <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询原订单','Check original order')}</button>}
         {order.paymentState === 'confirming' && launch && <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询支付结果','Check payment')}</button>}
         {!pending && order.paymentState === 'awaiting_payment' && <button disabled={busy} onClick={() => update('close')}>{copy('取消订单','Cancel order')}</button>}
+        {order.appStoreStatus === 'ready' && appleStore() && !pending && (requested === order.orderId
+          ? <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询退款进度','Check refund status')}</button>
+          : <button disabled={busy || play.busy} onClick={() => void perform(async () => {
+            const submitted = await appleRefund(context, order.orderId)
+            if (active.current && submitted) setRequested(order.orderId)
+          })}>{copy('向 Apple 申请退款','Request a refund from Apple')}</button>)}
         {canRefund && <button disabled={refundBusy} onClick={() => setRefundReview(order)}>{copy('申请退款','Request refund')}</button>}
         {order.refund && <button disabled={busy} onClick={() => void perform(() => refreshOrder(order.orderId))}>{copy('查询退款进度','Check refund status')}</button>}
         {client.hostedCheckoutAvailable && resume === 'attempt' && !['paid','closed'].includes(order.paymentState) && <button disabled={busy} onClick={() => update('attempt')}>{copy('继续上次付款','Continue previous payment')}</button>}

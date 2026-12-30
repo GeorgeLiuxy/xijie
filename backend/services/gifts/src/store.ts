@@ -4,7 +4,7 @@ import type { ContextProvider } from './dependencies.js';
 import { giftCatalog } from './catalog.js';
 import { GiftsError, missing, invalid, hash, dto, permitted, voucherEligible, displayable, type Account, type SendInput, type DeliveryRow, type GiftDefinition } from './contracts.js';
 import type {FinancialRetentionPolicy} from './financial-rights.js';
-import {recapturePlayReturns} from './play-ledger.js';
+import {recaptureStoreReturns} from './store-ledger.js';
 export type Job = {
     id: string;
     account_id: string;
@@ -140,12 +140,14 @@ export class GiftsStore {
                 await db.query(`INSERT INTO ledger_entries(account_id,transaction_id,line_no,lot_id,direction,units,recaptured_units)
                     VALUES($1,$2,$3,$4,'credit',$5,CASE WHEN EXISTS (
                       SELECT 1 FROM asset_lots l JOIN commerce_orders o ON o.credit_transaction_id=l.issuance_transaction_id
-                      JOIN play_purchases p ON p.order_id=o.id WHERE l.id=$4 AND p.shortfall_units>0
+                      WHERE l.id=$4 AND (EXISTS (SELECT 1 FROM play_purchases p WHERE p.order_id=o.id AND p.shortfall_units>0)
+                        OR EXISTS (SELECT 1 FROM app_store_purchases p WHERE p.order_id=o.id AND p.shortfall_units>0))
                     ) THEN $5::integer ELSE 0 END)`, [job.account_id, reversal, e.line_no, e.lot_id, e.units]);
             }
             const walletVersion=await this.bump(db, job.account_id);
             await this.event(db, job.account_id, 'AssetLedgerCommitted.v1', reversal, 1, {transactionId:reversal,walletVersion,reason:'gift_reversal',sourceId:'gift_reversal:'+r.id});
-            await recapturePlayReturns(db, this, job.account_id, reversal);
+            await recaptureStoreReturns(db, this, job.account_id, reversal, 'google-play');
+            await recaptureStoreReturns(db, this, job.account_id, reversal, 'app-store');
             await this.audit(db, job.account_id);
         }
         const changed = (await db.query("UPDATE gift_deliveries SET status=$3,arrived_at=CASE WHEN $3='arrived' THEN clock_timestamp() ELSE NULL END,failed_at=CASE WHEN $3='delivery_failed' THEN clock_timestamp() ELSE NULL END,updated_at=clock_timestamp(),version=version+1,reversal_transaction_id=$4,failure_code=CASE WHEN $3='delivery_failed' THEN $5 ELSE NULL END WHERE account_id=$1 AND id=$2 AND status='in_transit' RETURNING *", [job.account_id, r.id, failed ? 'delivery_failed' : 'arrived', reversal, reason])).rows[0];

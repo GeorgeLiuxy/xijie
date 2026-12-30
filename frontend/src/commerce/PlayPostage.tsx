@@ -3,18 +3,22 @@ import { isZh, useI18n } from '../i18n'
 import { checkoutPause, createOrdersClient, type OrderServiceContext } from './serviceOrders'
 import { paymentOutstanding } from './playSession'
 import { useGiftService } from '../gifts/giftServiceContext'
+import { appleOffer, appleStore } from './appStore'
 import { lookupPlayPrice, PriceChanged, type StorePrice } from './playCatalog'
 import { RecordHelp } from './RecordHelp'
 import { usePlayBilling } from './PlayBilling'
 import type { PlayState } from './playPayments'
 
 export function playProgressMessage(phase: PlayState['phase'], zh: boolean, retryAt?: number) {
+  const store = appleStore() ? 'App Store' : 'Google Play'
   return {
     idle: '',
     clear: zh ? '未查到待处理的购买，已完成的交易可在订单记录中查看。' : 'No outstanding purchases. Completed purchases are in Order history.',
-    opening: zh ? '正在打开 Google Play…' : 'Opening Google Play…',
+    opening: zh ? '正在打开 ' + store + '…' : 'Opening ' + store + '…',
     verifying: zh ? '正在核对付款，请勿重复购买。' : 'Checking payment. Please don’t pay again.',
-    pending: zh ? 'Google Play 正在等待付款，完成后邮资会自动到账。' : 'Payment is pending in Google Play. Postage will be added once confirmed.',
+    pending: store === 'App Store'
+      ? zh ? '正在等待 Apple 确认。完成后邮资会自动到账。' : 'Waiting for Apple. Postage will be added once confirmed.'
+      : zh ? 'Google Play 正在等待付款，完成后邮资会自动到账。' : 'Payment is pending in Google Play. Postage will be added once confirmed.',
     credited: zh ? '邮资已到账，正在完成商店确认。' : 'Postage added. Finishing confirmation with Google Play.',
     consumed: zh ? '邮资已到账。' : 'Postage added.',
     cancelled: zh ? '本次购买已取消。' : 'Purchase cancelled.',
@@ -32,6 +36,8 @@ export function PlayPostage({ context, onOrder, onDone }: { context: OrderServic
   const zh = isZh(useI18n().lang)
   const { client: billing, state } = usePlayBilling()
   const gifts = useGiftService()
+  const apple = appleStore()
+  const store = apple ? 'App Store' : 'Google Play'
   const settled = state.phase === 'credited' || state.phase === 'consumed'
   const progress = paymentOutstanding(state.phase) || settled
   const recordsOff = gifts?.status === 'error' && ['GIFT_STORAGE_PERMISSION_REQUIRED', 'GIFT_PERMISSION_REQUIRED'].includes(gifts.error ?? '')
@@ -51,7 +57,9 @@ export function PlayPostage({ context, onOrder, onDone }: { context: OrderServic
       controller.abort()
       if (active) setPrice('error')
     }, 15000)
-    void lookupPlayPrice(client.playCatalog, controller.signal, undefined, true)
+    const offer = apple ? appleOffer(context, controller.signal, apple)
+      : lookupPlayPrice(client.playCatalog, controller.signal, undefined, true)
+    void offer
       .then(value => { if (active && !controller.signal.aborted) setPrice(value) })
       .catch(error => { if (active && !controller.signal.aborted) setPrice(error instanceof PriceChanged ? 'changed' : 'error') })
       .finally(() => window.clearTimeout(timeout))
@@ -94,8 +102,8 @@ export function PlayPostage({ context, onOrder, onDone }: { context: OrderServic
   </div>
   : <div className="checkout-product" role="status">
     <div><h3>{zh ? `${price.units} 邮资` : `${price.units} postage`}</h3>
-      <p>{price.priceMicros ? (zh ? 'Google Play · 可用于寄送虚拟礼物' : 'Google Play · For sending virtual gifts')
-        : (zh ? 'Google Play · 暂未开放购买' : 'Google Play · Not yet available to buy')}</p></div>
+      <p>{store} · {price.priceMicros ? (zh ? '可用于寄送虚拟礼物' : 'For sending virtual gifts')
+        : (zh ? '暂未开放购买' : 'Not yet available to buy')}</p></div>
     <strong><bdi>{price.formattedPrice}</bdi></strong>
   </div>}
   {billing && <div className="play-checkout">
@@ -120,7 +128,7 @@ export function PlayPostage({ context, onOrder, onDone }: { context: OrderServic
         const controller = new AbortController()
         launch.current = controller
         void billing.buy(price, controller.signal)
-      }}>{zh ? '通过 Google Play 购买' : 'Buy with Google Play'}</button>}
+      }}>{zh ? '通过 ' + store + ' 购买' : apple ? 'Buy on the App Store' : 'Buy with Google Play'}</button>}
     <div>
       {state.orderId && <button type="button" className="checkout-text-action" onClick={() => onOrder(state.orderId!)}>{zh ? '查看订单' : 'View order'}</button>}
       {!settled && (['changed','unavailable'].includes(state.phase) ?

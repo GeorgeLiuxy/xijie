@@ -78,6 +78,7 @@ final class AppViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(NativeAuthPlugin())
         bridge?.registerPluginInstance(ChatCapturePlugin())
         bridge?.registerPluginInstance(ChatPushPlugin())
+        bridge?.registerPluginInstance(PostageStorePlugin())
         let home = OfflineHomePlugin()
         home.cache.home = home
         bridge?.registerPluginInstance(home)
