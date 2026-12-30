@@ -10,7 +10,8 @@ async function harness(fetch,storage=new Map(),free=false){
  const context=vm.createContext({fetch,crypto:globalThis.crypto,URL,Headers,URLSearchParams,DOMException,AbortSignal,location:{origin:'http://localhost',assign(){}},sessionStorage:{get length(){return storage.size},key:i=>[...storage.keys()][i]??null,getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)}})
  const module=new vm.SourceTextModule(code,{context});await module.link(name=>{
    assert.equal(name,'./commerce/freePlay')
-   return new vm.SyntheticModule(['isPlayRelease'],function(){this.setExport('isPlayRelease',()=>free)},{context})
+   // A source module keeps this constant inside the test VM even if GC runs before evaluation.
+   return new vm.SourceTextModule('export const isPlayRelease = () => '+Boolean(free),{context})
  });await module.evaluate();return{api:module.namespace,storage}
 }
 const contribution=()=>({id:randomUUID(),text:'投稿人主动写下的正文',status:'pending',version:1,seat:null,reward:null})

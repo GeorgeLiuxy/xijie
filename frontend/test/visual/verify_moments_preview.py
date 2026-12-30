@@ -46,15 +46,20 @@ def check_reading(page, newest, post, feed, reactions, reads, shot):
     touch = page.context.new_cdp_session(page)
     try:
         expect(dialog.get_by_role('button', name='Zoom in')).to_be_enabled()
-        for distance in (28, 37, 55, 80, 90):
-            touch.send('Input.dispatchTouchEvent', {
-                'type': 'touchStart' if distance == 28 else 'touchMove',
-                'touchPoints': [dict(x=x-distance, y=y, id=1), dict(x=x+distance, y=y, id=2)]})
-        touch.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
-        expect(dialog).to_contain_text('Photo 1 / 2')
-        expect(dialog.get_by_role('button', name='Fit')).to_be_visible()
-        assert viewer.locator('img').evaluate("i => new DOMMatrix(getComputedStyle(i).transform).a > 2")
-        dialog.get_by_role('button', name='Fit').tap()
+        # Start both gestures inside the image, away from the title and bottom controls.
+        for distances, action in [((28, 37, 55, 80, 90), 'Fit'), ((90, 80, 55, 35, 20), 'Zoom in')]:
+            for i, distance in enumerate(distances):
+                touch.send('Input.dispatchTouchEvent', {
+                    'type': 'touchStart' if i == 0 else 'touchMove',
+                    'touchPoints': [dict(x=x-distance, y=y, id=1), dict(x=x+distance, y=y, id=2)]})
+            touch.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+            expect(dialog).to_contain_text('Photo 1 / 2')
+            expect(dialog.get_by_role('button', name=action, exact=True)).to_be_visible()
+            scale = viewer.locator('img').evaluate("i => new DOMMatrix(getComputedStyle(i).transform).a")
+            if action == 'Fit':
+                assert scale > 2, scale
+            else:
+                assert abs(scale - 1) < 0.001, scale
     finally:
         touch.detach()
 
