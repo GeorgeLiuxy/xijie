@@ -110,8 +110,15 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       // Keep the original quote and key reachable even with the catalog offline.
       const unfinished = client.pending === 'order' ? client.purchase : undefined
       if (unfinished) { setProducts([unfinished.product]); setEnabled(true); setReady(true); rememberState(); return }
-      const result = await client.products()
-      if (!active.current || captured !== revision.current) return
+      const hasProgress = !!client.pending || !!client.purchase
+      const result = await client.products().catch(cause => {
+        if (hasProgress || cause instanceof OrderServiceError && (cause.checkoutLimited || cause.code === 'PURCHASE_UNAVAILABLE' || [401,403].includes(cause.status))) throw cause
+        if (active.current && captured === revision.current) {
+          setError(copy('商品暂时无法加载，尚未发起购买。', 'Items couldn’t load. No purchase was started.'))
+        }
+        return null
+      })
+      if (!result || !active.current || captured !== revision.current) return
       setProducts(result.data); setEnabled(result.purchasingEnabled); setProductId(result.data[0]?.id ?? ''); setReady(true); rememberState()
     })
   }, [view.kind, detailId, client, perform, refreshOrder, retry])
@@ -180,7 +187,10 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       window.open(launch.url, '_blank', 'noopener,noreferrer')
     } catch { setError(copy('付款入口暂时无法打开，请查询原订单。','The payment page is unavailable. Check the original order.')) }
   }
-  const title = reviewing ? copy('确认退款申请', 'Review refund request') : view.kind === 'purchase' ? copy('购买邮资','Buy postage') : copy('订单详情','Order details')
+  const title = reviewing ? copy('确认退款申请', 'Review refund request') : view.kind === 'detail' ? copy('订单详情','Order details')
+    : billing && (play.phase === 'consumed' || play.phase === 'credited') ? copy('邮资到账', 'Postage added')
+    : billing && ['pending', 'opening', 'verifying', 'review', 'retry', 'mismatch'].includes(play.phase) ? copy('付款进度', 'Payment progress')
+    : copy('购买邮资','Buy postage')
   if (view.kind === 'orders') return <ServiceOrderHistory key={play.orderId} context={context} onClose={onClose} onUnavailable={() => setView({ kind: 'purchase' })} onSelect={v => setView({ kind: 'detail', id: v.orderId, fromOrders: true })} />
   if (reviewing && order && order.paidAmount) {
     const cancel = () => setRefundReview(null)
@@ -219,17 +229,25 @@ export function ServiceCheckout({ context, initialView, onClose, onChanged }: { 
       {error && <p className="checkout-error" role="alert">{error} <button className="checkout-text-action" disabled={busy} onClick={() => detailId ? void perform(() => refreshOrder(detailId)) : setRetry(n => n + 1)}>{detailId ? copy('查询原订单','Check original order') : copy('重新查询','Retry')}</button></p>}
       {!!retryAt && (view.kind === 'purchase' || order?.paymentState === 'awaiting_payment') &&
         <p className="checkout-error" role="status">{checkoutPause(zh, retryAt)}</p>}
-      {view.kind === 'purchase' && !client.hostedCheckoutAvailable && <PlayPostage context={context} onOrder={id => setView({ kind: 'detail', id })} />}
+      {view.kind === 'purchase' && !client.hostedCheckoutAvailable && <PlayPostage context={context} onDone={onClose} onOrder={id => setView({ kind: 'detail', id })} />}
       {view.kind === 'purchase' && product && <>
         <div className="checkout-product"><span className="checkout-symbol"><Stamp weight="duotone" size={30} aria-hidden /></span><div><h3>{product.name}</h3><p>{copy(`含 ${product.units} 邮资，可用于寄送虚拟礼物`, `${product.units} postage units for virtual gifts`)}</p></div><strong>{amount(product.price)}</strong></div>
-        <label className="checkout-channel"><span>{copy('商品','Item')}</span><select value={product.id} disabled={busy || !!recoveryProduct} onChange={event => setProductId(event.target.value)}>{(recoveryProduct ? [recoveryProduct] : products).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        {!recoveryProduct && products.length > 1 && <fieldset className="grid gap-1 text-sm text-ink" disabled={busy}>
+          <legend>{copy('商品','Item')}</legend>
+          {products.map(item => <label key={item.id} className="flex min-h-12 items-center gap-3 border-b border-line">
+            <input type="radio" name="postage-product" value={item.id} checked={item.id === product.id} className="size-5 shrink-0 accent-sky-deep" onChange={() => setProductId(item.id)} />
+            <span className="flex-1">{item.name}</span><bdi>{amount(item.price)}</bdi>
+          </label>)}
+        </fieldset>}
         <fieldset className="checkout-methods"><legend>{copy('付款方式','Payment method')}</legend><button className="checkout-method" type="button" aria-pressed disabled><Wallet size={23} aria-hidden /><span>{copy('收银台支付','Checkout')}<small> · {copy('在收银台选择可用方式','Choose an available method at checkout')}</small></span><span className="checkout-method-marker" aria-hidden><Check size={12} weight="bold" /></span></button></fieldset>
         {pending && <p className="checkout-empty" role="status">{copy('上次订单还没有完成，可继续打开查看进度。','Your previous order is not finished. Continue to view its progress.')}</p>}
       </>}
       {view.kind === 'purchase' && client.hostedCheckoutAvailable && ready && !product && <div className="checkout-empty"><span className="checkout-symbol"><Stamp weight="duotone" size={28} aria-hidden /></span><h3>{copy('购买暂未开放','Purchasing is not available yet')}</h3><p>{copy('已有订单仍可在订单记录中查看。','Your existing orders remain available in order history.')}</p></div>}
       {view.kind === 'detail' && order && <>
         <section className="checkout-status" data-status={orderIndicator(order)} role="status"><OrderStatusIcon order={order} /><div><h3>{label(order)}</h3><p>{detailMessage(order)}</p></div></section>
-        <dl className="checkout-receipt"><div><dt>{copy('商品','Item')}</dt><dd>{orderProductName(order, zh)}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div></dl>
+        <dl className="checkout-receipt">
+          <div><dt>{copy('下单时间','Ordered')}</dt><dd>{new Date(order.createdAt).toLocaleString(zh ? 'zh-CN' : 'en', {dateStyle:'medium', timeStyle:'short'})}</dd></div>
+          <div><dt>{copy('商品','Item')}</dt><dd>{orderProductName(order, zh)}</dd></div><div><dt>{copy('商品所含邮资','Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div><div><dt>{copy('付款方式','Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付','Checkout')}</dd></div><div><dt>{copy('订单金额','Order total')}</dt><dd>{amount(order.price)}</dd></div>{order.paidAmount && <div><dt>{copy('实付金额','Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}<div><dt>{copy('订单编号','Order number')}</dt><dd className="checkout-reference"><bdi>…{order.orderId.slice(-8)}</bdi></dd></div></dl>
         <RecordHelp kind="order" id={order.orderId} zh={zh} context={order.channel==='google-play'?context:undefined}/>
       </>}
       {view.kind === 'detail' && pendingElsewhere && <div className="checkout-error" role="status">

@@ -208,14 +208,14 @@ export function PrivacyStatement({ scope = 'all', sessionId, onUnauthorized, onC
       </> : scope === 'postPhotos' ? <>
         <p>{zh ? '你为私人动态选择的照片会保存到当前账号。系统会在后台进行安全审核，获授权的审核人员可按需查看。' : 'Private post photos are saved to your account. Safety checks run in the background. Authorized reviewers may view photos when needed.'}</p>
         <p>{zh ? '此设置也适用于以后的私人动态配图，不会开启 AI 看图。可随时在「我 → 隐私与 AI 说明」撤回。' : 'This includes future private post photos and does not enable AI image replies. Withdraw anytime in Me → Privacy & AI.'}</p>
-      </> : scope === 'personPhotos' && snapshot?.allowed.private_story_storage && snapshot.noticeAcknowledged && !readFailed && !pending ? <>
-        <p>{zh ? '你选择的人物照片会保存在当前账号，用于展示，不会发给 AI。系统在后台进行安全审核，获授权的审核人员可按需查看。' : 'Selected profile photos are saved to this account for display and are not sent to AI. Safety checks run in the background. Authorized reviewers may view them when needed.'}</p>
-        <p>{zh ? '以后添加人物照片也会沿用这个选择。你可以在「我 → 隐私与 AI 说明」撤回。' : 'This also applies to future profile photos. Withdraw anytime in Me → Privacy & AI.'}</p>
+      </> : scope === 'personPhotos' ? <>
+        <p>{zh ? '人物照片会私密保存在当前账号，用于展示，生成回复的 AI 不会收到照片。' : 'Profile photos are saved privately to this account for display. The AI that writes replies won’t receive them.'}</p>
+        {!snapshot?.allowed.private_story_storage && <p>{zh ? '同时需要保存人物资料、对话、珍藏和私人动态文字。保存不会开启 AI 回复。' : 'This also saves text in profiles, chats, treasures and private posts. AI replies stay off unless you choose them.'}</p>}
+        <p>{zh ? '照片会接受安全审核，获授权的审核人员可按需查看。该选择适用于之后添加的人物照片，可在「我 → 隐私与 AI 说明」撤回。' : 'Safety checks apply. Authorized reviewers may see photos when needed. This includes future profile photos. Withdraw in Me → Privacy & AI.'}</p>
       </> : scope !== 'all' ? <>
-        <h3>{scope === 'story' ? (zh ? '保存你写下的人物资料' : 'Save the character details you write') : (zh ? '保存人物资料和选中的照片' : 'Save character details and selected photos')}</h3>
+        <h3>{zh ? '保存你写下的人物资料' : 'Save the character details you write'}</h3>
         <p>{zh ? '人物资料、对话、珍藏和私人动态的文字会保存在你的账号中。' : 'Text in profiles, conversations, treasures and private posts is saved to your account.'}</p>
         <p>{zh ? '保存资料不会开启 AI 回复。你可以在「我 → 隐私与 AI 说明」撤回。' : 'Saving doesn’t enable AI replies. Withdraw in Me → Privacy & AI.'}</p>
-        {scope === 'personPhotos' && <p>{zh ? '选中的人物照片会私密保存并接受安全审核，获授权的审核人员可按需查看。不会发给生成回复的 AI。' : 'Selected photos are saved privately and checked for safety. Authorized reviewers may view them as needed. The AI that writes replies won’t receive them.'}</p>}
       </> : <>
       <h3>{zh ? '西界隐私与 AI 使用声明' : 'Elynear privacy and AI statement'}</h3>
       <p>{zh ? '以下说明介绍各项功能怎样使用资料。阅读本页不会更改你的选择。你可以在「管理授权」里逐项调整。' : 'Reading this statement does not change your choices. Adjust individual uses in Manage permissions.'}</p>

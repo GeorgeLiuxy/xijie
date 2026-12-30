@@ -73,22 +73,31 @@ test('editing a long story keeps its final paragraphs in both person editors', a
 test('offline dictation appends to the latest long draft and drops late words when the sheet closes', async () => {
   const source = await functionSource('../src/seek.tsx','NodeEditor')
   for (const mode of ['append', 'closed', 'service', 'missing pack']) {
-    const pending=deferred(), cleanup=[]
+    const pending=deferred(), cleanup=[], updates=[]
+    let recordings=0
     let signal
     let draft={story:'老街'.repeat(600)}
     const context=vm.createContext({
       React:{createElement:(type,props,...children)=>({type,props:{...props,children}})},
       useI18n:()=>({lang:'zh-CN',t:key=>key}), I:{ Mic:'Mic',MicOff:'MicOff' },
-      useState:value=>[value,()=>{}], useRef:value=>({current:value}), useEffect(fn){cleanup.push(fn())},
+      useState:value=>[value,x=>updates.push(x)], useRef:value=>({current:value}), useEffect(fn){cleanup.push(fn())},
       offlineModels:true,localTranscription:mode!=='missing pack',Chip:'Chip',MaterialGuidance:'MaterialGuidance',field:'',
       document:{addEventListener(){},removeEventListener(){}}, navigator:{},window:{},AbortController,clearInterval(){},
-      startVoiceRecording:()=>({finish:async()=>({audio:'clip'}),cancel(){}}),
+      startVoiceRecording:()=>{recordings++;return {finish:async()=>({audio:'clip'}),cancel(){}}},
       requestVoiceTranscription(audio,controller){assert.equal(audio,'clip');signal=controller;return pending.promise},
     })
     vm.runInContext(compile(source+'\nglobalThis.editor=NodeEditor'),context)
     const editor=context.editor({k:'story', d:draft, setD:fn=>{draft=fn(draft)},service:mode==='service'?{}:undefined,storyExcess:0})
     const mic=nodes(editor).find(n=>n.type==='button' && text(n)==='seek.story.dictate')
-    if(mode==='service'||mode==='missing pack'){assert.equal(mic,undefined);continue}
+    if(mode==='service'||mode==='missing pack'){
+      assert.doesNotMatch(text(editor), /暂未开放/)
+      mic.props.onClick()
+      assert.match(updates.at(-1), /直接输入/)
+      assert.equal(recordings,0)
+      assert.equal(signal,undefined)
+      assert.equal(draft.story, '老街'.repeat(600))
+      continue
+    }
     mic.props.onClick()
     mic.props.onClick()
     await settle()

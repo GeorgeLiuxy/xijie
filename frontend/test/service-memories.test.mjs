@@ -395,3 +395,26 @@ test('background memory reads stay quiet on a blocked profile, keep bookmark ref
  assert.equal(h.render(ctx).records[personId],undefined)
  h.unmount()
 })
+
+test('a late source response cannot publish or remove anything after a change of permission', async () => {
+  for (const status of [200, 404]) {
+    const personId = randomUUID(), ctx = makeContext(), stale = defer(), fresh = defer()
+    const item = memory(personId)
+    let calls = 0
+    const h = await harness(() => [json([item]), stale.promise, fresh.promise][calls++])
+    const service = h.render(ctx).service
+    await service.refresh([personId])
+    const reading = service.read(personId, h.render(ctx).records[personId][0])
+    h.events.dispatchEvent(new Event('xijie:consents-changed'))
+    const loading = service.refresh([personId])
+    stale.resolve(status === 200 ? json(item) : denied(status))
+    assert.equal(await reading, undefined)
+    assert.equal(h.render(ctx).records[personId], undefined)
+    fresh.resolve(json([{ ...item, body: '新内容', version: 2 }]))
+    await loading
+    assert.equal(h.render(ctx).records[personId][0].body, '新内容')
+    assert.equal(calls, 3)
+    assert.deepEqual(h.notices, [])
+    h.unmount()
+  }
+})

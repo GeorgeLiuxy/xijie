@@ -33,6 +33,65 @@ def cold_start(browser, origin, locale):
     print('PASS', locale, 'cold start reconnect', flush=True)
 
 
+def service_recovery(browser, origin, locale, recover):
+    # The local WebView origin is distinct from the configured HTTPS service.
+    page = browser.new_page(locale=locale, viewport=dict(width=320, height=568))
+    template = Path(__file__).resolve().parents[3]/'mobile/release-offline.html'
+    local = origin.replace('127.0.0.1', 'localhost') + '/release-offline.html'
+    visits, checks, errors = [], [], []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+    page.context.add_cookies([dict(url=origin+'/', name='neverSend', value='test')])
+    def serve(route):
+        request = route.request
+        if request.url == local:
+            return route.fulfill(content_type='text/html', body=template.read_text('utf8').replace('{{APP_HOME}}', origin+'/'))
+        if request.url == origin+'/world-themes/current.json':
+            headers = request.all_headers()
+            checks.append((request.method, headers.get('cookie'), headers.get('referer')))
+            # A captive portal can return a successful HTML response.
+            return route.fulfill(status=503 if len(checks) == 1 or not recover else 200,
+                                 headers={'Access-Control-Allow-Origin': '*'},
+                                 content_type='text/html' if len(checks) == 2 else 'application/json')
+        if request.url == origin+'/':
+            visits.append(request.method)
+            return route.fulfill(content_type='text/html', body='<main>Reconnected</main>')
+        return route.abort()
+    page.route('**/*', serve)
+    page.add_init_script("""
+      // Shorten only the scheduled waits. Keep the request, abort and navigation logic intact.
+      const delay = window.setTimeout.bind(window)
+      window.setTimeout = (fn,ms,...args) => delay(fn,ms >= 1500 && ms !== 5000 ? 70 : ms,...args)
+      Object.defineProperty(document,'hidden',{configurable:true,value:true})
+      window.reveal = () => {
+        Object.defineProperty(document,'hidden',{configurable:true,value:false})
+        document.dispatchEvent(new Event('visibilitychange'))
+        for (let i=0; i<4; i++) window.dispatchEvent(new Event('online'))
+      }
+    """)
+    page.goto(local)
+    page.wait_for_timeout(200)
+    assert checks == visits == []
+    page.evaluate('reveal()')
+    if recover:
+        expect(page.locator('main')).to_have_text('Reconnected')
+        assert checks == [('HEAD',None,None)]*3 and visits == ['GET'], (checks, visits)
+        # Simulate a failed main document returning to the fallback. No second auto-return.
+        page.goto(local)
+        page.evaluate('reveal()')
+        page.wait_for_timeout(350)
+        assert len(checks) == 3 and visits == ['GET']
+    else:
+        expect(page.get_by_role('status')).to_contain_text('稍后' if locale == 'zh-CN' else 'later')
+        page.evaluate('reveal()')
+        page.wait_for_timeout(250)
+        assert checks == [('HEAD',None,None)]*5 and not visits, (checks, visits)
+    page.get_by_role('link').click()
+    expect(page.locator('main')).to_have_text('Reconnected')
+    assert visits == ['GET']*(2 if recover else 1) and not errors, (visits, errors)
+    page.close()
+    print('PASS', locale, 'online service recovery' if recover else 'bounded service outage', flush=True)
+
+
 def run(browser, origin, lang, fault):
     zh = lang == 'zh-CN'
     page = browser.new_page(locale=lang, is_mobile=True, has_touch=True, reduced_motion='reduce',
@@ -134,7 +193,10 @@ if __name__ == '__main__':
         browser = pw.chromium.launch()
         try:
             for locale in ['zh-CN', 'en-US']:
-                cold_start(browser, 'http://127.0.0.1:'+str(server.server_port), locale)
+                origin = 'http://127.0.0.1:'+str(server.server_port)
+                cold_start(browser, origin, locale)
+                for recover in [True, False]:
+                    service_recovery(browser, origin, locale, recover)
             for case in [('zh-CN','/v1/persons'), ('en-US','/v1/sessions/current'), ('zh-CN','hang')]:
                 run(browser, 'http://127.0.0.1:'+str(server.server_port), *case)
         finally:

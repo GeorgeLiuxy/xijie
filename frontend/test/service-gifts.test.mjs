@@ -381,6 +381,24 @@ test('missing return permission isolates the received area without blocking outg
  assert.equal(service.status,'ready');assert.equal(service.receivedStatus,'error');assert.equal(service.receivedError,'GIFT_RETURN_PERMISSION_REQUIRED');assert.equal(service.state.received.length,0);assert.equal(service.state.entitlements['return-stamp'],1);h.unmount()
 })
 
+test('an already opened return gift is read-only even when a notification has just reloaded it',async()=>{
+ const f=fixture(),ctx=context(),calls=[]
+ let item={...receivedFixture(f),version:2,openedAt:'2026-11-13T00:00:10.000Z',placement:'record'}
+ const h=await harness(transport(f,{received:()=>[item],receivedAction:async(path,init)=>{
+  calls.push([path,init.method??'GET']);return json(item)
+ }}))
+ let service=h.render(ctx,[f.person]);await service.refresh();service=h.render(ctx,[f.person])
+ assert.equal((await service.openReceived(item.id)).placement,'record')
+ assert.deepEqual(calls,[])
+ item={...item,version:3,placement:'space'}
+ const latest=await service.readReceived(item.id)
+ assert.equal(latest.placement,'space')
+ assert.equal((await service.openReceived(item.id)).serverVersion,3)
+ assert.deepEqual(calls,[['/v1/received-gifts/'+item.id,'GET']])
+ assert.equal(service.pendingReceived(item.id),undefined)
+ h.unmount()
+})
+
 test('lost open response retains one identity across refresh and does not undo later display or mint assets',async()=>{
  const f=fixture(),ctx=context(),storage=new Map(),calls=[];let value=receivedFixture(f),first=true
  const fetcher=transport(f,{received:()=>[value],receivedAction:async(path,init)=>{calls.push({path,key:init.headers.get('Idempotency-Key'),match:init.headers.get('If-Match'),body:init.body});if(first){first=false;value={...value,version:2,openedAt:'2026-11-13T00:00:10.000Z',placement:'record'};throw TypeError('lost commit')}return json(value)}})

@@ -10,6 +10,7 @@ type ContextSheetProps = {
   expanded?: boolean
   closeDisabled?: boolean
   backPriority?: number
+  guardOpeningPress?: boolean
 }
 
 const focusableSelector = 'button, input:not([type="hidden"]), select, textarea, summary, a[href], [tabindex], [contenteditable="true"]'
@@ -41,7 +42,10 @@ function focusStart(root: HTMLElement, panel: HTMLElement) {
 }
 
 /** A contextual surface inside the app frame; callers supply their own header and scrollable content. */
-export function ContextSheet({ label, onClose, children, className = '', expanded = false, closeDisabled = false, backPriority = 25 }: ContextSheetProps) {
+export function ContextSheet({ label, onClose, children, className = '', expanded = false, closeDisabled = false, backPriority = 25, guardOpeningPress = false }: ContextSheetProps) {
+  // A long touch that opened the sheet can synthesize a click on whatever
+  // appeared beneath the finger. A new press or keyboard activation is safe.
+  const requireNewPress = useRef(guardOpeningPress)
   const root = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const trigger = useRef(typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -100,6 +104,14 @@ export function ContextSheet({ label, onClose, children, className = '', expande
   }
 
   return <div ref={root} data-context-sheet className={`context-sheet${expanded ? ' context-sheet--expanded' : ''}${className ? ' ' + className : ''}`}
+    onPointerDownCapture={() => { requireNewPress.current = false }}
+    onMouseDownCapture={event => { if (requireNewPress.current) event.preventDefault() }}
+    onClickCapture={event => {
+      if (requireNewPress.current && event.detail > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }}
     onKeyDown={onKeyDown} onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>
     <div className="context-sheet__scrim" aria-hidden="true"
       onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}

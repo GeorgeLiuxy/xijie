@@ -174,8 +174,8 @@ export function AtlasSearch({ people, worldImages, query, currentWorld, onQuery,
         </section>}
         {searchFailed&&<div className="atlas-directory-empty" role="status"><p>{zh?'暂时无法搜索记忆，线索已保留。':'Memories could not be searched. Your clue is kept.'}</p><button className="atlas-directory-action" onClick={()=>setRetry(value=>value+1)}>{zh?'重试':'Retry'}</button></div>}
         {empty && <div className="atlas-directory-empty">
-          <p>{zh ? '还没有找到这条线索。' : 'No matches for this clue yet.'}</p>
-          <button className="atlas-directory-action" onClick={showAll}>{memoriesOnly ? (zh ? '清除搜索' : 'Clear search') : zh ? '清除搜索，看看全部世界' : 'Clear search and show all worlds'}</button>
+          <p role="status">{zh ? '还没有找到这条线索。' : 'No matches for this clue yet.'}</p>
+          {!memoriesOnly && <button className="atlas-directory-action" onClick={showAll}>{zh ? '看看全部世界' : 'Show all worlds'}</button>}
           {!memoriesOnly && <button className="atlas-clue-seek btn-light" onClick={() => onSeek(clue)}><I.Beacon />{zh ? '用这条线索寻找 TA' : 'Find someone with this clue'}</button>}
         </div>}
         {!clue && <section className="atlas-directory-group" aria-labelledby="atlas-memory-suggestions">

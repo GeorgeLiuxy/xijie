@@ -34,6 +34,7 @@ export function materialGuidance(field:Field, records:unknown, zh:boolean):strin
       return zh ? '请只填写你有权在此保存的'+cn+'。' : 'Include only '+en+' you have permission to store here.'
     }
     const permitted = photo ? (zh ? '合成测试图' : 'synthetic test images') : (zh ? '虚构内容' : 'fictional text')
+    if (scope === 'synthetic_only' && field === 'story') return zh ? '此版本仅限填写虚构内容。' : 'Use fictional text only in this version.'
     if (scope === 'synthetic_only') return zh ? cn+'仅限'+permitted+'。' : 'Use '+permitted+' only for '+en+' in this version.'
     return zh ? cn+'的使用范围尚未确认，请先使用'+permitted+'。' : 'The policy for '+en+' is unconfirmed. Use '+permitted+' for now.'
   }).join(zh ? '' : ' ')

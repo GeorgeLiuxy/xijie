@@ -67,7 +67,11 @@ function fill(h) { let api = h.render(); api.setField('displayName', '合成人�
 function statement(h, api) {
   const sheet = h.sheets(api), all = descendants(sheet), statements = all.filter(node => node.type === h.PrivacyStatement)
   assert.equal(sheet.type, h.Sheet); assert.equal(sheet.props.title, api.photoPermission ? '保存人物照片' : '保存人物资料')
-  assert.equal(sheet.props.footer, undefined); assert.equal(statements.length, 1)
+  const later = sheet.props.footer
+  assert.equal(later.type, 'button'); assert.equal(later.props.type, 'button')
+  assert(later.props.children.includes('稍后决定，返回编辑'))
+  assert.equal(later.props.onClick, api.photoPermission ? api.closePhotoPermission : api.dismissPermission)
+  assert.equal(statements.length, 1)
   assert.equal(all.filter(node => node.type === 'input' && node.props.type === 'checkbox').length, 0)
   assert.equal(statements[0].props.sessionId, h.scope.sessionId)
   assert.equal(statements[0].props.key, h.scope.sessionId)

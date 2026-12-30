@@ -18,7 +18,7 @@ export type ScenicWorld = Scene & {
 export type WorldTheme = { revision: string; scenes: Record<typeof sceneIds[number], Scene>; worlds: ScenicWorld[] }
 // This cache belongs to a single route, including returns from a chat or a receipt.
 export type WorldTime = { manualHour?: number; followDeviceTime?: boolean; season?: Season }
-export type WorldVisit = { theme?: WorldTheme; clock?: WorldTime; guide?: { seen: boolean } }
+export type WorldVisit = { theme?: WorldTheme; clock?: WorldTime; guide?: { seen: boolean; clockOpen?: boolean } }
 
 // Only a build-time setting can opt an installed client into a remote publisher.
 export function publishedRoot(origin: unknown, local: string) {

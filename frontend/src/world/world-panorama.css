@@ -36,7 +36,15 @@
 .world-place[data-panorama=true] .visit-main { pointer-events:none }
 .world-place[data-panorama=true][data-dragging=true] .visit-arrival { opacity:.18 }
 .visit-interface .visit-clock-notice { top:calc(var(--pano-head) + 64px); max-width:calc(100% - 32px); white-space:normal; text-align:center; width:max-content }
-.visit-guide { animation:visit-guide 3.3s ease both }
+.visit-interface .visit-guide {
+  animation:visit-guide 2.4s ease both;
+  pointer-events:none;
+  letter-spacing:normal;
+  background-color:#0b1a33a6;
+}
+@media (prefers-reduced-motion:reduce) {
+  .visit-interface .visit-guide { animation:none }
+}
 @keyframes visit-guide {
   0%,100% { opacity:0 }
   14%,86% { opacity:1 }
@@ -75,7 +83,7 @@
   position:absolute; z-index:3; right:max(var(--pano-gutter),env(safe-area-inset-right)); bottom:calc(var(--pano-safe) + 14px);
 }
 .visit-center svg { transition:transform .15s; transform:rotate(var(--yaw,0deg)) }
-.world-place[data-panorama=true] :is(.visit-heading,.visit-header .visit-icon,.visit-center):active { scale:.91 }
+.world-place[data-panorama=true] :is(.visit-heading,.visit-header .visit-icon,.visit-center):active svg { scale:.91 }
 .world-place[data-panorama=true] .visit-arrival {
   left:var(--pano-gutter); bottom:calc(var(--pano-safe) + 14px); right:auto;
   width:max-content; max-width:calc(100% - 2 * var(--pano-gutter) - 55px);
@@ -203,7 +211,7 @@
   .world-place:lang(en) .visit-arrival h2 { font-size:clamp(18px,6.6cqw,20px); letter-spacing:0 }
 }
 @container (orientation:landscape) and (max-height:540px) {
-  .visit-guide { display:none }
+  .visit-interface .visit-guide { display:none }
   .world-place[data-panorama=true] .visit-arrival { bottom:max(22px,var(--pano-safe)); max-width:calc(100% - max(42%,260px) - 66px) }
   .world-place[data-panorama=true] .visit-arrival-line { font-size:11px }
   .world-place[data-panorama=true] .visit-center { right:16px; bottom:calc(var(--pano-safe) + 154px) }
@@ -229,5 +237,16 @@
 }
 @media (prefers-reduced-motion:reduce) {
   .world-place[data-panorama=true] :is(.visit-header,.visit-center,.visit-arrival,.visit-clock,.visit-shade,.visit-pin,.visit-center svg) { transition:none }
-  .visit-pin span::after,.visit-guide { animation:none }
+  .visit-pin span::after,.visit-interface .visit-guide { animation:none }
+}
+
+/* Keep the horizon open until the visitor asks for full time and season controls. */
+@container (max-width:1100px) and (orientation:portrait) {
+  .world-place[data-panorama=true][data-clock-folded=true] :is(.visit-arrival,.visit-center) {
+    bottom:calc(var(--pano-safe) + 70px);
+  }
+}
+
+.world-place[data-panorama=true][data-clock-folded=true] .visit-arrival {
+  text-shadow:0 1px 5px #081f3bd9, 0 1px 15px #05203a99;
 }

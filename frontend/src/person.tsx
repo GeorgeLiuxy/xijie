@@ -4,7 +4,7 @@ import { useDirectVoice, serviceVoiceMessagesEnabled } from './useDirectVoice'
 import { useServiceChatVoices } from './serviceChatVoices'
 import { offlineModels, localChat, splitModels, stopReading, readOffline, referenceKey } from './mobile/offlineModels'
 import { roleVoice, type VoiceProfile } from './mobile/roleVoice'
-import { CHAT_AVATAR_SIZE } from './mobile/layout'
+import { CHAT_AVATAR_SIZE, CHAT_BACK_SIZE } from './mobile/layout'
 import { isChatRecording } from './mobile/audioFocus'
 import { MemorySheet, type MemoryConfirmation } from './MemorySheet'
 import { useMemoryDraft } from './sessionDrafts'
@@ -29,7 +29,9 @@ import { OfflineTranscript } from './mobile/OfflineTranscript'
 import {VoiceCallsPermission} from './auth/AiTextPermission'
 import { PrivacyStatement } from './auth/PrivacyStatement'
 import { useFeatureRequest } from './auth/FeatureConsent'
-import {StoryReview} from './world/StoryControls'
+import { StoryReview } from './world/StoryControls'
+import { EncounterReview } from './world/encounter-review'
+import { ContextSheet } from './mobile/ContextSheet'
 import {EncounterChatTurn, useEncounterChat} from './world/EncounterChat'
 import { useThreadScroll } from './useThreadScroll'
 import { replyParts, revealReply } from './chatReplyRhythm'
@@ -103,6 +105,8 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
   const w = WORLDS[person.world]
   const [letter, setLetter] = useState<boolean | Memory>(false)
   const [storyOpen, setStoryOpen] = useState(false)
+  const [details, setDetails] = useState(false)
+  const detailsTitle = isZh(lang) ? '聊天详情' : 'Chat details'
   const [failedBackdrop, setFailedBackdrop] = useState<string>()
   const self = useRef<HTMLDivElement>(null)
   const neighbors = people.filter((p) => p.world === person.world && p.id !== person.id)
@@ -136,10 +140,10 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
         <div className="chat-scene-shade absolute inset-x-0 bottom-0" />
       </div>
 
-      <header inert={!!letter || storyOpen} className={`chat-header direct-chat-header relative z-30 ${enter}`} style={{ animationDuration: '.18s' }}>
+      <header inert={!!letter || storyOpen || details} className={`chat-header direct-chat-header relative z-30 ${enter}`} style={{ animationDuration: '.18s' }}>
         <div className="chat-topbar direct-chat-row rounded-[22px]">
-          <button onClick={back} aria-label={t('common.back')} className="chat-header-action h-12 w-12 shrink-0 flex items-center justify-center rounded-full text-ink-soft"><I.Back className="h-[22px] w-[22px]" /></button>
-          <button onClick={onProfile} aria-label={t('profile.view')} className="chat-profile-link flex min-w-0 min-h-11 flex-1 items-center gap-1.5 rounded-2xl pr-2 text-left">
+          <button onClick={back} aria-label={t('common.back')} className={`chat-header-action ${CHAT_BACK_SIZE} flex items-center justify-center rounded-full text-ink-soft`}><I.Back className="h-[22px] w-[22px]" /></button>
+          <button onClick={onProfile} aria-label={t('profile.view')} aria-description={t('talk.note')} className="chat-profile-link flex min-w-0 min-h-11 flex-1 items-center gap-1.5 rounded-2xl pr-2 text-left">
             <Lens world={person.world} avatar={person.avatar} name={person.name} size={CHAT_AVATAR_SIZE} dark={night} />
             <span className="ml-1 min-w-0 flex-1">
               <span className="flex items-center gap-1.5"><span className="min-w-0 font-semibold text-[17px] leading-tight text-ink truncate">{person.name}</span><AiBadge label={t('common.aiBadge')} /></span>
@@ -147,15 +151,32 @@ export function PersonSpace({ returnKey, person, people, chat, draftOwner, origi
             </span>
           </button>
           {(serviceAccount || person.sourceStory?.trim()) && <button type="button" onClick={() => setStoryOpen(true)} aria-label={isZh(lang) ? '查看你写的人物故事原文' : 'Read your original story'} className="chat-header-action min-h-11 shrink-0 rounded-full px-2 text-[13px] text-ink-soft">{isZh(lang) ? '故事原文' : 'Original story'}</button>}
-          <button onClick={onProfile} aria-label={t('profile.view')} className="chat-header-action h-12 w-12 shrink-0 flex items-center justify-center rounded-full text-ink-soft"><I.More className="h-[22px] w-[22px]" /></button>
+          <button onClick={event => { event.currentTarget.focus({ preventScroll: true }); setDetails(true) }} aria-label={detailsTitle} aria-haspopup="dialog" className="chat-header-action h-12 w-12 shrink-0 flex items-center justify-center rounded-full text-ink-soft"><I.More className="h-[22px] w-[22px]" /></button>
         </div>
       </header>
 
-      <div inert={!!letter || storyOpen} className={`absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)] ${fadeIn}`}>
-        <TalkTab voiceSuspended={!!letter || storyOpen} returnKey={returnKey} serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
+      <div inert={!!letter || storyOpen || details} className={`absolute inset-x-0 bottom-0 top-[calc(var(--app-status-height)+66px)] ${fadeIn}`}>
+        <TalkTab voiceSuspended={!!letter || storyOpen || details} returnKey={returnKey} serviceAccount={serviceAccount} serviceConversation={serviceConversation} memoryService={memoryService} person={person} neighbors={neighbors} initial={chat} draftOwner={draftOwner} focusMessageId={focusMessageId} readAloud={readAloud} onUpdate={onUpdate} onPersist={onPersistChat} overlayRoot={self}
           memoryContext={memoryContext} onDismissMemoryContext={onDismissMemoryContext} captureOperationId={captureOperationId} captureRequestId={captureRequestId} onCaptureConsumed={onCaptureConsumed}
           onLetter={memory => setLetter(memory ?? true)} onGather={onGather} onGift={onGift} onReceivedGift={onReceivedGift} onProfile={onProfile} onEcho={onEcho} startCall={startCall} enter={enter} />
       </div>
+      {details && <ContextSheet label={detailsTitle} className="chat-options-sheet" onClose={() => setDetails(false)}>
+        <div className="px-5">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold">{detailsTitle}</h2>
+            <button data-context-close className="grid size-11 place-items-center" aria-label={t('common.close')} onClick={() => setDetails(false)}><I.X /></button>
+          </div>
+          <button type="button" className="flex min-h-14 w-full items-center gap-3 text-left" onClick={() => { setDetails(false); onProfile() }}>
+            <Lens world={person.world} avatar={person.avatar} name={person.name} size={36} />
+            <span className="min-w-0 flex-1 truncate">{person.name}</span>
+            <span className="text-sm text-ink-soft">{t('profile.view')}</span><I.Chevron className="size-4" />
+          </button>
+          <p className="my-3 text-sm leading-relaxed text-ink-soft">{t('talk.note')}</p>
+          {serviceConversation && !serviceConversation.storyBranchId && person.serverId &&
+            <EncounterReview context={{ accountId: serviceConversation.accountId, sessionId: serviceConversation.sessionId,
+              personId: person.serverId, onUnauthorized: serviceConversation.onUnauthorized }} />}
+        </div>
+      </ContextSheet>}
       {storyOpen && <PersonStoryReader person={person} managed={managed} serviceAccount={serviceAccount} onClose={() => setStoryOpen(false)} />}
       {letter && <LetterComposer serviceAccount={serviceAccount} service={letterService} person={person} draftOwner={draftOwner} memory={typeof letter === 'object' ? letter : undefined} onClose={() => setLetter(false)} onSent={(l) => onUpdate({ letters: [l, ...(person.letters ?? [])] })} />}
     </div>
@@ -215,7 +236,12 @@ function TalkTab({ voiceSuspended, returnKey, person, neighbors, initial, draftO
   const voiceHistory = useServiceChatVoices(readHistory ? voiceContext : undefined, lang), voiceRecords = voiceHistory.messages
   const [note] = useState<Msg>(() => ({ id: nid(), kind: 'note', text: t('talk.note') }))
   const remoteEnabled = !!serviceConversation
-  const thread = useMemo(() => remoteEnabled ? [note, ...[...remote.messages,...callRecords,...voiceRecords].sort((a,b)=>(a.at??0)-(b.at??0))] : demoThread, [remoteEnabled, note, remote.messages,callRecords, voiceRecords, demoThread])
+  const thread = useMemo(() => {
+    if (!remoteEnabled) return demoThread
+    const timeline = [...remote.messages, ...callRecords, ...voiceRecords].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))
+    // Don't flash a new-chat introduction while a returning user's history is still loading.
+    return !timeline.length && remote.historyState === 'ready' && !remote.loading ? [note] : timeline
+  }, [remoteEnabled, note, remote.messages, remote.historyState, remote.loading, callRecords, voiceRecords, demoThread])
   const displayedDraft = serviceConversation ? remote.pendingText ?? draft : draft
   const branchPaused = !!serviceConversation?.storyBranchId && remote.canSend === false &&
     (remote.pendingText === undefined || !!remote.editRejectedText)
@@ -972,12 +998,31 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
   const { t, lang } = useI18n()
   const reports=useContentReports()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  useEffect(() => { if (!selected) setConfirmingDelete(false) }, [selected])
+  const trigger = useRef<HTMLButtonElement>(null)
+  const hold = useRef<{ id: number; x: number; y: number; timer: number } | null>(null)
+  const cancelPress = () => {
+    if (hold.current) window.clearTimeout(hold.current.timer)
+    hold.current = null
+  }
+  useEffect(() => {
+    if (!selected) setConfirmingDelete(false)
+    return cancelPress
+  }, [selected, m.id])
+  const openActions = () => {
+    cancelPress()
+    const button = trigger.current
+    if (selected || !button?.isConnected || document.hidden || button.closest('[inert]')) return
+    button.focus({ preventScroll: true })
+    onSelect()
+  }
   const deleteAction = <Act icon={I.Trash} label={t('talk.delete')} onClick={() => setConfirmingDelete(true)} danger />
   const deletePrompt = isZh(lang) ? '删除这条消息？' : 'Delete this message?'
   const confirmation = selected && confirmingDelete && <div role="group" aria-label={deletePrompt} className="mt-1 flex flex-wrap items-center gap-1 text-[13px]" onClick={e => e.stopPropagation()}>
     <span>{deletePrompt}</span>
-    <button type="button" autoFocus onClick={() => setConfirmingDelete(false)} className="min-h-11 rounded-full px-3">{t('common.cancel')}</button>
+    <button type="button" autoFocus onClick={event => {
+      event.currentTarget.closest('.chat-message-actions')?.querySelector<HTMLButtonElement>('[data-context-close]')?.focus({ preventScroll: true })
+      setConfirmingDelete(false)
+    }} className="min-h-11 rounded-full px-3">{t('common.cancel')}</button>
     <button type="button" onClick={() => { setConfirmingDelete(false); onDelete(m.id) }} className="min-h-11 rounded-full px-3 text-coral">{t('talk.delete')}</button>
   </div>
   if (m.kind === 'note') return <p className="chat-system-note mx-auto max-w-[17rem] py-1 text-center text-[12px] leading-relaxed text-ink-soft/80 animate-fade">{m.text}</p>
@@ -1000,6 +1045,31 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
   const mine = m.kind === 'me'
   const parts = !mine && m.serverId && m.generationJobId && !m.generationKind && !m.sourceDomain &&
     preceding?.kind === 'me' && preceding.generationJobId === m.generationJobId ? replyParts(m.text, preceding.text) : undefined
+  const host = selected && trigger.current?.closest('.app-device-frame')
+  const actionLabel = isZh(lang) ? '消息操作' : 'Message actions'
+  const sheet = selected && <ContextSheet guardOpeningPress label={actionLabel} className="chat-options-sheet" onClose={onSelect}>
+    <div className="chat-message-actions px-5">
+      <div className="flex items-center justify-between">
+        <h2 className="font-semibold">{actionLabel}</h2>
+        <button type="button" data-context-close aria-label={t('common.close')} onClick={onSelect} className="grid size-11 place-items-center"><I.X /></button>
+      </div>
+      <p className="mb-2 line-clamp-2 text-sm leading-relaxed text-ink-soft [overflow-wrap:anywhere]">{m.text}</p>
+      {confirmingDelete ? confirmation : <div className="flex flex-col gap-1">
+        {!mine && <Act icon={I.Speaker} label={t('talk.speak')} onClick={() => onSpeak(m.text)} />}
+        <Act icon={I.Copy} label={t('talk.copy')} onClick={() => onCopy(m.text)} />
+        {mine && !m.sourceDomain && !m.generationKind && onKeepOriginal && <Act icon={I.Keep} label={isZh(lang) ? '珍藏原话' : 'Keep my words'} onClick={() => onKeepOriginal(m)} />}
+        {!mine && m.kind === 'him' && m.generationKind !== 'photo_reply' && m.sourceDomain === undefined && onRemember && <Act icon={I.Keep} label={t('talk.remember')} onClick={() => onRemember(m.canRemember ?? { id: 0, title: t('talk.mentioned'), body: m.text })} />}
+        {reports && m.serverId && <div className="mt-1 border-t border-line pt-1">
+          <Act icon={I.Comment} label={isZh(lang) ? '举报' : 'Report'} onClick={() => {
+            onSelect()
+            reports.open({ subjectType: 'message', subjectId: m.serverId! }, { at: m.at, text: m.text })
+          }} />
+        </div>}
+        <div className="mt-1 border-t border-line pt-1">{deleteAction}</div>
+      </div>}
+    </div>
+  </ContextSheet>
+  const actions = host && sheet ? createPortal(sheet, host) : sheet
   const p = speaker ?? who
   const avatar = p && <Lens world={p.world} avatar={p.avatar} name={p.name} size={36} />
   return (
@@ -1009,7 +1079,32 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
         : <span className="chat-avatar mb-5 shrink-0">{avatar}</span>)}
       <div className={`min-w-0 max-w-[76%] flex flex-col ${mine ? 'items-end' : 'items-start'}`}>
         {!mine && speaker && <span className="chat-speaker mb-1 pl-1 text-[11.5px] text-ink-soft">{speaker.name}</span>}
-        <button onClick={(e) => { e.stopPropagation(); onSelect() }} aria-expanded={selected} data-direction={mine ? 'outgoing' : 'incoming'} data-selected={selected}
+        <button ref={trigger} type="button" aria-haspopup="dialog" aria-expanded={selected}
+          aria-keyshortcuts="Shift+F10" aria-description={isZh(lang) ? '长按或按回车键打开消息操作' : 'Press and hold or press Enter for message actions'}
+          onPointerDown={event => {
+            cancelPress()
+            if (!event.isPrimary || event.button !== 0) return
+            hold.current = { id: event.pointerId, x: event.clientX, y: event.clientY,
+              timer: window.setTimeout(openActions, 480) }
+          }}
+          onPointerMove={event => {
+            const start = hold.current
+            if (start && (event.pointerId !== start.id || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 9)) cancelPress()
+          }}
+          onPointerLeave={cancelPress} onPointerCancel={cancelPress} onPointerUp={cancelPress} onBlur={cancelPress}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); openActions() }}
+          onKeyDown={event => {
+            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+              event.preventDefault()
+              openActions()
+            }
+          }}
+          onClick={event => {
+            // Enter, Space, switch control and screen reader activation have no pointer click count.
+            event.stopPropagation()
+            if (event.detail === 0) openActions()
+          }}
+          data-direction={mine ? 'outgoing' : 'incoming'} data-selected={selected}
           aria-label={parts ? m.text : undefined}
           className={parts ? 'chat-message-bubble chat-reply-parts flex max-w-full flex-col items-start gap-1.5 rounded-[20px] text-left text-[16px] leading-relaxed' : `chat-message-bubble max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] text-left text-[16px] leading-relaxed px-4 py-2.5 transition-shadow ${mine ? 'btn-dark rounded-[20px] rounded-br-md shadow-[0_12px_28px_-18px_rgba(52,66,122,0.8)]' : 'glass-light text-ink rounded-[20px] rounded-bl-md'} ${selected ? 'ring-2 ring-sun/70' : ''}`}>
           {mine && m.voice && <span className="mr-1.5 inline-flex align-[-2px] opacity-60"><I.Mic className="h-3.5 w-3.5" /></span>}
@@ -1017,18 +1112,8 @@ export function Bubble({ m, who, selected, onSelect, onSpeak, onCopy, onRemember
             <span key={index} className="chat-reply-part max-w-full rounded-[20px] rounded-bl-md px-4 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{part}</span>
           )) : m.text}
         </button>
-        {selected && !confirmingDelete && (
-          <div className={`chat-message-actions mt-1.5 flex flex-wrap gap-1.5 animate-rise ${mine ? 'justify-end' : ''}`}>
-            {!mine && <Act icon={I.Speaker} label={t('talk.speak')} onClick={() => onSpeak(m.text)} />}
-            <Act icon={I.Copy} label={t('talk.copy')} onClick={() => onCopy(m.text)} />
-            {mine && !m.sourceDomain && !m.generationKind && onKeepOriginal && <Act icon={I.Keep} label={isZh(lang) ? '珍藏原话' : 'Keep my words'} onClick={() => onKeepOriginal(m)} />}
-            {!mine && m.kind === 'him' && m.generationKind !== 'photo_reply' && m.sourceDomain === undefined && onRemember && <Act icon={I.Keep} label={t('talk.remember')} onClick={() => onRemember(m.canRemember ?? { id: 0, title: t('talk.mentioned'), body: m.text })} />}
-            {deleteAction}
-            {reports&&m.serverId&&<Act icon={I.Comment} label={isZh(lang)?'举报':'Report'} onClick={()=>reports.open({subjectType:'message',subjectId:m.serverId!}, {at:m.at, text:m.text})}/>}
-          </div>
-        )}
+        {actions}
         <span className={`chat-message-time mt-1 text-[10.5px] text-muted ${mine ? 'pr-1' : 'pl-1'}`}>{m.time}{mine && m.voice ? ` · ${t('talk.voiceMsg')}` : ''}</span>
-        {confirmation}
       </div>
     </div>
   )
@@ -1353,7 +1438,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
               {(['morning', 'now'] as const).map((k) => <button key={k} disabled={locked} onClick={() => updateDraft({ when: k })} aria-pressed={when === k} className={`flex-1 min-h-12 rounded-full px-1.5 py-1 text-[14px] transition-colors ${when === k ? 'bg-paper text-ink shadow-sm' : 'text-ink-soft'}`}>{t(k === 'morning' ? 'letter.when.morning' : 'letter.when.now')}</button>)}
             </div>
           )}
-          {uncertain && <p role="status" className="mt-2 text-center text-[13px] leading-relaxed text-ink-soft">
+          {uncertain && <p id="letter-choice-detail" role="status" className="mt-2 text-center text-[13px] leading-relaxed text-ink-soft">
             {!wantReply
               ? (isZh(lang) ? '尚未确认。重试仍只保存到信匣。' : 'Not confirmed yet. Retry saves the letter only.')
               : when==='morning'
@@ -1364,6 +1449,7 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
             className="min-h-11 w-full text-sm text-sky-deep" onClick={()=>void service.refresh(true)}>
             {isZh(lang) ? '重新查询回信是否可用' : 'Check reply availability again'}
           </button>}
+          {notice && !uncertain && stage === 'write' && <p role="status" className="mt-2 text-center text-sm text-ink">{notice}</p>}
           <button onClick={() => void seal()} disabled={!text.trim() || busy || stage !== 'write' || (repliesPaused && !permissionNeeded && wantReply)} aria-busy={busy} className="letter-seal mt-3 w-full min-h-14 rounded-full btn-dark px-3 text-[16px] font-semibold active:scale-[0.98] transition-all">
             {busy ? wantReply ? (isZh(lang) ? '正在确认…' : 'Checking…') : (isZh(lang) ? '正在保存…' : 'Saving…') : uncertain ? (isZh(lang) ? '按原选择重试' : 'Retry this letter')
               : wantReply ? (isZh(lang) ? '寄出并请 TA 回信' : 'Send and request a reply') : (isZh(lang) ? '只保存到信匣' : 'Save to letterbox only')}
@@ -1376,7 +1462,6 @@ function LetterComposerView({ person, onClose, onSent, draftKey, serviceAccount 
         if (closeAfterSupport.current) onClose()
       }} />}
       {stage === 'done' && <Toast text={t('letter.kept')} />}
-      {notice && <Toast text={notice} />}
     </div>
   )
 }
@@ -1707,7 +1792,7 @@ export function Gathering({ world, people, allPeople = people, chat, draftOwner,
             return <MessageRow key={m.id} id={m.id} serverId={m.serverId} highlighted={highlighted === m.id}>
               <Bubble m={m} speaker={speaker} onAvatar={linked ? () => onOpen(linked.id) : undefined}
                 selected={selected === m.id} onSelect={() => setSelected((s) => (s === m.id ? null : m.id))}
-                onSpeak={(tx) => speak(tx, lang)} onCopy={(tx) => { void navigator.clipboard?.writeText(tx).catch(() => {}) }}
+                onSpeak={(tx) => { setSelected(null); speak(tx, lang) }} onCopy={(tx) => { setSelected(null); void navigator.clipboard?.writeText(tx).catch(() => {}) }}
                 onDelete={(id) => { if (serviceConversation) { const message = remote.messages.find(item => item.id === id); if (message) void remote.remove(message).then(removed => { if (removed) setSelected(null) }); return }; if (serviceAccount) { unavailable(); return }; setThread((tt) => tt.filter((x) => x.id !== id)); setSelected(null) }} />
             </MessageRow>
           })}

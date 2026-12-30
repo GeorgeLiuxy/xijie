@@ -52,6 +52,7 @@ def check(browser, origin):
       return {route:ms(m.room), first:ms(m.draws[0]), ready:ms(m.ready), uploads:before.length,
         longest:Math.max(0,...m.tasks.filter(e=>e[0]>=m.clicked-10&&e[0]<=m.ready).map(e=>e[1]))}
     }""")
+    page.locator('.visit-clock-info').tap()
     page.locator('.visit-times button').first.tap()
     page.wait_for_function("document.querySelector('.visit-clock time')?.textContent==='00:00'")
     page.locator('.visit-header button').first.tap()

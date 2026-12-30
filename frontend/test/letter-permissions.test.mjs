@@ -80,7 +80,7 @@ test('letter storage, letter replies and gathering replies use separate original
   ['person_chat_image_replies','chatImageReplies','ChatImageRepliesPermission','AI看图回应授权','允许AI看图回应','撤回AI看图回应授权'],
   ['person_world_actions','worldActionProcessing','WorldActionPermission','世界行动授权','允许世界行动','撤回世界行动授权'],
  ]){
-  const h=await harness(purpose,authority,component);h.render();await settle();let tree=h.render();assert.equal(tree.props['aria-label'],region);assert(text(tree).includes('当前独立政策正文'));assert(text(tree).includes('未开启'))
+  const h=await harness(purpose,authority,component);h.render();await settle();let tree=h.render();assert.equal(tree.props['aria-label'],region);assert(text(tree).includes('当前独立政策正文'));assert(text(tree).includes(purpose==='private_letter_storage'?'保存时选择':'未开启'))
   assert.equal(h.posts.length,0)
   const action=all(tree).find(n=>n.type==='button'&&text(n)===grant);assert(action);action.props.onClick();await settle();tree=h.render();assert.equal(h.posts.length,1);assert.equal(h.posts[0].purpose,purpose);assert.equal(h.posts[0].expectedAuthorizationVersion,0);assert(text(tree).includes('已允许'));assert(all(tree).some(n=>n.type==='button'&&text(n)===revoke))
   if(purpose==='person_world_actions'){

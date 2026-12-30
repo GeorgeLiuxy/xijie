@@ -452,7 +452,7 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
             return
         if filter_free:
             page.locator('.gs-compact-more').tap()
-            page.locator('.gs-filter-row select').select_option('free')
+            page.locator('.gs-filter-row').get_by_role('button', name='免费' if zh else 'Free', exact=True).tap()
             free = [item for item in items.values() if not item['cost']]
             expect(page.locator('.gs-item')).to_have_count(len(free))
             for gift in PAPER:
@@ -548,8 +548,9 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         page.locator('.gs-confirm-text blockquote').scroll_into_view_if_needed()
         expect(page.locator('.gs-confirm-text blockquote')).to_be_in_viewport()
         snapshot('message')
-        page.locator('.record-help summary').tap()
-        number = page.locator('.record-help bdi')
+        page.locator('.record-help > summary').tap()
+        number = page.locator('.record-help bdi.select-all')
+        expect(number).to_be_hidden()
         expect(number).to_have_text(next(iter(accepted.values()))['id'])
         help_box = page.locator('.record-help')
         help_box.get_by_role('button',name='复制编号' if zh else 'Copy number').tap()
@@ -560,7 +561,7 @@ def run(browser, origin, locale, width, night, code='tide', focused='paper-crane
         expect(help_box).not_to_contain_text(note)
         assert help_box.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
         snapshot('help')
-        page.locator('.record-help summary').tap()
+        page.locator('.record-help > summary').tap()
         controls = page.locator('.gs-confirm-actions button')
         assert controls.evaluate_all("""buttons=>buttons.every(b=>{
             const r=b.getBoundingClientRect();

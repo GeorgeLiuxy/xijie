@@ -810,7 +810,13 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
   const zh = isZh(lang)
   const secondary = 'seek-panel-control min-h-12 rounded-full px-4 py-2.5 text-[14px] disabled:opacity-50'
   const primary = 'btn-dark min-h-12 rounded-full px-4 py-2.5 text-[14px] font-semibold disabled:opacity-50'
-  if (draft.photoPermission && draft.agreementContext) return <Sheet dark={night} onClose={draft.closePhotoPermission} title={zh ? '保存人物照片' : 'Save character photos'}><PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="personPhotos" onAgreed={draft.confirmPhotoAgreement} /><DraftFeedback feedback={draft.feedback} /></Sheet>
+  if (draft.photoPermission && draft.agreementContext) return <Sheet dark={night} onClose={draft.closePhotoPermission} title={zh ? '保存人物照片' : 'Save character photos'}
+    footer={<button type="button" className="min-h-12 w-full text-sm text-sky-deep" onClick={draft.closePhotoPermission}>
+      {zh ? '稍后决定，返回编辑' : 'Not now, back to editing'}
+    </button>}>
+    <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope="personPhotos" onAgreed={draft.confirmPhotoAgreement} />
+    <DraftFeedback feedback={draft.feedback} />
+  </Sheet>
   if (draft.discard) return (
     <Sheet key="discard" dark={night} onClose={draft.keepEditing} title={draft.pauseSearch ? (zh ? '稍后继续填写？' : 'Continue later?') : (zh ? '放弃未保存的修改？' : 'Discard unsaved changes?')}
       footer={<div className="flex gap-3">
@@ -827,13 +833,13 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
   if (draft.permission) {
     const { consent, policies, mode } = draft.permission
     const askStorage = consent.currentDecisions.private_story_storage !== 'grant'
-    if (mode !== 'manage') return <Sheet key="permission" dark={night} onClose={draft.dismissPermission} title={zh ? '保存人物资料' : 'Save character details'}>
+    if (mode !== 'manage') return <Sheet key="permission" dark={night} onClose={draft.dismissPermission} title={zh ? '保存人物资料' : 'Save character details'}
+      footer={<button type="button" className="min-h-12 w-full text-sm text-sky-deep" disabled={draft.busy} onClick={draft.dismissPermission}>
+        {zh ? '稍后决定，返回编辑' : 'Not now, back to editing'}
+      </button>}>
       {draft.agreementContext && <PrivacyStatement key={draft.agreementContext.sessionId} {...draft.agreementContext} scope={draft.photos.some(photo => typeof photo === 'string') ? 'personPhotos' : 'story'}
         actionLabel={mode === 'preview' ? zh ? '同意保存并预览' : 'Allow, save and preview' : zh ? '同意并保存资料' : 'Allow and save details'}
         onAgreed={draft.confirmAgreement} />}
-      <button type="button" className="min-h-12 w-full text-sm text-sky-deep" disabled={draft.busy} onClick={draft.dismissPermission}>
-        {zh ? '稍后决定，返回编辑' : 'Not now, back to editing'}
-      </button>
       <DraftFeedback feedback={draft.feedback} />
     </Sheet>
     return (
@@ -864,21 +870,23 @@ export function PeopleDraftSheets({ draft, night }: { draft: DraftController; ni
   }
 
   if (!draft.picker) return null
+  const empty = draft.drafts?.length === 0 && !draft.busy && !draft.dirty && !draft.conflict && !draft.feedback
   const dates = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en', { dateStyle: 'medium', timeStyle: 'short' })
   return (
     <Sheet key="drafts" dark={night} onClose={draft.closePicker} title={zh ? '寻找草稿' : 'Search drafts'}
       footer={<div className="flex gap-3">
-        <button type="button" onClick={() => void draft.openPermissions()} disabled={draft.busy} className={secondary + ' flex-1'}>{zh ? '资料授权' : 'Data permissions'}</button>
+        {!empty && <button type="button" onClick={() => void draft.openPermissions()} disabled={draft.busy} className={secondary + ' flex-1'}>{zh ? '资料授权' : 'Data permissions'}</button>}
         {(draft.dirty || draft.conflict) && <button type="button" onClick={() => void (draft.conflict ? draft.rebaseDraft() : draft.saveDraft())} disabled={draft.busy} className={secondary + ' flex-1'}>{draft.conflict ? (zh ? '读取最新草稿' : 'Load latest draft') : (zh ? '保存草稿' : 'Save draft')}</button>}
         <button type="button" onClick={draft.newDraft} disabled={draft.busy} className={primary + ' flex-1'}>{zh ? '新建草稿' : 'New draft'}</button>
       </div>}>
       <div className="space-y-3">
-        <p className="text-sm leading-relaxed text-ink-soft">{zh ? '在此保存的草稿可用当前账号继续填写。尚未保存的暂存修改仅在本次使用期间保留。' : 'Saved drafts stay with this account. Unsaved edits kept for this session disappear when you restart or sign out.'}</p>
+        {(draft.dirty || draft.conflict) && <p className="text-sm leading-relaxed text-ink-soft">
+          {zh ? '保存到当前账号后，下次可以继续填写。' : 'Save to this account to continue another day.'}
+        </p>}
         <DraftFeedback feedback={draft.feedback} />
         {draft.busy && <p role="status" className="text-sm">{draft.task?.kind === 'save' ? (zh ? '正在保存草稿…' : 'Saving draft…')
           : draft.task?.kind === 'manage' ? (zh ? '正在读取资料授权…' : 'Loading permissions…') : (zh ? '正在读取草稿…' : 'Loading drafts…')}</p>}
         {draft.feedback?.retry && <button type="button" disabled={draft.busy} className={secondary} onClick={draft.retryPicker}>{zh ? '重试' : 'Retry'}</button>}
-        {draft.drafts?.length === 0 && !draft.busy && draft.feedback?.kind !== 'error' && <p className="text-sm">{zh ? '还没有保存过草稿。' : 'No drafts saved yet.'}</p>}
         {draft.drafts?.map(item => <button type="button" key={item.id} onClick={() => draft.openDraft(item.id)}
           disabled={draft.busy} className="seek-panel-control min-h-14 w-full rounded-2xl px-4 py-3 text-left disabled:opacity-50">
           <span className="block break-words">{item.displayName || (zh ? '未命名草稿' : 'Untitled draft')}</span>

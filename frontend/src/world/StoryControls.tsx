@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from 'react'
 import {foregroundReads,readNotBefore,transientRead} from '../mobile/connectivity'
 import type {HistoryState} from '../serviceConversations'
 import {useStoryTitleDraft} from '../sessionDrafts'
-import {EncounterControls,EncounterReview} from './encounter-review'
+import {EncounterControls} from './encounter-review'
 import {isZh,useI18n} from '../i18n'
 import {AiTextPermission,TextStoragePermission,WorldActionPermission,StoryBranchesPermission,OfflineLifePermission} from '../auth/AiTextPermission'
 import {useFeatureRequest} from '../auth/FeatureConsent'
@@ -28,7 +28,15 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
  const [notice,setNotice]=useState('')
  const [revision,setRevision]=useState(0)
  const [status,setStatus]=useState<StoryStatus>('loading')
- const [permissionsOpen,setPermissionsOpen]=useState(false)
+ type Panel = 'branches' | 'away' | 'encounters' | 'settings'
+ const [panel,setPanel] = useState<Panel | null>('branches')
+ const permissionsOpen = panel === 'settings'
+ const toggle = (which: Panel) => (event: React.MouseEvent<HTMLElement>) => {
+   event.preventDefault()
+   setPanel(previous => previous === which ? null : which)
+ }
+ const heading = 'min-h-12 cursor-pointer py-2 font-serif text-[18px] leading-snug text-ink [overflow-wrap:anywhere]'
+ const section = 'rounded-2xl bg-paper px-4 py-2 text-ink'
  const draft=useStoryTitleDraft(context.personId)
  const title=draft.value??''
  const setTitle=(value:string)=>draft.change(value||undefined)
@@ -80,7 +88,7 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
    controller.abort()
   }
  },[context.accountId,context.sessionId,context.personId,revision])
- useEffect(()=>{setNotice('');setPermissionsOpen(false)},[context.accountId,context.sessionId,context.personId])
+ useEffect(()=>{setNotice('');setPanel('branches')},[context.accountId,context.sessionId,context.personId])
  const requestFeature=useFeatureRequest(context.personId)
  async function act(run:(api:ReturnType<typeof storyClient>)=>Promise<void>,branch=false){
   if(busy||writing.current||status!=='ready'||!client.current)return
@@ -117,30 +125,40 @@ export function StoryControls({context,name,onOpen}:{context:StoryContext;name:s
   :status==='network'?zh?'暂时连不上。恢复后将自动更新设置。':'Settings will update when the connection returns.'
   :status==='loading'?zh?'正在读取故事线和离线生活设置…':'Checking your storylines and life while away…'
   :zh?'暂时无法核实你的设置。':'We couldn’t verify your settings.'
- const primary='gg-primary min-h-12 w-full rounded-full btn-dark px-4 py-2 text-sm disabled:opacity-50',secondary='gg-secondary min-h-12 w-full rounded-full px-4 py-2 text-sm ring-1 ring-line disabled:opacity-50'
+ const primary='min-h-12 w-full rounded-full bg-ink px-4 py-2 text-sm font-medium text-paper disabled:bg-cloud disabled:text-ink-soft'
+ const secondary='min-h-12 w-full rounded-full bg-paper px-4 py-2 text-sm font-medium text-ink ring-1 ring-line disabled:text-ink-soft'
  const permission={sessionId:context.sessionId,onUnauthorized:context.onUnauthorized,onChanged:()=>setRevision(v=>v+1)}
- return <div className="space-y-5">
-  {status!=='ready'?<div className="rounded-2xl bg-cloud p-4 text-sm leading-relaxed">
+ return <div className="story-controls space-y-3">
+  {status!=='ready'?<div className="rounded-2xl bg-cloud p-4 text-sm leading-relaxed text-ink">
     <p role="status">{issue}</p>
     {title&&<p>{zh?'已保留本次编辑的名称。':'Your title is kept for this session.'}</p>}
     {status==='permission'&&<button type="button" className={primary+' mt-3'} onClick={()=>void requestFeature('storyAccess','review')}>{zh?'查看文字保存说明':'Review text storage'}</button>}
     {status==='unavailable'&&<button type="button" className={secondary+' mt-3'} onClick={()=>setRevision(v=>v+1)}>{zh?'重新读取':'Check again'}</button>}
   </div>:<>
-  {pending&&<div className="space-y-2 rounded-xl bg-cloud p-3 text-sm"><p>{zh?'上次操作的结果还没确认，可以继续查看。不会重复创建或更改。':'The previous result is not yet confirmed. Continue checking it without creating or changing it twice.'}</p><button className={primary} disabled={busy||!pendingBranch&&!offline} onClick={continuePending}>{pendingBranch?(zh?'继续创建这条故事线':'Continue creating this storyline'):pending.body.enabled?(zh?'继续开启离线生活':'Continue enabling life while away'):(zh?'继续暂停离线生活':'Continue pausing life while away')}</button></div>}
-  <section className="space-y-3"><h3 className="font-serif text-xl">{name}{zh?'的故事线':"’s storylines"}</h3><p className="text-sm opacity-70">{zh?'从此刻另开一条线，保留之前共同的经历和此刻的场景。往后各自继续，结局不会合并。':'Start a separate line from now, keeping the shared past and this scene. Later experiences and endings stay separate.'}</p>
+  {pending&&<div className="space-y-2 rounded-xl bg-cloud p-3 text-sm text-ink"><p>{zh?'上次操作的结果还没确认，可以继续查看。不会重复创建或更改。':'The previous result is not yet confirmed. Continue checking it without creating or changing it twice.'}</p><button className={primary} disabled={busy||!pendingBranch&&!offline} onClick={continuePending}>{pendingBranch?(zh?'继续创建这条故事线':'Continue creating this storyline'):pending.body.enabled?(zh?'继续开启离线生活':'Continue enabling life while away'):(zh?'继续暂停离线生活':'Continue pausing life while away')}</button></div>}
+  <details className={section} open={panel==='branches'}>
+   <summary className={heading} onClick={toggle('branches')}>{name}{zh?'的故事线':"’s storylines"}</summary>
+   <section className="space-y-3 pb-2"><p className="text-sm text-ink-soft">{zh?'从此刻另开一条线，保留之前共同的经历和此刻的场景。往后各自继续，结局不会合并。':'Start a separate line from now, keeping the shared past and this scene. Later experiences and endings stay separate.'}</p>
    <button className={secondary} disabled={busy} onClick={()=>onOpen()}>{zh?'回到主线':'Return to main story'}</button>
-   {branches.map(branch=><button className={secondary} key={branch.id} disabled={busy} onClick={()=>onOpen(branch)}>{branch.name}<small className="block opacity-65">{branch.scene.world.displayName}</small></button>)}
-   <label className="gg-label block space-y-2 text-sm"><span>{zh?'新故事线名称':'New storyline name'}</span><input className="min-h-12 w-full rounded-xl bg-cloud px-3 py-2 text-ink" value={title} placeholder={zh?'给另一种可能起个名字':'Name another possibility'} maxLength={40} disabled={busy||!!pending} onChange={e=>setTitle(e.target.value)}/></label>
+   {branches.map(branch=><button className={secondary} key={branch.id} disabled={busy} onClick={()=>onOpen(branch)}>{branch.name}<small className="block text-ink-soft">{branch.scene.world.displayName}</small></button>)}
+   <label className="block space-y-2 text-sm text-ink"><span>{zh?'新故事线名称':'New storyline name'}</span><input className="min-h-12 w-full rounded-xl bg-cloud px-3 py-2 text-ink" value={title} placeholder={zh?'给另一种可能起个名字':'Name another possibility'} maxLength={40} disabled={busy||!!pending} onChange={e=>setTitle(e.target.value)}/></label>
    <button className={primary} disabled={busy||!title.trim()||!!pending} onClick={()=>void act(api=>openBranch(api,title.trim()),true)}>{zh?'另开一条故事线':'Start another storyline'}</button>
-  </section>
-  <section className="space-y-3"><h3 className="font-serif text-xl">{zh?'不在时的生活':'Life while you are away'}</h3><p className="text-sm opacity-70">{zh?'默认关闭。开启后，TA 在主线中每天最多留下一段虚拟经历。不会花费资产、替你发消息或公开发布，回来可在聊天回顾。':'Off by default. When enabled, they may have one virtual experience per day in the main story. No spending, messages as you or public posts. Revisit it in chat.'}</p>
+   </section>
+  </details>
+  <details className={section} open={panel==='away'}>
+   <summary className={heading} onClick={toggle('away')}>{zh?'不在时的生活':'Life while you are away'}</summary>
+   <section className="space-y-3 pb-2"><p className="text-sm text-ink-soft">{zh?'默认关闭。开启后，TA 在主线中每天最多留下一段虚拟经历。不会花费资产、替你发消息或公开发布，回来可在聊天回顾。':'Off by default. When enabled, they may have one virtual experience per day in the main story. No spending, messages as you or public posts. Revisit it in chat.'}</p>
    {offline&&<button className={secondary} disabled={busy||!!pending} onClick={()=>void act(api=>saveOffline(api,!offline.enabled))}>{offline.enabled?(zh?'暂停离线生活':'Pause offline life'):(zh?'开启离线生活':'Enable offline life')}</button>}
-   {offline?.enabled&&<p className="text-xs opacity-60">{zh?'已开启，按开启时的当地时间安排，可随时暂停。':'Enabled, using the local time zone from when you turned it on. Pause at any time.'}</p>}
-  </section>
-  <EncounterControls key={context.accountId+context.sessionId+context.personId} context={context}/>
+   {offline?.enabled&&<p className="text-xs text-ink-soft">{zh?'已开启，按开启时的当地时间安排，可随时暂停。':'Enabled, using the local time zone from when you turned it on. Pause at any time.'}</p>}
+   </section>
+  </details>
+  <details className={section} open={panel==='encounters'}>
+    <summary className={heading} onClick={toggle('encounters')}>{zh?'世界里的偶遇':'Chance encounters'}</summary>
+    <EncounterControls key={context.accountId+context.sessionId+context.personId} context={context}/>
+  </details>
   </>}
-  {notice&&<p role="status" className="gg-error text-sm">{notice}</p>}
-  {status==='ready'&&<details open={permissionsOpen} onToggle={event=>setPermissionsOpen(event.currentTarget.open)}><summary className="min-h-12 cursor-pointer py-2 text-sm">{zh?'查看或调整使用设置':'Review usage settings'}</summary>{permissionsOpen&&<div className="space-y-4 pt-4"><TextStoragePermission {...permission}/><AiTextPermission {...permission}/><StoryBranchesPermission {...permission}/><WorldActionPermission {...permission}/><OfflineLifePermission {...permission}/></div>}</details>}
+  {notice&&<p role="status" className="rounded-xl bg-cloud p-3 text-sm text-ink">{notice}</p>}
+  {status==='ready'&&<details className={section} open={permissionsOpen}><summary onClick={toggle('settings')} className="min-h-12 cursor-pointer py-2 text-sm text-ink">{zh?'查看或调整使用设置':'Review usage settings'}</summary>{permissionsOpen&&<div className="space-y-4 pt-4"><TextStoragePermission {...permission}/><AiTextPermission {...permission}/><StoryBranchesPermission {...permission}/><WorldActionPermission {...permission}/><OfflineLifePermission {...permission}/></div>}</details>}
  </div>
 }
 
@@ -212,11 +230,10 @@ export function StoryReview({context,branchId,branchName,historyState}:{
   }
  },[context.accountId,context.sessionId,context.personId,branchId,historyState,accessible])
 
- const encounterReview=!branchId&&<div className="mx-4"><EncounterReview key={context.accountId+context.sessionId+context.personId} context={context}/></div>
  const status:StoryStatus=historyState==='ready'?page.status:historyState==='checking'?'loading'
   :historyState==='reconnecting'?'network':historyState
  const items=accessible||historyState==='reconnecting'?page.items:[]
- if(!branchId&&!items.length&&(status==='loading'||status==='ready'))return encounterReview
+ if(!branchId&&!items.length&&(status==='loading'||status==='ready'))return null
  const issue=status==='permission'?(accessible
    ?zh?'查看文字保存范围后可读近况。':'Check private text storage to read these updates.'
    :zh?'在对话里点「查看说明」，即可核对读取近况所需的文字保存范围。':'Choose Review storage in this chat to check access to updates.')
@@ -227,7 +244,7 @@ export function StoryReview({context,branchId,branchName,historyState}:{
   :status==='limited'?zh?'稍后会自动更新近况。':'We’ll check for updates again shortly.'
   :status==='loading'?zh?'正在读取近况…':'Loading updates…'
   :status==='unavailable'?zh?'暂时无法核实近况。':'We couldn’t verify these updates.':null
- return <>{encounterReview}<details open={open} onToggle={event=>setOpen(event.currentTarget.open)} className="mx-4 rounded-xl bg-paper/80 px-4 py-2 text-ink text-sm">
+ return <details open={open} onToggle={event=>setOpen(event.currentTarget.open)} className="mx-4 rounded-xl bg-paper/80 px-4 py-2 text-ink text-sm">
   <summary>{branchId?(branchName||(zh?'平行故事线':'Parallel storyline')):(zh?'TA 不在时的近况':'While you were away')}</summary>
   <div className="max-h-60 overflow-auto py-2 space-y-3">{branchId&&<p className="text-xs opacity-65">{zh?'这条线保留分开前的共同经历，后来的故事不会与主线合并。':'This line retains the shared past. Later stories do not merge into the main story.'}</p>}
    {items.map(item=><article key={item.id}><small className="opacity-60">{item.origin==='inherited_main'?(zh?'分开前的共同经历':'Before the fork'):new Date(item.occurredAt).toLocaleString(lang)}</small><p>{item.summary}</p></article>)}
@@ -241,5 +258,5 @@ export function StoryReview({context,branchId,branchName,historyState}:{
     reader.current?.invalidate()
    }}>{zh?'更早的经历':'Earlier experiences'}</button>}
   </div>
- </details></>
+ </details>
 }

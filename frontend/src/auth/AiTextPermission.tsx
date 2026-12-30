@@ -55,7 +55,7 @@ export function ChatImageRepliesPermission(props: PermissionProps) { return <Tex
 export function WorldActionPermission(props: PermissionProps) { return <TextPermission {...props} purpose="person_world_actions" /> }
 export function StoryBranchesPermission(props: PermissionProps) { return <TextPermission {...props} purpose="person_story_branches" /> }
 export function OfflineLifePermission(props: PermissionProps) { return <TextPermission {...props} purpose="person_offline_life" /> }
-export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }: PermissionProps & { purpose: ProcessingPurpose }) {
+export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose, inSettings }: PermissionProps & { purpose: ProcessingPurpose; inSettings?: boolean }) {
   const { lang } = useI18n(), zh = isZh(lang)
   const voiceCalls=purpose==='person_voice_calls',voiceStorage=purpose==='private_person_voice_storage'
   const chatSpeech=purpose==='private_chat_reply_speech'
@@ -327,7 +327,7 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
         if (live()) setMessage(error.status === 409 || error.status === 412
           ? zh ? '说明或你的选择刚有变化，请看过后再确认。' : 'Permission or policy changed. Review it and choose again.'
           : zh ? '这次选择还没能完成，请查看当前情况后再试。' : 'This change was not accepted. Review the state and retry.')
-      } else setMessage(zh ? '还没能确认是否保存，请点上方按钮继续。' : 'The result is not confirmed. Retry the previous operation.')
+      } else setMessage(zh ? '尚未确认保存结果，请重试上次选择。' : 'The result is not confirmed. Retry the previous operation.')
     } finally { if (operation === writeRevision.current) writing.current = false; if (live()) setBusy(false) }
   }
 
@@ -349,7 +349,9 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
     <p role="status">{loading ? zh ? '正在查看你的选择…' : 'Loading permission…'
       : permission?.directChatOnly ? zh ? '当前仅允许人物文字私聊。' : 'Only private character text chats are allowed.'
       : previous ? zh ? '曾经允许过，当前范围需要重新确认。请查看现行说明。' : 'You allowed this before. Review the current scope before continuing.'
-      : permission?.allowed ? zh ? '已允许' : 'Allowed' : permission?.versions[purpose] ? zh ? '已撤回' : 'Withdrawn' : permission ? zh ? '未开启' : 'Off' : ''}</p>
+      : permission?.allowed ? zh ? '已允许' : 'Allowed' : permission?.versions[purpose] ? zh ? '已撤回' : 'Withdrawn'
+      : permission && (letterStorage || gift) ? zh ? '保存时选择' : 'On save'
+      : permission ? zh ? '未开启' : 'Off' : ''}</p>
     {permission && <>
       {confirmStop && !pending ? <div role="group" aria-label={zh ? '确认撤回' : 'Confirm withdrawal'}>
         <p role="status">{effect} {zh ? '不会自动删除已有资料。' : 'This won’t automatically delete existing data.'}</p>
@@ -380,12 +382,14 @@ export function TextPermission({ sessionId, onUnauthorized, onChanged, purpose }
           <span>{zh ? '我已阅读更新的隐私说明' : 'I have read the updated privacy notice'}</span>
         </label>
       </>}
+      <div className={inSettings ? 'me-purpose-action' : undefined}>
       {pending ? <button className="me-primary btn-dark" disabled={busy} onClick={() => void submit(pending.decision, pending)}>
         {busy ? zh ? '正在确认…' : 'Confirming…' : pending.decision === 'grant' ? zh ? '继续确认同意' : 'Retry previous permission grant' : zh ? '继续确认撤回' : 'Retry previous withdrawal'}
       </button> : <button className={permission.allowed ? 'me-secondary btn-ghost' : 'me-primary btn-dark'} disabled={busy || loading || !permission.allowed && !permission.noticeAcknowledged && !noticeChecked}
         onClick={() => permission.allowed ? setConfirmStop(true) : void submit('grant')}>
         {busy ? zh ? '正在保存…' : 'Saving…' : permission.directChatOnly ? zh ? '扩大到文字与记忆处理' : 'Allow text and memory processing' : chatCopy ? permission.allowed ? chatCopy.revoke : chatCopy.grant : gatherReplies ? permission.allowed ? zh ? '撤回AI围坐回应授权' : 'Withdraw AI gathering reply permission' : zh ? '允许AI围坐回应' : 'Allow AI gathering replies' : letterStorage ? permission.allowed ? zh ? '撤回书信保存授权' : 'Withdraw letter storage permission' : zh ? '允许保存书信' : 'Allow letter storage' : letterReplies ? permission.allowed ? zh ? '撤回AI书信回信授权' : 'Withdraw AI letter reply permission' : zh ? '允许AI书信回信' : 'Allow AI letter replies' : giftPhoto ? permission.allowed ? zh ? '撤回赠礼留影保存授权' : 'Withdraw gift journey photo storage permission' : zh ? '允许保存赠礼留影' : 'Allow gift journey photo storage' : returns ? permission.allowed ? zh ? '撤回人物 AI 回礼授权' : 'Withdraw character AI return gift permission' : zh ? '允许人物 AI 回礼' : 'Allow character AI return gifts' : gift ? permission.allowed ? zh ? '撤回虚拟赠礼授权' : 'Withdraw virtual gift permission' : zh ? '允许保存虚拟赠礼' : 'Allow virtual gift storage' : personPhoto ? permission.allowed ? zh ? '撤回人物照片保存授权' : 'Withdraw character photo storage permission' : zh ? '允许保存人物照片' : 'Allow character photo storage' : photo ? permission.allowed ? zh ? '撤回照片保存授权' : 'Withdraw photo storage permission' : zh ? '允许保存私人照片' : 'Allow private photo storage' : storage ? permission.allowed ? zh ? '收回文字保存授权' : 'Withdraw text storage permission' : zh ? '允许保存私人文字' : 'Allow private text storage' : permission.allowed ? zh ? '撤回 AI 授权' : 'Withdraw AI permission' : zh ? '允许 AI 文字处理' : 'Allow AI text processing'}
       </button>}
+      </div>
       </div>}
       {!pending && permission.directChatOnly && <button className="me-secondary btn-ghost min-h-12" disabled={busy || loading} onClick={() => setConfirmStop(true)}>
         {zh ? '撤回人物文字私聊授权' : 'Withdraw private text chat permission'}

@@ -1,14 +1,12 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import { playStore } from './playCatalog'
 import { isFreePlayRelease } from './freePlay'
 import { PurchaseProvider } from './PurchaseEntry'
-import { createPlayPayments, type PlayPayments, type PlayState } from './playPayments'
+import { createPlayPayments } from './playPayments'
 import type { OrderServiceContext } from './serviceOrders'
 
-const Billing = createContext<PlayPayments | null>(null)
-const empty: PlayState = { phase: 'idle', busy: false }
-const inactive = () => empty
-const ignore = () => () => {}
+import { Billing } from './playSession'
+export { usePlayBilling } from './playSession'
 
 // Owned by the verified sign-in session, not the lifetime of a checkout sheet.
 export function PlayBilling({ context, onChanged, children }: {
@@ -67,10 +65,4 @@ export function PlayBilling({ context, onChanged, children }: {
     }
   }, [client])
   return <Billing.Provider value={client}><PurchaseProvider context={context}>{children}</PurchaseProvider></Billing.Provider>
-}
-
-export function usePlayBilling() {
-  const client = useContext(Billing)
-  const state = useSyncExternalStore(client?.subscribe ?? ignore, client?.snapshot ?? inactive)
-  return { client, state }
 }

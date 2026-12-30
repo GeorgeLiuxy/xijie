@@ -10,7 +10,7 @@ import {
   type Age, type RelKey, type Tone, type WorldId,
 } from './i18n'
 import { accountOwner, loadUser, nid, fileToDataUrl, type Person } from './model'
-import { CHAT_AVATAR_SIZE } from './mobile/layout'
+import { CHAT_AVATAR_SIZE, CHAT_BACK_SIZE } from './mobile/layout'
 import { WORLDS, WorldScene, worldPreview } from './worlds'
 import { DeepField, Veil, Lens, ArcRing, Dust, Beacon } from './fx'
 import { I, Sheet, haptic, chime, fxPrefs, useStatusTone, NightCtx, AiBadge, type IP } from './ui'
@@ -220,7 +220,7 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
   const nextHint = fieldIssue ? t('seek.node.' + fieldIssue) : storyExcess ? (zh ? `请精简 ${storyExcess} 个字` : `Shorten by ${storyExcess} characters`)
     : nextClue === 'name' && (filled.story || !serviceDraft && filled.face) ? (zh ? '再写下称呼，就能出发了。' : 'Just add a name to begin.')
     : nextClue === 'story' && serviceDraft ? (zh ? '一个熟悉的瞬间，一句常说的话，都可以。' : 'A moment together or something they used to say.')
-    : serviceDraft ? t(canBegin ? 'seek.optionalLater' : 'seek.needStory') : canBegin ? '' : t('seek.need')
+    : canBegin ? '' : serviceDraft ? t('seek.needStory') : t('seek.need')
   const clarity = serviceDraft ? (Number(filled.name) + Number(filled.story)) / 2 : filledCount / 6
   const serviceBusy = !!serviceDraft && (draft.busy || voiceBusy || !!launch)
   const withPeople = useMemo(() => people.filter((p) => p.world === world), [people, world])
@@ -488,7 +488,7 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
       {phase === 'bond' && <div aria-hidden className="invisible pointer-events-none absolute inset-0" style={chatZoomStyle}>
         <div className="direct-chat-header">
           <div className="direct-chat-row">
-            <span className="h-11 w-11 shrink-0" />
+            <span className={CHAT_BACK_SIZE} />
             <span ref={chatTarget} style={{ width: CHAT_AVATAR_SIZE, height: CHAT_AVATAR_SIZE }} />
           </div>
         </div>
@@ -519,9 +519,11 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
                 {(serviceDraft ? SERVICE_LIST_ORDER : ORDER).map((k) => {
                   const n = NODES.find((x) => x.key === k)!
                   return (
-                    <button key={k} onClick={() => openSheet(k)} disabled={!canEditNode(k) || serviceBusy} data-essential={!!serviceDraft && (k === 'name' || k === 'story')} data-filled={filled[k]} className="seek-console-control w-full flex items-center gap-3.5 rounded-2xl px-4 py-4 text-left disabled:opacity-50">
+                    <button key={k} onClick={() => openSheet(k)} disabled={!canEditNode(k) || serviceBusy} aria-current={serviceDraft && nextClue === k ? 'step' : undefined} data-essential={!!serviceDraft && nextClue === k} data-filled={filled[k]} className="seek-console-control w-full flex items-center gap-3.5 rounded-2xl px-4 py-4 text-left disabled:opacity-50">
                       <n.icon className="h-6 w-6" />
                       <span className="flex-1 text-[18px]">{t(`seek.node.${k}`)}</span>
+                      {!!serviceDraft && k !== 'name' && k !== 'story' && !filled[k] &&
+                        <span className="text-sm text-ink-soft">{zh ? '选填' : 'Optional'}</span>}
                       {filled[k] ? <I.Check className="h-5 w-5" /> : <I.Chevron className="seek-console-muted h-5 w-5" />}
                     </button>
                   )
@@ -592,10 +594,12 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
                   const p = nodePos(n.a); const on = filled[n.key]; const fresh = pulse.includes(n.key)
                   return (
                     <button key={n.key} onClick={() => phase === 'console' && openSheet(n.key)} aria-label={t(`seek.node.${n.key}`)}
+                      aria-current={serviceDraft && nextClue === n.key ? 'step' : undefined}
+                      aria-description={serviceDraft && n.key !== 'name' && n.key !== 'story' ? (zh ? '可稍后补充' : 'Optional') : undefined}
                       disabled={!canEditNode(n.key) || serviceBusy}
                       data-filled={on} className={`seek-orbit-node absolute flex flex-col items-center transition-opacity duration-500 disabled:opacity-50 ${phase === 'search' ? (sub === 0 ? 'opacity-70' : 'opacity-0') : ''}`}
                       style={{ left: p.x - 29, top: p.y - 29, width: 58 }}>
-                      <span data-filled={on} data-essential={!!serviceDraft && phase === 'console' && (n.key === 'name' || n.key === 'story')} className={`seek-console-control relative h-[58px] w-[58px] rounded-full flex items-center justify-center transition-all duration-500 ${fresh ? 'pop-in' : ''}`}>
+                      <span data-filled={on} data-essential={!!serviceDraft && phase === 'console' && nextClue === n.key} className={`seek-console-control relative h-[58px] w-[58px] rounded-full flex items-center justify-center transition-all duration-500 ${fresh ? 'pop-in' : ''}`}>
                         <n.icon className="h-[22px] w-[22px]" />
                         {fresh && (
                           <svg className="absolute -inset-1.5" viewBox="0 0 70 70" aria-hidden><circle cx="35" cy="35" r="33" fill="none" stroke="var(--seek-orbit-accent)" strokeWidth="1.2" pathLength={1} strokeDasharray="1" style={{ strokeDashoffset: 1, animation: 'draw 0.5s cubic-bezier(0.16,1,0.3,1) forwards', transform: 'rotate(-90deg)', transformOrigin: 'center' }} /></svg>
@@ -618,7 +622,7 @@ function SeekFlow({ people, nick, large, chatZoomStyle, initialName = '', initia
               <button type="button" onClick={() => setSheet('ai')} className="seek-console-link min-h-12 min-w-12 shrink-0 underline underline-offset-2">{t('common.learn')}</button>
             </div>
             <button ref={beginRef} onClick={begin} disabled={!!launch || serviceBusy || !!serviceDraft && draft.conflict} className="seek-console-start mt-4 w-full h-14 rounded-full text-[17px] font-semibold tracking-[0.08em] transition-[background-color,color,box-shadow,transform] active:scale-[0.98]">{draft.busy ? (zh ? '正在寻找…' : 'Searching…') : beginLabel}</button>
-            <div aria-live="polite" className="seek-console-muted mt-2.5 min-h-4 text-center text-[12.5px]">
+            <div aria-live="polite" className="seek-console-muted mt-2.5 text-center text-[12.5px] empty:hidden">
               {serviceDraft && draft.feedback && !draft.hasLayer ? <DraftFeedback feedback={draft.feedback} />
                 : serviceDraft && draft.resumedHere && !nextClue ? (zh ? '已恢复本次暂存，尚未保存到账号。' : 'Session edits restored. Save to keep them with your account.') : nextHint}
             </div>
@@ -901,6 +905,7 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
   const [recording, setRecording] = useState(false)
   const [listening, setListening] = useState(false)
   const [dictationNotice, setDictationNotice] = useState('')
+  const storyInput = useRef<HTMLTextAreaElement>(null)
   const [converting, setConverting] = useState(false)
   const dictation = useRef<{ cancel: () => void; finish: () => void } | null>(null)
   useEffect(() => {
@@ -1021,8 +1026,12 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
       setD((x) => ({ ...x, story: `${x.story}${x.story && !x.story.endsWith('\n') ? '\n' : ''}${label}：` }))
     }
     const dictate = () => {
-      if (offlineModels && !service) {
-        if (!localTranscription) return
+      if (service || (offlineModels && !localTranscription)) {
+        setDictationNotice(zh ? '口述暂未开放，可以直接输入。' : 'Dictation is unavailable. You can type your story.')
+        storyInput.current?.focus()
+        return
+      }
+      if (offlineModels) {
         if (dictation.current) { dictation.current.finish(); return }
         setDictationNotice('')
         const controller = new AbortController()
@@ -1065,11 +1074,9 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
       const SR = W.SpeechRecognition || W.webkitSpeechRecognition
       if (listening) { try { recog.current?.stop?.() } catch { /* noop */ } setListening(false); return }
       if (!SR) {
-        setListening(true)
-        const sample = lang.startsWith('zh') ? '她总在傍晚给院子里的花浇水。' : 'She watered the garden every evening.'
-        let i = 0; const base = d.story ? `${d.story}\n` : ''
-        const tick = () => { i++; set({ story: base + sample.slice(0, i) }); if (i < sample.length) window.setTimeout(tick, 45); else setListening(false) }
-        window.setTimeout(tick, 300); return
+        setDictationNotice(zh ? '此设备暂不支持口述，可以直接输入。' : 'Dictation isn’t available on this device. You can type here.')
+        storyInput.current?.focus()
+        return
       }
       const r = new SR(); r.lang = speechLang(lang); r.interimResults = true
       const base = d.story ? `${d.story}\n` : ''
@@ -1085,17 +1092,15 @@ function NodeEditor({ k, d, setD, storyExcess, mainFace, setMainFace, service,vo
           return <Chip key={key} onClick={() => insert(label)}>{label}</Chip>
         })}</div>}
         {service && <MaterialGuidance field="story" zh={zh} id="seek-story-scope" />}
-        <textarea autoFocus value={d.story} onChange={e => set({ story: e.target.value })}
+        <textarea ref={storyInput} autoFocus value={d.story} onChange={e => { setDictationNotice(''); set({ story: e.target.value }) }}
           aria-label={t('seek.node.story')} aria-invalid={storyExcess > 0} aria-describedby={[service && 'seek-story-scope', storyExcess > 0 && 'seek-story-limit'].filter(Boolean).join(' ') || undefined}
           rows={service ? 4 : 7} placeholder={t(service ? 'seek.shortStory' : 'seek.story.ph')} className={`resize-none leading-relaxed ${field}`} />
         {storyExcess > 0 && <p id="seek-story-limit" role="status" className="mt-2 text-[13px] text-coral">
           {zh ? `故事最多可写 ${personStoryLimit.toLocaleString(lang)} 个字，请减少 ${storyExcess} 个字后继续。` : `Stories can have up to ${personStoryLimit.toLocaleString(lang)} characters. Shorten yours by ${storyExcess} to continue.`}
         </p>}
-        {service || (offlineModels && !localTranscription) ? <p className="mt-3 flex items-center gap-2 text-[12px] text-ink-soft">
-          <I.MicOff className="h-4 w-4 shrink-0" />{zh ? '口述暂未开放，可以直接输入。' : 'Dictation is unavailable. You can type your story.'}
-        </p> : <button onClick={dictate} disabled={converting} aria-pressed={listening} className="seek-chip mt-3 inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13.5px] transition-colors">
+        <button type="button" onClick={dictate} disabled={converting} aria-pressed={listening} className="seek-chip mt-3 inline-flex min-h-11 items-center gap-2 rounded-full px-4 py-2 text-[13.5px] transition-colors">
           <I.Mic className="h-4 w-4" />{converting ? (zh ? '转写中…' : 'Transcribing…') : listening ? t('seek.story.listening') : t('seek.story.dictate')}
-        </button>}
+        </button>
         {dictationNotice && <p role="status" className="mt-2 text-[13px] text-ink-soft">{dictationNotice}</p>}
       </div>
     )

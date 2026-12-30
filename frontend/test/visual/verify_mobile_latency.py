@@ -116,7 +116,7 @@ async def run(origin, options):
                 return await route.fulfill(status=503, json={'error':{'code':'DEPENDENCY_UNAVAILABLE'}})
             await asyncio.sleep(.08)
             data = [dict(id=memory_ids[target], personId=target, origin='manual', version=1,
-                         title='那盏灯', body='路灯亮了', confirmedAt=now)]
+                         title='那盏灯' if target == pid else '另一位的珍藏', body='路灯亮了', confirmedAt=now)]
         else:
             data = []
         await route.fulfill(json={'data':data,'meta':meta})
@@ -203,13 +203,26 @@ async def run(origin, options):
             count = page.get_by_role('button', name='记忆 —')
             await expect(count).to_be_visible()
             await count.tap()
-            await expect(page.get_by_text('正在读取珍藏…', exact=True)).to_be_visible()
+            state = page.locator('[role="status"][data-memory-state]')
+            memory = page.get_by_text('那盏灯', exact=True)
+            other = page.get_by_text('另一位的珍藏', exact=True)
+            await expect(state).to_be_visible()
+            await expect(state).to_have_attribute('data-memory-state', 'loading')
+            await expect(memory).to_have_count(0)
+            await expect(other).to_have_count(0)
             release_memory.set()
-            await expect(page.get_by_text('暂时无法读取珍藏，稍后会自动重试。', exact=True)).to_be_visible()
+            await expect(state).to_have_attribute('data-memory-state', 'error')
+            await expect(state).to_be_visible()
+            assert (await state.inner_text()).strip(), 'The error must be readable'
+            await expect(memory).to_have_count(0)
+            await expect(other).to_have_count(0)
+            assert reads == [pid], 'The failed read must belong only to this person'
             hold_memory.clear()
             await page.evaluate("window.dispatchEvent(new Event('focus'))")
-            await expect(page.get_by_text('那盏灯', exact=True)).to_be_visible()
-            assert set(reads) == {pid}, 'Opening a profile fetched unrelated private memories'
+            await expect(memory).to_be_visible()
+            await expect(state).to_have_count(0)
+            await expect(other).to_have_count(0)
+            assert reads == [pid, pid], 'Expected one read and a single recovery for the same person'
             gift_visible = True
             await page.reload()
             await expect(row).to_contain_text(message['text'])
@@ -217,6 +230,33 @@ async def run(origin, options):
             await row.tap()
             await expect(page.locator('.gm-card')).to_contain_text('一束鲜花')
             assert '/v1/gift-deliveries' in calls and '/v1/gift-delivery-photos' not in calls
+            # A memory search is a side trip. Keep the exact home query, its list position
+            # and the invoking button, including when neither scope has a match.
+            await page.locator('.chat-topbar button').first.tap()
+            await page.get_by_role('button', name='搜索人物或消息', exact=True).tap()
+            field = page.locator('.meet-search input')
+            clear = page.get_by_role('button', name='清除搜索', exact=True)
+            for query in ['  不存在的查询  ', '小雨']:
+                await field.fill(query)
+                if query == '小雨':
+                    await expect(page.locator('.meet-home-list .meet-conversation').first).to_be_visible()
+                else:
+                    await expect(page.get_by_text('没有找到匹配的会话')).to_be_visible()
+                await expect(clear).to_have_count(1)
+                link = page.get_by_role('button', name='用「'+query.strip()+'」搜珍藏', exact=True)
+                await link.scroll_into_view_if_needed()
+                scroller = page.locator('.meet-home-list')
+                offset = await scroller.evaluate('el => el.scrollTop')
+                await link.tap()
+                await expect(page.locator('.atlas-directory-empty')).to_be_visible()
+                await expect(clear).to_have_count(1)
+                await page.locator('.atlas-clue-close').tap()
+                await expect(field).to_have_value(query)
+                await expect(link).to_be_focused()
+                await page.wait_for_function('y => Math.abs(document.querySelector(".meet-home-list").scrollTop - y) < 2', arg=offset)
+                await clear.tap()
+                await expect(field).to_have_value('')
+                await expect(field).to_be_focused()
         await browser.close()
         assert not errors, errors
         print(json.dumps(dict(contacts=options.contacts, latency=options.latency, homeMemoryReads=idle_reads,

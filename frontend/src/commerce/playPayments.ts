@@ -141,7 +141,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
     function apply(result: Progress) {
       check()
       const { status, orderId } = result
-      if (status === 'created') { emit('idle'); return }
+      if (status === 'created') { emit('verifying'); return }
       remember(['cancelled','refunded','consumed'].includes(status) ? {} : result)
       verifiedPurchase = result.purchaseId
       emit(status, orderId)
@@ -161,7 +161,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
       apply(result)
     }
     let found = false
-    let confirmed = false
+    let confirmed = false, unresolvedLaunch = false
     let reviewed: Progress | undefined
     let preparing = false, launchRequested = false
     try {
@@ -174,6 +174,9 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
           const progress = readProgress(await request(path), target)
           if (progress.reviewResolved) reviewed = progress
           else {
+            // The intent is persisted immediately before launch. A missing callback
+            // and a still-created server intent are not proof of cancellation.
+            unresolvedLaunch = progress.status === 'created'
             apply(progress)
             confirmed = ['credited', 'consumed', 'refunded', 'cancelled'].includes(progress.status)
             // Regular polling only needs the accepted server receipt. On app
@@ -194,6 +197,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
         for (const value of existing) await submit(value)
         return
       }
+      if (unresolvedLaunch) { emit('retry'); return }
       // A resolved case can be a partial refund. Clear only after Play also
       // reports no outstanding receipts. A new purchase needs a fresh tap.
       if (reviewed) {
@@ -300,6 +304,7 @@ export function createPlayPayments(context: OrderServiceContext, store: Store, o
         const saved = JSON.parse((storage ?? localStorage).getItem(key) ?? '{}')
         ref = { intentId: validId(saved?.intentId) ? saved.intentId : undefined, purchaseId: validId(saved?.purchaseId) ? saved.purchaseId : undefined }
       } catch { ref = {} }
+      if (ref.purchaseId || ref.intentId) emit('retry')
     },
     dispose,
     erase,

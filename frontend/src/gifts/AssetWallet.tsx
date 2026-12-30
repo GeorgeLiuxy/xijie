@@ -58,24 +58,24 @@ export function AssetWallet({ owner, onClose, onPurchase, onOrders }: {
       <div><dt>{zh ? service ? '邮资' : '试用邮资' : service ? 'Postage' : 'Trial postage'}</dt><dd>{service && service.status !== 'ready' ? '—' : state.credits}</dd></div>
       <div><dt>{zh ? '基础赠礼券' : 'Gift vouchers'}</dt><dd>{service && service.status !== 'ready' ? '—' : state.entitlements['return-stamp'] ?? 0}<small>{zh ? '张' : ''}</small></dd></div>
     </dl>
-    <p className="asset-help">{service
-      ? zh ? '邮资用于寄送虚拟礼物。每张基础赠礼券可寄一件不超过 8 邮资的适用礼物。'
-        : 'Use postage to send virtual gifts. Each basic voucher covers one eligible gift worth up to 8 postage.'
-      : zh ? '本机虚拟试用。邮资和赠礼券用于寄送虚拟礼物，无需真实付款。' : 'Postage and vouchers are saved on this device for virtual gifts. No real payment is involved.'}</p>
     {service && !ready && !needsRecords && <p className="asset-help" role="status">{service.status === 'loading' ? zh ? '正在读取资产…' : 'Loading assets…' : giftServiceMessage(service.error, zh)}{service.status === 'error' && <GiftRecordAction code={service.error} zh={zh} retry={() => void service.refresh()} />}</p>}
-    {service && onOrders && <p className="asset-help">{zh ? '订单可单独查看，无需开启赠礼记录。查看订单不会购买邮资。' : 'View orders without enabling gift records. Opening your history won’t buy postage.'}</p>}
     {(onPurchase || onOrders) && <div className="asset-order-actions">
       {onPurchase && (import.meta.env?.VITE_XIJIE_AUTH_MODE === 'service' || service
         ? <PurchaseEntry onOpen={onPurchase}>{zh ? '购买邮资' : 'Buy postage'}</PurchaseEntry>
         : <button type="button" onClick={onPurchase}>{zh ? '购买演示邮资' : 'Buy demo postage'}</button>)}
       {onOrders && <button type="button" onClick={onOrders}>{zh ? '订单记录' : 'Order history'}</button>}
     </div>}
+    {service ? <details className="asset-help">
+      <summary className="cursor-pointer py-3">{zh ? '邮资和赠礼券怎么用？' : 'How do postage and vouchers work?'}</summary>
+      <p>{zh ? '邮资可寄送虚拟礼物。每张券可寄一件不超过 8 邮资的适用礼物。订单记录可单独查看。'
+        : 'Use postage to send virtual gifts. A voucher covers one eligible gift worth up to 8 postage. You can check orders separately.'}</p>
+    </details> : <p className="asset-help">{zh ? '本机虚拟试用。邮资和赠礼券用于寄送虚拟礼物，无需真实付款。' : 'Postage and vouchers are saved on this device for virtual gifts. No real payment is involved.'}</p>}
     <div className="asset-tabs" role="group" aria-label={zh ? '查看资产' : 'Account views'}>
       <button aria-pressed={tab === 'items'} onClick={() => setTab('items')}>{inventoryTitle}</button>
       <button aria-pressed={tab === 'usage'} onClick={() => setTab('usage')}>{usageTitle}</button>
     </div>
     {needsRecords && service && <section className="asset-help mt-3 rounded-2xl bg-cloud p-4">
-      <p role="status">{tab === 'items' ? zh ? '背包里的礼物和可用赠礼券属于个人记录。允许保存后可查看数量。' : 'Your bag and vouchers are private. Allow gift records to see your items and quantities.'
+      <p role="status">{tab === 'items' ? zh ? '开启赠礼记录后可查看余额、赠礼券和背包里的礼物。订单可以单独查看。' : 'Enable gift records to see your balance, vouchers and bag. You can check orders separately.'
         : zh ? '使用记录包括寄送用掉的邮资、赠礼券和退回明细。允许保存后可查看。' : 'Usage shows postage, vouchers used for gifts and any returns. Allow gift records to see these details.'}</p>
       <GiftRecordAction code={service.error} zh={zh} retry={() => void service.refresh()} />
     </section>}

@@ -42,23 +42,98 @@
       document.querySelector('h1').textContent = 'Unable to connect'
       link.textContent = 'Reconnect'
     }
+    // This document lives at the local WebView origin. Probe only the public,
+    // uncached CORS manifest on the configured host, never an account endpoint.
+    const probeUrl = new URL('/world-themes/current.json', link.href)
+    const delays = [1800, 4500, 10000, 20000, 45000]
+    const lastReturnKey = 'elynear.offline.return'
+    let attempt = 0
     let waiting = false
+    let leaving = false
+    let timer
+    let probe
+    function stop() {
+      clearTimeout(timer)
+      timer = undefined
+      probe?.abort()
+      probe = undefined
+    }
     function disconnected() {
+      stop()
       waiting = true
+      attempt = 0
       message.textContent = zh ? '网络已断开，联网后会自动重试。' : 'You’re offline. We’ll retry when you reconnect.'
     }
-    function resume() {
-      if (!waiting || document.hidden || navigator.onLine === false) return
-      waiting = false
+    function leave() {
+      leaving = true
+      stop()
       message.textContent = zh ? '正在重新连接…' : 'Reconnecting…'
-      location.replace(link.href)
     }
-    // Retry only after a real offline period. A server error must not trigger a reload loop.
-    if (navigator.onLine === false) disconnected()
-    else if (!zh) message.textContent = 'Check your connection or try again later.'
+    function resume() {
+      if (document.hidden || leaving) return
+      if (navigator.onLine === false) return disconnected()
+      if (waiting) {
+        waiting = false
+        leave()
+        location.replace(link.href)
+      } else if (!timer && !probe) schedule()
+    }
+    function schedule() {
+      if (document.hidden || leaving || waiting) return
+      // A reachable host does not guarantee a working main document. Stop a
+      // repeat visit from auto-navigating again, even after a successful probe.
+      try {
+        const last = Number(sessionStorage.getItem(lastReturnKey))
+        if (last && Date.now() - last < 120000) attempt = delays.length
+      } catch { attempt = delays.length }
+      if (attempt >= delays.length) {
+        message.textContent = zh ? '请稍后再试。' : 'Please try again later.'
+        return
+      }
+      message.textContent = zh ? '正在尝试恢复连接…' : 'Trying to reconnect…'
+      timer = setTimeout(check, delays[attempt])
+    }
+    async function check() {
+      timer = undefined
+      if (document.hidden || leaving || waiting || probe) return
+      const current = new AbortController()
+      probe = current
+      const timeout = setTimeout(() => current.abort(), 5000)
+      attempt++
+      try {
+        const result = await fetch(probeUrl, {
+          method: 'HEAD', credentials: 'omit', cache: 'no-store', redirect: 'error',
+          referrerPolicy: 'no-referrer', signal: current.signal
+        })
+        if (probe !== current || leaving || document.hidden || waiting || current.signal.aborted) return
+        if (result.status === 200 && /^application\/json(?:;|$)/i.test(result.headers.get('Content-Type') || '')) {
+          sessionStorage.setItem(lastReturnKey, String(Date.now()))
+          leave()
+          location.replace(link.href)
+        }
+      } catch { /* Timeouts and unavailable service share the same finite budget. */ }
+      finally {
+        clearTimeout(timeout)
+        if (probe === current) {
+          probe = undefined
+          schedule()
+        }
+      }
+    }
+    link.addEventListener('click', event => {
+      if (leaving) event.preventDefault()
+      else leave()
+    })
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted) return
+      leaving = false
+      resume()
+    })
+    window.addEventListener('pagehide', stop)
     window.addEventListener('offline', disconnected)
     window.addEventListener('online', resume)
-    document.addEventListener('visibilitychange', resume)
+    document.addEventListener('visibilitychange', () => document.hidden ? stop() : resume())
+    resume()
   </script>
 </body>
 </html>

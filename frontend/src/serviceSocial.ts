@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { readNotBefore, transientRead } from './mobile/connectivity'
+import { readDelay, readNotBefore, transientRead } from './mobile/connectivity'
 import { WORLD_IDS, isZh, useI18n, type WorldId } from './i18n'
 import { nid, type Person, type Post, type PostComment, type PostPhoto } from './model'
 import { MediaClient, MediaError, evictPrivatePhoto, mediaReviewMessage, preparePhotos, validatePostPhoto, type PostPhotoReview, type PostMediaJournal, type MediaUploadKeys } from './serviceMedia'
@@ -43,18 +43,20 @@ function feedIssue(error: unknown): FeedReadIssue {
   return transientRead(error.status) && error.code !== 'INVALID_RESPONSE' ? 'network' : 'unavailable'
 }
 export type FeedReadStatus = 'loading' | 'ready' | 'error'
+export type WriteFeedback = (message: string) => void
 export type SocialService = {
   invalidateVisibility: () => void
   refresh: (announceFailures?: boolean, reuseRecent?: boolean, background?: boolean) => Promise<void>
+  nextRead: () => number | null
   retryFailed: () => Promise<void>
-  post: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => Promise<boolean>
+  post: (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview, feedback?: WriteFeedback) => Promise<boolean>
   remove: (postId: number, expectedVersion?: number) => Promise<boolean>
   readPhoto: (postId: number, photo: PostPhoto, signal: AbortSignal, thumbnail?: boolean) => Promise<Blob>
   like: (postId: number) => Promise<boolean>
-  comment: (postId: number, text: string, replyToCommentId?: string) => Promise<boolean>
+  comment: (postId: number, text: string, replyToCommentId?: string, feedback?: WriteFeedback) => Promise<boolean>
 }
 type Scope = {
-  issue?: FeedReadIssue; retryAt?: number
+  issue?: FeedReadIssue; retryAt?: number; readFailures?: number
   readStatus: FeedReadStatus
   key: string; context: Context; stopped: boolean; requests: Set<AbortController>; ids: Map<string, number>
   cache: Map<string, CompletePost>; intents: Map<string, Promise<Intent>>; busy: Set<string>; revision: number; refreshId: number; lastReadFailure: string
@@ -226,16 +228,16 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         setNotice({ key: scope!.key, id: ++noticeSequence.current, generation: true, text: zh ? '回响或回应未完成，原文仍保留' : 'AI response failed. Saved text is kept.' })
       }
     }
-    function fail(error: unknown, writing = false) {
+    function fail(error: unknown, writing = false, feedback: WriteFeedback = report) {
       if (!live() || error instanceof DOMException && error.name === 'AbortError' && scope!.stopped) return
       const known = error instanceof SocialError || error instanceof MediaError
       const code = known ? error.code : 'REQUEST_FAILED'
       if (code === 'DEVICE_DRAFT_UNCONFIRMED') {
-        report(zh ? '发表已暂停，请在编辑页查看本机草稿。' : 'Posting paused. Check the device draft in the editor.')
+        feedback(zh ? '发表已暂停，请在编辑页查看本机草稿。' : 'Posting paused. Check the device draft in the editor.')
         return
       }
       if (feed === 'own-text') {
-        report(known && error.status === 403
+        feedback(known && error.status === 403
           ? zh ? '请查看本页的文字保存授权，再重试。' : 'Check text storage permission on this page and try again.'
           : writing ? zh ? '还未确认保存成功，文字仍在编辑框中。' : 'Saving is unconfirmed. Your text is still in the editor.'
             : zh ? '暂时无法读取账号记录。' : 'Account records could not be loaded.')
@@ -244,8 +246,8 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       if (!writing && scope!.lastReadFailure === code) return
       if (!writing) scope!.lastReadFailure = code
       const review = mediaReviewMessage(code, zh, writing)
-      if (review) { report(review); return }
-      report(known && error.status === 403 && error.code === 'PHOTO_STORAGE_PERMISSION_REQUIRED'
+      if (review) { feedback(review); return }
+      feedback(known && error.status === 403 && error.code === 'PHOTO_STORAGE_PERMISSION_REQUIRED'
         ? zh ? '请在「我 → 隐私与 AI 说明」查看「私人动态照片」。文字和照片已保留。' : 'Check Private post photos in Me → Privacy & AI. Your draft is kept.'
         : known && error.status === 403 && error.code === 'AI_PERMISSION_REQUIRED'
         ? zh ? '请在「我 → 隐私与 AI 说明」查看「AI 对话与记忆」。' : 'Check AI conversations and memory in Me → Privacy & AI.'
@@ -342,11 +344,21 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         if (Date.now() >= budget.expiresAt) throw new SocialError(413, 'READ_LIMIT_EXCEEDED')
         const next = new Map(completeItems.map(item => [item.post.id, item]))
         for (const [id, previous] of scope!.cache) forgetRemoved(previous, next.get(id))
+        scope!.readFailures = 0; scope!.retryAt = undefined
         scope!.cache = next; scope!.issue = undefined; scope!.lastReadFailure = ''; scope!.readStatus = 'ready'; publish(); showGeneration(generation, announceFailures)
       } catch (error) {
         if (live() && turn === scope!.refreshId && revision === scope!.revision) {
-          scope!.cache.clear()
-          scope!.issue = feedIssue(error)
+          const issue = feedIssue(error)
+          // Revalidation may keep the current user's own text in this session.
+          // Revoke other sources and photos on failure. Never reuse after a denial,
+          // a foreground recheck, or a change of permission.
+          if (background && feed === 'all' && (issue === 'network' || issue === 'limited')) {
+            scope!.readFailures = (scope!.readFailures ?? 0) + 1
+            for (const [id, item] of scope!.cache) {
+              if (item.post.kind !== 'user' || !self(item.post.author) || item.post.mediaIds.length) scope!.cache.delete(id)
+            }
+          } else scope!.cache.clear()
+          scope!.issue = issue
           scope!.readStatus = 'error'
           publish()
           clearGeneration()
@@ -404,7 +416,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       }
       return item
     }
-    async function mutate(lock: string, execute: () => Promise<void>, review?: PostReview) {
+    async function mutate(lock: string, execute: () => Promise<void>, review?: PostReview, feedback?: WriteFeedback) {
       if (!live() || scope!.busy.has(lock)) return false
       scope!.recent = undefined
       scope!.busy.add(lock)
@@ -419,11 +431,28 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
           ? error.status === 408 || (error.status >= 500 && error.code !== 'MEDIA_REVIEW_UNAVAILABLE')
           : !(error instanceof SocialError)
         if (transient && review?.interrupted?.()) return false
-        fail(error, true); return false
+        // Reactions have no draft. The post owns their local, retryable feedback.
+        if (!lock.startsWith('like:')) {
+          const unknown = !(error instanceof MediaError) && (!(error instanceof SocialError) || error.status === 408 || error.status >= 500)
+          if (unknown && feedback && live()) {
+            // The feed has no client command IDs. A read may reveal the result,
+            // but matching body text alone cannot retire the original write key.
+            void refresh(false, false, true)
+            feedback(lock === 'post'
+              ? zh ? '发表结果待确认，请先查看动态。重试会沿用原稿。' : 'Post unconfirmed. Check your timeline first. Retry uses this draft.'
+              : zh ? '评论结果待确认。内容已保留，重试会沿用这条评论。' : 'Comment unconfirmed. Retry uses this same comment.')
+          } else fail(error, true, feedback)
+        }
+        return false
       } finally { scope!.busy.delete(lock) }
     }
     const service: SocialService = {
       refresh,
+      nextRead() {
+        if (!live() || scope!.issue && !['network', 'limited'].includes(scope!.issue)) return null
+        const delay = scope!.readFailures ? readDelay(scope!.readFailures - 1) : 10000
+        return Math.max(delay, (scope!.retryAt ?? 0) - Date.now())
+      },
       invalidateVisibility() {
         if (!live()) return
         scope!.revision++
@@ -461,7 +490,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
           if (live()) { setRetryState({ key: scope!.key, available: scope!.retryableJobs.size > 0, busy: false }); await refresh(true) }
         }
       },
-      post: (body, images, journal, review) => mutate('post', async () => {
+      post: (body, images, journal, review, feedback) => mutate('post', async () => {
         const check = () => {
           if (!live() || review && (review.signal.aborted || !review.current())) throw new DOMException('Canceled', 'AbortError')
         }
@@ -518,7 +547,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         apply(await complete(item))
         if (!journal && 'storageKey' in operation) finish(fingerprint, operation)
         scope!.media.finish(operation.clientId)
-      }, review),
+      }, review, feedback),
       remove: (id, expected) => mutate('remove:' + id, async () => {
         const cached = scope!.cache.values(), current = [...cached].find(item => identifier(item.post.id) === id)
         const previous = scope!.deleteTargets.get(id)
@@ -551,7 +580,22 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       },
       like: id => mutate('like:' + id, async () => {
         const current = existing(id), active = !current.post.reactedByMe, fingerprint = JSON.stringify(['like', current.post.id, active]), operation = await intent(fingerprint)
-        const result = (await request<{ active: boolean; reactionCount: number; postVersion: number }>('/v1/posts/' + current.post.id + '/reactions/me', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key }, body: JSON.stringify({ active }) })).data
+        let result
+        try {
+          result = (await request<{ active: boolean; reactionCount: number; postVersion: number }>('/v1/posts/' + current.post.id + '/reactions/me', {
+            method: 'PUT', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': operation.key }, body: JSON.stringify({ active }),
+          })).data
+        } catch (error) {
+          if (live() && (!(error instanceof SocialError) || transientRead(error.status))) {
+            // A lost response may be a completed reaction. Only read back, never replay a tap.
+            await refresh(false, false, true)
+            if (live() && scope!.readStatus === 'ready' && scope!.cache.get(current.post.id)?.post.reactedByMe === active) {
+              finish(fingerprint, operation)
+              return
+            }
+          }
+          throw error
+        }
         if (!result || typeof result.active !== 'boolean' || !count(result.reactionCount) || !positive(result.postVersion) || result.active && result.reactionCount < 1) throw invalid()
         const latest = scope!.cache.get(current.post.id)
         // A response must not resurrect private text removed by a newer denied/source read.
@@ -559,7 +603,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         finish(fingerprint, operation)
         if (result.active !== active) throw new SocialError(409, 'REACTION_CHANGED')
       }),
-      comment: (id, body, replyToCommentId) => mutate('comment:' + id, async () => {
+      comment: (id, body, replyToCommentId, feedback) => mutate('comment:' + id, async () => {
         const current = existing(id); body = body.trim()
         if (!body || !text(body, 1000)) throw new SocialError(400, 'INVALID_REQUEST')
         if (replyToCommentId !== undefined && (!uuid.test(replyToCommentId) || !current.comments.some(comment => comment.id === replyToCommentId))) throw new SocialError(404, 'NOT_FOUND')
@@ -571,7 +615,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
         finish(fingerprint, operation)
         // The acknowledged comment is usable immediately; a later full read reconciles concurrent activity.
         void refresh()
-      }),
+      }, undefined, feedback),
     }
     return { service, publish, clearGeneration }
   }, [scope, zh])
@@ -582,6 +626,7 @@ export function useServiceSocial(context: Context | undefined, people: Person[],
       scope.recent = undefined
       scope.cache.clear()
       scope.issue = undefined
+      scope.readFailures = 0
       scope.readStatus = 'loading'
       implementation.clearGeneration()
       implementation.publish()

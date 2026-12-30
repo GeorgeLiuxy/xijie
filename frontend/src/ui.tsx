@@ -83,7 +83,8 @@ export function useStatusTone(tone: BarTone | null, active = true) {
 /* --------------------------------- sheet -------------------------------- */
 const SheetBackDepth = createContext(0)
 const sheetControls = 'button, input, textarea, select, a[href], [tabindex]'
-export function Sheet({ onClose, children, title, dark, tall, footer }: {
+export function Sheet({ onClose, children, title, dark, tall, footer, fullScreen, onKeyDown }: {
+  fullScreen?: boolean; onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>
   onClose: () => void; children: React.ReactNode; title?: React.ReactNode; dark?: boolean; tall?: boolean; footer?: React.ReactNode
 }) {
   const { t } = useI18n()
@@ -109,9 +110,13 @@ export function Sheet({ onClose, children, title, dark, tall, footer }: {
     <div ref={nativeBackRoot} className="absolute inset-0 z-[85]">
       <div aria-hidden className={`absolute inset-0 animate-fade ${dark ? 'bg-black/45' : 'bg-ink/30'}`} onClick={onClose} />
       <div role="dialog" aria-modal="true" aria-labelledby={title ? titleId : undefined} aria-label={title ? undefined : t('common.close')}
-        className={`absolute inset-x-0 bottom-0 rounded-t-[30px] animate-sheet flex flex-col ${tall ? 'top-[64px]' : 'max-h-[86%]'} ${dark ? 'glass-deep text-pearl' : 'bg-canvas text-ink shadow-2xl'}`}
+        className={fullScreen
+          ? `absolute inset-0 flex flex-col animate-fade pt-[var(--app-status-height)] ${dark ? 'bg-abyss text-pearl' : 'bg-canvas text-ink'}`
+          : `absolute inset-x-0 bottom-0 rounded-t-[30px] animate-sheet flex flex-col ${tall ? 'top-[64px]' : 'max-h-[86%]'} ${dark ? 'glass-deep text-pearl' : 'bg-canvas text-ink shadow-2xl'}`}
         onKeyDown={event => {
           if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+          onKeyDown?.(event)
+          if (event.defaultPrevented) return
           if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation(); onClose()
           }
@@ -125,14 +130,14 @@ export function Sheet({ onClose, children, title, dark, tall, footer }: {
             opposite?.focus()
           }
         }}>
-        <div className="pt-3 flex justify-center shrink-0"><div className={`h-1 w-10 rounded-full ${dark ? 'bg-white/20' : 'bg-ink/15'}`} /></div>
+        {!fullScreen && <div className="pt-3 flex justify-center shrink-0"><div className={`h-1 w-10 rounded-full ${dark ? 'bg-white/20' : 'bg-ink/15'}`} /></div>}
         <div className="flex items-center gap-3 px-6 pt-1 pb-2 shrink-0">
           <div id={titleId} className="min-w-0 flex-1 font-serif text-[22px] leading-tight [overflow-wrap:anywhere]">{title}</div>
           <button ref={closeButton} onClick={onClose} aria-label={t('common.close')}
             className={`h-12 w-12 shrink-0 rounded-full grid place-items-center focus-visible:outline-2 focus-visible:outline-offset-2 ${dark ? 'bg-white/10 focus-visible:outline-sun' : 'bg-cloud focus-visible:outline-sky-deep'}`}><I.X className="h-4 w-4" /></button>
         </div>
-        <div className="sheet-scroll-area flex-1 min-h-0 overflow-y-auto scroll-quiet px-6 pb-6">{children}</div>
-        {footer && <div className={`shrink-0 px-6 pt-3 pb-8 ${dark ? '' : 'border-t border-line'}`}>{footer}</div>}
+        <div className={fullScreen ? 'flex-1 min-h-0 overflow-hidden' : 'sheet-scroll-area flex-1 min-h-0 overflow-y-auto scroll-quiet px-6 pb-6'}>{children}</div>
+        {footer && <div className={fullScreen ? 'shrink-0 px-2 pt-2 pb-[calc(var(--app-safe-bottom)+12px)]' : `shrink-0 px-6 pt-3 pb-8 ${dark ? '' : 'border-t border-line'}`}>{footer}</div>}
       </div>
     </div>
     </SheetBackDepth.Provider>

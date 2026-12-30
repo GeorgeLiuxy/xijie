@@ -2,6 +2,8 @@ import type { CSSProperties } from 'react'
 
 export const LARGE_CONTENT_ZOOM = 1.14
 export const CHAT_AVATAR_SIZE = 34
+// The connecting avatar is measured against the same back control as the destination.
+export const CHAT_BACK_SIZE = 'h-12 w-12 shrink-0'
 
 /** Older WebViews report unzoomed bounds, which also breaks touch hit tests. */
 export function hasLegacyZoomBounds(): boolean {

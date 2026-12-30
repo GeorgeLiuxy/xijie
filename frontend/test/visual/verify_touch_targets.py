@@ -61,6 +61,9 @@ def world(browser, origin, width, height, language):
     page.locator(".app-bottom-nav button").filter(has_text="星图" if language=="zh-CN" else "Discover").first.tap()
     expect(page.locator(".atlas-root")).to_have_attribute("data-world","tide")
     page.locator('.atlas-planet-target[tabindex="0"]').tap(position={"x":85,"y":55})
+    expect(page.locator(".visit-clock-folded")).to_be_visible(timeout=15000)
+    hit_test(page, ".visit-clock button")
+    page.locator(".visit-clock-info").tap()
     expect(page.locator(".visit-clock-play")).to_be_visible(timeout=15000)
     page.wait_for_function("document.fonts.status === 'loaded'")
     page.wait_for_timeout(350)
@@ -68,10 +71,13 @@ def world(browser, origin, width, height, language):
     hit_test(page,".visit-header .visit-icon,.visit-center,.visit-shortcuts button")
     toggle=page.locator(".visit-clock-play")
     before=toggle.get_attribute("aria-pressed")
-    toggle.tap(position={"x":3,"y":24})
-    expect(toggle).to_have_attribute("aria-pressed","false" if before=="true" else "true")
-    toggle.tap(position={"x":45,"y":24})
-    expect(toggle).to_have_attribute("aria-pressed",before)
+    # A transformed button can lose a tap between touchend and click even when
+    # elementFromPoint and the resting 48px rectangle are both correct.
+    for left, right in [(3, 45), (1, 47), (2, 46)]:
+        toggle.tap(position={"x":left,"y":24})
+        expect(toggle).to_have_attribute("aria-pressed","false" if before=="true" else "true")
+        toggle.tap(position={"x":right,"y":24})
+        expect(toggle).to_have_attribute("aria-pressed",before)
     season=page.locator(".visit-season-switch")
     season.tap()
     expect(season).to_have_attribute("aria-expanded","true")

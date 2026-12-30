@@ -47,6 +47,6 @@
 .asset-inbox-empty { display: grid; justify-items: center; gap: 12px; padding-top: 20vh; }
 @media (max-height: 590px) { .asset-header { padding-top: 42px; padding-bottom: 8px; } }
 
-.asset-order-actions { display: flex; flex-wrap: wrap; gap: 0 19px; margin: -10px 0 9px; }
+.asset-order-actions { display: flex; flex-wrap: wrap; gap: 0 15px; margin: 4px 0; justify-content: space-between; }
 .asset-order-actions button { min-height: 44px; padding: 0 2px; color: var(--color-sky-deep); font-size: 14px; font-weight: 600; }
 .asset-order-actions button:hover { text-decoration: underline; }

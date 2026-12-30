@@ -102,7 +102,20 @@ async def sample(browser, build, signed_in, delay, slow, fault=None, compose=Fal
                 meta.update(directChatModelAvailable=True)
         return await route.fulfill(json=dict(data=data, meta=meta))
 
-    await page.route('**/*', handle)
+    pending_requests = set()
+    closing = False
+
+    async def tracked(route):
+        if closing:
+            return await route.abort()
+        task = asyncio.current_task()
+        pending_requests.add(task)
+        try:
+            await handle(route)
+        finally:
+            pending_requests.discard(task)
+
+    await page.route('**/*', tracked)
     if slow:
         await page.add_init_script("Object.defineProperty(navigator,'connection',{value:{effectiveType:'3g', saveData:true}})")
     await page.add_init_script("""
@@ -199,7 +212,13 @@ async def sample(browser, build, signed_in, delay, slow, fault=None, compose=Fal
     finally:
         release_binding.set()
         release_directory.set()
-        await page.close()
+        # Keep routing isolated until all delayed fixture responses finish.
+        closing = True
+        try:
+            if pending_requests:
+                await asyncio.gather(*pending_requests)
+        finally:
+            await page.close()
 
 
 async def run(args):

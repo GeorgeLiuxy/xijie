@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from playwright.async_api import async_playwright, expect
 from verify_world import StaticApp
+from consent_fixture import ConsentFixture
 
 
 async def verify(browser, origin, locale, screenshots, compact):
@@ -26,6 +27,8 @@ async def verify(browser, origin, locale, screenshots, compact):
     theme = 'day' if zh else 'night'
     await page.add_init_script(f"localStorage.setItem('elysium.v1', JSON.stringify({{theme:'{theme}',large:{str(compact).lower()}}}))")
     account, session, world, pid, cid, mid, memory_id, job, candidate = [str(uuid4()) for _ in range(9)]
+    consents = ConsentFixture(session, ('privacy_notice', 'private_story_storage', 'ai_text_processing', 'production_model_execution'))
+    consents.flags['memorySuggestionModelAvailable'] = True
     now = '2026-12-12T02:00:00.000Z'
     person = dict(id=pid, worldId=world, displayName='阿澄' if zh else 'Kai',
                   relationship='朋友' if zh else 'Friend', version=1, createdAt=now)
@@ -87,8 +90,10 @@ async def verify(browser, origin, locale, screenshots, compact):
         elif path == '/v1/accounts/me':
             data = dict(id=account, displayName='小禾' if zh else 'Ari', capabilities=dict(privateStoryDrafts=True))
         elif path == '/v1/accounts/me/consents':
-            meta.update(directChatModelAvailable=True, aiTextProcessing=dict(allowed=True),
-                        directTextProcessing=dict(allowed=True))
+            assert req.method == 'GET'
+            meta.update(consents.meta())
+        elif path == '/v1/policies/current':
+            data = consents.policy_list('zh-CN' if zh else 'en')
         elif path == '/v1/operations/resolve':
             return await route.fulfill(json={'campaign': None})
         elif path == '/v1/persons':
@@ -209,14 +214,17 @@ async def verify(browser, origin, locale, screenshots, compact):
         assert reads == [('GET', session)] * 4 and writes == baseline, (reads, writes)
 
         await tabs.first.tap()
-        await page.locator('.meet-conversation').first.tap()
+        await page.locator('.meet-conversation', has_text=person['displayName']).first.tap()
         sheet = page.get_by_role('dialog', name='珍藏这段记忆' if zh else 'Keep this memory')
         original = button(sheet, '这句 AI 回复', 'AI reply')
         offer = button(sheet, 'AI 整理稿', 'AI draft')
 
         async def open_sheet():
-            await page.locator('.chat-message-bubble').first.tap()
+            await page.locator('.chat-message-bubble').first.press('Enter')
             await button(page, '珍藏', 'Keep').tap()
+            await expect(sheet).to_be_visible()
+            assert not waiting.is_set()
+            await button(sheet, '请 AI 整理', 'Ask AI for a draft').tap()
             await asyncio.wait_for(waiting.wait(), 5)
             await expect(original).to_have_attribute('aria-pressed', 'true')
             await expect(sheet).to_contain_text(reply)

@@ -35,6 +35,11 @@ html.native-app {
   .chat-entry-row { gap: 4px; }
   .chat-entry-input { padding-left: 10px; padding-right: 6px; }
 }
+@container (max-width: 275px) {
+  /* Borrow part of the composer gutter for the full English prompt at large text. */
+  .chat-entry-row { margin-inline: -7px; }
+  .chat-entry-input { padding-right: 4px; }
+}
 
 @theme {
   /* 日间此岸：珍珠白与靛蓝 */

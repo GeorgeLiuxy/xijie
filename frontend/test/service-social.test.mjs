@@ -22,7 +22,7 @@ const echoFixture=()=>{
  return {item,person,author,excerpt}
 }
 const sources={}
-for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','sessionDrafts.tsx','postPhotoSource.ts','PrivatePhoto.tsx','devicePostDraft.ts','guestJournal.ts'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
+for(const file of ['serviceSocial.ts','serviceMedia.ts','moments.tsx','MomentGallery.tsx','momentPosition.ts','sessionDrafts.tsx','postPhotoSource.ts','PrivatePhoto.tsx','devicePostDraft.ts','guestJournal.ts'])sources[file]=ts.transpileModule(await readFile(new URL('../src/'+file,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
 const uiSource=ts.createSourceFile('ui.tsx',await readFile(new URL('../src/ui.tsx',import.meta.url),'utf8'),ts.ScriptTarget.ES2022,true,ts.ScriptKind.TSX)
 const toastSource=uiSource.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='Toast').getText(uiSource)
 sources['toast.tsx']=ts.transpileModule(toastSource,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,jsx:ts.JsxEmit.ReactJSX}}).outputText
@@ -41,8 +41,9 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
   window:{setTimeout:later,clearTimeout:cancel,addEventListener:(name,fn)=>{const set=listeners.get(name)??new Set();set.add(fn);listeners.set(name,set)},removeEventListener:(name,fn)=>listeners.get(name)?.delete(fn)},localStorage:{getItem:options.localRead??(()=>null)},sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)}})
  const synthetic=(names,values)=>new vm.SyntheticModule(names,function(){for(const name of names)this.setExport(name,values[name])},{context:runtime})
  const draftContext={Provider:'DraftsProvider'}
- const react=synthetic(['useState','useRef','useMemo','useEffect','createContext','useContext','useSyncExternalStore'],{
+ const react=synthetic(['useState','useRef','useMemo','useEffect','useLayoutEffect','createContext','useContext','useSyncExternalStore'],{
   createContext:()=>draftContext,
+  useLayoutEffect: (fn,deps)=>react.namespace.useEffect(fn,deps),
   useSyncExternalStore:(_subscribe,read)=>read(),
   useState(initial){const fiber=current,index=fiber.stateIndex++;if(!(index in fiber.states))fiber.states[index]=typeof initial==='function'?initial():initial;return [fiber.states[index],value=>{if(fiber.unmounted)afterUnmount++;fiber.states[index]=typeof value==='function'?value(fiber.states[index]):value}]},
   useRef(initial){const index=current.refIndex++;return current.refs[index]??(current.refs[index]={current:initial})},
@@ -70,6 +71,8 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
  const mediaModule=new vm.SourceTextModule(sources['serviceMedia.ts'],{context:runtime});await mediaModule.link(spec=>Promise.reject(new Error('Unexpected media runtime import '+spec)));await mediaModule.evaluate()
  modules['./serviceMedia']=file==='moments.tsx'?synthetic(['socialPhotoDataUrl'],{socialPhotoDataUrl:options.photoReader??(async()=> 'data:synthetic')}):mediaModule
  if(file==='moments.tsx'){
+  modules['./momentPosition']=new vm.SourceTextModule(sources['momentPosition.ts'],{context:runtime})
+  modules['./MomentGallery']=new vm.SourceTextModule(sources['MomentGallery.tsx'],{context:runtime})
   modules['./sessionDrafts']=new vm.SourceTextModule(sources['sessionDrafts.tsx'],{context:runtime})
   modules['./auth/PrivacyStatement']=synthetic(['PrivacyStatement'],{PrivacyStatement:()=>null})
   modules['./postPhotoSource']=new vm.SourceTextModule(sources['postPhotoSource.ts'],{context:runtime})
@@ -95,6 +98,13 @@ async function harness(file,fetcher=()=>{throw Error('Unexpected request')},stor
 }
 function nodes(value){if(!value||typeof value!=='object')return [];if(Array.isArray(value))return value.flatMap(nodes);const result=value.type?[value]:[];if(value.props)for(const child of Object.values(value.props))if(typeof child!=='function')result.push(...nodes(child));return result}
 const find=(tree,predicate)=>{const result=nodes(tree).find(predicate);assert(result,'Expected original component/control');return result}
+function openGallery(h, tree, expected) {
+ const entry=find(tree,node=>node.type.name==='MomentGallery')
+ const sheet=h.renderType(entry.type,entry.props)
+ assert.equal(sheet.type,'Sheet')
+ assert.equal(sheet.props.title.props.children.join(''),expected)
+ return sheet
+}
 const composer=tree=>find(tree,node=>typeof node.type==='function'&&node.type.name==='Composer')
 
 test('private session drafts protect new edits from late receipts, logout and account changes',async()=>{
@@ -1047,7 +1057,7 @@ test('the photo gallery uses the original Sheet and owned delete requires confir
  const photos=[photoDescriptor(),photoDescriptor()],post={id:40,serverVersion:7,kind:'mine',author:'me',text:'图片',images:[],media:photos,likes:[],comments:[],at:Date.now()},seen=[]
  const h=await harness('moments.tsx'),input={...props,posts:[post],readPhoto:async()=>new Blob(),onRemove:async(...args)=>{seen.push(args);return false}}
  let tree=h.render(input),item=find(tree,node=>typeof node.type==='function'&&node.type.name==='PostItem');item.props.onPhoto(1);tree=h.render(input)
- const gallery=find(tree,node=>node.type==='Sheet'&&String(node.props.title).startsWith('照片 '));assert.equal(gallery.props.title,'照片 2 / 2');assert.equal(find(gallery,node=>node.type==='PrivatePhoto').props.photo.id,photos[1].id)
+ const gallery=openGallery(h,tree,'照片 2 / 2');assert.equal(find(gallery,node=>node.type==='PrivatePhoto').props.photo.id,photos[1].id)
  gallery.props.onClose();tree=h.render(input);item=find(tree,node=>typeof node.type==='function'&&node.type.name==='PostItem');item.props.onRemove();tree=h.render(input);assert.equal(seen.length,0)
  const confirm=find(tree,node=>node.type==='Sheet'&&node.props.title==='删除这条动态？');find(confirm.props.footer,node=>node.type==='button'&&node.props.children==='del.confirm').props.onClick();await settle();assert.equal(JSON.stringify(seen),JSON.stringify([[40,7]]));h.unmount()
 })
@@ -1068,7 +1078,7 @@ test('the feed and gallery use the same local day and night art only for a built
    const thumbnail=find(h.renderType(item.type,item.props),node=>node.props['aria-label']==='查看第 1 张照片')
    assert.equal(find(thumbnail,node=>node.type==='img').props.src,expected)
    thumbnail.props.onClick()
-   const gallery=find(h.render(input),node=>node.type==='Sheet'&&node.props.title==='照片 1 / 1')
+   const gallery=openGallery(h,h.render(input),'照片 1 / 1')
    assert.equal(find(gallery,node=>node.type==='img').props.src,expected)
    gallery.props.onClose()
   }

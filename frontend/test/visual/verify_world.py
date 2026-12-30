@@ -17,6 +17,14 @@ class StaticApp(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def copyfile(self, source, outputfile):
+        # A navigation or closing the page can cancel an in-flight static asset.
+        # Keep missing files, API failures and every other server error visible.
+        try:
+            super().copyfile(source, outputfile)
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+
     def do_GET(self):
         # Pin the approved built-in art even if the developer has a published theme.
         if self.path == "/world-themes/current.json":
@@ -52,6 +60,12 @@ def verify(page, origin):
     expect(get(".visit-arrival h2")).to_have_text("灯下 · 船舱")
     expect(get(".visit-arrival-line")).to_have_text("听一会儿，水轻轻拍在船边。")
     expect(get(".visit-clock time")).to_have_text("10:08")
+    clock_toggle = get(".visit-clock-info")
+    expect(clock_toggle).to_have_attribute("aria-expanded", "false")
+    expect(get(".visit-times button")).to_have_count(0)
+    clock_toggle.tap()
+    expect(clock_toggle).to_have_attribute("aria-expanded", "true")
+    expect(clock_toggle).to_be_focused()
     expect(get(".visit-times button")).to_have_count(5)
     track = get(".visit-track input").bounding_box()
     for stop in get(".visit-times button").all():
@@ -176,6 +190,7 @@ def empty_journal(browser, origin, resident, large_en=False):
     if large_en:
         expect(pin).to_have_text("Step aboard", timeout=15000)
         page.emulate_media(reduced_motion="reduce")
+        get(".visit-clock-info").tap()
         clock = get(".visit-clock")
         switch = get(".visit-season-switch")
         assert clock.evaluate("e => e.scrollWidth <= e.clientWidth")
@@ -255,6 +270,7 @@ def personal_journal(browser, origin):
     expect(pin).to_have_text("走进船舱", timeout=15000)
     pin.tap()
     expect(pin).to_have_text("看看手记")
+    get(".visit-clock-info").tap()
     get(".visit-times button").nth(3).tap()
     expect(get(".visit-clock time")).to_have_text("18:00")
     pin.tap()

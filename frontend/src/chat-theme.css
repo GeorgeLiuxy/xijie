@@ -402,3 +402,28 @@
   .person-space :is(.chat-voice-play, .chat-voice-transcribe, .chat-voice-menu button) { transition: none; }
   .person-space .chat-voice-spinner { animation: none; }
 }
+
+.chat-options-sheet .context-sheet__panel {
+  height: auto;
+  padding-bottom: calc(max(var(--app-safe-bottom, 0px), env(safe-area-inset-bottom)) + 16px);
+}
+.chat-options-sheet summary { min-height: 44px; align-content: center; }
+
+.chat-message-bubble {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
+}
+.chat-message-actions button.inline-flex {
+  gap: .875rem;
+  width: 100%;
+  min-height: 48px;
+  padding: .625rem .375rem;
+  border-radius: .75rem;
+  background: transparent;
+  font-size: 1rem;
+  box-shadow: none;
+}
+.chat-message-actions button.inline-flex:active { background: var(--color-canvas); }
+.chat-message-actions button.inline-flex svg { width: 1.25rem; height: 1.25rem; }

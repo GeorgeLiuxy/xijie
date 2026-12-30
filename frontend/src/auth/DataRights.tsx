@@ -381,10 +381,16 @@ export function DataRights({ context, mode, authentication, accountLabel, verifi
   return <section className="me-rights" aria-label={mode === 'export' ? zh ? '下载我的资料' : 'Download my data' : zh ? '注销账号' : 'Delete account'} aria-busy={busy || loading}>
     {mode === 'export' ? <>
       <p>{zh ? '将现有资料整理成一份文件保存，包含文字和已保存的照片、声音等附件。下载不会删除账号里的内容。' : 'Save a file containing your available text, saved photos, voice samples and other data. Downloading does not delete anything from your account.'}</p>
-      {!preparing && <label className="me-field"><span>{zh ? '要保存哪些资料' : 'What to include'}</span><select disabled={busy || !!exportIntent} value={exportIntent?.scope ?? scope} onChange={event => setScope(event.currentTarget.value as ExportIntent['scope'])}>
-        <option value="account_data">{zh ? '账号和互动资料' : 'Account and interactions'}</option>
-        <option value="interaction_data">{zh ? '仅互动资料' : 'Interactions only'}</option>
-      </select><small>{zh ? '互动资料包括人物、对话、珍藏与动态。' : 'Interactions include characters, chats, treasured memories and posts.'}</small></label>}
+      {!preparing && <fieldset className="min-w-0 space-y-2" disabled={busy || !!exportIntent}>
+        <legend className="text-sm font-medium text-ink">{zh ? '要保存哪些资料' : 'What to include'}</legend>
+        {(['account_data', 'interaction_data'] as const).map(option => <label key={option}
+          className="flex min-h-12 items-center gap-3 rounded-xl border border-line px-3 py-2 text-ink has-checked:border-sky-deep">
+          <input type="radio" name="export-scope" className="size-5 shrink-0 accent-sky-deep" value={option}
+            checked={(exportIntent?.scope ?? scope) === option} onChange={() => setScope(option)} />
+          {option === 'account_data' ? zh ? '账号和互动资料' : 'Account and interactions' : zh ? '仅互动资料' : 'Interactions only'}
+        </label>)}
+        <small>{zh ? '互动资料包括人物、对话、珍藏与动态。' : 'Interactions include characters, chats, treasured memories and posts.'}</small>
+      </fieldset>}
       {loading && <p role="status">{zh ? '正在读取申请…' : 'Loading requests…'}</p>}
       {request && <div className="me-rights-progress" role="status">
         <p>{statusText(request.status, zh)}</p>

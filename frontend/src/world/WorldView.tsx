@@ -150,10 +150,16 @@ export function WorldView({ world, people, calm = false, visit, view, onView, on
     if (!guide || !immersive) return
     if (session.guide) session.guide.seen = true
     if (quiet || near || aboard || sheet) { setGuide(false); return }
-    const timer = window.setTimeout(() => setGuide(false), 3300)
+    const timer = window.setTimeout(() => setGuide(false), 2400)
     return () => clearTimeout(timer)
   }, [guide, immersive, quiet, near, aboard, sheet, session])
   const [resetKey, setResetKey] = useState(0)
+  const [clockOpen, setClockOpen] = useState(!!session.guide?.clockOpen)
+  const showClock = (open: boolean) => {
+    if (session.guide) session.guide.clockOpen = open
+    setClockOpen(open)
+    setGuide(false)
+  }
   const clockTime = useRef(session.clock ?? {}).current
   const clock = useWorldClock(clockTime, !!sheet || !!memory || !immersive, calm)
   function talk(id: number, memoryId?: number) {
@@ -284,7 +290,10 @@ export function WorldView({ world, people, calm = false, visit, view, onView, on
   return <div ref={root} className="world-place" lang={lang} data-world={world} data-near={near} data-reading={!!memory} data-quiet={quiet} data-night={night}
     data-panorama-frame={(!film && !panoramaUnavailable) || immersive || undefined}
     data-panorama={immersive} data-scene={scene} data-theme-version={theme?.revision} data-journal={sheet === 'memories' || undefined}
+    data-clock-folded={immersive && !clockOpen}
     onPointerDownCapture={guide ? () => setGuide(false) : undefined}
+    onKeyDownCapture={guide ? () => setGuide(false) : undefined}
+    onWheelCapture={guide ? () => setGuide(false) : undefined}
     onKeyDown={event => { if (event.key === 'Escape' && !event.defaultPrevented && !sheet) { event.preventDefault(); stepBack() } }}>
     <div className="visit-art" aria-hidden="true">
       {world === 'courtyard' ? <div className="visit-camera">
@@ -320,9 +329,9 @@ export function WorldView({ world, people, calm = false, visit, view, onView, on
         {(!immersive || !memory) && <button className="visit-icon" aria-pressed={quiet} aria-label={quiet ? (zh ? '继续漫游' : 'Show controls') : (zh ? '安静看看' : 'Just linger')} onClick={toggleQuiet}>{immersive ? <SceneIcon name="eye"/> : <Eye size={19} />}</button>}
       </header>
       {immersive && !memory && <>
-        {guide && <div className="visit-clock-notice visit-guide">{zh ? '拖动环顾全景 · 双指缩放' : 'Drag to look around · Pinch to zoom'}</div>}
+        {guide && <div className="visit-clock-notice visit-guide">{zh ? '拖动环顾全景 · 双指缩放' : 'Drag to look · Pinch to zoom'}</div>}
         <button className="visit-icon visit-center" aria-label={zh ? '回正视角' : 'Reset view'} onClick={resetView}><SceneIcon name="compass"/></button>
-        <WorldClock clock={clock} zh={zh}/>
+        <WorldClock clock={clock} zh={zh} expanded={clockOpen} onExpand={showClock}/>
       </>}
 
       <div className="visit-main" inert={quiet}>

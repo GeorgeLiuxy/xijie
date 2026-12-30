@@ -22,42 +22,93 @@ function rewardSource(token: string, zh: boolean) {
   return zh ? '系统回礼 · 已记入你的资产。' : 'System reward · Credited to your account.'
 }
 
-export function SystemInbox({ owner, onClose, onAssets, onNavigate,reminders,onReminder }: { owner: string; onClose: () => void; onAssets: () => void; onNavigate?: (notification: GiftNotification) => Promise<void>;reminders?:ReturnType<typeof useServiceReminders>;onReminder?:(notice:ReminderNotice)=>void }) {
+export function SystemInbox({ owner, onClose, onAssets, onNavigate, reminders, onReminder, restore }: { owner: string; restore?: string; onClose: () => void; onAssets: () => void; onNavigate?: (notification: GiftNotification, current: () => boolean) => Promise<void>;reminders?:ReturnType<typeof useServiceReminders>;onReminder?:(notice:ReminderNotice)=>void }) {
   const { lang } = useI18n()
   const zh = isZh(lang)
   const state = useGiftState(owner)
   const service = useGiftService()
   const rewards = state.usedRewards.slice().reverse()
   const balance = state.entitlements['return-stamp'] ?? 0
-  const [expanded, setExpanded] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<string | null>(restore ?? null)
+  const restored = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!restore || !restored.current) return
+    restored.current.focus({ preventScroll: true })
+    restored.current.scrollIntoView({block: 'center'})
+  }, [restore, service?.notificationsStatus])
   const detailId = useId()
-  const [error, setError] = useState('')
+  type Failure = { id: string; navigate: boolean; message: string; removed: boolean }
+  const [failure, setFailure] = useState<Failure>()
   const [busy, setBusy] = useState<string | null>(null)
-  const active = useRef(true)
+  const active = useRef(true), lock = useRef(false)
   useEffect(() => { active.current = true; return () => { active.current = false } }, [owner])
-  async function act(item: GiftNotification, navigate = false) {
-    if (!service || busy) return
-    setBusy(item.id); setError('')
-    try { if (navigate) await onNavigate?.(item); else await service.readNotification(item.id) }
-    catch (failure) { if (active.current && !(failure instanceof DOMException && failure.name === 'AbortError')) setError(giftServiceMessage((failure as { code?: string }).code, zh, 'save')) }
-    finally { if (active.current) setBusy(null) }
+  async function attempt(id: string, navigate: boolean, read: () => Promise<void>, open: () => void | Promise<void>) {
+    if (lock.current) return
+    lock.current = true
+    setBusy(id); setFailure(undefined)
+    let opening = false
+    try {
+      await read()
+      if (navigate && active.current) { opening = true; await open() }
+    } catch (error) {
+      if (!active.current || error instanceof DOMException && error.name === 'AbortError') return
+      const status = (error as { status?: number })?.status
+      const removed = status === 404 || status === 410 || status === 403
+      const message = removed ? zh ? '这条通知对应的内容已无法查看。' : 'This item is no longer available.'
+        : opening ? zh ? '暂时无法打开，请重试。' : 'Couldn’t open this item. Try again.'
+        : zh ? '暂时无法标为已读。' : 'Couldn’t mark this as read.'
+      setFailure({ id, message, navigate, removed })
+    } finally { lock.current = false; if (active.current) setBusy(null) }
   }
-  async function actReminder(item:ReminderNotice,navigate=false){if(!reminders?.client||busy)return;setBusy(item.id);setError('');try{if(!item.readAt)await reminders.client.read(item);if(active.current&&navigate)onReminder?.(item)}catch{if(active.current)setError(zh?'暂时无法保存已读状态，请再试一次。':'The read status could not be saved. Please retry.')}finally{if(active.current)setBusy(null)}}
+  function act(item: GiftNotification, navigate = false) {
+    if (!service) return
+    return attempt(item.id, navigate, async () => { if (!item.readAt) await service.readNotification(item.id) },
+      () => onNavigate?.(item, () => active.current))
+  }
+  function actReminder(item: ReminderNotice, navigate = false) {
+    const client = reminders?.client
+    if (client) return attempt(item.id, navigate, async () => { if (!item.readAt) await client.read(item) }, () => onReminder?.(item))
+  }
+  function problem(id: string, retry: (navigate: boolean) => void) {
+    if (!failure || failure.id !== id) return null
+    return <p role="alert">{failure.message}
+      {!failure.removed && <button type="button" className="min-h-11 px-2 font-medium text-sky-deep" disabled={!!busy}
+        onClick={() => retry(failure.navigate)}>{zh ? '重试' : 'Retry'}</button>}
+    </p>
+  }
   if (service) return <AccountPage title={zh ? '系统通知' : 'System notices'} onClose={onClose}>
     {reminders?.snapshot.status==='error'&&<p className="asset-help" role="status">{zh?'纪念日提醒暂时无法读取。':'Anniversary reminders could not be loaded.'}<button onClick={()=>void reminders.client?.refresh()}>{zh?'重试':'Retry'}</button></p>}
-    {reminders?.snapshot.notices.map(item=>{const open=expanded===item.id;return <article key={item.id} className="asset-notice"><button className="asset-notice-toggle" aria-expanded={open} aria-controls={open?detailId:undefined} onClick={()=>{setExpanded(open?null:item.id);setError('');if(!open)void actReminder(item)}}><span className="asset-glyph"><Bell weight="duotone" aria-hidden/></span><span className="asset-row-copy"><small>{zh?'西界系统':'Elynear system'}</small><b>{reminderText(item,zh)}</b></span><CaretDown className="asset-disclose" aria-hidden/></button>{open&&<div id={detailId} className="asset-notice-detail"><p>{zh?'留一点时间，和 TA 说说话吧。':'Take a moment to spend some time together.'}</p><time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString(lang)}</time>{error&&<p role="alert">{error}<button disabled={!!busy} onClick={()=>void actReminder(item)}>{zh?'重试':'Retry'}</button></p>}<div className="asset-notice-balance"><span>{item.readAt?zh?'已读':'Read':zh?'未读':'Unread'}</span><button disabled={!!busy||!onReminder} onClick={()=>void actReminder(item,true)}>{zh?'查看 TA':'View profile'} ›</button></div></div>}</article>})}
+    {reminders?.snapshot.notices.map(item => {
+      const open = expanded === item.id
+      return <article key={item.id} className="asset-notice">
+        <button disabled={!!busy} className="asset-notice-toggle" aria-expanded={open} aria-controls={open ? detailId : undefined}
+          onClick={() => { setExpanded(open ? null : item.id); setFailure(undefined); if (!open && !item.readAt) void actReminder(item) }}>
+          <span className="asset-glyph"><Bell weight="duotone" aria-hidden/></span>
+          <span className="asset-row-copy"><small>{zh ? '西界系统' : 'Elynear system'}</small><b>{reminderText(item, zh)}</b></span>
+          <CaretDown className="asset-disclose" aria-hidden/>
+        </button>
+        {open && <div id={detailId} className="asset-notice-detail">
+          <p>{zh ? '留一点时间，和 TA 说说话吧。' : 'Take a moment to spend some time together.'}</p>
+          <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString(lang)}</time>
+          {problem(item.id, next => void actReminder(item, next))}
+          <div className="asset-notice-balance"><span>{item.readAt ? zh ? '已读' : 'Read' : zh ? '未读' : 'Unread'}</span>
+            {failure?.id !== item.id && <button disabled={!!busy || !onReminder} onClick={() => void actReminder(item, true)}>{zh ? '查看 TA' : 'View profile'} ›</button>}</div>
+        </div>}
+      </article>
+    })}
     {service.notificationsStatus !== 'ready' && <p className="asset-help" role="status">{service.notificationsStatus === 'loading' ? zh ? '正在读取通知…' : 'Loading notices…' : giftServiceMessage(service.notificationsError, zh)}<GiftRecordAction code={service.notificationsError} zh={zh} retry={() => void service.refresh()} /></p>}
     {service.notifications.map(item => {
       const open = expanded === item.id
       return <article key={item.id} className="asset-notice">
-        <button className="asset-notice-toggle" aria-expanded={open} aria-controls={open ? detailId : undefined} onClick={() => { setExpanded(open ? null : item.id); setError(''); if (!open) void act(item) }}>
+        <button ref={item.id === restore ? restored : undefined} disabled={!!busy} className="asset-notice-toggle" aria-expanded={open} aria-controls={open ? detailId : undefined}
+          onClick={() => { setExpanded(open ? null : item.id); setFailure(undefined); if (!open && !item.readAt) void act(item) }}>
           <span className="asset-glyph"><Bell weight="duotone" aria-hidden /></span><span className="asset-row-copy"><small>{zh ? '西界系统' : 'Elynear system'}</small><b>{giftNoticeText(item.type, zh)}</b></span><CaretDown className="asset-disclose" aria-hidden />
         </button>
         {open && <div id={detailId} className="asset-notice-detail">
           <p>{item.type === 'gift_received' ? zh ? 'TA 捎来了一份心意，可以打开看看。' : 'A gift from them is ready for you to open.' : item.type === 'gift_failed' ? zh ? '这次投递未完成，可以查看寄件记录。' : 'This delivery was not completed. You can review its record.' : zh ? '这份心意已经送达，可以查看回执。' : 'Your gift has arrived. You can view its receipt.'}</p>
           <time dateTime={item.createdAt}>{new Date(item.createdAt).toLocaleString(lang)}</time>
-          {error && <p role="alert">{error}<button disabled={!!busy} onClick={() => void act(item)}>{zh ? '重试' : 'Retry'}</button></p>}
-          <div className="asset-notice-balance"><span>{item.readAt ? zh ? '已读' : 'Read' : zh ? '未读' : 'Unread'}</span><button disabled={!!busy || !onNavigate} onClick={() => void act(item, true)}>{item.target.kind === 'received_gift' ? zh ? '查看礼物' : 'View gift' : zh ? '查看回执' : 'View receipt'} ›</button></div>
+          {problem(item.id, next => void act(item, next))}
+          <div className="asset-notice-balance"><span>{item.readAt ? zh ? '已读' : 'Read' : zh ? '未读' : 'Unread'}</span>{failure?.id !== item.id && <button disabled={!!busy || !onNavigate} onClick={() => void act(item, true)}>{item.target.kind === 'received_gift' ? zh ? '查看礼物' : 'View gift' : zh ? '查看回执' : 'View receipt'} ›</button>}</div>
         </div>}
       </article>
     })}

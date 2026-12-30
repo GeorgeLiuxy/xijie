@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
 from verify_world import StaticApp
+from consent_fixture import ConsentFixture
 
 
 def verify(browser, origin):
@@ -23,6 +24,7 @@ def verify(browser, origin):
                   createdAt=now, status='active', photoTarget=target, mediaIds=[], media=[])
     card = dict(id=world, code='tide', enabled=True)
     media, allocations, errors = {}, [], []
+    permissions = ConsentFixture(session)
     page.on('pageerror', lambda error: errors.append(str(error)))
 
     def sample(color):
@@ -60,6 +62,8 @@ def verify(browser, origin):
             return route.abort()
         if not path.startswith('/v1/'):
             return route.continue_()
+        if permissions.handle(route):
+            return
         data, meta = [], dict(nextCursor=None)
         if path == '/v1/sessions/current':
             data = dict(id=session, accountId=account, expiresAt='2099-12-10T12:00:00Z')
@@ -111,7 +115,26 @@ def verify(browser, origin):
         assert preview.evaluate('img => img.src.startsWith("data:image/jpeg") && img.naturalWidth === 24')
         assert not page.evaluate('JSON.stringify([localStorage, sessionStorage]).includes("data:image/")')
 
-    choose('red')
+    # Declining leaves only an in-memory selection. The existing account
+    # grant for private text never permits uploading a profile photo.
+    picker.set_input_files(sample('red'))
+    page.get_by_role('button', name='Not now', exact=True).tap()
+    selected = page.get_by_alt_text('Unsaved photo 1')
+    expect(selected).to_be_visible()
+    assert not allocations and not permissions.grants
+    assert not page.evaluate('JSON.stringify([localStorage, sessionStorage]).includes("data:image/")')
+    page.get_by_role('button', name='Clear selection').tap()
+    expect(selected).to_have_count(0)
+    picker.set_input_files(sample('red'))
+    page.get_by_role('button', name='Not now', exact=True).tap()
+    page.get_by_role('button', name='Continue saving photos').tap()
+    assert not allocations and not permissions.grants
+    with page.expect_request(origin + '/v1/media'):
+        page.get_by_role('button', name='Allow and save photos').tap()
+    assert permissions.grants == ['private_person_photo_storage']
+    expect(preview).to_be_visible()
+    expect(selected).to_have_count(0)
+    expect(page.get_by_text('Local preview · Uploading…')).to_be_visible()
     expect(first).to_have_count(0)
     allocations.pop().fulfill(status=503, json={'error': {'code': 'UNAVAILABLE'}})
     expect(page.get_by_text('Local preview only')).to_be_visible()

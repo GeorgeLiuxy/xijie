@@ -41,6 +41,12 @@ export function PaymentSupport({context,zh,kind,id,inHistory}:{kind:SupportTarge
   const [editing,setEditing]=useState(false),[issue,setIssue]=useState<SupportIssue|''>(''),[delivery,setDelivery]=useState('')
   const latest=useRef(context)
   latest.current=context
+  const form=useRef<HTMLFieldSetElement>(null)
+  const alerts=useRef<HTMLDivElement>(null)
+  useEffect(()=>{
+    if (error) alerts.current?.scrollIntoView({ block:'nearest' })
+    else if (editing && !issue) form.current?.scrollIntoView({ block:'start' })
+  },[editing, issue, error])
   const command=useRef<SupportCommand|undefined>(undefined),active=useRef<AbortController|null>(null)
   const current=caseData?.item
   const check=useCallback(async(write?:SupportCommand)=>{
@@ -87,11 +93,14 @@ export function PaymentSupport({context,zh,kind,id,inHistory}:{kind:SupportTarge
     {current && <div role="status" className="space-y-1">
       {!inHistory && <p className="text-ink">{copy('售后编号','Support reference')} <bdi className="select-all font-mono">{current.ticket}</bdi></p>}
       <p>{issues[current.issue][zh?0:1]} · {new Date(current.updatedAt).toLocaleString(zh?'zh-CN':'en')}</p>
-      {current.deliveryId && <p>{copy('寄件编号','Delivery number')} <bdi>{current.deliveryId}</bdi></p>}
+      {current.deliveryId && <details>
+        <summary className="min-h-11 cursor-pointer py-2">{copy('寄件编号','Delivery number')} <bdi>…{current.deliveryId.slice(-8)}</bdi></summary>
+        <bdi className="select-all font-mono [user-select:all]">{current.deliveryId}</bdi>
+      </details>}
       <p>{current.outcome && copy('已结案。','Closed. ')}{progress(current,zh)}</p>
     </div>}
     {busy && <p role="status">{command.current?copy('正在提交…','Submitting…'):copy('正在核对售后记录…','Checking support history…')}</p>}
-    {error && <div role="alert">
+    {error && <div ref={alerts} role="alert" className="scroll-mb-20">
       <p>{error==='mismatch'?copy('这份寄件未能与这笔购买对应，请核对编号或选择其他问题。','We couldn’t link that gift to this purchase. Check the number or choose another issue.')
         :error==='unconfirmed'?copy('尚未确认是否收到。重试会沿用这次申请。','We couldn’t confirm receipt. Retry the same request.')
         :error==='changed'?copy('记录或受理状态已变化，请先查询进度。','The record or availability changed. Check progress first.')
@@ -104,23 +113,25 @@ export function PaymentSupport({context,zh,kind,id,inHistory}:{kind:SupportTarge
     {caseData?.enabled && (!current || current.outcome) && (!editing
       ? <button type="button" className={textButton+' ml-2'} disabled={locked} onClick={()=>setEditing(true)}>{current?copy('仍有疑问，重新核对','Reopen this request'):copy('请客服核对','Ask support to check')}</button>
       : <div className="grid min-w-0 gap-2 pt-2">
-        <label className="grid min-w-0 gap-1">{copy('想核对什么？','What should we check?')}
-          <select className="border-line min-h-11 w-full min-w-0 rounded-xl border bg-canvas px-2 text-ink" value={issue} disabled={locked}
-            onChange={e=>{setIssue(e.target.value as SupportIssue|'');setError(undefined)}}>
-            <option value="">{copy('请选择','Choose an issue')}</option>
-            {(Object.keys(issues) as SupportIssue[]).filter(k=>k!=='delivery'||kind==='order').map(key=>
-              <option key={key} value={key}>{issues[key][zh?0:1]}</option>)}
-          </select>
-        </label>
+        <fieldset ref={form} disabled={locked} className="min-w-0 scroll-mt-2">
+          <legend className="font-semibold text-ink">{copy('想核对什么？','What should we check?')}</legend>
+          {(Object.keys(issues) as SupportIssue[]).filter(k=>k!=='delivery'||kind==='order').map(key=>
+            <label key={key} className="flex min-h-12 cursor-pointer items-center gap-3 border-b border-line py-2 text-ink">
+              <input type="radio" value={key} name={'issue-'+kind+'-'+id} checked={issue===key}
+                className="size-5 shrink-0 scroll-mb-20 accent-sky-deep"
+                onChange={()=>{setIssue(key);setError(undefined)}} />
+              {issues[key][zh?0:1]}
+            </label>)}
+        </fieldset>
         {issue==='delivery' && <label className="grid min-w-0 gap-1">{copy('寄件编号（从原回执复制）','Delivery number from the original receipt')}
           <textarea rows={2} spellCheck={false} autoComplete="off" maxLength={100} value={delivery} disabled={locked}
-            className="border-line w-full min-w-0 rounded-xl border bg-canvas p-2 font-mono text-sm text-ink"
+            className="border-line w-full min-w-0 scroll-mb-24 rounded-xl border bg-canvas p-2 font-mono text-base text-ink"
             onChange={e=>{setDelivery(e.target.value);setError(undefined)}}/>
         </label>}
-        <p>{copy('仅提交核对申请，不会再次扣款或发起退款。之后可在订单记录里查看进度。','This asks for a check. It won’t charge you or request a refund. Find updates in Order history.')}</p>
-        <div className="flex flex-wrap items-center gap-x-5">
-          <button type="button" className={textButton+' disabled:opacity-50'} disabled={locked||!canSubmit} onClick={submit}>{copy('提交核对申请','Submit request')}</button>
-          <button type="button" className={textButton} disabled={locked} onClick={()=>{setEditing(false);setError(undefined)}}>{copy('取消','Cancel')}</button>
+        {issue && <p>{copy('仅核对记录，不扣款、不发起退款。进度可在订单记录查看。','This checks your records without charging you or starting a refund. Track it in Order history.')}</p>}
+        <div className="sticky bottom-0 flex items-center gap-3 bg-canvas py-2 pb-[max(8px,var(--app-safe-bottom))]">
+          <button type="button" className="btn-dark min-h-12 flex-1 rounded-full px-3 py-2 font-medium disabled:opacity-50"  disabled={locked||!canSubmit} onClick={submit}>{copy('提交核对申请','Submit request')}</button>
+          <button type="button" className={textButton} disabled={locked} onClick={()=>{setEditing(false);setError(undefined);setIssue('');setDelivery('')}}>{copy('取消','Cancel')}</button>
         </div>
       </div>)}
   </div>
@@ -131,7 +142,8 @@ function HistoryRow({item,context,zh}:Props & {item:HistoryItem}) {
   return <li className="border-line border-t py-1">
     <details onToggle={e=>setExpanded(e.currentTarget.open)}>
       <summary className="min-h-11 cursor-pointer py-2.5 text-ink">
-        <bdi className="font-mono">{item.ticket}</bdi> · {new Date(item.openedAt).toLocaleDateString(zh?'zh-CN':'en')}
+        {issues[item.issue][zh?0:1]} · {new Date(item.openedAt).toLocaleDateString(zh?'zh-CN':'en')}
+        <span className="block text-xs text-ink-soft"><bdi className="font-mono">{item.ticket}</bdi></span>
       </summary>
       {expanded && <PaymentSupport inHistory context={context} zh={zh}
         kind={item.orderId?'order':'purchase'} id={item.orderId??item.purchaseId}/>}

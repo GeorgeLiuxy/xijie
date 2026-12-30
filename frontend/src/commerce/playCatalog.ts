@@ -4,6 +4,9 @@ export type Store = {
   isPluginAvailable?(name: string): boolean
   nativePromise?(plugin: string, method: string, data: { productId: string; obfuscatedAccountId?: string; priceMicros?: string; launchId?: string }): Promise<unknown>
 }
+export class PriceChanged extends Error {
+  constructor() { super('Store price changed') }
+}
 export type StorePrice = { formattedPrice: string; currency: string; units: number; priceMicros?: string }
 
 export function playStore(store: Store | undefined = (window as Window & { Capacitor?: Store }).Capacitor) {
@@ -36,6 +39,6 @@ export async function lookupPlayPrice(catalog: (signal: AbortSignal) => Promise<
   const result = { formattedPrice: price.formattedPrice, currency: price.currency, units: item.units }
   if (!item.purchasable) return result
   // Never parse a localized string or round a sub-cent store price.
-  if (price.currency !== item.currency || price.priceMicros !== String(item.amount * 10_000)) throw Error('Store price changed')
+  if (price.currency !== item.currency || price.priceMicros !== String(item.amount * 10_000)) throw new PriceChanged()
   return { ...result, priceMicros: price.priceMicros }
 }

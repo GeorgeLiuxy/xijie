@@ -12,6 +12,130 @@ from playwright.sync_api import expect, sync_playwright
 from verify_world import StaticApp
 
 
+def check_reading(page, newest, post, feed, reactions, reads, shot):
+    """A returning reader with a narrow display, an interrupted reaction and a changing feed."""
+    tabs = page.locator('.app-bottom-nav button')
+    timeline = page.locator('.moments-scroll')
+    dialog = page.get_by_role('dialog').last
+    photo = newest.get_by_role('button', name='View photo 1', exact=True)
+    expect(page.locator('#timeline-material-scope')).to_have_count(0)
+    photo.tap()
+    expect(dialog).to_contain_text('Photo 1 / 2')
+    expect(dialog.get_by_role('button', name='Previous')).to_be_disabled()
+    viewer = dialog.locator('.moments-viewer')
+    expect(viewer.locator('img[src^="blob:"]')).to_have_count(1)
+    assert viewer.bounding_box()['width'] >= page.viewport_size['width'] - 1
+    # The dialog initially focuses Close. Keyboard navigation must work there too.
+    page.keyboard.press('ArrowRight')
+    expect(dialog).to_contain_text('Photo 2 / 2')
+    page.keyboard.press('ArrowLeft')
+    expect(dialog).to_contain_text('Photo 1 / 2')
+
+    # Two real touch contacts in the emulated Chromium viewport. A pinch must
+    # neither turn the page nor generate a tap that closes the viewer.
+    rect = viewer.bounding_box()
+    x, y = rect['x'] + rect['width'] / 2, rect['y'] + rect['height'] / 2
+    touch = page.context.new_cdp_session(page)
+    try:
+        expect(dialog.get_by_role('button', name='Zoom in')).to_be_enabled()
+        for distance in (28, 37, 55, 80, 90):
+            touch.send('Input.dispatchTouchEvent', {
+                'type': 'touchStart' if distance == 28 else 'touchMove',
+                'touchPoints': [dict(x=x-distance, y=y, id=1), dict(x=x+distance, y=y, id=2)]})
+        touch.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+        expect(dialog).to_contain_text('Photo 1 / 2')
+        expect(dialog.get_by_role('button', name='Fit')).to_be_visible()
+        assert viewer.locator('img').evaluate("i => new DOMMatrix(getComputedStyle(i).transform).a > 2")
+        dialog.get_by_role('button', name='Fit').tap()
+    finally:
+        touch.detach()
+
+    def swipe(left):
+        rect = viewer.bounding_box()
+        y = rect['y'] + rect['height'] / 2
+        start, end = (0.8, 0.2) if left else (0.2, 0.8)
+        page.mouse.move(rect['x'] + rect['width'] * start, y)
+        page.mouse.down()
+        page.mouse.move(rect['x'] + rect['width'] * end, y, steps=8)
+        page.mouse.up()
+
+    swipe(False)
+    expect(dialog).to_contain_text('Photo 1 / 2')
+    swipe(True)
+    expect(dialog).to_contain_text('Photo 2 / 2')
+    expect(dialog.get_by_role('button', name='Next')).to_be_disabled()
+    expect(viewer.locator('img[src^="blob:"]')).to_have_count(1)
+    dialog.get_by_role('button', name='Zoom in').tap()
+    expect(dialog.get_by_role('button', name='Fit')).to_be_visible()
+    swipe(False)
+    expect(dialog).to_contain_text('Photo 2 / 2')
+    assert viewer.locator('img').evaluate("n => new DOMMatrix(getComputedStyle(n).transform).e > 0")
+    shot('zoom')
+    dialog.get_by_role('button', name='Fit').tap()
+    dialog.get_by_role('button', name='Close photo').tap()
+    expect(viewer).to_have_count(0)
+    expect(photo).to_be_focused()
+
+    def open_menu():
+        newest.get_by_role('button', name='Post actions').tap()
+        menu = newest.locator('.moments-post-menu')
+        expect(menu).to_be_in_viewport(ratio=1)
+        assert menu.locator('button').all_text_contents() == ['Like', 'Comment', 'Delete', 'Report']
+        assert menu.locator('button').evaluate_all("""buttons => buttons.every(b => {
+          const r = b.getBoundingClientRect()
+          return [.15,.5,.85].every(x => [.15,.5,.85].every(y =>
+            b.contains(document.elementFromPoint(r.left + r.width*x, r.top + r.height*y))))
+        })""")
+        return menu
+
+    menu = open_menu()
+    shot('menu')
+    menu.get_by_role('button', name='Like', exact=True).tap()
+    expect(newest).to_contain_text('Reaction unconfirmed')
+    expect(newest).not_to_contain_text('draft')
+    assert len(reactions) == 1 and reactions[0][0] == dict(active=True) and reactions[0][1]
+    before = len(reads)
+    page.evaluate("for(const k of ['online','focus','online']) window.dispatchEvent(new Event(k))")
+    page.wait_for_timeout(460)
+    assert len(reads) == before + 1 and len(reactions) == 1
+    newest.get_by_role('button', name='Retry', exact=True).tap()
+    expect(newest).not_to_contain_text('Reaction unconfirmed')
+    assert len(reactions) == 2 and reactions[0] == reactions[1]
+    newest.get_by_role('button', name='Post actions').tap()
+    expect(newest.get_by_role('button', name='Unlike')).to_have_attribute('aria-pressed', 'true')
+    newest.get_by_role('button', name='Post actions').tap()
+
+    marker = page.get_by_text('Earlier 10', exact=True)
+    marker.evaluate("el => el.scrollIntoView({block:'center', behavior:'instant'})")
+    page.wait_for_timeout(90)
+    offset = marker.bounding_box()['y']
+    assert timeline.evaluate('el => el.scrollTop') > 500
+    tabs.nth(0).tap()
+    tabs.nth(1).tap()
+    expect(marker).to_be_in_viewport()
+    assert abs(marker.bounding_box()['y'] - offset) < 3
+    feed.insert(0, post('Just arrived', [], '2026-12-11T02:00:00Z'))
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    more = page.get_by_role('button', name='↑ New posts')
+    expect(more).to_be_visible()
+    assert abs(marker.bounding_box()['y'] - offset) < 3
+    shot('restored')
+    # Drop the partially visible article. Keep the nearest surviving one at the edge.
+    first, neighbor = timeline.evaluate("""s => {
+      const edge = s.querySelector('header').getBoundingClientRect().bottom
+      return [...s.querySelectorAll('article')].filter(n => n.getBoundingClientRect().bottom > edge)
+        .slice(0, 2).map(n => n.innerText.match(/Earlier [0-9]+/)[0])
+    }""")
+    feed[:] = [item for item in feed if item['body'] != first]
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+    expect(page.get_by_text(first, exact=True)).to_have_count(0)
+    top = page.get_by_text(neighbor, exact=True).evaluate("n => n.closest('article').getBoundingClientRect().top")
+    assert abs(top - timeline.locator("header").evaluate("n => n.getBoundingClientRect().bottom")) < 3
+    more.tap()
+    expect(page.get_by_text('Just arrived', exact=True)).to_be_in_viewport()
+    assert len(reactions) == 2
+
+
 def verify(browser, origin, mode, output):
     zh = mode in ('direct', 'withdraw', 'denied', 'rejected', 'self')
     immediate = mode in ('direct', 'lost', 'self')
@@ -29,6 +153,7 @@ def verify(browser, origin, mode, output):
     account, session, world = (str(uuid4()) for _ in range(3))
     now, expires = '2026-12-10T02:00:00Z', '2099-01-01T00:00:00Z'
     media, uploads, writes, proofs, errors = {}, [], [], [], []
+    reactions, reads = [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
 
     def post(body, ids, created):
@@ -81,7 +206,15 @@ def verify(browser, origin, mode, output):
             data = post(writes[0]['body'], writes[0]['mediaIds'], now)
             feed.insert(0, data)
         elif path == '/v1/feed':
+            reads.append(path)
             data = feed
+        elif path.endswith('/reactions/me') and req.method == 'PUT':
+            reactions.append((req.post_data_json, req.headers.get('idempotency-key')))
+            if len(reactions) == 1:
+                return route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE'}})
+            assert path == f"/v1/posts/{feed[0]['id']}/reactions/me"
+            feed[0].update(version=2, reactedByMe=True, reactionCount=1)
+            data = dict(active=True, reactionCount=1, postVersion=2)
         elif path == '/v1/sessions/current':
             data = dict(id=session, accountId=account, expiresAt=expires)
         elif path == '/v1/accounts/me':
@@ -213,6 +346,8 @@ def verify(browser, origin, mode, output):
             expect(preview).to_have_count(0)
             assert len(uploads) == 2 and len(writes) == 1 and writes[0]['mediaIds'] == list(media) and set(proofs) == set(media)
             shot('published')
+            if mode == 'browse':
+                check_reading(page, newest, post, feed, reactions, reads, shot)
         else:
             expect(dialog.locator('textarea')).to_have_value(caption)
             expect(preview).to_have_count(0)

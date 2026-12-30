@@ -21,6 +21,11 @@ function HelpDetails({kind,id,zh,context}:Reference) {
     if (open) reference.current?.scrollIntoView({block:'start'})
     else setResult(undefined)
   },[open])
+  useEffect(() => {
+    if (result !== 'copied') return
+    const timer = window.setTimeout(() => setResult(undefined), 2200)
+    return () => window.clearTimeout(timer)
+  }, [result])
   async function copyNumber() {
     try {
       await navigator.clipboard.writeText(id)
@@ -38,15 +43,20 @@ function HelpDetails({kind,id,zh,context}:Reference) {
         <div className="flex flex-wrap items-center justify-between gap-x-3">
           <span>{label}</span>
           <button type="button" className="min-h-11 underline underline-offset-4" onClick={copyNumber}>
-            {zh?'复制编号':'Copy number'}
+            <span aria-live="polite">{result==='copied' ? zh?'已复制编号':'Number copied' : zh?'复制编号':'Copy number'}</span>
           </button>
         </div>
-        <bdi dir="ltr" className="block select-all font-mono text-[13px] text-ink [overflow-wrap:anywhere] [user-select:all]">{id}</bdi>
-        <p role="status" className="mt-1 min-h-6">{result==='copied' ? zh?'已复制编号。':'Number copied.'
-          : result==='manual' ? zh?'请长按或选中上方编号，手动复制。':'Select or press and hold the number above to copy it.' : null}</p>
+        <details key={result==='manual'?'copy':'read'} open={result==='manual' || undefined}>
+          <summary className="min-h-11 cursor-pointer py-2.5 text-ink">
+            <bdi dir="ltr" className="font-mono">…{id.slice(-8)}</bdi>
+            <span className="ml-3 text-xs">{zh?'完整编号':'Full number'}</span>
+          </summary>
+          <bdi dir="ltr" className="block select-all font-mono text-[13px] text-ink [overflow-wrap:anywhere] [user-select:all]">{id}</bdi>
+        </details>
+        {result==='manual' && <p role="status" className="mt-1">{zh?'请长按或选中上方编号，手动复制。':'Select or press and hold the number above to copy it.'}</p>}
       </div>
-      <p className="mt-2">{zh?'求助时请先提供这个编号。请勿发送聊天截图、购买凭证、验证码或银行资料。'
-        :'Start with this number. Keep chats, purchase receipts, verification codes and bank details private.'}</p>
+      <p className="mt-2">{zh?'求助时请提供'+label+'。请勿发送聊天截图、购买凭证、验证码或银行资料。'
+        :'Share your '+label.toLowerCase()+' with support. Keep chats, purchase receipts, verification codes and bank details private.'}</p>
       {context && kind!=='delivery' && <PaymentSupport kind={kind} id={id} context={context} zh={zh}/>}
       <OperatorContact mode="record" zh={zh}/>
     </div>}

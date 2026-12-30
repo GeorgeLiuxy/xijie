@@ -62,3 +62,15 @@ test('missing pending metadata still displays actionable feedback instead of hid
  const before=h.reading;retry.props.onClick();h.render();await settle();assert.equal(h.reading,before+1)
  tree=h.render();all(tree).find(n=>n.type==='button'&&text(n)==='收起').props.onClick();assert.equal(h.render(),null);assert.equal(h.reads,0)
 })
+
+test('an empty journal cannot show a warning about a photo for a different or unverified session',async()=>{
+ for(const code of ['CAPTURE_OWNER_CHANGED','UNAUTHENTICATED','CAPTURE_STORAGE_UNAVAILABLE','CAPTURE_TARGET_UNAVAILABLE','CAPTURE_CHANGED']){
+  const h=await harness({pending:false})
+  h.client.reconcile=async()=>{throw {code}}
+  h.render();await settle()
+  assert.equal(h.render(),null,code)
+  assert.equal(h.reading,0);assert.equal(h.reads,0);assert.equal(h.discards,0)
+  assert.equal(h.timers.size,0)
+  h.unmount()
+ }
+})

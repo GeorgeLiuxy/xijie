@@ -58,6 +58,7 @@ const impacts: Partial<Record<ProcessingPurpose, [string,string]>> = {
 }
 
 export function PermissionSettings(props: {
+  dataLink?: React.ReactNode; links?: React.ReactNode
   sessionId: string; onUnauthorized: () => void; onChanged?: () => void; onNotifications?: () => void
 }) {
   const { lang } = useI18n(), zh = isZh(lang), i = zh ? 0 : 1
@@ -149,7 +150,7 @@ export function PermissionSettings(props: {
         const detail = impacts[id]?.[i]
         return <button key={id} type="button" data-choice={id} disabled={!actionable}
           onClick={() => { lastRow.current = id; setActive(id) }}
-          className="flex min-h-14 w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-line py-3 text-left">
+          className="flex min-h-14 w-full scroll-mt-20 scroll-mb-6 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line py-3 text-left">
           <span className="min-w-[8rem] flex-1 text-ink [overflow-wrap:anywhere]">
             {documentTitles[id][i]}
             {detail && (status === 'review' || status === 'unknown') && <small className="mt-1 block text-[12px] leading-relaxed text-ink-soft">{detail}</small>}
@@ -168,9 +169,9 @@ export function PermissionSettings(props: {
     {(active || all) && <button type="button" data-choice="back" onClick={back} className="min-h-12 scroll-mt-16 text-sky-deep">
       {active && all ? zh ? '‹ 全部用途' : '‹ All uses' : zh ? '‹ 我的选择' : '‹ My choices'}
     </button>}
-    {active ? <TextPermission key={active} {...props} purpose={active} /> : <>
+    {active ? <TextPermission key={active} {...props} purpose={active} inSettings /> : <>
       <h3>{all ? zh ? '全部用途' : 'All uses' : zh ? '我的选择' : 'My choices'}</h3>
-      {!all && <p>{zh ? '需要用到某项功能时再决定。保存内容和交给 AI 处理由你分别选择。' : 'Choose as you go. Saving content and sharing it with AI are separate decisions.'}</p>}
+      {!all && props.dataLink}
       {summary === undefined && <p role="status">{zh ? '正在读取你的选择…' : 'Loading your choices…'}</p>}
       {summary === null && <p role="status">{problem === 'limited'
         ? zh ? '服务繁忙，稍后会自动核实。' : 'The service is busy. We’ll check again automatically.'
@@ -178,12 +179,11 @@ export function PermissionSettings(props: {
         : problem === 'stopped' ? zh ? '当前账号暂时无法读取授权。' : 'Permission details are unavailable for this account.'
         : zh ? '暂时无法核实，联网后会自动重试。' : 'Can’t verify your choices yet. We’ll retry when connected.'}</p>}
       {summary && (all ? groups.map(group => rows(zh ? group.zh : group.en, group.items)) : <>
-        {rows(zh ? '需要你确认' : 'Needs your review', match('review'),
-          zh ? '下面的用途受影响。可以只查看你现在需要的那一项。' : 'These uses are affected. Review only what you need now.')}
+        {rows(zh ? '需要你确认' : 'Needs your review', match('review'))}
         {rows(zh ? '已撤回' : 'Withdrawn', match('stopped'))}
         {rows(zh ? '已经允许' : 'Allowed', match('on','chat'))}
-        {rows(zh ? '使用时再决定' : 'Choose when you use it', match('onSave'),
-          zh ? '首次保存时会说明保存范围，你也可以随时返回。' : 'You’ll see what’s saved before you choose. You can always go back.')}
+        {rows(zh ? '账号保存' : 'Save to account', match('onSave'),
+          zh ? '保存信件和赠礼不会开启 AI 回复。' : 'Saving letters and gifts doesn’t enable AI replies.')}
         {rows(zh ? '暂时无法核实' : 'Status unavailable', unknown,
           zh ? '未更改你的选择。恢复连接或返回这里时会重新核实。' : 'Your choices haven’t changed. We’ll check again when you reconnect or return.')}
       </>)}
@@ -201,6 +201,7 @@ export function PermissionSettings(props: {
           <summary>{zh ? '查看完整隐私与 AI 使用声明' : 'Read the full privacy and AI statement'}</summary>
           {details && <PrivacyStatement {...props} scope="all" />}
         </details>
+        {props.links}
       </>}
     </>}
   </section>

@@ -40,11 +40,12 @@ import './gather-theme.css'
 import './seek-theme.css'
 import './seek-journey-theme.css'
 import { usePersonPhotoMedia } from './servicePersonPhotos'
-import { useServiceGifts, type GiftNotification } from './serviceGifts'
+import { GiftServiceError, useServiceGifts, type GiftNotification } from './serviceGifts'
 import { useServiceGiftPhotos } from './serviceGiftPhotos'
 import { GiftServiceContext, giftNoticeText } from './gifts/giftServiceContext'
 import { preparePhotos } from './serviceMedia'
 import { Moments, useMomentsPostDraft } from './moments'
+import { useMomentPositions } from './momentPosition'
 import { savePreviewAccount } from './previewAccountStorage'
 import { eraseDevicePosts } from './devicePostDraft'
 import type { ServicePerson } from './auth/PeopleDraftExperience'
@@ -126,8 +127,9 @@ const initialRecommendation: HomeRecommendation | null = discoveryPreview?.get('
  * 人物由 AI 依据用户提供的记忆呈现（明确标注），不表示本人复活或意识延续。
  * ------------------------------------------------------------------ */
 
+type HomeRoute = { s: 'home'; query?: string }
 type Route =
-  | { s: 'home'; query?: string } | { s: 'space' } | { s: 'atlas'; view?: AtlasView; fromHomeQuery?: string } | { s: 'me' }
+  | HomeRoute | { s: 'space' } | { s: 'atlas'; view?: AtlasView; searchOrigin?: HomeRoute } | { s: 'me' }
   | { s: 'seek'; clue?: string; name?: string; guestId?: string; from?: Route }
   | { s: 'person'; id: number; captureOperationId?: string; captureRequestId?: string; branch?:StoryBranch; origin?: Rect; landed?: boolean | 'connected'; focusMessageId?: number; anchor?: ConversationAnchor; memoryId?: number; backdrop?: string; call?: 'voice' | 'video'; from?: Route }
   | { s: 'profile'; id: number; letterId?: string; bookmarks?: boolean; time?: boolean; from?: Route }
@@ -807,18 +809,36 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   }, [memoryService, peopleRecords, memoryPerson, memoryWorld, feedMemoryIds, gift?.personId, offline])
   useEffect(() => {
     if (offline || !socialService || peopleLoad !== 'ready' || !(mySpaceOpen || ['space', 'moments', 'profile'].includes(route.s))) return
-    let reading = false, stopped = false
-    const refresh = (announceFailures = false, reuseRecent = false) => {
-      if (stopped || reading || document.visibilityState === 'hidden') return
-      reading = true; void socialService.refresh(announceFailures, reuseRecent, true).finally(() => { reading = false })
+    let stopped = false, reading = false, timer: number | undefined, epoch = 0
+    const schedule = (delay: number | null) => {
+      window.clearTimeout(timer)
+      if (stopped || delay == null || document.visibilityState === 'hidden') return
+      timer = window.setTimeout(() => refresh(), delay)
     }
-    const wake = () => refresh(true)
-    const changed = () => { reading = false; refresh() }
+    function refresh(reuse = false) {
+      if (stopped || reading || document.visibilityState === 'hidden') return
+      const turn = epoch
+      reading = true
+      void socialService!.refresh(reuse, reuse, true).finally(() => {
+        if (stopped || turn !== epoch) return
+        reading = false
+        schedule(socialService!.nextRead())
+      })
+    }
+    const wake = () => { if (!reading) schedule(120) }
+    const changed = () => { epoch++; reading = false; schedule(0) }
+    const events = ['online', 'focus', 'pageshow', routeChanged, serviceReached]
+    for (const event of events) window.addEventListener(event, wake)
     window.addEventListener('xijie:consents-changed', changed)
-    refresh(true, true)
-    const timer = window.setInterval(() => refresh(), 10000)
-    window.addEventListener('focus', wake); document.addEventListener('visibilitychange', wake)
-    return () => { stopped = true; clearInterval(timer); window.removeEventListener('xijie:consents-changed', changed); window.removeEventListener('focus', wake); document.removeEventListener('visibilitychange', wake) }
+    document.addEventListener('visibilitychange', wake)
+    refresh(true)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+      for (const event of events) window.removeEventListener(event, wake)
+      window.removeEventListener('xijie:consents-changed', changed)
+      document.removeEventListener('visibilitychange', wake)
+    }
   }, [socialService, peopleLoad, peopleRecords, route.s, mySpaceOpen, offline])
   const [mySpaceReturnGiftId, setMySpaceReturnGiftId] = useState<string | null>(null)
   const [deliveryError, setDeliveryError] = useState(false)
@@ -867,8 +887,9 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   const feedStatus = offline ? 'error' as const : socialStore.readStatus !== 'ready' || mySpaceOpen ? socialStore.readStatus
     : feedMemoryIds.some(id => memoryStore.status[id] === 'error') ? 'error' as const
     : feedMemoryIds.some(id => !memoryStore.status[id]) ? 'loading' as const : socialStore.readStatus
+  const positions = useMomentPositions(draftOwner, serviceSessionId)
   const spaceProps = {
-    postDraft, memoryService,
+    postDraft, memoryService, positions,
     readIssue: serviceMode ? accessDenied ? 'restricted' as const : socialStore.readIssue ?? (offline ? 'network' as const : undefined) : undefined,
     echoStatus: serviceMode ? (offline ? 'error' as const : peopleLoad === 'ready' ? socialStore.readStatus : peopleLoad) : undefined,
     photoPermission: verified && identity ? { sessionId: verified.session.id, onUnauthorized: identity.refresh } : undefined,
@@ -926,26 +947,31 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   }, [serviceMode, giftLedger, arrivalNow, draftOwner, people, lang, user?.localLoginId, deliveryRetry])
 
   function showReceivedGift(id: string) {
-    if (!(giftLedger.received ?? []).some(item => item.id === id)) return
+    const gift = giftLedger.received?.find(item => item.id === id)
+    if (!gift) return
     setIncomingGiftId(id)
+    if (gift.openedAt != null) return
     void (giftService ? giftService.openReceived(id) : openReceivedGift(draftOwner, id)).catch(() => { /* The detail keeps the original retry action. */ })
   }
   function closeReceivedGift() {
     setIncomingGiftId(null)
     if (incomingReturnSystem.current) { incomingReturnSystem.current = false; setSystemInbox(true) }
   }
-  async function navigateGiftNotification(notification: GiftNotification) {
+  const inboxReturn = useMemo<{ id?: string }>(() => ({}), [draftOwner, serviceSessionId])
+  async function navigateGiftNotification(notification: GiftNotification, current: () => boolean) {
     if (!giftService) return
     if (notification.target.kind === 'received_gift') {
-      await giftService.readReceived(notification.target.id)
-      await giftService.readNotification(notification.id)
+      const gift = await giftService.readReceived(notification.target.id)
+      if (!current()) return
+      inboxReturn.id = notification.id
       setSystemInbox(false); incomingReturnSystem.current = true; setIncomingGiftId(notification.target.id)
-      void giftService.openReceived(notification.target.id).catch(() => {})
+      if (gift.openedAt == null) void giftService.openReceived(notification.target.id).catch(() => {})
     } else {
       const receipt = await giftService.readDelivery(notification.target.id)
       const person = people.find(value => value.serverId === receipt.target.identity)
-      if (!person) throw new Error('Gift target unavailable')
-      await giftService.readNotification(notification.id)
+      if (!current()) return
+      if (!person) throw new GiftServiceError(404, 'NOT_FOUND')
+      inboxReturn.id = notification.id
       setSystemInbox(false); openGift(person.id, { tab: 'receipts', receiptId: receipt.id }); giftReturnSystem.current = true
     }
   }
@@ -1083,7 +1109,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     setGift(null)
     if (route.s !== 'person' || route.id !== giftPerson.id) setRoute({ s: 'person', id: giftPerson.id, landed: true, from: route })
   }
-  function openSystemInbox() { setSystemInbox(true); setGiftHub(false); setInvites(false); setGift(null); setRewardNotice('') }
+  function openSystemInbox() { inboxReturn.id = undefined; setSystemInbox(true); setGiftHub(false); setInvites(false); setGift(null); setRewardNotice('') }
   function openInvites() {
     inviteTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
     inviteFromUpdates.current = false
@@ -1337,8 +1363,8 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
   useEffect(() => () => { reactTimers.current.forEach(clearTimeout); reactTimers.current = [] }, [draftOwner])
   const later = (ms: number, fn: () => void) => { reactTimers.current.push(window.setTimeout(fn, ms)) }
   const patchPost = (id: number, fn: (p: Post) => Post) => setPosts((ps) => ps.map((p) => (p.id === id ? fn(p) : p)))
-  const addPost = (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview) => {
-    if (serviceMode) return socialService?.post(text, images, journal, review) ?? unavailable('发布动态')
+  const addPost = (text: string, images: string[], journal?: PostRetryJournal, review?: PostReview, feedback?: (message: string) => void) => {
+    if (serviceMode) return socialService?.post(text, images, journal, review, feedback) ?? unavailable('发布动态')
     const post: Post = { id: nid(), author: 'me', kind: 'mine', text, images, at: Date.now(), likes: [], comments: [] }
     if (!user) return false
     const failure = savePreviewAccount(accountStateKey(draftOwner), { people, chats, posts: [post, ...posts], nickname: user.nick })
@@ -1364,10 +1390,10 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
     if (serviceMode) return socialService?.like(id) ?? unavailable('动态互动')
     patchPost(id, (x) => ({ ...x, likes: x.likes.includes('me') ? x.likes.filter((a) => a !== 'me') : [...x.likes, 'me'] }))
   }
-  const addComment = (id: number, text: string, to?: Author, replyToCommentId?: string) => {
+  const addComment = (id: number, text: string, to?: Author, replyToCommentId?: string, feedback?: (message: string) => void) => {
     const needsSupport = needsCurrentSelfHarmSupport(text)
     if (needsSupport) setCommentSupport(true)
-    if (serviceMode) return socialService?.comment(id, text, replyToCommentId) ?? unavailable('动态评论')
+    if (serviceMode) return socialService?.comment(id, text, replyToCommentId, feedback) ?? unavailable('动态评论')
     const post = posts.find((p) => p.id === id); if (!post) return
     patchPost(id, (x) => ({ ...x, comments: [...x.comments, { id: nid(), author: 'me', text, to, at: Date.now() }] }))
     const replier = typeof to === 'number' ? people.find((p) => p.id === to) : typeof post.author === 'number' ? people.find((p) => p.id === post.author) : undefined
@@ -1647,7 +1673,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
       <div style={identity?.historyCheck ? { display: 'none' } : undefined} data-tone={night ? 'night' : 'day'} data-world-view={route.s === 'world' || undefined} className="app-shell min-h-screen w-full flex items-center justify-center py-0 sm:py-8">
         <div ref={frame} onPointerMove={onTilt}
           className={`app-device-frame ${night ? 'night' : ''} ${calm ? 'calm' : ''} relative w-full max-w-[393px] h-[852px] max-h-screen sm:max-h-[calc(100dvh-64px)] bg-abyss overflow-hidden shadow-[0_40px_100px_-30px_rgba(35,37,83,0.48)] ring-1 ring-black/10 sm:rounded-[46px] isolate`}>
-          <PlayBilling context={giftContext} onChanged={() => void giftService?.refresh()}>
+          <PlayBilling context={giftContext} onChanged={() => void giftService?.refreshAfterPayment()}>
           <Governance context={giftContext}>
           <SessionDrafts owner={draftOwner} session={verified?.session.id ?? previewUser?.postDraftSession}>
           <MemoryBookmarks accountId={verified?.account.id} previewSession={!serviceMode ? previewUser?.postDraftSession : undefined}
@@ -1708,7 +1734,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 onUpdates={initialRecommendation ? () => setUpdatesOpen(true) : undefined}
                 onGiftActivity={(id, goalId, receiptId) => openGift(id, goalId ? { goalId } : receiptId ? { tab: 'receipts', receiptId } : {})}
                 onQuery={(query) => setRoute({ s: 'home', query })}
-                onSearchMemories={query => setRoute({ s: 'atlas', view: { searchOpen: true, query }, fromHomeQuery: query })}
+                onSearchMemories={query => setRoute({ s: 'atlas', view: { searchOpen: true, query }, searchOrigin: route })}
                 onOpen={openPerson} onGather={openGather} onSeek={() => openSeek()} conversationSummaries={conversationSummaries} conversationWorlds={conversationWorlds}
                 onPrepareConversation={switchingAccount ? undefined : prepareConversationPage}
                 onGuestTransfer={guestTransferAvailable && memoryService ? () => setGuestTransfer(true) : undefined}
@@ -1721,7 +1747,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
             {user && route.s === 'atlas' && (
               <Atlas people={people} memoryService={memoryService} onWorld={openWorld} onOpen={openProfile} startVisit={startWorldVisit}
                 view={route.view ?? {}} onView={(view) => setRoute({ ...route, view })}
-                onCloseSearch={route.fromHomeQuery !== undefined ? () => setRoute({ s: 'home', query: route.fromHomeQuery }) : undefined}
+                onCloseSearch={route.searchOrigin ? () => setRoute(route.searchOrigin!) : undefined}
                 onDiscoverSearch={canShowRecommendation && recommendation === 'atlas' ? dismissRecommendation : undefined}
                 onSeek={openSeek} />
             )}
@@ -1885,7 +1911,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
               <div hidden={hasGiftReturn(route)} inert={!!checkout}>
                 {user && giftHub && <AssetWallet owner={draftOwner} onClose={closeWallet} onPurchase={freePlay ? undefined : () => openCheckout('purchase')} onOrders={() => openCheckout('orders')} />}
               </div>
-              {user && systemInbox && <SystemInbox owner={draftOwner} onClose={() => setSystemInbox(false)} onAssets={() => { openGiftHub(); setWalletReturnSystem(true) }} onNavigate={giftService ? navigateGiftNotification : undefined} reminders={personReminders} onReminder={notice=>{const person=people.find(p=>p.serverId===notice.personId);if(person){setSystemInbox(false);openProfile(person.id)}}}/>}
+              {user && systemInbox && <SystemInbox key={JSON.stringify([draftOwner, serviceSessionId])} owner={draftOwner} restore={inboxReturn.id} onClose={() => { inboxReturn.id = undefined; setSystemInbox(false) }} onAssets={() => { openGiftHub(); setWalletReturnSystem(true) }} onNavigate={giftService ? navigateGiftNotification : undefined} reminders={personReminders} onReminder={notice=>{const person=people.find(p=>p.serverId===notice.personId);if(person){setSystemInbox(false);openProfile(person.id)}}}/>}
               {user && invites && <Suspense fallback={<ContextLoading label={playRelease ? isZh(lang) ? '邀请与奖励' : 'Invitations & rewards' : isZh(lang) ? '邀请朋友' : 'Invite friends'} onClose={closeInvites} />}><InviteFriends key={JSON.stringify([draftOwner,serviceSessionId])} owner={draftOwner} onPreviewProgressSynced={clearSyncedMemoryReward} retryMemoryReward={!serviceMode && pendingMemoryRewardOwner === draftOwner ? registerMemoryReward : undefined} nickname={user.nick} onClose={closeInvites} presentation="sheet" serviceContext={giftContext}
                 onUseReward={gift ? closeInvites : openGiftHub}
                 rewardActionLabel={gift ? (isZh(lang) ? '返回继续赠礼' : 'Continue choosing a gift') : undefined} /></Suspense>}
@@ -1910,7 +1936,7 @@ function AppInner({ identity, deletionOverlay, authEntry, onLeaveDeletion, onOpe
                 onClose={closeReceivedGift} onVisitSpace={visitMyGiftSpace}
                 onReturnGift={incomingPerson ? () => { const returnId = incomingGiftId; setIncomingGiftId(null); setMySpaceOpen(false); setMySpaceReturnGiftId(null); openGift(incomingPerson.id, { presentation: 'compact' }, returnId) } : undefined}/></Suspense>}
               {user && checkout && <Suspense fallback={<ContextLoading label={checkout === 'orders' ? isZh(lang) ? '订单记录' : 'Order history' : isZh(lang) ? serviceMode ? '购买邮资' : '购买演示' : serviceMode ? 'Buy postage' : 'Purchase preview'} onClose={closeCheckout} />}>
-                {serviceMode && !giftContext ? <ContextLoading label={isZh(lang) ? '订单记录' : 'Order history'} onClose={closeCheckout} /> : <CheckoutPreview owner={draftOwner} initialView={checkout} onClose={closeCheckout} serviceContext={giftContext} onChanged={() => void giftService?.refresh()} onUnavailable={() => unavailable('购买')} />}
+                {serviceMode && !giftContext ? <ContextLoading label={isZh(lang) ? '订单记录' : 'Order history'} onClose={closeCheckout} /> : <CheckoutPreview owner={draftOwner} initialView={checkout} onClose={closeCheckout} serviceContext={giftContext} onChanged={() => void giftService?.refreshAfterPayment()} onUnavailable={() => unavailable('购买')} />}
               </Suspense>}
             </Suspense>
             {!user && embedded && guestWorlds && <GuestWorlds onBack={() => setGuestWorlds(false)} onSignIn={() => { setIntro(false); setGuestWorlds(false) }} />}

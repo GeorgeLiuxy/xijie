@@ -27,8 +27,12 @@ export function ChatCaptureRecovery({ client, people, ready, onContinue }: { cli
         // Older native clients probe the session even with an empty journal.
         // A failed background probe alone is not evidence of a pending photo.
         const code = (failure as { code?: string } | null)?.code
-        if (!client.pending() && (code === 'CAPTURE_SERVICE_UNAVAILABLE' || code === 'CAPTURE_UNAVAILABLE')) {
-          if (retries < 2) timer = window.setTimeout(() => void refresh(), ++retries * 5000)
+        // Android reports a missing file only after matching the journal's
+        // owner and session. Other probe failures do not identify a photo.
+        if (!client.pending() && code !== 'CAPTURE_FILE_MISSING') {
+          setError('')
+          if ((code === 'CAPTURE_SERVICE_UNAVAILABLE' || code === 'CAPTURE_UNAVAILABLE') && retries < 2)
+            timer = window.setTimeout(() => void refresh(), ++retries * 5000)
           return
         }
         setError(captureFailure(failure, zh))

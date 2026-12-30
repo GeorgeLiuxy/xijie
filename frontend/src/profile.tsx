@@ -7,7 +7,7 @@ import { worldPreview, WorldScene } from './worlds'
 import { postPhotoSource } from './postPhotoSource'
 import { Lens } from './fx'
 import { I, Sheet, Switch, AiBadge, NightCtx, useStatusTone, Toast, type IP } from './ui'
-import { GearSheet } from './PersonSettings'
+import { EditProfile, GearSheet } from './PersonSettings'
 import { LetterComposer, LetterCard, PersonStoryReader, Row, type PersonManagement } from './person'
 import { MemorySheet } from './MemorySheet'
 import { GiftProfile } from './gifts/GiftProfile'
@@ -141,7 +141,7 @@ export function Profile({ person, people, posts, voiceService, large, readAloud,
   const [toast, setToast] = useState<string | null>(null)
   useEffect(() => { if (!toast) return; const timer = window.setTimeout(() => setToast(null), 2400); return () => clearTimeout(timer) }, [toast])
   const unavailable = () => setToast(lang.startsWith('zh') ? '这项功能暂时无法使用，资料未作修改。' : 'This feature is not connected yet. Your information has not changed.')
-  const [sheet, setSheet] = useState<null | 'mem' | 'letters' | 'time' | 'gear' | 'story'>(
+  const [sheet, setSheet] = useState<null | 'mem' | 'letters' | 'time' | 'editTime' | 'gear' | 'story'>(
     initialLetterId ? 'letters' : initialBookmarks ? 'mem' : initialTime ? 'time' : null)
   const [bookmarksOnly, setBookmarksOnly] = useState(!!initialBookmarks)
   const bookmarks = useBookmarkedMemories(person)
@@ -350,13 +350,20 @@ export function Profile({ person, people, posts, voiceService, large, readAloud,
         <Sheet onClose={() => setSheet(null)} title={t('profile.time')}>
           <div className="rounded-2xl glass-light divide-y divide-line overflow-hidden">
             {person.foundAt && <Row k={t('profile.found', { date: '' }).trim()} v={fmtFullDate(lang, person.foundAt)} />}
-            <Row k={t('space.time.birthday')} v={person.birthday ?? t('gear.unset')} />
-            <Row k={t('space.time.years')} v={person.years ?? t('gear.unset')} />
-            <Row k={t('space.time.place')} v={person.place ?? t('gear.unset')} />
+            {person.birthday && <Row k={t('space.time.birthday')} v={person.birthday} />}
+            {person.years && <Row k={t('space.time.years')} v={person.years} />}
+            {person.place && <Row k={t('space.time.place')} v={person.place} />}
           </div>
+          {(!serviceAccount || managed) && <button type="button" className="min-h-12 w-full text-sm font-medium text-sky-deep" onClick={() => setSheet('editTime')}>
+            {zh ? '编辑时间与地点' : 'Edit dates and places'}
+          </button>}
           {serviceAccount?<PersonReminder personId={person.serverId} service={reminderService}/>:<div className="mt-3 rounded-2xl glass-light overflow-hidden"><Switch on={!!person.remind} onToggle={() => onUpdate({ remind: !person.remind })} label={t('space.time.remind')} desc={t('space.time.remind.desc')} /></div>}
         </Sheet>
       )}
+      {sheet === 'editTime' && (!serviceAccount || managed) && <EditProfile person={person} managed={serviceAccount ? managed : undefined}
+        onBusyChange={() => {}} onClose={() => setSheet('time')}
+        onSave={patch => { onUpdate(patch); setSheet('time'); setToast(t('gear.saved')) }}
+        onSaved={() => { setSheet('time'); setToast(t('gear.saved')) }} />}
       {sheet === 'gear' && <GearSheet voiceOwner={giftOwner} managed={serviceAccount ? managed : undefined} serviceAccount={serviceAccount} memoryImports={memoryImports} person={person} people={people} large={large} readAloud={readAloud} onClose={() => setSheet(null)} onUpdate={onUpdate} onDelete={onDelete} onToggleLarge={onToggleLarge} onToggleRead={onToggleRead} />}
       </div>
       {sheet === 'story' && <PersonStoryReader person={person} managed={managed} serviceAccount={serviceAccount} onClose={() => setSheet(null)} />}

@@ -37,7 +37,7 @@ const recommendations = {
 
 // The route object lives only for the current navigation stack. Do not persist
 // names, searches or coordinates to device storage when leaving a conversation.
-const homePositions = new WeakMap<object, { owner: string; top: number }>()
+const homePositions = new WeakMap<object, { owner: string; top: number; memories: boolean }>()
 
 type HomeProps = {
   suggestion?: (recent: Person) => React.ReactNode
@@ -156,6 +156,9 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
   const nativeBackRoot = useRef<HTMLElement>(null)
   const homeList = useRef<HTMLDivElement>(null)
   const pendingTop = useRef<number | undefined>(undefined)
+  const memoriesLink = useRef<HTMLButtonElement>(null)
+  const leavingForMemories = useRef(false)
+  const pendingMemoriesFocus = useRef(false)
   const opener = useRef<HTMLButtonElement>(null)
   const searchOpener = useRef<HTMLButtonElement>(null)
   const choiceFrame = useRef(0)
@@ -235,16 +238,29 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
     if (!list) return
     const saved = returnKey && homePositions.get(returnKey)
     pendingTop.current = saved?.owner === giftOwner && saved.top > 0 ? saved.top : undefined
+    pendingMemoriesFocus.current = saved?.owner === giftOwner && saved.memories
+    leavingForMemories.current = false
     if (!pendingTop.current) list.scrollTop = 0
     return () => {
-      if (returnKey) homePositions.set(returnKey, { owner: giftOwner, top: pendingTop.current ?? list.scrollTop })
+      if (returnKey) homePositions.set(returnKey, { owner: giftOwner, top: pendingTop.current ?? list.scrollTop, memories: leavingForMemories.current })
     }
   }, [returnKey, query, giftOwner])
   useLayoutEffect(() => {
     const list = homeList.current
-    if (!list || !pendingTop.current || !searchReady || peopleLoad === 'loading') return
-    list.scrollTop = pendingTop.current
-    pendingTop.current = undefined
+    if (!list) return
+    if (pendingMemoriesFocus.current && memoriesLink.current) {
+      pendingMemoriesFocus.current = false
+      if (pendingTop.current) list.scrollTop = pendingTop.current
+      memoriesLink.current.focus({ preventScroll: true })
+    }
+    if (searchReady && peopleLoad !== 'loading') {
+      if (pendingTop.current) list.scrollTop = pendingTop.current
+      pendingTop.current = undefined
+      // New remote hits may have arrived above the previously focused row.
+      if (memoriesLink.current && document.activeElement === memoriesLink.current) {
+        memoriesLink.current.scrollIntoView({ block: 'nearest' })
+      }
+    }
   }, [returnKey, query, giftOwner, searchReady, peopleLoad])
 
   function closeSearch() {
@@ -410,9 +426,13 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
         </button>}
       </div>}
       {!searching && !local && !cached && <StandingNotice />}
-      {searching && searchReady && (!serviceAccount || peopleLoad === 'ready' || people.length > 0) && <div className="meet-count" aria-live="polite" aria-atomic="true">
+      {searching && (searchReady || (canReadHistory && !needsStorage)) && (!serviceAccount || peopleLoad === 'ready' || people.length > 0) && <div className="meet-count" aria-live="polite" aria-atomic="true">
         <h2>{zh ? '搜索结果' : 'Search results'}</h2>
-        <span aria-hidden="true" className="meet-rule" /><span>{String(rowCount).padStart(2, '0')}</span>
+        <span aria-hidden="true" className="meet-rule" />
+        {searchReady ? <span>{String(rowCount).padStart(2, '0')}</span>
+          : search.status !== 'error' && !worldError && <span>
+            <span aria-hidden="true">…</span><span className="sr-only">{zh ? '正在搜索对话…' : 'Searching conversations…'}</span>
+          </span>}
       </div>}
       {!searching && unreadLetter && letterWriter && onReadLetterReply && <button className="meet-row" onClick={() => onReadLetterReply(letterWriter.id, unreadLetter.letterId)}>
         <span className="meet-circle"><I.Mail aria-hidden /></span>
@@ -460,17 +480,19 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
       </button>}
       {!serviceAccount && <HomeGiftActivity giftOwner={giftOwner} people={people} chats={chats} searching={searching} onGiftActivity={onGiftActivity} />}
       {recent && suggestion?.(recent)}
-      {searching && onSearchMemories && <button type="button" className="meet-row" onClick={() => onSearchMemories(query.trim())}>
+      {searching && onSearchMemories && <button ref={memoriesLink} type="button" className="meet-row" onClick={() => {
+        leavingForMemories.current = true
+        onSearchMemories(query.trim())
+      }}>
         <span className="meet-circle"><I.Keep aria-hidden /></span>
         <span className="meet-copy"><b>{zh ? `用「${query.trim()}」搜珍藏` : `Search memories for “${query.trim()}”`}</b></span><I.Chevron className="meet-chevron" />
       </button>}
-      {serviceAccount && canReadHistory && !needsStorage && searching && !searchReady && peopleLoad === 'ready' && <div className="meet-empty">
-        <p role="status">{search.status === 'error' || worldError
-          ? search.error === 'INVALID_QUERY' ? (zh ? '搜索词最多 160 个字，请检查后重试。' : 'Use a search phrase of up to 160 characters.')
+      {serviceAccount && canReadHistory && !needsStorage && searching && !searchReady && peopleLoad === 'ready' && (search.status === 'error' || worldError) && <div className="meet-empty">
+        <p role="status">{search.error === 'INVALID_QUERY' ? (zh ? '搜索词最多 160 个字，请检查后重试。' : 'Use a search phrase of up to 160 characters.')
             : search.error === 'HISTORY_TOO_LARGE' ? (zh ? '历史记录较多，暂时无法完成搜索。' : 'This history is too large to search right now.')
               : search.blocked ? (zh ? '正在匹配人物，暂时无法搜索历史消息。' : 'Searching names. Message history is unavailable.')
               : (zh ? '已匹配人物，正在重试消息搜索。' : 'Names checked. Retrying message search.')
-          : (zh ? '正在搜索对话…' : 'Searching conversations…')}</p>
+        }</p>
         {((search.status === 'error' && !search.blocked) || worldError) && <button className="meet-empty-link" onClick={() => { if (worldError) { setSearchWorlds({ key: '', worlds: [] }); setWorldRetry(value => value + 1) }; search.retry() }}>{zh ? '重新搜索消息' : 'Search messages again'}</button>}
       </div>}
       {serviceAccount && connection !== 'offline' && peopleLoad === 'loading' && !people.length && <div className="meet-empty">
@@ -483,9 +505,7 @@ export function Home({ cached, local, returnKey, people, chats, serviceAccount =
         {onRetryPeople && <button className="meet-empty-link" onClick={onRetryPeople}>{zh ? '刷新人物' : 'Refresh contacts'}</button>}
       </div>}
       {searchReady && peopleLoad === 'ready' && !peopleIncomplete && searching && rowCount === 0 && <div className="meet-empty">
-        <h2>{zh ? '没有找到匹配的会话' : 'No matching conversations'}</h2>
-        <p>{zh ? '试试另一个名字或消息关键词。' : 'Try a different name or word from a message.'}</p>
-        <button className="meet-empty-link" onClick={() => onQuery('')}>{clear}</button>
+        <h2 role="status">{zh ? '没有找到匹配的会话' : 'No matching conversations'}</h2>
       </div>}
       {!local && !cached && !connection && peopleLoad === 'ready' && !peopleIncomplete && !searchOpen && !searching && !people.length && <div className="meet-empty meet-arrival">
         <span className="sr-only">{zh ? '还没有联系人' : 'No contacts yet'}</span>

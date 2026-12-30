@@ -66,16 +66,16 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
       <div><p className="checkout-kicker">{copy('当前账号', 'CURRENT ACCOUNT')}</p><h2 ref={heading} tabIndex={-1}>{title}</h2></div>
       <div className="checkout-header-actions">
         {id ? <button className="checkout-text-action" onClick={() => setId(null)}>{copy('订单记录', 'Order history')}</button>
-          : (status === 'open' || status === 'recover') && <button className="checkout-text-action" onClick={onUnavailable}>
-            {status === 'recover' ? copy('上次订单', 'Previous order') : copy('购买', 'Purchase')}
+          : (status === 'open' || status === 'recover' || status === 'progress') && <button className="checkout-text-action" onClick={onUnavailable}>
+            {status === 'progress' ? copy('付款进度', 'Payment progress') : status === 'recover' ? copy('上次订单', 'Previous order') : copy('购买', 'Purchase')}
           </button>}
         <button type="button" data-context-close className="checkout-close" aria-label={copy('关闭', 'Close')} onClick={onClose}><X size={21} aria-hidden /></button>
       </div>
     </header>
     <div ref={scroll} className="checkout-scroll scroll-quiet" aria-busy={busy} onScroll={loadMore}>
-      {!id && status === 'closed' && <p className="mt-3 text-sm text-ink-soft" role="status">{copy('购买暂未开放，已有订单仍可查询。', 'Purchases are unavailable. You can still check existing orders.')}</p>}
+      {!id && status === 'closed' && !orders.length && <p className="mt-3 text-sm text-ink-soft" role="status">{copy('购买暂未开放，已有订单仍可查询。', 'Purchases are unavailable. You can still check existing orders.')}</p>}
       {!id && ready && !error && status === 'error' && <button className="checkout-text-action" onClick={retry}>{copy('重新查询邮资商品', 'Retry loading postage')}</button>}
-      {!id && billing && (status === 'closed' || status === 'error') && <>
+      {!id && billing && (status === 'closed' || status === 'error' || status === 'progress' || status === 'changed') && <>
         <button className="checkout-text-action" disabled={play.busy} onClick={() => void billing.sync(true)}>
           {play.busy ? copy('正在查询…', 'Checking…') : copy('查询未完成的购买', 'Check unfinished purchases')}
         </button>
@@ -84,7 +84,7 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
       </>}
       {!id && <SupportHistory key={context.accountId+context.sessionId} context={context} zh={zh}/>}
       {!id && !!orders.length && <ul className="checkout-order-list">{orders.map(item => <li key={item.orderId}><button type="button" onClick={() => onSelect ? onSelect(item) : setId(item.orderId)}>
-        <div><strong>{orderProductName(item, zh)}</strong><small>{copy(`${item.productSnapshot.units} 邮资`, `${item.productSnapshot.units} postage units`)} · {new Date(item.createdAt).toLocaleDateString(lang)}</small></div>
+        <div><strong>{orderProductName(item, zh)}</strong><small>{copy(`${item.productSnapshot.units} 邮资`, `${item.productSnapshot.units} postage units`)} · {new Date(item.createdAt).toLocaleString(lang, { dateStyle: 'medium', timeStyle: 'short' })}</small></div>
         <div className="checkout-order-end"><strong>{amount(item.price)}</strong><small>{label(item)}</small></div><CaretRight size={16} aria-hidden />
       </button></li>)}</ul>}
       {!id && ready && !busy && !error && !orders.length && <div className="checkout-empty"><span className="checkout-symbol"><Receipt weight="duotone" size={28} aria-hidden /></span>
@@ -98,12 +98,13 @@ export function ServiceOrderHistory({ context, onClose, onUnavailable, onSelect 
             : order.status === 'closed' ? copy('这笔订单已关闭。', 'This order is closed.') : copy('这笔订单尚未付款。', 'This order has not been paid.')}</p></div>
         </section>
         <dl className="checkout-receipt">
+          <div><dt>{copy('下单时间','Ordered')}</dt><dd>{new Date(order.createdAt).toLocaleString(zh ? 'zh-CN' : 'en', {dateStyle:'medium', timeStyle:'short'})}</dd></div>
           <div><dt>{copy('商品', 'Item')}</dt><dd>{orderProductName(order, zh)}</dd></div>
           <div><dt>{copy('商品所含邮资', 'Postage included')}</dt><dd>{order.productSnapshot.units}</dd></div>
           <div><dt>{copy('付款方式', 'Payment method')}</dt><dd>{order.channel === 'google-play' ? 'Google Play' : copy('收银台支付', 'Online checkout')}</dd></div>
           <div><dt>{copy('订单金额', 'Order total')}</dt><dd>{amount(order.price)}</dd></div>
           {order.paidAmount && <div><dt>{copy('实付金额', 'Amount paid')}</dt><dd>{amount(order.paidAmount)}</dd></div>}
-          <div><dt>{copy('订单编号', 'Order number')}</dt><dd className="checkout-reference">{order.orderId}</dd></div>
+          <div><dt>{copy('订单编号', 'Order number')}</dt><dd className="checkout-reference"><bdi>…{order.orderId.slice(-8)}</bdi></dd></div>
         </dl>
         <RecordHelp kind="order" id={order.orderId} zh={zh} context={order.channel==='google-play'?context:undefined}/>
       </>}

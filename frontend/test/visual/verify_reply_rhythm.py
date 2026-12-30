@@ -186,8 +186,13 @@ def verify(browser, origin, mode, output):
                 assert receipts == [reply['id']], receipts
                 for part in (parts.first, parts.last):
                     part.tap()
-                    expect(row.locator('.chat-message-actions')).to_have_count(1)
-                    row.get_by_role('button', name='复制').tap()
+                    actions = page.locator('.chat-message-actions')
+                    expect(actions).to_have_count(0)
+                    part.click(delay=620)
+                    expect(actions).to_have_count(1)
+                    actions.get_by_role('button', name='复制').tap()
+                    expect(actions).to_have_count(0)
+                    expect(row.locator('.chat-message-bubble')).to_be_focused()
                 assert page.evaluate('copied') == [text, text]
                 page.locator('.chat-topbar button').first.tap()
                 home.tap()

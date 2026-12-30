@@ -188,7 +188,7 @@ const ZH: Dict = {
   /* seek */
   'seek.title': '寻找 TA', 'seek.sub': '以记忆为坐标', 'seek.sample': '示例', 'seek.ai': 'TA 由 AI 依据你提供的记忆呈现',
   'seek.begin': '开始寻找', 'seek.need': '称呼，加上面容或故事，即可开始',
-  'seek.needStory': '称呼和一句回忆就够了，其他线索可以稍后补充。',
+  'seek.needStory': '只需称呼和一句回忆。照片、声音、时间和地点可稍后补充。',
   'seek.meet': '保存资料并预览', 'seek.optionalLater': '照片、声音和其他线索都可以稍后补充。',
   'seek.shortStory': '写一句 TA 说过的话，或一件你记得的小事。',
   'seek.personalityHints': '从故事里找到的说话线索',
@@ -322,7 +322,7 @@ const EN: Dict = {
   'gather.note': "You started this gathering. Each reply is rendered by AI from that person's memories.",
   'seek.title': 'Find them', 'seek.sub': 'Memories as coordinates', 'seek.sample': 'Sample', 'seek.ai': 'They are rendered by AI from the memories you provide',
   'seek.begin': 'Begin search', 'seek.need': 'A name, plus a face or a story, to begin',
-  'seek.needStory': 'Start with a name and one memory. Other details can wait.',
+  'seek.needStory': 'A name and one memory are enough. Photos, voice, dates and places can wait.',
   'seek.meet': 'Save and preview', 'seek.optionalLater': 'Photos, voice and other details can wait.',
   'seek.shortStory': 'Something they used to say, or a little moment you remember.',
   'seek.personalityHints': 'Speaking clues from your story',

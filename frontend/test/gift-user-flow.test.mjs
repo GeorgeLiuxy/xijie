@@ -283,7 +283,7 @@ test('compact gift safety preserves a declined note and forwards one real receip
       ...hooksState, Error, DOMException, needsCurrentSelfHarmSupport, SELF_HARM_SUPPORT_REQUIRED,
       React: { createElement: element }, useContext: noOp, useLayoutEffect: noOp, useMemo: fn => fn(),
       useNativeBack: noOp, useStatusTone: noOp, NightCtx: {}, makeId: () => 'draft-key',
-      useGiftService: () => service, usePurchaseEntry: () => ({}), isPlayRelease: () => false,
+      useGiftService: () => service, usePurchaseEntry: () => ({}), isPlayRelease: () => false, isFreePlayRelease: () => false,
       useI18n: () => ({ lang, t: name => name }), isZh: () => lang === 'zh-CN',
       getGift: () => item, getGiftDraft: () => draft, giftPlacementLabel: noOp,
       useGiftDraft: () => [draft, patch => { draft = { ...draft, ...patch } }, key => { if (draft.request?.id === key) draft = blank }],

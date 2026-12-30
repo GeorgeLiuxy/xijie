@@ -1222,11 +1222,10 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
   useEffect(() => { if (panel === 'push' && !push) setPanel(null) }, [panel, push])
   const [deletionVerified, setDeletionVerified] = useState(false)
   const deletionBusy = useRef(false)
-  const [exportOpen,setExportOpen]=useState(false)
-  const exportSource = useRef<'data' | 'delete' | null>(null)
+  const exportSource = useRef<'data' | 'delete' | 'privacy' | null>(null)
   const dataButton = useRef<HTMLButtonElement>(null)
   const pushFromPrivacy = useRef(false)
-  const exportDetails=useRef<HTMLDetailsElement>(null),returningToExport=useRef(false)
+  const privacyExport = useRef<HTMLButtonElement>(null)
   const passwordBusy=useRef(false)
   const [accountIdentifier,setAccountIdentifier]=useState<string>()
   const [firstPassword,setFirstPassword]=useState(false)
@@ -1263,12 +1262,11 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
     if (!rightsReturn) return
     const fromPrivacy = rightsReturn.mode === 'export' && !exportSource.current && !onLeaveDeletion
     if (rightsReturn.mode === 'export' && onLeaveDeletion) exportSource.current = 'delete'
-    setPanel(fromPrivacy ? 'privacy' : rightsReturn.mode)
+    if (fromPrivacy) exportSource.current = 'privacy'
+    setPanel(rightsReturn.mode)
     setDeletionVerified(rightsReturn.mode === 'delete')
-    if (fromPrivacy) { setExportOpen(true); returningToExport.current = true }
     onRightsReturnConsumed?.(rightsReturn.requestId)
   }, [rightsReturn?.requestId])
-  useEffect(()=>{if(panel==='privacy'&&exportOpen&&returningToExport.current){returningToExport.current=false;exportDetails.current?.scrollIntoView({block:'nearest'})}},[panel,exportOpen])
   const maskedPhone = phone.length >= 7 ? phone.slice(0, 3) + '****' + phone.slice(-4) : phone
   useEffect(() => () => clearTimeout(unavailableTimer.current), [])
   function unavailable() {
@@ -1278,7 +1276,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
     unavailableTimer.current = window.setTimeout(() => setUnavailableText(''), 2500)
   }
 
-  function openExport(source: 'data' | 'delete') {
+  function openExport(source: 'data' | 'delete' | 'privacy') {
     if (accountBusy || nickBusy || deletionBusy.current) return
     exportSource.current = source
     setDeletionVerified(false)
@@ -1299,9 +1297,11 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
       return
     }
     if (panel === 'export') {
-      setPanel(exportSource.current ?? 'data')
+      const source = exportSource.current ?? 'data'
+      setPanel(source)
       exportSource.current = null
-      panelBack.current?.focus({ preventScroll: true })
+      if (source === 'privacy') requestAnimationFrame(() => privacyExport.current?.focus())
+      else panelBack.current?.focus({ preventScroll: true })
       return
     }
     if (panel === 'logout' || panel === 'delete' || panel === 'password' || panel === 'devices' || panel === 'bindEmail') {
@@ -1317,6 +1317,17 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
       else panelBack.current?.focus({ preventScroll: true })
     } else setPanel(null)
   }
+
+  const privacyLinks = <>
+    <ReportHistoryButton />
+    <TermsDisclosure key={aiPermission?.sessionId ?? 'local'} sessionId={serviceAccount ? aiPermission?.sessionId : undefined} />
+    {import.meta.env.VITE_XIJIE_OPERATIONS_STATS === '1' && (!serviceAccount || dataRights) &&
+      <ActivitySetting zh={zh} dark={night} accountId={dataRights?.accountId} />}
+    <small>{serviceAccount ? '西界 · Elynear' : t('me.footer')}</small>
+  </>
+  const downloadData = dataRights && <button ref={privacyExport} type="button" className="flex min-h-12 w-full items-center justify-between gap-2 text-left font-medium text-sky-deep" onClick={() => openExport('privacy')}>
+    {titles.export}<span aria-hidden="true">›</span>
+  </button>
 
   return (
     <section className="me-page" aria-label={t('nav.me')}>
@@ -1480,11 +1491,11 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
           </div>}
           {panel === 'privacy' && <div className="me-reading">
             {serviceAccount && aiPermission ? <>
-              <PermissionSettings key={aiPermission.sessionId} {...aiPermission} onNotifications={push ? () => { pushFromPrivacy.current=true; setPanel('push') } : undefined} />
-              <ReportHistoryButton />
+              <PermissionSettings key={aiPermission.sessionId} {...aiPermission} dataLink={downloadData} links={privacyLinks}
+                onNotifications={push ? () => { pushFromPrivacy.current=true; setPanel('push') } : undefined} />
             </> : <>
             <h3>{t('me.group.privacy')}</h3>
-            <ReportHistoryButton/>
+            {downloadData}
             <p>{serviceAccount
               ? zh ? '人物资料、对话、珍藏与私人动态属于当前账号。你可以分别管理文字、照片保存与 AI 文字处理授权。' : 'Character details, chats, treasured memories and private posts belong to the current account. Manage text storage, photo storage and AI processing separately.'
               : zh ? '当前版本的对话和个人记忆保存在这台设备上。邀请链接和共创礼物由你主动分享。' : 'In this version, chats and personal memories are stored on this device. You choose when to share invitation links and collaborative gifts.'}</p>
@@ -1505,11 +1516,7 @@ export function MePage({ user, onDays, postage, vouchers, onNick, onLogout, onSw
             {aiPermission && <AiTextPermission key={aiPermission.sessionId} {...aiPermission} />}
             {aiPermission && <WorldActionPermission key={aiPermission.sessionId + ':world-actions'} {...aiPermission} />}
             </>}
-            <TermsDisclosure key={aiPermission?.sessionId ?? 'local'} sessionId={serviceAccount ? aiPermission?.sessionId : undefined} />
-            {import.meta.env.VITE_XIJIE_OPERATIONS_STATS === '1' && (!serviceAccount || dataRights) &&
-              <ActivitySetting zh={zh} dark={night} accountId={dataRights?.accountId} />}
-            {dataRights && <details ref={exportDetails} open={exportOpen} onToggle={event=>setExportOpen(event.currentTarget.open)} className="me-rights-disclosure"><summary>{zh ? '下载我的资料' : 'Download my data'}</summary><DataRights key={dataRights.sessionId + ':export'} context={dataRights} mode="export" authentication={authentication} /></details>}
-            <small>{serviceAccount ? '西界 · Elynear' : t('me.footer')}</small>
+            {!(serviceAccount && aiPermission) && privacyLinks}
           </div>}
         </div>
       </ContextSheet>}

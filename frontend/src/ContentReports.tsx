@@ -67,7 +67,7 @@ export function ContentReports({
   const [target, setTarget] = useState<ReportAction | null>(null),
     [summary, setSummary] = useState(""),
     [showHistory, setHistory] = useState(false),
-    [reason, setReason] = useState("other"),
+    [reason, setReason] = useState(""),
     [note, setNote] = useState(""),
     [pending, setPending] = useState(false),
     [frozen, setFrozen] = useState(false),
@@ -92,7 +92,7 @@ export function ContentReports({
   // Reset only report UI during render, without remounting the application's children.
   if (stateOwner.current !== client) {
     stateOwner.current = client
-    setTarget(null); setSummary(''); setHistory(false); setReason('other'); setNote(''); setPending(false)
+    setTarget(null); setSummary(''); setHistory(false); setReason(''); setNote(''); setPending(false)
     setFrozen(false); setError(''); setSaved(null); setRows([]); setCursor(null)
   }
   const current = () => alive.current && currentClient.current === client
@@ -151,10 +151,10 @@ export function ContentReports({
               setSaved(null)
               setError("")
               setNote("")
-              setReason("other")
+              setReason("")
               try {
                 const old = client.pending(t)
-                setReason(old?.body.reason ?? "other")
+                setReason(old?.body.reason ?? "")
                 setNote(old?.body.note ?? "")
                 setFrozen(!!old)
               } catch {
@@ -179,7 +179,7 @@ export function ContentReports({
     [client, zh, lang],
   )
   const submit = async () => {
-    if (!client || !target || pending) return
+    if (!client || !target || pending || (appeal ? !note.trim() : !reason)) return
     setPending(true)
     setError("")
     setFrozen(true)
@@ -239,7 +239,7 @@ export function ContentReports({
               <>
               {error && <p role="alert" className="mb-3 text-sm leading-relaxed text-coral">{error}</p>}
               <button
-                disabled={pending || (appeal && !note.trim())}
+                disabled={pending || (appeal ? !note.trim() : !reason)}
                 onClick={() => void submit()}
                 className="btn-dark w-full rounded-full py-3 disabled:opacity-50"
               >
@@ -286,27 +286,23 @@ export function ContentReports({
               {appeal && <p className="text-sm leading-relaxed text-ink">
                 {zh ? "每条举报可申请一次复核。请说明你认为需要重新考虑的地方。" : "You can request one more review per report. Tell us what we should reconsider."}
               </p>}
+              {!appeal && <fieldset disabled={frozen || pending} className="min-w-0">
+                <legend className="mb-2 text-sm font-medium text-ink">{zh ? "原因" : "Reason"}</legend>
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,8.75rem),1fr))] gap-2">
+                  {Object.entries(reasons).map(([value, label]) => (
+                    <label key={value} className={`flex min-h-12 min-w-0 items-center gap-2 rounded-xl border px-3 py-2 text-sm text-ink [overflow-wrap:anywhere] ${reason === value ? 'border-sky-deep bg-cloud' : 'border-line'}`}>
+                      <input type="radio" name="report-reason" value={value} checked={reason === value}
+                        className="size-4 shrink-0 accent-sky-deep" onChange={() => setReason(value)} />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>}
               <p className="text-sm leading-relaxed text-ink-soft">
                 {zh
-                  ? "仅获授权的审核人员可按需查看被举报的内容和你的说明。请勿填写密码、联系方式或无关的私人资料。"
-                  : "Only authorized reviewers can access the reported content and your note as needed. Leave out passwords, contact details and unrelated private information."}
+                  ? "仅获授权的审核人员可按需查看。请勿填写密码、联系方式或无关的私人资料。"
+                  : "Only authorized reviewers can access this report as needed. Leave out passwords, contact details and unrelated private information."}
               </p>
-              {!appeal && <label className="block text-sm text-ink">
-                {zh ? "原因" : "Reason"}
-                <select
-                  aria-label={zh ? "原因" : "Reason"}
-                  disabled={frozen || pending}
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                  className="mt-2 w-full rounded-xl bg-cloud p-3"
-                >
-                  {Object.entries(reasons).map(([v, label]) => (
-                    <option key={v} value={v}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>}
               <label className="block text-sm text-ink">
                 {appeal ? zh ? "复核理由" : "Reason for another review" : zh ? "补充说明（选填）" : "Note (optional)"}
                 <textarea

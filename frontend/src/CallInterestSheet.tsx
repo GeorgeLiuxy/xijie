@@ -140,8 +140,15 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
   const registered = !!data?.[kind]
   const change = current?.change?.kind === kind ? current.change : undefined
   const label = kind === 'voice' ? (zh ? '语音' : 'voice') : (zh ? '视频' : 'video')
-  const status = !current || current.busy ? (zh ? '正在确认状态…' : 'Checking status…')
-    : current.error ? (zh ? '暂时无法确认，请重新读取状态。' : 'Status is unavailable. Check again.')
+  const voiceFailed = kind === 'voice' && !!checked && !capability
+  const bothFailed = voiceFailed && current?.error
+  function recheck() {
+    if (requestRef.current) return
+    if (voiceFailed) setRetry(n => n + 1)
+    if (current?.error) void refresh()
+  }
+  const status = bothFailed ? '' : !current || current.busy ? (zh ? '正在确认状态…' : 'Checking status…')
+    : current.error ? (zh ? '提醒状态还未确认。' : 'Your reminder status is unconfirmed.')
     : change?.conflict ? (zh ? '提醒设置已有变化，已重新读取。' + (registered ? '本账号已登记' : '本账号未登记') + label + '提醒。'
       : 'Settings changed. This account’s ' + label + ' reminder is now ' + (registered ? 'on.' : 'off.'))
     : registered ? (zh ? '本账号已登记' + label + '提醒。' : 'This account’s ' + label + ' reminder is on.')
@@ -151,6 +158,7 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
       : ''
   const description = kind === 'video'
     ? (zh ? '实时视频暂未开放。你可以登记开通提醒，也可以随时取消。' : 'Live video is not available yet. Request a reminder or cancel it at any time.')
+    : bothFailed ? (zh ? '暂时无法确认语音服务和提醒状态。可以先继续聊天。' : 'Voice and reminder status are unavailable. You can keep chatting.')
     : checking ? (zh ? '正在确认语音服务…' : 'Checking voice availability…')
     : checked && !capability ? (zh ? '暂时无法确认语音服务。可以重试，或先发文字消息。' : 'Voice availability could not be checked. Try again or send a message.')
     : capability?.voice === 'unsupported' ? (zh ? '这台设备暂时无法使用语音通话。你可以继续发文字消息。' : 'This device doesn’t support voice calls. You can still send messages.')
@@ -163,17 +171,17 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
       {capability?.voice === 'permission' ? (zh ? '查看语音授权' : 'Review voice permission')
         : kind === 'video' ? (zh ? '改用语音通话' : 'Use voice instead') : (zh ? '准备语音通话' : 'Continue to voice call')}
     </button>}
-    {kind === 'voice' && checked && !capability && <button type="button" className="w-full min-h-11 text-sky-deep"
-      onClick={() => setRetry(n => n + 1)}>{zh ? '重试语音服务' : 'Check voice again'}</button>}
+    {(voiceFailed || current?.error) && <button type="button" disabled={current?.busy || kind === 'voice' && checking}
+      className="w-full min-h-11 rounded-full px-4 font-medium text-sky-deep disabled:opacity-60"
+      onClick={recheck}>{zh ? '重新读取状态' : 'Check status again'}</button>}
     {onPhotoPreview && <button type="button" onClick={onPhotoPreview} className="w-full min-h-11 text-[14px] text-sky-deep">
       {zh ? '查看动态照片' : 'View moving photo'}
     </button>}
-    {(kind === 'video' || !service || registered || current?.error || capability?.voice === 'unavailable') &&
+    {!current?.error && (kind === 'video' || !service || registered || capability?.voice === 'unavailable') &&
     <button type="button" className={`w-full min-h-12 rounded-full ${canOpen ? 'text-ink-soft' : 'btn-dark'} px-4 text-[15px] disabled:opacity-60`}
       disabled={!current || current.busy} aria-busy={current?.busy ?? true}
       onClick={() => void refresh(data ? { kind, registered: !registered, version: data.version } : undefined)}>
-      {current?.error ? (zh ? '重新读取状态' : 'Check status again')
-        : registered ? (zh ? '取消开通提醒' : 'Cancel reminder')
+      {registered ? (zh ? '取消开通提醒' : 'Cancel reminder')
         : (zh ? '登记开通提醒' : 'Request a reminder')}
     </button>}
 
@@ -186,8 +194,6 @@ export function CallInterestSheet({ kind, context, onClose, onPhotoPreview, onSe
       </button>)}
     </div>}
     <p className="text-[15px] leading-relaxed text-ink-soft" aria-live="polite">{description}</p>
-    <div className="mt-3 min-h-5 text-[13px] text-ink-soft" role="status">
-      {status}
-    </div>
+    {status && <p className="mt-3 text-[13px] text-ink-soft" role="status">{status}</p>}
   </Sheet>
 }

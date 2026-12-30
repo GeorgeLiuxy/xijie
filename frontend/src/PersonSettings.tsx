@@ -65,6 +65,9 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   const photoPending = useRef<PhotoChoice[] | null>(null)
   const photoActive = useRef(false)
   const [photoPreview, setPhotoPreview] = useState<string[]>([])
+  // Kept only while this sheet and the same session are still active. A
+  // postponed review is a local selection, never a pending server write.
+  const [reviewSelection, setReviewSelection] = useState<string[]>([])
   const photoEpoch = useRef(0)
   const [confirmDel, setConfirmDel] = useState(false)
   const [adding, setAdding] = useState<null | 'personality' | 'life' | 'unknowns'>(null)
@@ -96,7 +99,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
       if (photoActive.current && event?.featureGranted === 'profilePhoto') return
       photoEpoch.current++
       photoPending.current = null
-      setPhotoPreview([]); setSelectedPhoto(null); setPhotoFailure(null)
+      setReviewSelection([]); setPhotoPreview([]); setSelectedPhoto(null); setPhotoFailure(null)
     }
     window.addEventListener('xijie:consents-changed', clear)
     return () => { window.removeEventListener('xijie:consents-changed', clear) }
@@ -233,6 +236,24 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
       } else setPhotoFailure(managementFailure(error, zh))
     } finally { photoActive.current = false; if (mounted.current) setPhotoBusy(false) }
   }
+  async function reviewPhotos(urls: string[], epoch: number) {
+    if (!managed || !mounted.current || photoEpoch.current !== epoch) return
+    setReviewSelection(urls)
+    if (!await requestPhoto('profilePhoto') || !mounted.current || photoEpoch.current !== epoch) return
+    if ((person.photoMedia?.length ?? 0) + urls.length > 6) {
+      say(zh ? '最多保存六张人物照片。' : 'Save up to six character photos.')
+      return
+    }
+    setReviewSelection([])
+    photoActive.current = false
+    await savePhotos([...(person.photoMedia ?? []), ...urls])
+  }
+  async function continuePhotos() {
+    if (!reviewSelection.length || photoActive.current || photoPending.current) return
+    photoActive.current = true; setPhotoBusy(true)
+    try { await reviewPhotos(reviewSelection, photoEpoch.current) }
+    finally { photoActive.current = false; if (mounted.current) setPhotoBusy(false) }
+  }
   const addPhotos = async (files: FileList | null) => {
     if (serviceMode) {
       if (!managed || !files?.length || photoActive.current) return
@@ -242,9 +263,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
       photoActive.current = true; setPhotoBusy(true)
       try {
         const urls = await Promise.all(selected.map(socialPhotoDataUrl))
-        if (!mounted.current || photoEpoch.current !== epoch || !await requestPhoto('profilePhoto')) return
-        photoActive.current = false
-        if (mounted.current && photoEpoch.current === epoch) await savePhotos([...(person.photoMedia ?? []), ...urls])
+        await reviewPhotos(urls, epoch)
       } catch { if (mounted.current && photoEpoch.current === epoch) say(zh ? '请选择 JPEG、PNG 或 WebP 照片，每张不超过 10 MiB。' : 'Choose JPEG, PNG or WebP photos, each up to 10 MiB.') }
       finally { photoActive.current = false; if (mounted.current) setPhotoBusy(false) }
       return
@@ -291,13 +310,14 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   return (
     <Sheet tall onClose={closeGear} title={<div className="flex items-center gap-3"><Lens world={person.world} avatar={person.avatar} name={person.name} size={46} arcs={lit} /><div className="ml-1 min-w-0"><div className="truncate">{t('gear.title', { name: person.name })}</div><div className="truncate font-sans text-[12.5px] text-ink-soft">{person.relation} · {t(`world.${person.world}`)}</div></div></div>}>
       <div inert={edit || confirmDel || (!serviceMode && !!sample) || selectedPhoto !== null||importOpen || storyOpen}>
-      <GearGroup title={t('gear.profile')} action={<button disabled={!!moving || photoBusy || !!photoPending.current} onClick={() => serviceMode && !managed ? unavailable() : setEdit(true)} className="text-[13px] text-sky-deep disabled:opacity-50">{t('common.edit')}</button>}>
+      <GearGroup title={t('gear.profile')} action={<button disabled={!!moving || photoBusy || !!photoPending.current} onClick={() => serviceMode && !managed ? unavailable() : setEdit(true)} className="min-h-11 px-2 text-[13px] text-sky-deep disabled:opacity-50">{t('common.edit')}</button>}>
         <Row k={t('gear.called')} v={person.name} />
-        <Row k={t('gear.realName')} v={person.realName ?? t('gear.unset')} />
+        {person.realName && <Row k={t('gear.realName')} v={person.realName} />}
         <Row k={t('gear.relation')} v={person.relation} />
-        <Row k={t('gear.calledMe')} v={person.calledMe ?? t('gear.unset')} />
-        <Row k={t('gear.birthday')} v={person.birthday ?? t('gear.unset')} />
-        <Row k={t('gear.years')} v={person.years ?? t('gear.unset')} />
+        {person.calledMe && <Row k={t('gear.calledMe')} v={person.calledMe} />}
+        {person.birthday && <Row k={t('gear.birthday')} v={person.birthday} />}
+        {person.years && <Row k={t('gear.years')} v={person.years} />}
+        {person.place && <Row k={t('gear.place')} v={person.place} />}
       </GearGroup>
 
       <GearGroup title={t('gear.material')} action={!serviceMode && <span className="text-[12px] text-muted">{isZh(lang) ? '预览示例' : 'Preview samples'}</span>}>
@@ -335,6 +355,19 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
             <label className="relative h-14 w-14 shrink-0 rounded-full border border-dashed border-line flex items-center justify-center text-muted cursor-pointer focus-within:ring-2 focus-within:ring-sky"><I.Plus className="h-5 w-5" /><input type="file" aria-label={zh ? '添加人物照片' : 'Add character photos'} aria-describedby={serviceMode ? 'gear-photo-scope' : undefined} accept={serviceMode ? 'image/jpeg,image/png,image/webp' : 'image/*'} multiple disabled={photoBusy || !!photoPending.current} className="sr-only" onChange={(e) => { void addPhotos(e.target.files); e.target.value = '' }} /></label>
           </div>
           <p className="mt-2 text-[12px] text-muted">{t('gear.face.note')}</p>
+          {!!reviewSelection.length && !photoBusy && <div className="mt-2" data-photo-selection="">
+            <div className="flex gap-2 overflow-x-auto">
+              {reviewSelection.map((src, index) => <img key={index} src={src} alt={zh ? `待保存的照片 ${index + 1}` : `Unsaved photo ${index + 1}`} className="size-14 shrink-0 rounded-xl object-cover" />)}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 text-sm">
+              <button type="button" className="min-h-12 font-semibold text-sky-deep" onClick={() => void continuePhotos()}>
+                {zh ? '继续保存照片' : 'Continue saving photos'}
+              </button>
+              <button type="button" className="min-h-12 text-ink-soft" onClick={() => setReviewSelection([])}>
+                {zh ? '移除所选' : 'Clear selection'}
+              </button>
+            </div>
+          </div>}
           {!!photoPreview.length && (photoPending.current || person.photoUpdate === 'pending') && <div className="mt-2">
             <div className="flex flex-wrap gap-2">
               {photoPreview.map((src, index) => <img key={index} src={src} alt={zh ? `本机预览第${index + 1}张照片` : `Local preview of photo ${index + 1}`} className="h-14 w-14 rounded-full object-cover" />)}
@@ -502,7 +535,7 @@ function AddInline({ value, setValue, onDone, placeholder, busy=false, serviceMo
     </>
   )
 }
-function EditProfile({ person, managed, onSave, onSaved, onBusyChange, onClose }: {
+export function EditProfile({ person, managed, onSave, onSaved, onBusyChange, onClose }: {
   person: Person; managed?: PersonManagement; onSave: (p: Partial<Person>) => void; onSaved: () => void
   onBusyChange: (busy: boolean) => void; onClose: () => void
 }) {

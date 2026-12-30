@@ -18,7 +18,7 @@ function harness(remote,lang='zh-CN',runEffects=false){
  let si=0,ri=0,ei=0,draft='保留的文字草稿',dictated=false,writes=0,templateCalls=0;const states=[],refs=[],timers=[],effects=[],queued=[],I=new Proxy({},{get:(_,key)=>String(key)})
  const hooks={useState(v){const i=si++;if(!(i in states))states[i]=typeof v==='function'?v():v;return[states[i],v=>states[i]=typeof v==='function'?v(states[i]):v]},useRef(v){const i=ri++;return refs[i]??(refs[i]={current:v})},useEffect(fn,deps){if(!runEffects)return;const i=ei++,old=effects[i];if(!old||deps.some((v,j)=>v!==old.deps[j]))queued.push(()=>{old?.cleanup?.();effects[i]={deps,cleanup:fn()}})},useLayoutEffect(){},useMemo:fn=>fn()}
  const context=vm.createContext({...hooks,needsCurrentSelfHarmSupport,SafetySupport:'SafetySupport',useFeatureRequest:()=>remote.requestPermission??(async feature=>feature),React:{createElement:element},useI18n:()=>({lang,t:k=>k}),isZh:()=>lang!=='en',quickReplies:()=>['今天有点想你。'],requestAnimationFrame(fn){fn()},useNativeBack(){},useConversationHistory:(_initial,_persist,intro)=>[intro(),()=>writes++],useServiceConversation:()=>remote,useConversationDraft:()=>[draft,(v,mode=false)=>{draft=v;dictated=mode},dictated],useThreadScroll:()=>({scroller:{current:null},highlighted:null}),nid:()=>1,fmtTime:()=>'',fmtDuration:()=>'',fxPrefs:{calm:true},haptic(){},photoReply(){templateCalls++;throw Error('No service template')},fileToDataUrl(){throw Error('No local service photo')},I,Gift:'Gift',Lens:'Lens',PrivatePhoto:'PrivatePhoto',Act:'Act',HorizonSignal:'HorizonSignal',MessageRow:'MessageRow',GiftMessageCard:'GiftMessageCard',Toast:'Toast',window:{setTimeout(fn,ms){timers.push({fn,ms});return timers.length}},clearTimeout(){}})
- context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.CallEntry='CallEntry';context.StoryReview='StoryReview';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
+ context.mediaReviewMessage=media.mediaReviewMessage;context.CallOverlay='CallOverlay';context.CallInterestSheet='CallInterestSheet';context.CallEntry='CallEntry';context.StoryReview='StoryReview';context.ContextSheet='ContextSheet';context.useContentReports=()=>remote.reports;context.browserRecognition=()=>remote.Recognition;context.startVoiceInput=voice.startVoiceInput;context.VoiceInputError=voice.VoiceInputError;context.Sheet='Sheet';context.speechLang=()=> 'zh-CN';context.useVoiceCallRecords=()=>({messages:[],loading:false,hasOlder:false,loadOlder:async()=>{},error:'',retry:async()=>{}})
  context.useMemoryDraft=()=>({value:undefined,change(){},complete(){}})
  context.serviceVoiceMessagesEnabled = remote.serviceVoiceMessagesEnabled === true
  context.useServiceChatVoices = () => ({messages: []})
@@ -182,7 +182,16 @@ test('deleting opens a reversible inline decision before the first actual delete
  const action=tree=>all(tree).find(n=>n.type==='Act'&&n.props.label==='talk.delete')
  const button=(tree,name)=>all(tree).find(n=>n.type==='button'&&n.props.children.includes(name))
  action(h.bubble(p)).props.onClick();assert.deepEqual(removed,[])
- button(h.bubble(p),'common.cancel').props.onClick();assert.deepEqual(removed,[])
+ let focused=false
+ const currentTarget={closest(selector){
+  assert.equal(selector,'.chat-message-actions')
+  return {querySelector(name){
+   assert.equal(name,'[data-context-close]')
+   return {focus(options){focused=options.preventScroll}}
+  }}
+ }}
+ button(h.bubble(p),'common.cancel').props.onClick({currentTarget})
+ assert.deepEqual(removed,[]);assert.equal(focused,true)
  action(h.bubble(p)).props.onClick();button(h.bubble(p),'talk.delete').props.onClick()
  assert.deepEqual(removed,[7])
 })

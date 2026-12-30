@@ -22,7 +22,7 @@ export function MemoryAccess({ person, bookmarks, count }: {
     : state === 'error' ? (zh ? '暂时连不上，恢复连接后会自动更新。' : 'Memories will sync when the connection returns.')
     : (zh ? '这位人物的珍藏暂不可用。' : 'Memories for this character are unavailable.')
   return <div className="my-3 rounded-2xl border border-line px-4 py-3 text-[14px] leading-relaxed text-ink-soft">
-    <p role="status">{saved}{message}</p>
+    <p role="status" data-memory-state={state}>{saved}{message}</p>
     {state === 'permission' && <button type="button" className="min-h-12 font-medium text-sky-deep" onClick={() => void review('storyAccess', 'review')}>
       {zh ? '查看保存说明' : 'Review storage'}
     </button>}

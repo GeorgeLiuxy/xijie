@@ -140,7 +140,16 @@ test('a rejected report can be edited while an unknown report retries the origin
       return response(reportRow())
     })
     h.tree.props.value.open({ subjectType: 'message', subjectId: randomUUID() }); h.render()
+    const reasons = nodes(h.tree).filter(n => n.type === 'input' && n.props.name === 'report-reason')
+    assert.equal(reasons.length, 5); assert(reasons.every(n => !n.props.checked))
+    assert.equal(h.find('提交').props.disabled, true)
+    h.find('提交').props.onClick(); assert.equal(writes.length, 0)
+    h.find('隐私问题', 'input').props.onChange()
+    assert.equal(h.find('提交').props.disabled, false)
     h.find('补充说明（选填）', 'textarea').props.onChange({ target: { value: '保留说明' } }); h.find('提交').props.onClick(); await settle()
+    assert.equal(writes.length, 1); assert.equal(JSON.parse(writes[0].body).reason, 'privacy')
+    assert.equal(h.find('隐私问题', 'input').props.checked, true)
+    assert.equal(nodes(h.tree).find(n => n.type === 'fieldset').props.disabled, !rejected)
     const field = h.find('补充说明（选填）', 'textarea'); assert.equal(field.props.value, '保留说明'); assert.equal(field.props.disabled, !rejected)
     if (rejected) { field.props.onChange({ target: { value: '修改后的说明' } }); h.find('提交').props.onClick() }
     else h.find('重试这次提交').props.onClick()
@@ -277,13 +286,42 @@ test('voice and video sheets check availability without capture, and never prese
     if (voice === 'permission') h.find('查看语音授权').props.onClick()
     else if (voice === 'ready') h.find('准备语音通话')
     else if (voice === 'unsupported') assert.match(text(h.tree), /这台设备/)
-    else if (voice === 'offline') h.find('重试语音服务')
+    else if (voice === 'offline') h.find('重新读取状态')
     else h.find('登记开通提醒')
     assert.deepEqual(actions, voice === 'ready' ? ['photo', false] : voice === 'permission' ? ['photo', true] : ['photo'])
     assert.equal(requests.length, 2)
     assert(requests.every(([,method,id]) => method === 'GET' && id === actorContext.sessionId))
     h.unmount()
   }
+})
+
+test('a single read-only check recovers both call availability and reminder status', async () => {
+  const context = actor(), requests = []
+  let online = false
+  const h = await ui('CallInterestSheet.tsx', 'CallInterestSheet', {
+    imports: { './ui': { Sheet: 'Sheet' } },
+    fetch: async (path, init) => {
+      requests.push([path, init.method ?? 'GET'])
+      if (!online) throw new Error('offline')
+      return response(path === capabilityUrl ? ready : { voice: null, video: null, version: 1 })
+    },
+    globals: voiceGlobals(() => assert.fail('a status check must not access the microphone')),
+  })
+  h.render({ context, kind: 'voice', voiceService: context, onOpenVoice: () => assert.fail('unexpected call') })
+  await settle()
+  const retry = () => nodes(h.render()).filter(n => n.type === 'button' && text(n) === '重新读取状态')
+  assert.equal(retry().length, 1)
+  assert.match(text(h.tree), /语音服务和提醒状态/)
+  online = true
+  retry()[0].props.onClick()
+  h.render()
+  await settle()
+  assert.equal(retry().length, 0)
+  h.find('准备语音通话')
+  assert.equal(requests.length, 4)
+  assert.equal(requests.filter(([path]) => path === capabilityUrl).length, 2)
+  assert(requests.every(([,method]) => method === 'GET'))
+  h.unmount()
 })
 
 test('denial, revoked agreement, missing or malformed voice service cannot create calls', async () => {
@@ -531,6 +569,49 @@ function foregroundEvents() {
     window:Object.assign(new EventTarget(),{setTimeout,clearTimeout,setInterval,clearInterval}),
   }
 }
+
+test('the on-demand encounter journal drops late private reads, honors the retry window and stops on a refusal', async t => {
+  const globals = foregroundEvents(), context = actor(), requests = [], timers = new Map()
+  let now = 1_000_000, release
+  globals.Date = class extends Date { static now() { return now } }
+  globals.window.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn }
+  globals.window.clearTimeout = fn => timers.delete(fn)
+  const h = await ui('world/encounter-review.tsx', 'EncounterJournal', {
+    transform: source => source.replace('function EncounterJournal(', 'export function EncounterJournal('),
+    imports: { './encounter-passage': { encounterPassage() { return { scene:'PRIVATE_EVENT' } } } },
+    globals, fetch: async (url, init) => {
+      requests.push({ url, method:init.method ?? 'GET', signal:init.signal })
+      if (requests.length === 1) return new Promise(resolve => { release = resolve })
+      if (requests.length === 2) return new Response('{}', { status:403 })
+      if (requests.length === 3) return new Response('{}', { status:429, headers:{ 'Retry-After':'7' } })
+      return response([])
+    },
+  })
+  t.after(h.unmount)
+  const wake = name => globals.window.dispatchEvent(new Event(name))
+  h.render({ context }); await settle()
+  assert.equal(requests.length, 1)
+  wake('xijie:consents-changed'); await settle()
+  assert.equal(requests[0].signal.aborted, true)
+  release(response([{ id:randomUUID(), world:'tide', role:'first', activity:'leaves', occurredAt:new Date().toISOString() }]))
+  await settle()
+  assert.doesNotMatch(text(h.render()), /PRIVATE_EVENT|自动重试/)
+  assert.match(text(h.render()), /暂时无法查看/)
+  wake('online'); wake('focus'); await settle()
+  assert.equal(requests.length, 2); assert.equal(timers.size, 0)
+  wake('xijie:consents-changed'); await settle()
+  assert.match(text(h.render()), /自动重试/)
+  assert.deepEqual([...timers.values()], [7000])
+  now += 2500; wake('online'); await settle()
+  assert.equal(requests.length, 3); assert.deepEqual([...timers.values()], [4500])
+  now += 4500; wake('online'); wake('focus'); await settle()
+  assert.equal(requests.length, 4)
+  assert.match(text(h.render()), /最近 30 天/)
+  assert.deepEqual([...timers.values()], [10000])
+  assert(requests.every(item => item.url === '/v1/persons/' + context.personId + '/encounters/events' && item.method === 'GET'))
+  h.unmount(); wake('xijie:encounter-withdrawn'); wake('online')
+  assert.equal(timers.size, 0); assert.equal(requests.length, 4)
+})
 
 test('chat story review waits for history access and never polls a storage refusal', async t => {
   const globals=foregroundEvents(), context=actor(), requests=[], asks=[]

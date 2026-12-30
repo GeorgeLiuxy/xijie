@@ -34,9 +34,11 @@
   font:inherit;
   cursor:pointer;
   touch-action:manipulation;
-  transition:transform .12s cubic-bezier(.22,.76,.19,1),background-color .15s;
+  transition:background-color .15s;
 }
-.visit-clock button:active { transform:scale(.91) }
+/* Keep hit areas stationary between touchstart and the browser's click. */
+.visit-clock button:active { background-color:#ffffff24 }
+.visit-clock button:active svg { scale:.91 }
 .visit-clock button:focus-visible { outline:2px solid #fff;outline-offset:3px }
 .visit-clock svg { display:block;flex:none;width:17px;height:17px }
 .visit-clock-head,.visit-clock-info,.visit-times { display:flex;align-items:center }
@@ -122,7 +124,7 @@
 .visit-times { justify-content:space-between; margin:0 -22px }
 .visit-times button { width:48px;height:48px;opacity:.88;border-radius:16px }
 .visit-times button:hover { background-color:#fff1 }
-.visit-times button:active { transform:scale(.96) }
+.visit-times button:active { background-color:#ffffff24 }
 .visit-clock-notice {
   position:absolute;
   z-index:5;
@@ -190,4 +192,34 @@
 }
 @media (prefers-reduced-motion:reduce) {
   .visit-clock,.visit-clock button { transition:none }
+}
+
+.visit-clock button.visit-clock-info {
+  min-width:48px;
+  min-height:48px;
+  gap:5px;
+  border-radius:24px;
+}
+.visit-clock button.visit-clock-info svg { width:14px; height:14px }
+.world-place[data-clock-folded=true] .visit-clock.visit-clock-folded {
+  width:max-content;
+  max-width:calc(100% - 40px);
+  padding:0;
+  border-radius:26px;
+  background-color:#0b1a33a1;
+}
+.visit-clock.visit-clock-folded button.visit-clock-info { gap:9px; padding:0 17px }
+.visit-clock.visit-clock-folded button.visit-clock-info span { display:block }
+.visit-clock.visit-clock-folded time { font-size:17px }
+@container (max-width:380px) {
+  .visit-clock:not(.visit-clock-folded) button.visit-clock-info span { display:none }
+  .visit-clock:not(.visit-clock-folded) .visit-clock-head { gap:4px }
+  .visit-clock:not(.visit-clock-folded) button.visit-clock-info { gap:2px }
+  .visit-clock:not(.visit-clock-folded) button.visit-clock-info svg {
+    position:absolute;
+    bottom:0;
+    width:12px;
+    height:12px;
+  }
+  .visit-clock:not(.visit-clock-folded) button.visit-clock-info time { font-size:18px }
 }

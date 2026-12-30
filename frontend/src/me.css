@@ -247,6 +247,9 @@
 .me-reading h3 { color: var(--color-ink); font-weight: 600; }
 .me-reading p { margin: 3px 0 12px; }
 .me-ai-purpose { margin-block: 18px 12px; padding-top: 16px; border-top: 1px solid var(--color-line); }
+.me-panel-content .me-ai-purpose { margin-top: 0; padding-top: 8px; border: 0; }
+.me-purpose-action { position: sticky; bottom: 0; padding-block: 8px max(8px, var(--app-safe-bottom)); background: var(--color-canvas); }
+.me-ai-purpose :is(summary, input) { scroll-margin-block: 64px 104px; }
 .me-ai-purpose details { margin-block: 10px; }
 .me-ai-purpose summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px; }
 .me-ai-purpose details p { font-size: 13px; }

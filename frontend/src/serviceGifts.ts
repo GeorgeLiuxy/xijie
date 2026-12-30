@@ -77,7 +77,7 @@ export type GiftService = {
   photos?: GiftPhotoService
   previewFree: (signal?: AbortSignal) => Promise<GiftDefinition[]>
   state: GiftState; catalog: CatalogItem[]; ledger: GiftLedgerTransaction[]; status: 'loading' | 'ready' | 'error'; error?: string
-  refresh: () => Promise<void>; send: (input: GiftSendInput) => Promise<GiftReceipt>; pending: (personId?: string) => GiftIntent | undefined
+  refreshAfterPayment: () => Promise<void>; refresh: () => Promise<void>; send: (input: GiftSendInput) => Promise<GiftReceipt>; pending: (personId?: string) => GiftIntent | undefined
   receivedStatus: 'loading' | 'ready' | 'error'; receivedError?: string
   notifications: GiftNotification[]; notificationsStatus: 'loading' | 'ready' | 'error'; notificationsError?: string; totalCount: number; unreadCount: number
   readReceived: (id: string) => Promise<ReceivedGift>; readDelivery: (id: string) => Promise<GiftReceipt>
@@ -464,6 +464,12 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         if (action === undefined) throw new GiftServiceError(409, 'NO_PENDING_OPERATION')
         const value = scope.received.find(item => item.id === id)
         if (action !== 'open' && !value) throw new GiftServiceError(404, 'NOT_FOUND')
+        // Reopening a known record must not create a second mutation or a false pending state.
+        // A prior unresolved operation still uses its original key in the branch above.
+        if (action === 'open' && value?.openedAt != null) {
+          const opened = scope.snapshot.state.received?.find(item => item.id === id && item.serverVersion === value.version)
+          if (opened?.openedAt != null) return opened
+        }
         intent = { key: crypto.randomUUID(), kind: action === 'open' ? 'open' : 'placement', version: action === 'open' ? null : value!.version, body: action === 'open' ? {} : { placement: action } }
         rememberMutation(resource, intent)
       }
@@ -555,7 +561,13 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
         throw error
       } finally { scope.sending.delete(personId) }
     }
-    return { scope, live, refresh, previewFree, poll: () => poll(), visit: () => poll(true), clearPrivateData, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
+    const refreshAfterPayment = () => {
+      // Do not present the balance from before this receipt as the updated amount.
+      if (!live()) return Promise.resolve()
+      if (scope.snapshot.status === 'ready') emit({ ...scope.snapshot, status: 'loading' })
+      return refresh()
+    }
+    return { scope, live, refresh, refreshAfterPayment, previewFree, poll: () => poll(), visit: () => poll(true), clearPrivateData, send, pending, readReceived, readDelivery, openReceived: (id: string) => mutateReceived(id, 'open'), placeReceived: (id: string, placement: 'record' | 'space') => mutateReceived(id, placement), retryReceived: (id: string) => mutateReceived(id), pendingReceived: (id: string) => mutation('received.' + id), readNotification }
   }, [key])
   useEffect(() => {
     if (!owner) return
@@ -585,6 +597,6 @@ export function useServiceGifts(context: Context | undefined, people: Person[], 
   }, [owner, activePersonId, assetsVisible, recordsVisible])
   if (!owner || !context) return undefined
   const snapshot = view.key === key ? view.snapshot : emptySnapshot()
-  return { ...snapshot, previewFree: owner.previewFree, refresh: owner.refresh, send: owner.send, pending: owner.pending, readReceived: owner.readReceived, readDelivery: owner.readDelivery,
+  return { ...snapshot, previewFree: owner.previewFree, refresh: owner.refresh, refreshAfterPayment: owner.refreshAfterPayment, send: owner.send, pending: owner.pending, readReceived: owner.readReceived, readDelivery: owner.readDelivery,
     openReceived: owner.openReceived, placeReceived: owner.placeReceived, retryReceived: owner.retryReceived, pendingReceived: owner.pendingReceived, readNotification: owner.readNotification }
 }

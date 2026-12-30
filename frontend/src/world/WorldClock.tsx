@@ -127,7 +127,12 @@ const seasons = [
   ['winter', '冬', 'Winter', 'M12 2v20M3.3 7l17.4 10M3.3 17 20.7 7M9 4l3 3 3-3M9 20l3-3 3 3M3 11l4-1-1-4M18 18l-1-4 4-1M3 13l4 1-1 4M18 6l-1 4 4 1'],
 ] as const
 
-export function WorldClock({ clock, zh }: { clock: ReturnType<typeof useWorldClock>; zh: boolean }) {
+export function WorldClock({ clock, zh, expanded = true, onExpand }: {
+  clock: ReturnType<typeof useWorldClock>
+  zh: boolean
+  expanded?: boolean
+  onExpand?: (open: boolean) => void
+}) {
   const { hour, local, playing, choose, sync, toggle, season, chooseSeason } = clock
   const [picking, setPicking] = useState(false)
   const selected = seasons.find(([key]) => key === season) ?? seasons[0]
@@ -135,6 +140,7 @@ export function WorldClock({ clock, zh }: { clock: ReturnType<typeof useWorldClo
   const seasonLabel = picking ? (zh ? '返回调时' : 'Back to time')
     : (zh ? `选择季节，当前为${name}` : `Choose season, currently ${name}`)
   const seasonButton = useRef<HTMLButtonElement>(null)
+  const disclosure = useRef<HTMLButtonElement>(null)
   const [notice, setNotice] = useState<boolean | null>(null)
   useEffect(() => {
     if (notice === null) return
@@ -148,6 +154,20 @@ export function WorldClock({ clock, zh }: { clock: ReturnType<typeof useWorldClo
   const period = (zh ? ['深夜','晨曦','白昼','黄昏','月夜'] : ['Late night','Dawn','Day','Dusk','Night'])[phase]
   const playLabel = playing ? (zh ? '暂停昼夜变化' : 'Pause time lapse') : (zh ? '播放昼夜变化' : 'Play time lapse')
   const nowLabel = zh ? '跟随设备时间' : 'Use device time'
+  const changePanel = () => {
+    setNotice(null)
+    setPicking(false)
+    onExpand?.(!expanded)
+    requestAnimationFrame(() => disclosure.current?.focus({ preventScroll: true }))
+  }
+  if (!expanded && onExpand) return <section className="visit-clock visit-clock-folded" aria-label={zh ? '彼岸时间' : 'World time'}>
+    <button type="button" ref={disclosure} className="visit-clock-info" aria-expanded="false"
+      aria-label={zh ? `展开彼岸时间，当前 ${text} ${period}` : `Show world time, ${text} ${period}`} onClick={changePanel}>
+      <svg {...svg}><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
+      <time>{text}</time><span>{period}</span>
+      <svg {...svg}><path d="m6 15 6-6 6 6"/></svg>
+    </button>
+  </section>
   return <><section className="visit-clock" aria-label={zh ? '彼岸时间' : 'World time'} data-season={season}
     onKeyDown={event => {
       if (picking && event.key === 'Escape') {
@@ -161,7 +181,11 @@ export function WorldClock({ clock, zh }: { clock: ReturnType<typeof useWorldClo
         <svg {...svg}>{playing ? <path d="M8 5v14M16 5v14" strokeWidth="4"/> :
           <path d="M6 4q0-2 2-1l13 8q1.5 1 0 2L8 21q-2 1-2-1z" fill="currentColor" stroke="none"/>}</svg>
       </button>
-      <div className="visit-clock-info"><time>{text}</time><span>{period}</span></div>
+      {onExpand ? <button type="button" ref={disclosure} className="visit-clock-info" aria-expanded="true"
+        aria-label={zh ? `收起彼岸时间，当前 ${text} ${period}` : `Hide world time controls, ${text} ${period}`} onClick={changePanel}>
+        <time>{text}</time><span>{period}</span>
+        <svg {...svg}><path d="m6 9 6 6 6-6"/></svg>
+      </button> : <div className="visit-clock-info"><time>{text}</time><span>{period}</span></div>}
       <button type="button" ref={seasonButton} className="visit-season-switch" aria-expanded={picking} aria-label={seasonLabel} title={seasonLabel}
         onClick={() => setPicking(value => !value)}>
         <svg {...svg}><path d={picking ? 'M10 6l-6 6 6 6M4 12h16'

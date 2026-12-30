@@ -2,47 +2,82 @@ import {useEffect,useRef,useState} from 'react'
 import {isZh,useI18n} from '../i18n'
 import {storyClient,StoryError,type StoryContext,type EncounterEvent,type EncounterSettings,type EncounterPursuit} from '../serviceStoryControls'
 import {encounterPassage} from './encounter-passage'
-const button='gg-secondary min-h-11 rounded-full px-4 py-2 text-sm ring-1 ring-line disabled:opacity-50'
+import {foregroundReads,readNotBefore,transientRead} from '../mobile/connectivity'
+const button='min-h-11 rounded-full bg-paper px-4 py-2 text-sm text-ink ring-1 ring-line disabled:text-ink-soft'
 
 export function EncounterReview({context}:{context:StoryContext}){
+ const {lang}=useI18n()
+ const [open,setOpen]=useState(false)
+ return <details open={open} onToggle={e=>setOpen(e.currentTarget.open)} className="rounded-xl bg-paper/80 px-4 py-2 text-sm text-ink">
+   <summary className="cursor-pointer py-1">{isZh(lang)?'回想偶遇':'Revisit encounters'}</summary>
+   {open&&<EncounterJournal key={JSON.stringify([context.accountId,context.sessionId,context.personId])} context={context}/>}
+ </details>
+}
+
+function EncounterJournal({context}:{context:StoryContext}){
  const {lang,t}=useI18n(),zh=isZh(lang)
- const [open,setOpen]=useState(false),[items,setItems]=useState<EncounterEvent[]>(),[failed,setFailed]=useState(false),[revision,setRevision]=useState(0)
+ const [items,setItems]=useState<EncounterEvent[]>()
+ const [issue,setIssue]=useState<'restricted'|'waiting'|'unavailable'>()
  const [confirm,setConfirm]=useState<string>(),[busy,setBusy]=useState(false),[withdrawFailed,setWithdrawFailed]=useState(false)
  const lifetime=useRef<AbortController|null>(null)
  useEffect(()=>{
-   if(!open)return
-   const controller=new AbortController(),api=storyClient(context,controller.signal);lifetime.current=controller
-   let loading=false
-   setItems(undefined);setFailed(false);setConfirm(undefined);setWithdrawFailed(false);setBusy(false)
-   const load=async()=>{
-     if(loading||document.hidden)return
-     loading=true
-     try{const rows=await api.encounters();if(!controller.signal.aborted){setItems(rows);setFailed(false)}}catch{if(!controller.signal.aborted){setFailed(true);setItems(undefined)}}finally{loading=false}
+   const controller=new AbortController()
+   lifetime.current=controller
+   let refresh:number|undefined
+   const reads=foregroundReads(async signal=>{
+     window.clearTimeout(refresh)
+     try{
+       const rows=await storyClient(context,signal).encounters()
+       if(signal.aborted)return 'stop'
+       setItems(rows)
+       setIssue(undefined)
+       setConfirm(id=>rows.some(row=>row.id===id)?id:undefined)
+       refresh=window.setTimeout(reads.retry,10000)
+       return 'done'
+     }catch(error){
+       if(signal.aborted)return 'stop'
+       setItems(undefined)
+       setConfirm(undefined)
+       const status=error instanceof StoryError?error.status:0
+       if(!transientRead(status)||error instanceof StoryError&&error.code==='INVALID_RESPONSE'){
+         setIssue([401,403,404,410].includes(status)?'restricted':'unavailable')
+         return 'stop'
+       }
+       setIssue('waiting')
+       return {retryAt:error instanceof StoryError&&error.response?readNotBefore(error.response):undefined}
+     }
+   },{offline:true})
+   function invalidate(){
+     window.clearTimeout(refresh)
+     setItems(undefined);setIssue(undefined);setConfirm(undefined);setWithdrawFailed(false)
+     reads.invalidate()
    }
-   void load()
-   const timer=window.setInterval(load,10000)
-   document.addEventListener('visibilitychange',load)
-   return()=>{controller.abort();window.clearInterval(timer);document.removeEventListener('visibilitychange',load)}
- },[open,context.accountId,context.sessionId,context.personId,revision])
+   window.addEventListener('xijie:encounter-withdrawn',invalidate)
+   window.addEventListener('xijie:consents-changed',invalidate)
+   return()=>{
+     controller.abort();reads.stop();window.clearTimeout(refresh)
+     window.removeEventListener('xijie:encounter-withdrawn',invalidate)
+     window.removeEventListener('xijie:consents-changed',invalidate)
+   }
+ },[context.accountId,context.sessionId,context.personId])
  const withdraw=async(id:string)=>{
    const ctl=lifetime.current
    if(!ctl||busy)return
    setBusy(true);setWithdrawFailed(false)
-   try{await storyClient(context,ctl.signal).withdrawEncounter(id);if(!ctl.signal.aborted)setRevision(n=>n+1)}
+   try{await storyClient(context,ctl.signal).withdrawEncounter(id)}
    catch{if(!ctl.signal.aborted)setWithdrawFailed(true)}finally{if(!ctl.signal.aborted)setBusy(false)}
  }
- return <details open={open} onToggle={e=>setOpen(e.currentTarget.open)} className="rounded-xl bg-paper/80 px-4 py-2 text-sm text-ink">
-   <summary className="cursor-pointer py-1">{zh?'回想偶遇':'Revisit encounters'}</summary>
-   {open&&<div className="max-h-64 space-y-3 overflow-auto py-2">
-     {failed?<button className={button} onClick={()=>setRevision(n=>n+1)}>{zh?'暂时无法读取，点此重试':'Unable to load. Try again.'}</button>:items===undefined?<p role="status">{zh?'正在翻看近况…':'Opening the journal…'}</p>:!items.length?<p>{zh?'最近 30 天还没有留下偶遇。':'There are no encounters from the past 30 days.'}</p>:items.map(e=>{
+ return <div className="max-h-64 space-y-3 overflow-auto py-2">
+     {issue?<p role="status">{issue==='restricted'?(zh?'暂时无法查看这段记录。':'This journal isn’t available.')
+       :issue==='waiting'?(zh?'暂时无法读取，稍后自动重试。':'Can’t load yet. We’ll retry automatically.')
+       :zh?'暂时无法读取，请稍后再试。':'This journal is unavailable right now.'}</p>:items===undefined?<p role="status">{zh?'正在翻看近况…':'Opening the journal…'}</p>:!items.length?<p>{zh?'最近 30 天还没有留下偶遇。':'There are no encounters from the past 30 days.'}</p>:items.map(e=>{
        const passage=encounterPassage(e,zh?'zh':'en')
        return <article key={e.id} className="space-y-1 border-b border-line pb-3"><small className="opacity-65">{t('world.'+e.world)} · {new Date(e.occurredAt).toLocaleDateString(lang)}</small><p>{passage.scene}</p><p className="font-serif">“{passage.reflection}”</p>
          {confirm===e.id?<div className="space-y-2"><p>{zh?'撤回后，这段偶遇会从双方的回顾中移除。':'Withdrawing removes this encounter from both journals.'}</p><button className={button} disabled={busy} onClick={()=>void withdraw(e.id)}>{zh?'确认撤回':'Confirm withdrawal'}</button> <button className={button} disabled={busy} onClick={()=>setConfirm(undefined)}>{zh?'保留':'Keep it'}</button></div>:<button className="min-h-10 text-xs underline" onClick={()=>{setConfirm(e.id);setWithdrawFailed(false)}}>{zh?'撤回这段偶遇':'Withdraw this encounter'}</button>}
        </article>
      })}
      {withdrawFailed&&<p role="alert">{zh?'还没能确认撤回，请重试。':'Withdrawal could not be confirmed. Please try again.'}</p>}
-   </div>}
- </details>
+   </div>
 }
 
 export function EncounterControls({context}:{context:StoryContext}){
@@ -76,8 +111,8 @@ export function EncounterControls({context}:{context:StoryContext}){
      }
    }finally{if(!ctl.signal.aborted)setBusy(false)}
  }
- return <section className="space-y-3"><h3 className="font-serif text-xl">{zh?'世界里的偶遇':'Chance encounters'}</h3>
-   <p className="text-sm opacity-70">{zh?'允许 TA 以匿名旅人的身份，偶尔与同一世界里另一位也已开启偶遇的用户的人物相遇。只有双方能回顾这段虚拟见闻，保留 30 天。姓名、个人故事和私聊始终保密。':'Let them occasionally meet another opted-in user’s character as anonymous travelers in the same world. Only the two owners can revisit the virtual encounter for 30 days. Names, personal stories and chats stay private.'}</p>
+ return <section className="space-y-3 pb-2 text-ink">
+   <p className="text-sm text-ink-soft">{zh?'允许 TA 以匿名旅人的身份，偶尔与同一世界里另一位也已开启偶遇的用户的人物相遇。只有双方能回顾这段虚拟见闻，保留 30 天。姓名、个人故事和私聊始终保密。':'Let them occasionally meet another opted-in user’s character as anonymous travelers in the same world. Only the two owners can revisit the virtual encounter for 30 days. Names, personal stories and chats stay private.'}</p>
    {settings?.schedulingAvailable===false&&<p className="text-sm" role="status">
      {settings.enabled
        ? zh?'新偶遇暂时停了。原来的选择仍保留，恢复后会继续。你可以随时暂停。':'New encounters are unavailable. Your choice stays on and will resume when the service returns. You can pause it at any time.'
@@ -87,7 +122,7 @@ export function EncounterControls({context}:{context:StoryContext}){
    {settings&&<button className={button+' w-full'} disabled={busy||!!intent.current?.interest||(!settings.enabled&&settings.schedulingAvailable===false)} onClick={()=>void change(!settings.enabled)}>{settings.enabled?(zh?'暂停新偶遇':'Pause new encounters'):(zh?'为 TA 开启偶遇':'Enable encounters for them')}</button>}
    {settings?.enabled&&<div className="space-y-2">
      <label className="block text-sm">{zh?'出门时，TA 喜欢往哪儿走？':'Where do they like to go on a walk?'}
-       <select className="mt-1 block min-h-11 w-full rounded-lg bg-paper px-3 ring-1 ring-line" value={draft} disabled={busy||!!intent.current||settings.schedulingAvailable===false} onChange={e=>setDraft(e.target.value as typeof draft)}>
+       <select className="mt-1 block min-h-11 w-full rounded-lg bg-paper px-3 text-ink ring-1 ring-line" value={draft} disabled={busy||!!intent.current||settings.schedulingAvailable===false} onChange={e=>setDraft(e.target.value as typeof draft)}>
          <option value="auto">{zh?'由 TA 自己选':'Let them choose'}</option><option value="market">{zh?'逛逛集市':'Wander around the market'}</option>
          <option value="music">{zh?'停下听曲、合奏':'Listen and play along'}</option><option value="garden">{zh?'去园子里照料花草':'Tend the garden'}</option>
        </select>

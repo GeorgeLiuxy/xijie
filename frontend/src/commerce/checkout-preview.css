@@ -20,6 +20,7 @@
 .checkout-close { display: grid; place-items: center; width: 44px; flex: none; border-radius: 50%; }
 .checkout-close:hover { background: var(--color-sky-tint); }
 
+.checkout-scroll:has(.record-help[open] .payment-support fieldset) + .checkout-footer { display: none; }
 .checkout-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 21px 20px; }
 .checkout-product, .checkout-status { display: flex; gap: 12px; align-items: center; padding: 22px 0; border-bottom: 1px solid var(--color-line); }
 .checkout-symbol { display: grid; flex: none; place-items: center; width: 47px; height: 47px; border-radius: 13px; background: var(--color-sky-tint); color: var(--color-sky-deep); }

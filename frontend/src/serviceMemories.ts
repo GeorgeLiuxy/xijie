@@ -60,7 +60,7 @@ type ReadStatus = 'ready' | 'error' | 'permission' | 'restricted' | 'reauth' | '
 type Scope = {
   key: string; context: Context; stopped: boolean; requests: Set<AbortController>
   cache: Map<string, Memory[]>; ids: Map<string, number>; reading: Map<string, number>; keys: Map<string, string>
-  removed: Set<string>
+  visibility: number; removed: Set<string>
   candidateJobs: Map<string, string>
   refreshFailures: Map<string, string>
   syncedAt: Map<string, number>
@@ -87,7 +87,7 @@ export function useServiceMemories(context?: Context) {
   const noticeOperation = useRef<string | undefined>(undefined)
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 3000); return () => clearTimeout(timer) }, [notice])
   const scope = useMemo<Scope | undefined>(() => context ? {
-    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(), retry: new Map(), status: new Map(), syncedAt: new Map(),
+    key, context, stopped: false, requests: new Set(), cache: new Map(), ids: new Map(), reading: new Map(), keys: new Map(), visibility: 0, removed: new Set(), candidateJobs: new Map(), refreshFailures: new Map(), retry: new Map(), status: new Map(), syncedAt: new Map(),
   } : undefined, [key]) // The callbacks are deliberately read through the current render.
   useEffect(() => {
     if (!scope) return
@@ -96,6 +96,7 @@ export function useServiceMemories(context?: Context) {
     const invalidate = () => {
       if (scope.stopped || rendered.current !== scope.key) return
       expire()
+      scope.visibility++
       for (const [owner, version] of scope.reading) scope.reading.set(owner, version + 1)
       scope.cache.clear()
       scope.status.clear()
@@ -445,14 +446,25 @@ export function useServiceMemories(context?: Context) {
         try { return await jobAction(personId, job, 'cancel', signal) } catch (error) { if (!signal.aborted) fail(error) }
       },
       async read(personId, memory) {
+        // A previously opened reader can outlive its authorization. Its late response must
+        // neither populate the new scope nor invalidate a fresh list that's still loading.
+        const visibility = scope!.visibility
+        const currentAccess = () => live() && scope!.visibility === visibility
         try {
-          const result = convert((await request<RemoteMemory>(pathFor(personId, memory))).data, personId)
+          const response = await request<RemoteMemory>(pathFor(personId, memory))
+          if (!currentAccess()) return
+          const result = convert(response.data, personId)
+          if (result.serverId !== memory.serverId) throw new MemoryError(502, 'INVALID_RESPONSE')
           if (scope!.removed.has(result.serverId!)) return
           const current = scope!.cache.get(personId)?.find(item => item.serverId === result.serverId)
           if (current && (current.serverVersion ?? 0) > (result.serverVersion ?? 0)) return current
           apply(personId, result); return result
         }
-        catch (error) { if (error instanceof MemoryError && [401, 403, 404].includes(error.status)) forget(personId, memory, error.status === 404); fail(error) }
+        catch (error) {
+          if (!currentAccess()) return
+          if (error instanceof MemoryError && [401, 403, 404].includes(error.status)) forget(personId, memory, error.status === 404)
+          fail(error)
+        }
       },
       async save(personId, memory, source, intentId) {
         const values = validate(memory); if (!values) return

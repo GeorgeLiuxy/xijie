@@ -59,8 +59,8 @@ const copy: Record<FeatureUse, Copy> = {
   },
   profilePhoto: {
     title: ['保存人物照片', 'Save profile photos'],
-    body: ['选中的照片会私密保存在人物资料里，用于展示。照片会接受安全审核，获授权的审核人员可按需查看。不会发给生成回复的 AI。',
-      'Selected photos are saved privately for the profile. Authorized reviewers may inspect them for safety. Photos are not shared with the AI that writes replies.'],
+    body: ['这张照片会私密保存在人物资料里，仅用于展示，不会交给生成回复的 AI。系统会进行安全审核，获授权的审核人员可按需查看。',
+      'Profile photos are saved privately for display. The AI that writes replies won’t receive them. Safety checks apply and authorized reviewers may see the photos when needed.'],
     allow: ['同意并保存照片', 'Allow and save photos'], resume: ['保存照片', 'Save photos'],
   },
   characterVoice: {

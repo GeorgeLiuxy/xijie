@@ -185,10 +185,12 @@ final class ChatCapturePlugin: CAPPlugin, CAPBridgedPlugin {
         perform(call) { args, authority in
             _ = try captureFields(args, ["identity", "pageId"])
             let identity = try captureOwner(args["identity"], full: false), page = try captureID(args["pageId"])
-            let observed = try self.store.load()
+            // An empty capture journal needs no server session. Never return a
+            // record or retire someone else's operation on that local check.
+            guard let observed = try self.store.load() else { return ["pending": false] }
             try await authority.verifySession(identity)
             guard let record = try self.store.load() else { return ["pending": false] }
-            guard record.generation == observed?.generation else { throw CaptureFailure.changed }
+            guard record.generation == observed.generation else { throw CaptureFailure.changed }
             guard record.matches(identity) else { try self.remove(record); return ["pending": false] }
             let live = try await self.authorize(self.current(record), authority)
             return try self.delivery(["pending": true, "capture": live.publicRecord(page: page)], of: live)
@@ -268,6 +270,8 @@ final class ChatCapturePlugin: CAPPlugin, CAPBridgedPlugin {
             guard args["expectedOwner"] == nil, args["expectedOperationId"] == nil else { throw CaptureFailure.invalid }
             let identity = try captureOwner(args["identity"], full: false)
             let before = try self.store.load(), ticket = self.starting?.ticket
+            // A camera request can be in flight before the journal is written.
+            guard before != nil || ticket != nil else { return ["cleared": false] }
             try await authority.verifySession(identity)
             if let start = self.starting, start.ticket == ticket,
                start.owner["accountId"] != identity["accountId"] || start.owner["sessionId"] != identity["sessionId"] { self.starting = nil }
