@@ -15,6 +15,14 @@ import { mediaReviewMessage, socialPhotoDataUrl } from './serviceMedia'
 import type { MemoryImportService } from './serviceMemoryImports'
 import type { PhotoChoice } from './servicePersonPhotos'
 
+// A person can launch the picker at the very bottom of a scrollable sheet.
+// Reveal just the new block when it mounts, without scrolling on later renders.
+function revealPhotoStep(node: HTMLDivElement | null) {
+  if (!node) return
+  node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+  if (node.hasAttribute('data-photo-selection')) node.focus({ preventScroll: true })
+}
+
 type ManagementFailure = { kind: 'conflict' | 'missing' | 'other'; text: string }
 function managementFailure(error: unknown, zh: boolean, editing = true): ManagementFailure {
   const problem = error && typeof error === 'object' ? error as { code?: unknown; status?: unknown } : {}
@@ -64,6 +72,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
   const [photoFailure, setPhotoFailure] = useState<ManagementFailure | null>(null)
   const photoPending = useRef<PhotoChoice[] | null>(null)
   const photoActive = useRef(false)
+  const photoInput = useRef<HTMLInputElement>(null)
   const [photoPreview, setPhotoPreview] = useState<string[]>([])
   // Kept only while this sheet and the same session are still active. A
   // postponed review is a local selection, never a pending server write.
@@ -352,10 +361,11 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
           <div className="flex gap-3 overflow-x-auto scroll-quiet pb-1">
             {(serviceMode ? (person.photoMedia ?? []).map((_, index) => person.photos?.[index] ?? '') : photos).map((src, index) => <button disabled={photoBusy || !!photoPending.current} key={serviceMode ? person.photoMedia?.[index].id : src.slice(-30)} onClick={() => serviceMode ? setSelectedPhoto(index) : onUpdate({ avatar: src })} aria-label={isZh(lang) ? `选择第${index + 1}张照片` : `Choose photo ${index + 1}`} aria-pressed={serviceMode ? index === 0 : person.avatar === src} className={`h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 transition-all ${(serviceMode ? index === 0 : person.avatar === src) ? 'ring-sun scale-105' : 'ring-line'}`}>{src ? <img src={src} alt="" className="h-full w-full object-cover" /> : <I.Photo className="mx-auto h-5 w-5" />}</button>)}
             {!serviceMode && FACE_ALBUM.filter((a) => !photos.includes(a.src)).slice(0, 3).map((a, index) => <button key={a.src} onClick={() => serviceMode ? unavailable() : onUpdate({ avatar: a.src, photos: [...(person.photos ?? []), a.src] })} aria-label={isZh(lang) ? `选择第${photos.length + index + 1}张照片` : `Choose photo ${photos.length + index + 1}`} aria-pressed={person.avatar === a.src} className="h-14 w-14 shrink-0 rounded-full overflow-hidden ring-2 ring-line opacity-60"><img src={a.src} alt="" className="h-full w-full object-cover" /></button>)}
-            <label className="relative h-14 w-14 shrink-0 rounded-full border border-dashed border-line flex items-center justify-center text-muted cursor-pointer focus-within:ring-2 focus-within:ring-sky"><I.Plus className="h-5 w-5" /><input type="file" aria-label={zh ? '添加人物照片' : 'Add character photos'} aria-describedby={serviceMode ? 'gear-photo-scope' : undefined} accept={serviceMode ? 'image/jpeg,image/png,image/webp' : 'image/*'} multiple disabled={photoBusy || !!photoPending.current} className="sr-only" onChange={(e) => { void addPhotos(e.target.files); e.target.value = '' }} /></label>
+            <label className="relative h-14 w-14 shrink-0 rounded-full border border-dashed border-line flex items-center justify-center text-muted cursor-pointer focus-within:ring-2 focus-within:ring-sky"><I.Plus className="h-5 w-5" /><input type="file" ref={photoInput} aria-label={zh ? '添加人物照片' : 'Add character photos'} aria-describedby={serviceMode ? 'gear-photo-scope' : undefined} accept={serviceMode ? 'image/jpeg,image/png,image/webp' : 'image/*'} multiple disabled={photoBusy || !!photoPending.current} className="sr-only" onChange={(e) => { void addPhotos(e.target.files); e.target.value = '' }} /></label>
           </div>
           <p className="mt-2 text-[12px] text-muted">{t('gear.face.note')}</p>
-          {!!reviewSelection.length && !photoBusy && <div className="mt-2" data-photo-selection="">
+          {!!reviewSelection.length && !photoBusy && <div className="mt-2 scroll-my-4 rounded-xl focus-visible:outline-sky-deep"
+            ref={revealPhotoStep} data-photo-selection="" role="group" tabIndex={-1} aria-label={zh ? '待保存的照片' : 'Unsaved photos'}>
             <div className="flex gap-2 overflow-x-auto">
               {reviewSelection.map((src, index) => <img key={index} src={src} alt={zh ? `待保存的照片 ${index + 1}` : `Unsaved photo ${index + 1}`} className="size-14 shrink-0 rounded-xl object-cover" />)}
             </div>
@@ -363,12 +373,15 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
               <button type="button" className="min-h-12 font-semibold text-sky-deep" onClick={() => void continuePhotos()}>
                 {zh ? '继续保存照片' : 'Continue saving photos'}
               </button>
-              <button type="button" className="min-h-12 text-ink-soft" onClick={() => setReviewSelection([])}>
+              <button type="button" className="min-h-12 text-ink-soft" onClick={() => {
+                setReviewSelection([])
+                photoInput.current?.focus()
+              }}>
                 {zh ? '移除所选' : 'Clear selection'}
               </button>
             </div>
           </div>}
-          {!!photoPreview.length && (photoPending.current || person.photoUpdate === 'pending') && <div className="mt-2">
+          {!!photoPreview.length && (photoPending.current || person.photoUpdate === 'pending') && <div ref={revealPhotoStep} className="mt-2 scroll-my-4">
             <div className="flex flex-wrap gap-2">
               {photoPreview.map((src, index) => <img key={index} src={src} alt={zh ? `本机预览第${index + 1}张照片` : `Local preview of photo ${index + 1}`} className="h-14 w-14 rounded-full object-cover" />)}
             </div>
@@ -377,7 +390,7 @@ export function GearSheet({ voiceOwner, person, people, large, readAloud, manage
               : zh ? '仅在本机预览' : 'Local preview only'}</p>
           </div>}
           {photoBusy && !uploadingPhotos && <p role="status" className="mt-2 text-[13px] text-ink-soft">{zh ? '正在保存照片…' : 'Saving photos…'}</p>}
-          {photoFailure && <div role="alert" className="mt-2 text-[13px] text-ink-soft"><p>{photoFailure.text}</p>
+          {photoFailure && <div ref={revealPhotoStep} role="alert" className="mt-2 scroll-my-4 text-[13px] text-ink-soft"><p>{photoFailure.text}</p>
             {photoPending.current && <button disabled={photoBusy} className="min-h-11 text-sky-deep" onClick={() => { if (photoPending.current) void savePhotos(photoPending.current) }}>{zh ? '重试保存照片' : 'Retry photo save'}</button>}
             <button disabled={photoBusy} className="ml-4 min-h-11 text-sky-deep" onClick={() => { void managed?.reload().then(() => { photoPending.current = null; setPhotoFailure(null); setPhotoPreview([]) }).catch(error => setPhotoFailure(managementFailure(error, zh))) }}>{zh ? '查看最新资料' : 'View latest profile'}</button>
           </div>}
